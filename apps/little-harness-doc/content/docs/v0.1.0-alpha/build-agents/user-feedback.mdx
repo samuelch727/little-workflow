@@ -4,7 +4,7 @@ description: Preview — send what your users say about the agent's replies (thu
 ---
 
 <Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 </Callout>
 
 An LLM judge grades what it can see in a trace. Your users notice what it cannot: the refund
@@ -33,7 +33,7 @@ outcome sink and each reaction becomes user feedback; the same sink works for ou
 reports:
 
 ```ts
-// Alpha.4 client; requires LittleDB service access.
+// Requires LittleDB service access.
 import { createLittleDB } from "@little-stack/littledb";
 
 const db = createLittleDB({ url: process.env.LITTLEDB_URL!, apiKey: process.env.LITTLEDB_API_KEY! });
@@ -70,7 +70,7 @@ the harness counts it as a failed sink in the result.
 When your own server knows what the user said, send it with `db.feedback()`:
 
 ```ts
-// Alpha.4 client; requires LittleDB service access.
+// Requires LittleDB service access.
 import { feedbackId } from "@little-stack/littledb";
 
 await db.feedback({
@@ -133,7 +133,7 @@ a plain Fetch handler (`Request` in, `Response` out), so it fits a Next.js route
 server with a Request adapter:
 
 ```ts
-// app/api/feedback/route.ts. Alpha.4 client; requires LittleDB service access.
+// app/api/feedback/route.ts. Requires LittleDB service access.
 const handler = db.feedbackHandler({
   // Your session check. null answers 401.
   authorize: async (request) => {

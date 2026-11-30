@@ -4,6 +4,7 @@
     "basic-agent",
     "tools",
     "remote-tools",
+    "mcp-servers",
     "skills",
     "memory",
     "message-files",

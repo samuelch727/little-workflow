@@ -105,7 +105,7 @@ type AgentWorkflowVersion = {
   externalId: string | null;
 };
 
-export function fakeLittleDB(options: { readonly apiKey?: string } = {}) {
+export function fakeLittleDB(options: { readonly apiKey?: string; readonly scopes?: readonly ("read" | "ingest")[] } = {}) {
   const planStore = createTestPlanStore();
   const apiKey = options.apiKey ?? "ldb_test_key";
   const requests: FakeRequest[] = [];
@@ -136,6 +136,10 @@ export function fakeLittleDB(options: { readonly apiKey?: string } = {}) {
     }
     const { method, path, body } = request;
     if (request.authorization !== `Bearer ${apiKey}`) return error(401, "unauthorized", "Bad API key.");
+    const scope = path === "/v1/ingest" ? "ingest" : path === "/v1/subjects" ? "read" : undefined;
+    if (scope !== undefined && options.scopes !== undefined && !options.scopes.includes(scope))
+      return error(403, "forbidden", `This needs the "${scope}" permission.`);
+    if (method === "GET" && path === "/v1/subjects") return json(200, { subjects: [] });
     const planResponse = planStore.route(method, path, body);
     if (planResponse) return planResponse;
     if (method === "POST" && path === "/v1/ingest") {
@@ -144,7 +148,17 @@ export function fakeLittleDB(options: { readonly apiKey?: string } = {}) {
       ingestBatches.push(body);
       const batch = body as { traces?: TraceInput[]; spans?: SpanInput[]; scores?: ScoreInput[] };
       for (const trace of batch.traces ?? []) traces.set(trace.id, { ...traces.get(trace.id), ...trace });
-      for (const span of batch.spans ?? []) spans.set(`${span.traceId}/${span.id}`, span);
+      for (const span of batch.spans ?? []) {
+        const key = `${span.traceId}/${span.id}`;
+        const previous = spans.get(key);
+        // Model the engine's payload fold across requests. Keep the wire rows in ingestBatches.
+        spans.set(key, {
+          ...(previous?.input === undefined ? {} : { input: previous.input }),
+          ...(previous?.output === undefined ? {} : { output: previous.output }),
+          ...span,
+          ...(previous?.attributes === undefined ? {} : { attributes: { ...previous.attributes, ...span.attributes } }),
+        });
+      }
       for (const score of batch.scores ?? []) scores.set(score.id ?? `gen_${scores.size}`, score);
       return json(200, { traces: batch.traces?.length ?? 0, spans: batch.spans?.length ?? 0, scores: batch.scores?.length ?? 0 });
     }

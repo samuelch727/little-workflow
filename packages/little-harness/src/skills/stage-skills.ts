@@ -1,5 +1,6 @@
 import { HarnessInputError, HarnessPathError } from "../errors.js";
 import { diskStorage, type WorkspaceStorage } from "../files/storage.js";
+import { isBuiltInMemorySkill } from "../memory/skill.js";
 import type { ResolvedSkill } from "../types.js";
 
 /**
@@ -85,4 +86,23 @@ function resolveRelative(path: WorkspaceStorage["path"], root: string, relative:
   }
 
   throw new HarnessPathError(message, { path: relative });
+}
+
+/** A generated memory skill can include guidance from the turn's dynamic layers. */
+export function turnSkillStaging(
+  sessionRoot: string,
+  hasTurnMemory: boolean,
+  storage: WorkspaceStorage = diskStorage(),
+) {
+  let temporarySkill: string | undefined;
+  return {
+    stage(skills: ResolvedSkill[]) {
+      const memorySkill = hasTurnMemory ? skills.find(isBuiltInMemorySkill) : undefined;
+      if (memorySkill) temporarySkill = resolveSkillRoot(storage.path, sessionRoot, memorySkill.harnessDir);
+      return stageResolvedSkills(sessionRoot, skills, storage);
+    },
+    async dispose() {
+      if (temporarySkill !== undefined) await storage.removeTree(temporarySkill);
+    },
+  };
 }

@@ -5,6 +5,7 @@
     "local-host",
     "virtual-host",
     "just-bash",
+    "code-runner",
     "execution-environments",
     "execution-tiers",
     "isolation-and-security"

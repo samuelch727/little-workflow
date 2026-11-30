@@ -5,7 +5,7 @@ import { ResolvedModelSchema, type Caller, type ResolvedModel } from "./contract
 import { currentEvalContext, evalRunOf, pinFor } from "./eval-context.js";
 import type { LittleDBErrorHandler } from "./exporter.js";
 import type { HarnessEventLike, HarnessTracer, HarnessTracerOptions } from "./harness/tracer.js";
-import { readWorkflowMemory, type ManagedMemoryOption, type WorkflowMemory } from "./memory.js";
+import { readWorkflowMemory, type LayersMemory, type WorkflowMemory } from "./memory.js";
 import { isModelId } from "./models.js";
 import { isRecord } from "./util.js";
 import type { AgentWorkflowRegistryOptions, LittleDBAgentWorkflowRegistry } from "./harness/registry.js";
@@ -143,7 +143,7 @@ export type ManagedHarness<C, O> = {
   evalWorker(options: Omit<EvalWorkerOptions, "subjects">): EvalWorker;
 };
 
-export type ManagedWorkflowOptions<C extends Content> = {
+export type ManagedWorkflowOptions<C extends Content, TExtraBody = unknown> = {
   /** The workflow's slug in LittleDB. */
   readonly slug: string;
   readonly channel?: string | undefined;
@@ -154,11 +154,11 @@ export type ManagedWorkflowOptions<C extends Content> = {
   /** Trace every run into LittleDB (default), with these options, or `false`. */
   readonly trace?: false | Omit<TracingWorldOptions, "workflow" | "resolution" | "versionId"> | undefined;
   /**
-   * Managed memory the run reads, read-only: `[db.memory.org({ space: "refund-exceptions" })]`.
+   * Layers the run reads, read-only. Pass a db.memory.layers declaration.
    * `prepare` loads it and hands back `memory.note()` for the steps that should see it; the run's
    * trace records which revisions it read.
    */
-  readonly memory?: readonly ManagedMemoryOption<never>[] | readonly ManagedMemoryOption<unknown>[] | undefined;
+  readonly memory?: LayersMemory<TExtraBody> | undefined;
 };
 
 /** What names a run's version again if it resumes: `versionedHarnessWorkflow` keeps it with the run. */
@@ -175,7 +175,7 @@ export type ManagedWorkflowRun<C> = {
   world<W extends WorldLike>(inner: W): W;
 };
 
-export type ManagedWorkflow<C> = {
+export type ManagedWorkflow<C, TExtraBody = unknown> = {
   readonly slug: string;
   readonly channel: string;
   readonly bootstrap: C;
@@ -183,8 +183,8 @@ export type ManagedWorkflow<C> = {
   prepare(options?: {
     readonly stickyKey?: string | undefined;
     readonly caller?: Caller | undefined;
-    /** What `org` and `user` in the workflow's memory read, as a harness turn's `extraBody`. */
-    readonly extraBody?: unknown;
+    /** The authorized context the memory keys callback reads for this run. */
+    readonly extraBody?: TExtraBody | undefined;
     /**
      * A run resuming: the content it started with and the `version` `prepare` gave it then. Nothing
      * is resolved; the run is traced as that version, even if another one is live now.
@@ -482,7 +482,7 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
   };
 }
 
-export function createManagedWorkflow<C extends Content>(options: ManagedWorkflowOptions<C>, deps: Deps): ManagedWorkflow<C> {
+export function createManagedWorkflow<C extends Content, TExtraBody>(options: ManagedWorkflowOptions<C, TExtraBody>, deps: Deps): ManagedWorkflow<C, TExtraBody> {
   if (typeof options.slug !== "string" || options.slug.length === 0) throw new TypeError("managedWorkflow needs the workflow's slug.");
   const channel = options.channel ?? "production";
   return {
@@ -506,10 +506,11 @@ export function createManagedWorkflow<C extends Content>(options: ManagedWorkflo
           : pinnedResolution("workflow", options.slug, channel, pinned);
       const content = resolution.content ?? options.bootstrap;
       const trace = options.trace;
-      const memory = await readWorkflowMemory(options.memory ?? [], {
+      const memory = await readWorkflowMemory(options.memory, {
         extraBody: prepareOptions.extraBody,
-        sessionId: prepareOptions.stickyKey ?? `run_${randomUUID()}`,
-        subject: `workflow:${options.slug}`,
+        // A workflow reads its own view. A version's sticky key can be a chat ID,
+        // which must not also select that chat's unapproved edits.
+        session: { id: `run_${randomUUID()}` },
       });
       const memoryMetadata = memory.loaded.map((m) => ({ layer: m.layer, space: m.space, files: Object.keys(m.files).length, ...(m.snapshot === undefined ? {} : { snapshot: m.snapshot }) }));
       return {

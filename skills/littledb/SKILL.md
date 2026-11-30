@@ -1,0 +1,55 @@
+---
+name: littledb
+description: "Use when a project works with LittleDB or the @little-stack/littledb package: createLittleDB, littleDBFromEnv, LITTLEDB_URL and LITTLEDB_API_KEY, tracing a Little Harness or Little Workflow app, managed prompts and resolve, the littledb CLI (login, deploy, status, promote, secrets, models, credits, chat, schedules, users), managed agents and their website client, provider keys and models on credits, datasets, experiments, proposals, the eval worker, why a check failed, guardrails and autonomy, user feedback, masking, or running inside a private network or behind a company proxy."
+---
+
+# LittleDB
+
+This release: `@little-stack/littledb@0.2.0-alpha.5`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+
+The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
+
+## Overview
+
+LittleDB is the product of the Little stack: tracing and self-improvement for agents. It stores each Harness turn and Workflow run as a trace with its scores, holds the versions of an agent or workflow (a system prompt and a model, for example), and runs the review loop around them: a proposal is tested in an experiment on past conversations, checked against guardrails and a policy, and put live or left for a person to approve. Managed agents are the hosted way to run an agent folder on LittleDB itself, reached from a website, a prompt schedule or an HTTP webhook. Hosted inbound email is not available yet.
+
+Use this skill to connect an app to LittleDB, operate it with the `littledb` command, deploy a managed agent, read experiments, or keep LittleDB inside a private network. Treat local docs and source as authoritative; the product is still moving and model memory is likely stale.
+
+## Required Checks
+
+1. Read the reference for the task before writing code or commands (table below), then the package docs: see [package-docs.md](references/package-docs.md).
+2. Verify client APIs against source when editing code: see [source-map.md](references/source-map.md). Verify commands against `npx @little-stack/littledb@alpha --help` or `<command> --help`, never against memory.
+3. In a project, write commands as `npx @little-stack/littledb@alpha <command>`: the scoped name in full. Bare `littledb` is only right where the package is installed. Other npm names that contain the word littledb are not this product.
+4. Write "your LittleDB URL" for the service address. Never put a secret value in a command argument; `secrets set` reads it from stdin.
+5. In this repository, run the narrowest relevant check after edits, usually `pnpm --filter @little-stack/littledb test` or `typecheck`, or a targeted Vitest file.
+
+## Quick Reference
+
+| Need | Read | Use |
+| --- | --- | --- |
+| Start a project that uses LittleDB | [connect-and-trace.md](references/connect-and-trace.md) | `npx @little-stack/workflow@alpha setup my-app --template node --littledb --yes --install --verify`, then `npx @little-stack/littledb@alpha login --url <your LittleDB URL> --project <slug>` |
+| Connect an app | connect-and-trace | `createLittleDB({ url, apiKey })` or `littleDBFromEnv()` (reads `LITTLEDB_URL` and `LITTLEDB_API_KEY`; with no URL it runs offline and mounts no managed memory); `await db.shutdown()` before exit |
+| Give a Harness managed memory | connect-and-trace | Declare `db.memory.layers({ subject, keys })` once in `createHarness`. Pass verified keys for future attachments. Custom hosts can use `db.memory.attached()` for one turn. |
+| Prove the connection | connect-and-trace | `await db.check()` returns `{ ok, url, ... }` or throws a `LittleDBError` naming the missing scope, a proxy, TLS or reachability problem |
+| Trace a Harness | connect-and-trace | `db.harnessTracer({ harness, resolution, userId })` → `onEvent: tracer.onEvent` on `createHarness`; `db.score({ traceId, name, value })` |
+| Let LittleDB hold the prompt and model | connect-and-trace | `db.managedHarness({ slug, bootstrap, schema?, models?, resolveModel? })` → `turnOptions`; `createModelResolver({ providers })` from `@little-stack/littledb/models` |
+| Trace a Workflow | connect-and-trace | `db.tracingWorld(localWorld({ dataDir }), { workflow, versionId? })` as the run's `world`; `db.managedWorkflow` and `versionedHarnessWorkflow` for LittleDB-held content |
+| Mask what is sent | connect-and-trace | `trace: { redaction: { metadataKeys } }` on the harness; `captureContent: false` sends structure only, not anonymized; use `createLittleDB({ redact })` to mask outgoing content |
+| Sign in and inspect | [cli.md](references/cli.md) | `login --url <your LittleDB URL> --project <slug>` (browser approval; `--key` or `LITTLEDB_MANAGEMENT_KEY` + `LITTLEDB_PROJECT` for CI), `whoami`, `logout` |
+| Deploy and operate an agent | cli, [managed-agents.md](references/managed-agents.md) | `deploy agents --all --branch dev`, `agents`, `status <agent>`, `versions`, `history`, `promote <agent> <branch\|vN>`, `rollback`, `production <agent> <branch>`, `url`, `chat <agent> --branch dev` |
+| Agent settings | cli, managed-agents | `secrets set\|list\|rm`, `users`, `origins`, `schedules`, `limits`, `retention`, `webhooks`, `email`, `user-secret` |
+| Models and money | [models-and-provider-keys.md](references/models-and-provider-keys.md) | `models list\|add\|rm\|use` (`--credits` or `--own-key`), `credits`, provider keys in Settings → Model providers (project key, then organization, then the server's) |
+| Improve an agent or workflow | [improve.md](references/improve.md) | datasets, proposals and experiments in the app; `db.evalWorker({ subjects, run })` and `db.workflowEvalWorker(...)` run them inside your app; the experiment page shows each failed check's reason and marks the passage; `db.feedback`, `db.feedbackHandler`, `db.outcomeSink` for what users said; `db.agentWorkflowRegistry` puts agent-made workflows behind review |
+| Guardrails and autonomy | improve | project or harness mode `review` (nothing goes live without a person) vs automatic within the policy's thresholds |
+| Private network or company proxy | [private-network.md](references/private-network.md) | key with `ingest` + `read`, `review` mode, `HTTPS_PROXY`/`NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `lastKnownFile` for restarts while LittleDB is unreachable |
+| Anything else on `/v1` | package-docs | `db.request(method, path, body)` throws `LittleDBError` (`status`, `code`, `retryable`); OTLP/HTTP at `<url>/v1/otlp/v1/traces` |
+
+## Implementation Notes
+
+- Once connected, LittleDB stays off the app's critical path: traces and scores are queued and sent in batches (retried, bounded, never thrown); `resolve` is cached and falls back to the last answer, then to the config in code; `onError` hears about problems off the app's path. The one wait is an uncached `resolve`, which waits up to its timeout (5 s by default) before it falls back; after repeated failures a breaker skips that wait for a while.
+- A key for an app needs `ingest` to send traces and `read` to ask which version to run. Without `read`, the agent keeps the prompt in code and the client warns `HTTP 403: This needs the "read" permission.`
+- Entry points: `.` (`createLittleDB`, `littleDBFromEnv`, `LittleDBError`), `./harness`, `./workflow`, `./models`, `./contract`, `./testing`, `./selection`, `./agents/client` and `./agents/protocol` (browser), `./agents/bundle` (Node). The `/agents/cli*`, `/agents/bundle/plugins|provenance|workspace` subpaths are internal and may change.
+- `@little-stack/harness` and `@little-stack/workflow` are optional peers: the tracing client and `littledb --help` work without them; agent bundling (`build`, `deploy`) needs Harness installed.
+- The `littledb` command talks to LittleDB at `--url`, `LITTLEDB_URL` or `~/.config/littledb/config.json`; the agents service address is discovered (`LITTLEDB_AGENTS_URL` overrides). Behind a company proxy, Node 22.21+ or 24.5+ routes the CLI through `HTTPS_PROXY`/`NO_PROXY` once `NODE_USE_ENV_PROXY=1` is set. The CLI opts in automatically when a proxy is set and the setting is unset.
+- Operator commands (`dev`, `admin`, `init`, `link`) and anything about running the LittleDB server are not part of this package or this skill.
+- Use this skill with the `little-harness` and `little-workflow` skills shipped by their packages for the SDK side; this one covers the LittleDB side only.

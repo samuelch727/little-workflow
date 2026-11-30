@@ -22,6 +22,7 @@ export { gradeRun, listRunGrades } from "./run-grades.js";
 
 // ── Compose with Little Harness ───────────────────────────────────────────────
 export { asHarnessWorkflow } from "./harness-workflow.js";
+export { createPinnedCodeFlowPlan, runPinnedCodeWorkflow } from "./pinned-code-flow.js";
 export { loadWorkflow } from "./workspace/load-workflow.js";
 export { dynamicWorkflows } from "./dynamic-workflow.js";
 export type { DynamicWorkflowWorld, DynamicWorkflowWorldContext } from "./dynamic-workflow.js";

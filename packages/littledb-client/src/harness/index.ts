@@ -1,6 +1,8 @@
 // `@little-stack/littledb/harness`: the Little Harness pieces on their own, for hosts that wire
 // the transport themselves. Most apps use `createLittleDB(...).harnessTracer`,
 // `.agentWorkflowRegistry` and `.outcomeSink` from the package root instead.
+export { createTransport, type Transport } from "../http.js";
+export { createManagedMemory, createMemoryLinks, type ManagedMemoryDependencies, type MemoryLinks } from "../memory.js";
 export {
   createHarnessTracer,
   turnTraceId,

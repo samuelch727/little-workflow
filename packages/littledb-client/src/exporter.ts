@@ -1,10 +1,12 @@
+import { admitRedacted, RedactionError, type Redact } from "./redact.js";
 import { ScoreSchema, SpanSchema, TraceSchema, type IngestBatch, type ScoreInput, type SpanInput, type TraceInput } from "./contract.js";
 import { LittleDBError, type Transport } from "./http.js";
 
 /** Something went wrong off the app's path: a dropped batch, a full queue, an unreachable server. */
-export type LittleDBErrorHandler = (error: unknown, context: { readonly operation: string }) => void;
+export type LittleDBErrorHandler = (error: unknown, context: { readonly operation: string; readonly dropped?: number; readonly attempts?: number }) => void;
 
 export type ExporterOptions = {
+  readonly redact?: Redact | undefined;
   readonly transport: Transport;
   /** Send what is queued at least this often. Default 1000 ms. */
   readonly flushIntervalMs?: number | undefined;
@@ -93,13 +95,26 @@ export function createExporter(options: ExporterOptions): Exporter {
 
   const accept = (kind: Item["kind"], value: unknown): void => {
     const schema = kind === "trace" ? TraceSchema : kind === "span" ? SpanSchema : ScoreSchema;
-    const parsed = schema.safeParse(value);
+    let parsed;
+    try { parsed = schema.safeParse(value); }
+    catch (error) {
+      if (options.redact === undefined) throw error;
+      // A throwing accessor is a copy failure, not a schema validation result.
+      dropped += 1;
+      options.onError(new RedactionError(kind, "not_json"), { operation: "redact" });
+      return;
+    }
     if (!parsed.success) {
       dropped += 1;
       options.onError(
         new Error(`Dropped an invalid ${kind}: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`),
         { operation: "ingest" },
       );
+      return;
+    }
+    if (options.redact !== undefined) {
+      try { push({ kind, value: admitRedacted(kind, parsed.data, options.redact) } as Item); }
+      catch (error) { dropped += 1; options.onError(error, { operation: "redact" }); }
       return;
     }
     // Keep the caller's value (dates as given), not the parsed copy.
@@ -141,7 +156,7 @@ export function createExporter(options: ExporterOptions): Exporter {
         const retryable = !(error instanceof LittleDBError) || error.retryable;
         if (!retryable || attempt >= maxAttempts) {
           dropped += items.length;
-          options.onError(error, { operation: "ingest" });
+          options.onError(error, { operation: "ingest", dropped: items.length, attempts: attempt });
           return;
         }
         const delay = retryBaseMs * 2 ** (attempt - 1);

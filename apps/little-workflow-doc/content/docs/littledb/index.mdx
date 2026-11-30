@@ -1,6 +1,6 @@
 ---
 title: LittleDB
-description: The product of the Little stack. Tracing, versions, experiments and self-improvement for Little Harness and Little Workflow, with one URL and one API key. Alpha.4 client; LittleDB account required.
+description: The product of the Little stack. Tracing, versions, experiments and self-improvement for Little Harness and Little Workflow, with one URL and one API key. LittleDB account required.
 ---
 
 LittleDB is the product of the Little stack: tracing and self-improvement for
@@ -17,39 +17,79 @@ sends each Harness turn as a trace, a wrapped World sends each Workflow run, and
 folder-tier share and infrastructure cost to it as well (being added now).
 Harness and Workflow work fully without LittleDB.
 
+## Start here
+
+- [Quickstart](/docs/littledb/quickstart): deploy a starter and find its first trace.
+- [Deploy an agent](/docs/littledb/managed-agents): build, upload, and inspect your own folder.
+- [With Little Harness](/docs/littledb/harness): connect an agent you run yourself.
+- Use the [CLI](/docs/littledb/cli) to find commands and flags for your terminal.
+
 <Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 </Callout>
 
-## The service
+### CLI behind a proxy
 
-LittleDB is one Node service with a web UI, on Postgres. Its API is under `/v1`,
-and the web UI (when it is built) is served from the same URL.
+The `littledb` command honors `HTTPS_PROXY` /
+`HTTP_PROXY` and their lowercase forms, plus `NO_PROXY` / `no_proxy` for internal
+hosts. Proxy support needs Node.js 22.21.0+ or 24.5.0+ and preserves an explicit
+`NODE_USE_ENV_PROXY` setting. For company HTTPS inspection, use
+`NODE_EXTRA_CA_CERTS=/path/company-ca.pem` or Node's supported
+`NODE_OPTIONS=--use-system-ca`. `--verbose` shows the safe cause chain.
+This CLI startup behavior does not configure proxy handling inside your app.
 
-| Mode | Default address | Notes |
+## Where your agent runs
+
+LittleDB is a hosted service: you sign in to it, and there is nothing of it to
+install. What you choose is who runs the agent.
+
+| Setup | Who runs the agent | What you host |
 | --- | --- | --- |
-| `littledb dev` | `http://127.0.0.1:7340` | Embedded Postgres, a default sign-in, and the API key `ldb_dev_local_key` for the `default` project |
-| Production | Where you deploy it | Your own Postgres, an owner account, keys you create |
+| **Managed agent** | LittleDB | Nothing |
+| **Your own service** | You | Your Node service |
+| **Your own service, inside a private network** | You, next to the data | The same service |
+
+- **Managed agent.** For an agent whose tools reach only public services, when
+  you would rather not run a server. Upload your folder and let LittleDB run it.
+  Start with the [Quickstart](/docs/littledb/quickstart), then
+  [Deploy an agent](/docs/littledb/managed-agents).
+- **Your own service.** For an agent that is part of an app you already run, on
+  any host that can reach the LittleDB URL. The LittleDB client goes in your
+  service. Start with [LittleDB with Little Harness](/docs/littledb/harness).
+- **Your own service, inside a private network.** For an agent whose tools need
+  a database or system that only your network can reach. It needs outbound
+  HTTPS to one host and no inbound rule. Start with
+  [Inside a private network](/docs/littledb/private-network).
+
+In all three, LittleDB stores the traces, proposes and tests changes, and hands
+back the version to run. In the two where you run the service, your service
+starts every call: traces go out over HTTPS, and LittleDB never connects in.
+
+A managed agent runs outside your network, so its tools cannot reach an
+internal database. If the agent needs one, run your own service.
+
+On a laptop you need none of this. With no `LITTLEDB_URL`, `littleDBFromEnv()`
+is offline and the agent runs from the config in your code.
+
+## The hosted service
+
+Use your LittleDB URL for the web app and the API under `/v1`.
+Sign in, choose a project, and create project API keys under **Settings → API keys**.
 
 Apps authenticate with a project API key, sent as `Authorization: Bearer <key>`.
 A key belongs to one project and carries scopes (`ingest`, `read`, `write`,
 `admin`, and `feedback`, which can only send and withdraw user feedback).
-
-<Callout title="Do not expose dev mode" type="error">
-  `littledb dev` registers a well-known API key and a default sign-in. Do not
-  expose a dev-mode server to an untrusted network.
-</Callout>
+Find route scopes and request examples in the [HTTP API](/docs/littledb/api).
 
 ## Connect
 
 Everything goes through one client, made from one URL and one API key:
 
 ```ts
-// Private, UNRELEASED.
 import { createLittleDB } from "@little-stack/littledb";
 
 const db = createLittleDB({
-  url: process.env.LITTLEDB_URL!, // e.g. http://127.0.0.1:7340
+  url: process.env.LITTLEDB_URL!, // e.g. https://your-littledb.example
   apiKey: process.env.LITTLEDB_API_KEY!,
 });
 ```
@@ -77,7 +117,8 @@ problem. The API key is never logged.
 | `db.managedWorkflow()` | The same for a workflow's step prompts and models | [Workflow](/docs/littledb/workflow#with-a-managed-workflow) |
 | `db.resolve()` | Which version of a harness or workflow to run | [Below](#resolve-which-version-to-run) |
 | `db.harnessTracer()` | A Harness `onEvent` hook that sends each turn as a trace | [Harness](/docs/littledb/harness) |
-| `db.memory.org()`, `db.memory.user()` | Harness memory kept in LittleDB: org memory changes wait for review, each person's memory stays theirs | [Managed memory](/docs/littledb/memory) |
+| `db.memory.attached()` | Loads the memory layers you defined in LittleDB for one turn: one for each person, project, customer or any key of yours. | [Managed memory](/docs/littledb/memory#define-layers-in-littledb) |
+| `db.memory.layers()` | Harness memory in LittleDB layers, declared once on the harness | [Managed memory](/docs/littledb/memory#declare-memory-once-in-the-harness) |
 | `db.memory.handler()`, `db.memory.forgetUser()` | Lets a person see and forget their own memory from your backend; forgets a deleted account | [Managed memory](/docs/littledb/memory#a-persons-memory-stays-private) |
 | `db.agentWorkflowRegistry()` | Puts the workflows an agent defines behind review | [Harness](/docs/littledb/harness#agent-made-workflows-behind-review) |
 | `db.tracingWorld()` | Wraps a Workflow `World` so each run is also a trace | [Workflow](/docs/littledb/workflow) |
@@ -90,11 +131,18 @@ problem. The API key is never logged.
 | `db.outcomeSink()` | Sends Harness outcomes and chat reactions as user feedback | [User feedback](/docs/littledb/feedback#reactions-and-outcomes) |
 | `db.request()` | Calls any other `/v1` endpoint (datasets, proposals, experiments) | [Experiments](/docs/littledb/experiments) |
 
-The package has five entry points: `@little-stack/littledb` (the client),
-`/harness` and `/workflow` (the tracer, the registry and the tracing World, for
-hosts that wire the transport themselves), `/contract` (the `/v1` wire
-contract as Zod schemas) and `/testing` (LittleDB in memory, for your tests). It has no runtime dependency on the Harness or
-Workflow packages: it reads their events and Worlds structurally.
+Use these published entry points:
+
+- `@little-stack/littledb`: the client, managed content, memory, feedback, and worker types.
+- `@little-stack/littledb/harness`: the tracer, outcome sink, and workflow registry.
+- `@little-stack/littledb/workflow`: the tracing World and workflow evaluation workers.
+- `@little-stack/littledb/models`: provider/model resolution for your own service.
+- `@little-stack/littledb/selection`: browser helpers for feedback on selected text.
+- `@little-stack/littledb/agents/client`: the managed agent browser client and page tools.
+- `@little-stack/littledb/contract`: `/v1` schemas and wire types.
+- `@little-stack/littledb/testing`: in-memory LittleDB for tests.
+
+The client reads Harness events and Workflow Worlds structurally.
 
 ## Resolve: which version to run
 
@@ -104,7 +152,6 @@ the config in your code is the **bootstrap**, and it becomes version 1 the first
 time LittleDB sees the harness.
 
 ```ts
-// Private, UNRELEASED.
 const resolution = await db.resolve({
   kind: "harness",
   slug: "support-desk",
@@ -118,6 +165,8 @@ const { system, model } = resolution.content as { system: string; model: string 
 | Field | Meaning |
 | --- | --- |
 | `content` | The version's content: what to run |
+| `model.reasoning` | Optional reasoning setting, as a listed level, `"default"`, or `{ custom: name }` |
+| `model.reasoningSource` | Optional provenance for the setting, one of `"version"`, `"agent"`, or `"none"` |
 | `versionId`, `number` | The version, for traces and logs |
 | `mode` | `live`, `trial` (this sticky key is in a trial of a candidate), `holdout` (this key is in the project holdout, which keeps a small share of traffic on an older version), `none`, or `pinned` (an experiment run named the version) |
 | `fallback` | Set when your app is not running LittleDB's answer: `last_known` or `bootstrap` (LittleDB unreachable), or `invalid` (the version did not match `schema`) |
@@ -126,6 +175,9 @@ const { system, model } = resolution.content as { system: string; model: string 
 Request options besides the ones above: `schema` (a Zod schema: the content is
 checked and typed, and LittleDB checks candidates against it), `caller` (the
 workflow and step running this subject) and `channel`.
+
+Older resolve responses can omit both model reasoning fields. Explicit
+`"default"` remains a value in the decoded response.
 
 The bootstrap becomes version 1 while the harness has no live version. A later
 change to it in your code becomes a "Changed in code" proposal that LittleDB
@@ -143,7 +195,6 @@ person's thumbs, a judge. What your users say goes through
 [User feedback](/docs/littledb/feedback) instead, as scores with source `user`.
 
 ```ts
-// Private, UNRELEASED.
 db.score({ traceId, name: "task_success", value: 1, source: "code" });
 ```
 
@@ -178,13 +229,6 @@ SDK telemetry (`ai.*`), including token usage. Set the resource attribute
 Use it when your app already exports OpenTelemetry. The client is the richer
 path for Harness and Workflow: it also resolves versions, registers agent-made
 workflows and runs the eval worker.
-
-## Source access
-
-These pages are for readers who already have access to the private LittleDB
-source. They give no clone, install or credential instructions. Until LittleDB
-is published, use the defaults: Harness [Outcome Capture](/docs/harness/v0.1.0-alpha/build-agents/outcomes)
-to local traces, and Workflow's [Local World](/docs/workflow/v0.1.0-alpha/running/local-world).
 
 See also [How they fit](/docs/how-they-fit), [Setup](/docs/get-started/setup)
 for the published packages, and [Releases](/docs/releases).

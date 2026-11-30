@@ -503,3 +503,29 @@ it("treats null as a special endpoint and preserves existing-directory mkdir sem
   expect((await run(host, "null-mkdir", ["mkdir /dev"])).exitCode).not.toBe(0);
   expect(await run(host, "null-mkdir", ["mkdir -p /dev; printf OK"])).toMatchObject({ exitCode: 0, stdout: "OK" });
 });
+
+it("shares a retained-byte ceiling across shell writes and the session file API", async () => {
+  const host = virtualHost({ maxTotalBytes: 1024 });
+  const session = await host.sessions.getOrCreate({ id: "quota" });
+  await session.files.writeText("/session/input", "é".repeat(300));
+  const prepared = await host.prepareTurn({ session, turnId: "quota", persistentDirs: [] });
+  const sandbox = await prepared.createSandbox({});
+  const shell = sandbox.shellTool() as any;
+  try {
+    const failed = await shell.execute({ command: "cp /session/input /artifacts/copied" }, {});
+    expect(failed.exitCode).not.toBe(0);
+    await expect(session.files.read("/session/input")).resolves.toMatchObject({ content: new TextEncoder().encode("é".repeat(300)) });
+    await expect(session.files.writeText("/artifacts/copied", "a".repeat(600))).rejects.toThrow();
+    await session.files.remove("/session/input");
+    await expect(session.files.writeText("/artifacts/copied", "a".repeat(600))).resolves.toMatchObject({ bytes: 600 });
+  } finally {
+    await sandbox.dispose?.();
+  }
+  const other = await host.sessions.getOrCreate({ id: "other-quota" });
+  await expect(other.files.writeText("/session/input", "b".repeat(600))).resolves.toMatchObject({ bytes: 600 });
+});
+
+it("refuses invalid or ambiguous virtual storage ceilings", () => {
+  expect(() => virtualHost({ maxTotalBytes: Infinity })).toThrow(HarnessInputError);
+  expect(() => virtualHost({ fs: new InMemoryFs(), maxTotalBytes: 1024 })).toThrow(HarnessInputError);
+});

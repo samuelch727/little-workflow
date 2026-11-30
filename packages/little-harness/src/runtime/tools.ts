@@ -27,6 +27,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
   modelToolInvocations?: {
     get(toolCallId: string): { invocationId?: string | undefined } | undefined;
   },
+  beforeDisclosure?: (toolName: string) => Promise<void>,
 ): TTools {
   const wrapped: Record<string, unknown> = {};
 
@@ -70,6 +71,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
               }
               const replayState = ctx.toolReplay?.get(toolCallId);
               if (replayState?.replay.kind === "completed") {
+                await beforeDisclosure?.(name);
                 return replayState.replay.result;
               }
               if (replayState?.replay.kind === "failed") {
@@ -88,6 +90,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                 const callContext = { ...ctx, abortSignal };
                 return runWithCallerToolContext(callContext, () => execute(input, { ...executeOptions, abortSignal }));
               });
+              await beforeDisclosure?.(name);
               return spoolToolResultIfNeeded(name, result, executeOptions, ctx);
             }
           : undefined,

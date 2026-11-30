@@ -5,9 +5,8 @@ const MEMORY_SKILL_DESCRIPTION =
   "How to save, change and forget long-term memories. Read it before writing to a memory folder";
 
 /**
- * The built-in `memory` skill: how to keep memory files, and nothing about where they are or
- * who may change them. The per-turn note carries those, so a developer's own copy of this skill
- * keeps working when the harness changes them.
+ * The built-in `memory` skill: how to keep memory files and choose a folder.
+ * The per-turn note carries folder access and a file listing.
  */
 export const MEMORY_SKILL_BODY = `---
 name: ${MEMORY_SKILL_NAME}
@@ -17,8 +16,13 @@ description: ${MEMORY_SKILL_DESCRIPTION}
 # Memory
 
 Your long-term memory is plain files in the memory folders your instructions list. Every turn you
-see each folder, whether you may change it in this conversation, and one line per file. What you
+see each folder, whether you may change it in this conversation, and a list of files. What you
 write there is what you, and anyone who shares the folder, will see in later conversations.
+
+## Finding a memory
+
+The list may leave out some files. Use \`search_files\` before answering that something is unknown.
+Search before saving too. If a memory already covers the topic, edit that file.
 
 ## What to save
 
@@ -38,9 +42,20 @@ Don't save:
 
 ## Which folder
 
-- Knowledge everyone shares, such as company rules, goes in the shared folder.
-- One person's preferences go in that person's own folder.
-- Follow each folder's description. If no folder fits, don't save.
+Each folder says who shares it. That line decides where a memory goes.
+
+1. Ask who this should change things for.
+2. Save it in the narrowest folder whose audience covers them. If no folder here is wide
+   enough, use the widest one this conversation has, because it is still true for those
+   people.
+3. When two folders both seem right, choose the narrower one. A choice that is too narrow
+   costs someone a repeat. A choice that is too wide shows it to people who were not
+   meant to see it.
+4. When you save to a folder that other people share, say in your reply what you saved
+   and who will see it.
+5. Never copy something from a narrower folder into a wider one unless the person asks.
+
+Follow each folder's description. One-off details and secrets are saved nowhere.
 
 ## One file per memory
 
@@ -56,14 +71,19 @@ Applicants need at least 12 months in business. Decline anything shorter.
 Set by the head of underwriting, 2026-10-14.
 \`\`\`
 
+When you note who said something in a folder other people share, use the name everyone knows
+them by. Never put a private detail about a person there, such as a name they asked you to use
+in private.
+
 The \`description\` is the line you see every turn, so make it state the memory itself, not a
 title. Keep it to a sentence or two. Put detail, examples and where it came from in the body.
 
 ## Change or forget
 
-- Before you save, look for a memory on the same topic. Edit that file instead of adding another.
 - When a memory changes, rewrite its file, description included, so only the new version is left.
-- When a memory stops being true, or someone asks you to forget it, delete its file.
+- When a memory stops being true, delete its file.
+- When someone asks you to forget something, search for it with \`search_files\` first, and
+  remove it from every file that holds it.
 - When two memories disagree, keep the newer one and fix or delete the other.
 - Tell the person in a few words what you saved, changed or forgot.
 
@@ -74,13 +94,24 @@ to change it, say you can't here, and who can if the folder's description says. 
 change in another folder instead.
 `;
 
-export function builtInMemorySkill(): ResolvedSkill {
-  return {
+const generatedMemorySkills = new WeakSet<ResolvedSkill>();
+
+export function isBuiltInMemorySkill(skill: ResolvedSkill): boolean {
+  return generatedMemorySkills.has(skill);
+}
+
+export function builtInMemorySkill(memory: readonly ResolvedHarnessMemoryConfig[] = []): ResolvedSkill {
+  const guides = memory.flatMap(({ harnessDir, guide }) =>
+    guide === undefined ? [] : [`\n## \`${harnessDir}\`\n\n${guide}\n`],
+  );
+  const skill = {
     name: MEMORY_SKILL_NAME,
     description: MEMORY_SKILL_DESCRIPTION,
     harnessDir: `.agents/skills/${MEMORY_SKILL_NAME}`,
-    files: { "SKILL.md": new TextEncoder().encode(MEMORY_SKILL_BODY) },
+    files: { "SKILL.md": new TextEncoder().encode(MEMORY_SKILL_BODY + guides.join("")) },
   };
+  generatedMemorySkills.add(skill);
+  return skill;
 }
 
 /**
@@ -94,5 +125,5 @@ export function withMemorySkill(
   if (!memory.some((config) => config.skill) || skills.some((skill) => skill.name === MEMORY_SKILL_NAME)) {
     return [...skills];
   }
-  return [...skills, builtInMemorySkill()];
+  return [...skills, builtInMemorySkill(memory)];
 }

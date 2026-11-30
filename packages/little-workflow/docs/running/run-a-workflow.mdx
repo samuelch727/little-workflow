@@ -109,7 +109,7 @@ type OrchestratorConfig = {      // deprecated
 };
 ```
 
-> `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+> `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 
 - **`world`** — the runtime backend. Defaults to `localWorld()`, which stores runs in `.little-workflow/`; pass `localWorld({ dataDir })` to use another directory. Production worlds (Postgres + Redis + S3) arrive after alpha.
 - **`input`** (the second argument) — validated against the workflow's `input` schema before the run starts. A mismatch throws before any model is called.

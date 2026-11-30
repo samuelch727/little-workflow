@@ -1,6 +1,7 @@
 import { attachTraceContentStore, createTraceContentStore, traceContentStoreFor } from "../trace/storage.js";
 import { InMemoryFs, type IFileSystem } from "just-bash";
 import * as path from "node:path";
+import { HarnessInputError } from "../errors.js";
 import { createFsFileWriter } from "../files/fs-file-writer.js";
 import { FILESYSTEM_ROOT_DIRS } from "../files/path-policy.js";
 import { filesystemStorage } from "../files/storage.js";
@@ -13,7 +14,9 @@ import { enrichTraceEvent } from "../local-host/trace.js";
 import { harnessWorkspace } from "../local-host/workspace-spec.js";
 import { preparePersistentDirs } from "../persistent-dir/commit.js";
 import { justBashSandbox } from "../runtime/just-bash-runtime.js";
-import { stageResolvedSkills } from "../skills/stage-skills.js";
+import { journalTurnMemory } from "../memory/checkout-journal.js";
+import { isTurnMemoryDir } from "../memory/turn-memory.js";
+import { turnSkillStaging } from "../skills/stage-skills.js";
 import { resolveTraceOptions } from "../trace/options.js";
 import type {
   ArtifactRef,
@@ -48,6 +51,8 @@ export type VirtualHostOptions<TExtraBody = unknown> = LocalSessionQueueOptions 
    * Defaults to a new `InMemoryFs` per session, kept for the life of the host.
    */
   fs?: IFileSystem | ((sessionId: string) => IFileSystem | Promise<IFileSystem>);
+  /** Maximum retained file-content bytes across the default filesystem of each session. */
+  maxTotalBytes?: number;
   /**
    * Storage for localDir() and memory folders, under /.little-harness/data. Defaults to
    * the session's fs. A shared filesystem shares folders between sessions, without
@@ -80,14 +85,24 @@ export type VirtualHostOptions<TExtraBody = unknown> = LocalSessionQueueOptions 
 export function virtualHost<TExtraBody = unknown>(
   options: VirtualHostOptions<TExtraBody> = {},
 ): HarnessHost<TExtraBody> {
+  const { fs: suppliedFs, maxTotalBytes } = options;
+  if (maxTotalBytes !== undefined) {
+    if (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes <= 0) {
+      throw new HarnessInputError("maxTotalBytes must be a positive safe integer.");
+    }
+    if (suppliedFs !== undefined) {
+      throw new HarnessInputError("maxTotalBytes requires the default virtual filesystem. Set storage limits on a supplied filesystem directly.");
+    }
+  }
   const filesystems = new Map<string, Promise<IFileSystem>>();
   const dataFilesystems = new Map<string, Promise<IFileSystem>>();
   const fsFor = (sessionId: string): Promise<IFileSystem> => {
     let fs = filesystems.get(sessionId);
     if (fs === undefined) {
-      const given = options.fs;
       fs = Promise.resolve(
-        given === undefined ? new InMemoryFs() : typeof given === "function" ? given(sessionId) : given,
+        suppliedFs === undefined
+          ? new InMemoryFs({}, maxTotalBytes === undefined ? {} : { maxTotalBytes })
+          : typeof suppliedFs === "function" ? suppliedFs(sessionId) : suppliedFs,
       );
       filesystems.set(sessionId, fs);
     }
@@ -109,6 +124,9 @@ export function virtualHost<TExtraBody = unknown>(
     return fs;
   };
   const queue = new LocalSessionQueue(options);
+  const workspaceQueue = new LocalSessionQueue();
+  const workspaceIds = new WeakMap<IFileSystem, string>();
+  let nextWorkspaceId = 0;
   const durable =
     options.orchestration ??
     createDurableOrchestrationServices({
@@ -123,11 +141,31 @@ export function virtualHost<TExtraBody = unknown>(
     sessions,
     durable,
     runExclusive(session, runOptions, fn) {
-      return queue.run(session.id, fn, { rejectIfBusy: runOptions.rejectIfBusy ?? false });
+      return queue.run(session.id, async () => {
+        if (suppliedFs === undefined) return fn();
+        const fs = await fsFor(session.id);
+        let workspaceId = workspaceIds.get(fs);
+        if (workspaceId === undefined) {
+          workspaceId = String(nextWorkspaceId++);
+          workspaceIds.set(fs, workspaceId);
+        }
+        return workspaceQueue.run(workspaceId, fn);
+      }, { rejectIfBusy: runOptions.rejectIfBusy ?? false });
     },
-    async prepareTurn({ session, persistentDirs, extraBody }) {
+    async prepareTurn({ session, turnId, persistentDirs, extraBody }) {
       const fs = await fsFor(session.id);
       const storage = filesystemStorage(fs);
+      const memoryJournal = `${VIRTUAL_HOST_STATE_DIR}/memory-checkout.json`;
+      const clearMemoryJournal = await journalTurnMemory({
+        read: async () => await fs.exists(memoryJournal) ? JSON.parse(await fs.readFile(memoryJournal)) : undefined,
+        write: async (folders) => {
+          const pending = memoryJournal + ".pending";
+          await fs.writeFile(pending, JSON.stringify(folders));
+          await fs.mv(pending, memoryJournal);
+        },
+        clear: () => fs.rm(memoryJournal, { force: true }),
+        remove: storage.removeTree,
+      }, storage, FILESYSTEM_ROOT_DIRS, persistentDirs);
       const trace = new VirtualTrace(fs, statePaths(sessionKeyToPathKey(session.id)).trace);
       const hostPaths: VirtualHostPaths = {
         kind: "virtual",
@@ -136,12 +174,14 @@ export function virtualHost<TExtraBody = unknown>(
       };
       const preparedPersistentDirs = await preparePersistentDirs({
         session,
+        turnId,
         roots: FILESYSTEM_ROOT_DIRS,
         storage,
         hostPaths,
         persistentDirs: persistentDirs as PersistentDir<TExtraBody>[],
         extraBody,
       });
+      const skills = turnSkillStaging("/", persistentDirs.some(isTurnMemoryDir), storage);
       const emit = (event: HarnessEventInput): Promise<HarnessEvent> =>
         trace.append({ ...event, sessionId: session.id, timestamp: new Date().toISOString() }, traceOptions);
 
@@ -152,9 +192,18 @@ export function virtualHost<TExtraBody = unknown>(
         dataFs: hostPaths.dataFs,
         orchestration: durable,
         emit,
-        stageSkills: (skills) => stageResolvedSkills("/", skills, storage),
+        stageSkills: skills.stage,
         loadPersistentDirs: preparedPersistentDirs.load,
+        persistentDirIndex: preparedPersistentDirs.index,
         commitPersistentDirs: preparedPersistentDirs.commit,
+        async dispose() {
+          try {
+            await preparedPersistentDirs.dispose();
+          } finally {
+            await skills.dispose();
+          }
+          await clearMemoryJournal?.();
+        },
         createSandbox: (runtimeOptions) =>
           sandbox(
             turnSandboxOptions(

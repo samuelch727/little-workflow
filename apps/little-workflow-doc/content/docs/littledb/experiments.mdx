@@ -1,10 +1,10 @@
 ---
 title: Experiments and the eval worker
-description: Datasets with a sealed holdout split, proposals gated on experiments, and the eval worker that runs them inside your app. Alpha.4 client; LittleDB account required.
+description: Datasets with a sealed holdout split, proposals gated on experiments, and the eval worker that runs them inside your app. LittleDB account required.
 ---
 
 <Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 </Callout>
 
 An **experiment** runs a candidate version (and usually the live one, as a
@@ -12,6 +12,8 @@ baseline) on the items of a **dataset**, and scores each run. LittleDB plans the
 experiment and compares the results; **your app runs it**, because your app owns
 the tools, the data and the model keys. The piece that does that is the eval
 worker.
+
+See [Evals](/docs/littledb/evals) for how to score runs.
 
 ## Datasets
 
@@ -23,7 +25,6 @@ an `input`, an optional `expected` and a **split**:
   on them, so a change cannot be tuned to the gate.
 
 ```ts
-// Private, UNRELEASED.
 const { dataset } = await db.request<{ dataset: { id: string } }>("POST", "/datasets", {
   name: "support-desk-scenarios",
   subject: "harness:support-desk",
@@ -50,7 +51,6 @@ sessions, or both. The gates in the policy then decide whether the version goes
 live or waits for a person.
 
 ```ts
-// Private, UNRELEASED.
 await db.request("POST", "/proposals", {
   subject: "harness:support-desk",
   baseVersionId: resolution.versionId,
@@ -66,7 +66,6 @@ You can also start an experiment yourself with `POST /v1/experiments`
 ## Run experiments with the eval worker
 
 ```ts
-// Private, UNRELEASED.
 const worker = db.evalWorker({
   subjects: ["harness:support-desk"],
   concurrency: 2,
@@ -145,7 +144,6 @@ workflow's runs, wraps your World with the [tracing World](/docs/littledb/workfl
 your `run` returns:
 
 ```ts
-// Private, UNRELEASED.
 const worker = db.workflowEvalWorker({
   workflow: "support.triage",
   world: () => localWorld({ dataDir: ".little-workflow" }),
@@ -178,7 +176,6 @@ definition with Little Workflow's `agentWorkflow`, with the same tools and model
 slots the harness gives it:
 
 ```ts
-// Private, UNRELEASED.
 import { agentWorkflow, localWorld, runWorkflow } from "@little-stack/workflow";
 
 const worker = db.agentWorkflowEvalWorker({

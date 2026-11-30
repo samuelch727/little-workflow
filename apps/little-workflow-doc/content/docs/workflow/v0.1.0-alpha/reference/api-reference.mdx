@@ -913,3 +913,15 @@ type ToolSelectionPolicy = "planner_selected" | "all" | "explicit_only";
 ## Runtime Boundary
 
 Runtime APIs are Promise-based. Effect may power internals once the runtime lands, but it does not leak into the public alpha SDK.
+
+## Pinned application flows
+
+`runPinnedCodeWorkflow(admission, input)` runs a host-admitted format 2 flow through a fixed inline worker. `createPinnedCodeFlowPlan(admission)` wraps the same execution as a one-shot Harness workflow. Pin `workflowAdapter: "little-workflow/pinned-code-flow-v1"` in the flow policy.
+
+Both use a fresh virtual World for workflow bookkeeping and keep protected values in the invocation and qualified child result authority. The plan requires an exact definition and an awaited invocation. Model-authored plans keep their existing step catalog.
+
+To run the synthetic bookmark example through Workflow, build both packages and run this from the Workflow package directory.
+
+```sh
+node --input-type=module -e 'import { sampleFlow } from "../little-harness/docs/code-flow.example.mts"; import { runPinnedCodeWorkflow } from "@little-stack/workflow"; console.log(await runPinnedCodeWorkflow(sampleFlow(), { count: 3 }))'
+```

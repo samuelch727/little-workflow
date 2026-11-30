@@ -1,0 +1,105 @@
+---
+title: Quickstart
+description: Deploy a starter agent to a development branch, get a reply, and find its trace.
+---
+
+You will have an agent replying on a development branch, with its trace in your LittleDB project.
+
+<Callout title="LittleDB account required" type="info">
+  Use your LittleDB account and Node.js 22 or newer. The client is published as `@little-stack/littledb`.
+</Callout>
+
+## 1. Choose your project
+
+Open `https://your-littledb.example` in your browser and sign in.
+Choose your organization and project in the sidebar switcher.
+To make a project, choose **New project**, enter `my-project`, and select **Create project**.
+
+Open **Models** and confirm that your project has a model it can use.
+That model needs working payment or your own key. Sign-in does not promise credit.
+If the model needs an agent secret, follow [Secrets and settings](/docs/littledb/managed-agents/secrets).
+
+## 2. Create the starter agent
+
+Follow [Existing projects and LittleDB](/docs/get-started/setup#existing-projects-and-littledb).
+Choose its new Node project form with `--littledb`, then enter the generated project directory.
+That starter creates `agents/support/` and checks it without calling a model.
+
+For an existing application, the same Setup section has additive Next.js and Node forms.
+Keep the generated `LITTLE.md`; it records your agent folder and local commands.
+
+## 3. Approve your terminal
+
+Run this from your project directory, using your LittleDB URL and project slug:
+
+```bash
+npx @little-stack/littledb@alpha login --url https://your-littledb.example --project my-project
+```
+
+Open the printed link. Check the terminal request and project, then approve it in your browser.
+The terminal prints a link and code, followed by confirmation after approval.
+This excerpt uses invented example values:
+
+```text
+Open https://your-littledb.example/cli/ABCD-EFGH
+Code: ABCD-EFGH
+Signed in to my-project / my-project.
+```
+
+An organization owner or admin must approve the terminal's access.
+
+## 4. Deploy the development branch
+
+```bash
+npx @little-stack/littledb@alpha deploy agents --all --branch dev
+```
+
+For a Next.js layout using `src/agents`, replace `agents` with `src/agents` in that command.
+Check `LITTLE.md` for the generated location.
+
+The command prints each agent's version, development URL, production URL, and reporting result.
+A successful first upload includes this line:
+
+```text
+Deployed support v1 to dev.
+```
+
+Here, `support` and `v1` are example values. Check that reporting names your intended project.
+The development upload leaves production empty until you choose to promote it.
+
+## 5. Ask a question and open its trace
+
+```bash
+npx @little-stack/littledb@alpha chat support --branch dev
+```
+
+The first line identifies the destination, for example:
+
+```text
+support on dev v1. Empty line to quit.
+```
+
+Type a question and press Enter. Tool steps can print as bracketed lines before the reply.
+Read the model's reply; an empty line exits the chat.
+In LittleDB, open **Traces** and select the new trace.
+Its label names the agent, branch, and version, for example `support@dev v1`.
+You should see the question, reply, and model or tool calls from that turn.
+
+## If this fails
+
+| What happened | What to do |
+| --- | --- |
+| Managed agents are unavailable | Managed agents are not available on your LittleDB yet: ask whoever gave you access. |
+| Sign-in was denied or expired | Run the login command again and approve the intended project. |
+| The reply fails | Check the project's model, required key, payment status, and available balance in the app. |
+| The reply is canned | Use the `--littledb` starter, or follow Setup's manual model migration for an existing starter. |
+| The trace is missing or in another project | Check the deploy reporting result and selected project before another upload. |
+| A skill is missing | Check the agent folder, its `skills/` directory, and the deploy warnings. |
+
+See the [CLI reference](/docs/littledb/cli) for more commands and sign-in failures.
+
+## Next
+
+- [Deploy an agent](/docs/littledb/managed-agents)
+- [Connect a website](/docs/littledb/managed-agents/website)
+- [Versions and branches](/docs/littledb/managed-agents/versions)

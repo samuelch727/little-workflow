@@ -1,3 +1,5 @@
+import { diagnoseNetworkError, safeMessage, type NetworkDiagnostic, type NetworkProblem } from "./network-diagnostics.js";
+
 /** A LittleDB request that failed: an HTTP error status, a timeout, or no connection at all. */
 export class LittleDBError extends Error {
   /** The HTTP status, or 0 when no response arrived (connection refused, DNS, timeout). */
@@ -5,13 +7,21 @@ export class LittleDBError extends Error {
   /** LittleDB's error code (`not_found`, `bad_request`, ...), `network` or `timeout`. */
   readonly code: string;
   readonly details?: unknown;
+  /** Classified connection failure, when no HTTP response arrived. */
+  readonly problem?: NetworkProblem;
+  /** Safe, actionable connection guidance. */
+  readonly hint?: string;
 
-  constructor(message: string, status: number, code: string, details?: unknown) {
-    super(message);
+  constructor(message: string, status: number, code: string, details?: unknown, diagnostic?: NetworkDiagnostic & { readonly cause: unknown }) {
+    super(message, diagnostic === undefined ? undefined : { cause: diagnostic.cause });
     this.name = "LittleDBError";
     this.status = status;
     this.code = code;
     if (details !== undefined) this.details = details;
+    if (diagnostic !== undefined) {
+      this.problem = diagnostic.problem;
+      if (diagnostic.hint !== undefined) this.hint = diagnostic.hint;
+    }
   }
 
   /** Worth trying again: no response, a timeout, 408, 429 or a 5xx. */
@@ -25,10 +35,13 @@ export type RequestOptions = {
   readonly signal?: AbortSignal;
 };
 
+/** Runs before HTTP fallback errors can include an untrusted response body. */
+type ResponseValidator = (status: number, body: unknown, headers: Headers) => void;
+
 export type Transport = {
   /** The API base, ending in `/v1`. */
   readonly baseUrl: string;
-  request<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, options?: RequestOptions): Promise<T>;
+  request<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, options?: RequestOptions, validateResponse?: ResponseValidator): Promise<T>;
 };
 
 /** `http://host:7340`, `http://host:7340/` and `http://host:7340/v1` all mean the same API. */
@@ -57,11 +70,16 @@ export function createTransport(options: {
       path: string,
       body?: unknown,
       requestOptions: RequestOptions = {},
+      validateResponse?: ResponseValidator,
     ): Promise<T> {
-      const timeout = AbortSignal.timeout(requestOptions.timeoutMs ?? defaultTimeout);
+      const timeoutMs = requestOptions.timeoutMs ?? defaultTimeout;
+      const timeout = AbortSignal.timeout(timeoutMs);
       const signal = requestOptions.signal === undefined ? timeout : AbortSignal.any([timeout, requestOptions.signal]);
       let response: Response;
+      let text: string;
+      const safe = (value: unknown) => safeMessage(value, [options.apiKey]).replace(/\s+/g, " ").trim();
       try {
+        signal.throwIfAborted();
         response = await doFetch(`${baseUrl}${path}`, {
           method,
           headers: {
@@ -71,17 +89,20 @@ export function createTransport(options: {
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           signal,
         });
+        text = await response.text();
       } catch (error) {
-        const timedOut = timeout.aborted || (error instanceof Error && error.name === "TimeoutError");
+        const timedOut = (timeout.aborted && signal.reason === timeout.reason) || (error instanceof Error && error.name === "TimeoutError");
+        const diagnostic = diagnoseNetworkError(error, { url: baseUrl, customFetch: options.fetch !== undefined, timedOut });
+        const reason = safe(diagnostic.reason);
+        const hint = diagnostic.hint === undefined ? undefined : safe(diagnostic.hint);
         throw new LittleDBError(
-          timedOut
-            ? `LittleDB ${method} ${path} timed out`
-            : `LittleDB ${method} ${path} failed: ${error instanceof Error ? error.message : String(error)}`,
+          safe(`LittleDB ${method} ${path} ${timedOut ? `timed out after ${timeoutMs} ms` : "failed"}: ${reason}${hint ? `. ${hint}` : ""}`),
           0,
           timedOut ? "timeout" : "network",
+          undefined,
+          { ...diagnostic, reason, ...(hint === undefined ? {} : { hint }), cause: error },
         );
       }
-      const text = await response.text().catch(() => "");
       let json: unknown = undefined;
       if (text.length > 0) {
         try {
@@ -90,13 +111,14 @@ export function createTransport(options: {
           json = undefined;
         }
       }
+      validateResponse?.(response.status, json, response.headers);
       if (!response.ok) {
         const error = (json as { error?: { code?: unknown; message?: unknown; details?: unknown } } | undefined)?.error;
         const message = typeof error?.message === "string" ? error.message : text.slice(0, 300) || response.statusText;
         throw new LittleDBError(
-          `LittleDB ${method} ${path} → HTTP ${response.status}: ${message}`,
+          safe(`LittleDB ${method} ${path} → HTTP ${response.status}: ${message}`),
           response.status,
-          typeof error?.code === "string" ? error.code : `http_${response.status}`,
+          typeof error?.code === "string" ? safe(error.code) : `http_${response.status}`,
           error?.details,
         );
       }

@@ -1,0 +1,137 @@
+---
+title: Deploy an agent
+description: Build an agent folder, preview an upload, and inspect its development connection.
+---
+
+You will have a deployed agent version, a development URL, and a way to inspect its reporting.
+
+A managed agent is a Little Harness folder that LittleDB runs for you.
+Choose one when its tools reach public services; compare [where your agent runs](/docs/littledb#where-your-agent-runs).
+
+## 1. Arrange the folder
+
+Start with the [Quickstart](/docs/littledb/quickstart) starter, then edit its instructions and tools.
+Each agent lives directly under `agents/`:
+
+```text
+agents/
+└─ support/
+   ├─ agent.ts
+   ├─ instructions.md
+   ├─ tools/
+   ├─ skills/
+   │  └─ answer-clearly/SKILL.md
+   └─ schedules/
+```
+
+`agent.ts` defines the Harness. Tool modules export tools; each skill has its own `SKILL.md`.
+Schedules are optional. A Next.js setup may use `src/agents`; check your generated `LITTLE.md`.
+
+## 2. Inspect the build
+
+Preview every agent without uploading:
+
+```bash
+npx @little-stack/littledb@alpha deploy agents --all --branch dev --dry-run
+```
+
+The preview lists names, bundle sizes, and warnings. It needs no sign-in.
+It imports your modules locally, so inspect their code before running it.
+
+Build just one folder to inspect its tools and skills:
+
+```bash
+npx @little-stack/littledb@alpha build agents/support --out support.js
+```
+
+The command writes the bundle and prints its size, tools, and skills.
+`build` handles one folder; it has no workspace `--all` mode.
+
+## 3. Upload one agent or every agent
+
+After [terminal sign-in](/docs/littledb/quickstart#3-approve-your-terminal), choose the upload you need:
+
+```bash
+# One folder, with a version message
+npx @little-stack/littledb@alpha deploy agents/support --branch dev -m "Update support instructions"
+
+# Every direct agent folder
+npx @little-stack/littledb@alpha deploy agents --all --branch dev
+```
+
+`--all` requires `--branch`. Folder names identify those agents, so it cannot use `--name`.
+Every agent builds before uploads begin. Uploads remain independent if one later fails.
+
+This output excerpt uses invented URLs, names, and a version number:
+
+```text
+Deployed support v1 to dev.
+  dev URL:      https://agents.your-littledb.example/c/lc_example_dev
+  production URL: https://agents.your-littledb.example/c/lc_example_prod  (serves main, empty so far)
+Runs report to my-org / my-project.
+```
+
+| Output | Meaning |
+| --- | --- |
+| `v1` | The immutable uploaded version |
+| `dev` URL | The branch connection for trying this code |
+| Production URL | The stable connection following the production branch |
+| Reporting result | Whether runs report to the intended LittleDB project |
+
+An unchanged upload can reuse its version. Read every result after a partial failure.
+
+## 4. Inspect and chat
+
+Agent URLs are on their own address; `url` prints them.
+
+```bash
+npx @little-stack/littledb@alpha agents
+npx @little-stack/littledb@alpha status support
+npx @little-stack/littledb@alpha url support --branch dev
+npx @little-stack/littledb@alpha chat support --branch dev
+```
+
+`agents` lists production destinations. `status` lists branches, recent versions, and production schedules.
+The chat identifies its branch and version before accepting your message.
+Open **Managed agents**, then **support**, in the app to inspect the same agent.
+Its **Try it** tab chats with any branch as a test user; see [Try it in LittleDB](/docs/littledb/managed-agents/try).
+
+## 5. Let LittleDB manage content
+
+An agent can export `managed` beside its default Harness:
+
+```ts
+import { createHarness, localHost } from "@little-stack/harness";
+import { z } from "zod";
+
+type Context = { littledb?: { content?: { instructions: string } } };
+
+export const managed = {
+  bootstrap: { instructions: "Answer briefly. Ask when information is missing." },
+  schema: z.object({ instructions: z.string() }),
+};
+
+export default createHarness<{}, Context>({
+  host: localHost(),
+  turnOptions: ({ extraBody }) => ({
+    system: (extraBody?.littledb?.content ?? managed.bootstrap).instructions,
+  }),
+});
+```
+
+Production can run approved content from LittleDB; preview branches run their own bootstrap.
+The schema bounds that content. Your tools and skills stay in your code.
+See [managed Harness content](/docs/littledb/harness#let-littledb-manage-the-prompt) and [Guardrails](/docs/littledb/guardrails) for the improvement model.
+
+## Limits
+
+- A dry run imports trusted code; it does not isolate top-level side effects.
+- A lost upload response can follow a successful upload. Inspect `status` before retrying.
+- Deploying to the production branch changes the version it serves.
+
+## Next
+
+- [Try it in LittleDB](/docs/littledb/managed-agents/try)
+- [Versions and branches](/docs/littledb/managed-agents/versions)
+- [Secrets and settings](/docs/littledb/managed-agents/secrets)
+- [Connect a website](/docs/littledb/managed-agents/website)

@@ -567,3 +567,24 @@ rl.on("line", (line) => {
     });
   });
 });
+
+it.each([["in-process", justBashSandbox()], ["subprocess", subprocessSandbox()]] as const)(
+  "enforces caller-provided just-bash executionLimits in the %s sandbox",
+  async (_mode, sandbox) => {
+    await withTempDir(async (dir) => {
+      const host = localHost({ dataDir: dir, sandbox });
+      const session = await host.sessions.getOrCreate({ id: "execution-limits" });
+      const prepared = await host.prepareTurn({ session, turnId: "turn_limits", persistentDirs: [] });
+      const runtime = await prepared.createSandbox({ runtime: { executionLimits: { maxOutputSize: 16 } } });
+      const shell = runtime.shellTool() as any;
+      try {
+        await expect(shell.execute({ command: "echo small" }, {})).resolves.toMatchObject({ exitCode: 0, stdout: "small\n" });
+        const tooLarge = await shell.execute({ command: "printf '%s' 12345678901234567890" }, {});
+        expect(tooLarge.exitCode).not.toBe(0);
+        expect(tooLarge.stderr).toContain("formatted value size limit exceeded (16 bytes)");
+      } finally {
+        await runtime.dispose?.();
+      }
+    });
+  },
+);

@@ -1,3 +1,4 @@
+import { InvalidToolInputError, NoSuchToolError } from "ai";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createLocalFileWriter } from "../files/file-writer.js";
@@ -75,6 +76,68 @@ describe("modelRespondedMetadata", () => {
         appendIdempotencyKey: "model_response_append_1",
         payload: event.payload,
       })).not.toThrow();
+    });
+  });
+
+  it("envelopes SDK invalid calls as trace metadata with JSON-only durable call fields", async () => {
+    await withTempDir(async (dir) => {
+      const paths: LocalHostPaths = {
+        dataDir: dir,
+        projectRoot: dir,
+        sessionsDir: `${dir}/sessions`,
+        persistentDir: `${dir}/persistent`,
+        locksDir: `${dir}/locks`,
+      };
+      const input = { query: 123 };
+      const errors = [
+        new NoSuchToolError({ toolName: "lookup_patient", availableTools: ["lookup"] }),
+        new InvalidToolInputError({
+          toolName: "lookup",
+          toolInput: JSON.stringify(input),
+          cause: new Error("query 123 is not a string"),
+        }),
+      ];
+      const options = {
+        callId: "model_1",
+        stepNumber: 1,
+        model: { provider: "test", modelId: "tool-model" },
+        result: { toolCalls: errors.map((error, index) => ({
+          toolName: error.toolName, toolCallId: `call_${index}`, input, invalid: true, error,
+        })) },
+        text: "",
+        files: createLocalFileWriter(sessionPaths(paths, "chat_123")),
+        traceOptions: resolveTraceOptions(undefined, undefined),
+      };
+      const event = await modelRespondedEventData(options);
+      expect(event.metadata.toolCalls).toMatchObject(errors.map((error, index) => ({
+        toolName: error.toolName,
+        toolCallId: `call_${index}`,
+        invalid: true,
+        input: { captured: true, preview: JSON.stringify(input, null, 2) },
+        error: { name: error.name, message: error.message },
+      })));
+      expect(event.payload.response).toEqual({
+        text: "",
+        toolCalls: errors.map((error, index) => ({
+          toolName: error.toolName, toolCallId: `call_${index}`, input, invalid: true,
+        })),
+      });
+      expect(() => canonicalHarnessEventRequestDigest({
+        type: "harness.model.responded",
+        runId: "run_1",
+        appendIdempotencyKey: "model_response_append_1",
+        payload: event.payload,
+      })).not.toThrow();
+
+      const hidden = await modelRespondedMetadata({
+        ...options,
+        traceOptions: resolveTraceOptions({ content: { captureToolInputs: false } }, undefined),
+      });
+      expect(hidden.toolCalls).toMatchObject([
+        { input: { captured: false }, error: { name: errors[0]!.name, message: errors[0]!.message } },
+        { input: { captured: false }, error: { name: errors[1]!.name, message: "Tool input failed validation." } },
+      ]);
+      expect(JSON.stringify(hidden.toolCalls)).not.toContain("query 123");
     });
   });
 

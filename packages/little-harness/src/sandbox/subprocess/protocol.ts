@@ -23,7 +23,7 @@ export type SerializedWorkspaceSpec = {
 
 export type SubprocessRuntimeToggles = Pick<
   HarnessRuntimeOptions,
-  "python" | "javascript" | "network"
+  "python" | "javascript" | "network" | "executionLimits"
 >;
 
 export type ParentToWorkerMessage =

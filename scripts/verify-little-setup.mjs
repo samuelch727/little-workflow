@@ -3,14 +3,14 @@ import { writeFileSync } from "node:fs";
 // Clean consumer qualification, with no workspace dependency resolution or provider keys.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = process.argv.slice(2);
 const value = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
-const tarball = resolve(value("--tarball") || join(tmpdir(), "little-setup-packs/little-stack-workflow-0.2.0-alpha.4.tgz"));
+const tarball = resolve(value("--tarball") || join(tmpdir(), "little-setup-packs/little-stack-workflow-0.2.0-alpha.5.tgz"));
 const managers = args.includes("--existing-only") ? [] : args.includes("--managers") ? value("--managers").split(",") : ["npm", "pnpm"];
 const templates = args.includes("--templates") ? value("--templates").split(",") : ["node", "next"];
 // An unpublished Harness candidate: generated fixtures and the CLI consumer resolve it from this tarball.
@@ -69,12 +69,14 @@ if (littledbTarball) {
   assert.equal(client.name, "@little-stack/littledb");
   assert.equal(client.version, packed.version);
   assert.notEqual(client.private, true);
+  assertPackedSkill(littledbTarball, "littledb", client);
   for (const peer of ["@little-stack/harness", "@little-stack/workflow"]) {
     assert.equal(client.peerDependencies[peer], `^${packed.version}`);
     assert.equal(client.peerDependenciesMeta[peer].optional, true);
   }
   const listing = run("tar", ["-tzf", littledbTarball], root).trim().split("\n");
-  for (const file of ["package/README.md", "package/LICENSE", "package/dist/cli.js"]) assert(listing.includes(file), file);
+  for (const file of ["package/README.md", "package/LICENSE", "package/dist/cli.js", "package/skills/littledb/SKILL.md"]) assert(listing.includes(file), file);
+  await readFile(join(consumer, "node_modules/@little-stack/littledb/skills/littledb/SKILL.md"));
   assert(!listing.some(file => /(?:^|\/)(?:vendor|src|test|tests|node_modules)\/|\.(?:test|spec)\.[^/]+$/.test(file)), "client pack must exclude source, tests and vendor folders");
   assert.match(run("tar", ["-xOf", littledbTarball, "package/dist/cli.js"], root), /^#!\/usr\/bin\/env node\n/);
   const installedClient = join(consumer, "node_modules/.bin/littledb");
@@ -86,6 +88,7 @@ if (littledbTarball) {
   const plan = JSON.parse(run(process.execPath, [cli, "setup", empty, "--plan", "--littledb"], root, "littledb-setup-plan"));
   assert(plan.files.length > 0);
   assert(!JSON.stringify(plan).includes("LittleDB is unpublished"));
+  await assert.rejects(stat(empty), { code: "ENOENT" });
   const standalone = join(root, "client-without-peers");
   await mkdir(standalone);
   await writeFile(join(standalone, "package.json"), JSON.stringify({ private: true, type: "module" }));
@@ -95,7 +98,13 @@ if (littledbTarball) {
   }
   assert.match(run(join(standalone, "node_modules/.bin/littledb"), ["--help"], standalone, "littledb-help-without-peers"), /login --url/);
   assert.match(run(process.execPath, ["--input-type=module", "-e", "import {createLittleDB} from '@little-stack/littledb'; console.log(typeof createLittleDB)"], standalone), /function/);
-  console.log("Passed LittleDB packed metadata, bin, CLI help with/without peers, root import and managed setup plan");
+  run(process.execPath, ["--input-type=module", "-e", `
+    import assert from 'node:assert/strict';
+    import { selectionIn, textSelection } from '@little-stack/littledb/selection';
+    assert.equal(typeof selectionIn, 'function');
+    assert.equal(textSelection('alpha bravo', 6, 11).quote, 'bravo');
+  `], standalone, "littledb-selection-import");
+  console.log("Passed LittleDB packed metadata, bin, CLI help with/without peers, root and selection imports, and managed setup plan");
 }
 run("npm", ["pack", "--ignore-scripts", "--pack-destination", root], join(consumer, "node_modules/@little-stack/workflow"), "npm-pack-outside");
 const evidence = [];

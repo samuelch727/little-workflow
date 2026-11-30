@@ -4,7 +4,7 @@ For a guided Next.js or standalone setup, including additive existing Next.js in
 
 Little Harness is the agent runtime package underneath Little Workflow. It provides local sessions, file/artifact handling, model/tool loop helpers, sandboxes for the agent's `bash` tool, durability events, chat connectors, and a workflow-specific harness adapter.
 
-> `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases). Little Compute remains unpublished.
+> `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases). Little Compute remains unpublished.
 
 In the Little stack, Harness and Workflow are the SDK and LittleDB is the product: you build the agent here, and LittleDB (account required; server not open source; client in [LittleDB client guide](https://little-stack.dev/docs/littledb)) traces what it does, scores it, and improves it through one `onEvent` hook. The agent's work lives in a workspace: the folder tier is Harness's own just-bash sandbox over the user's files, and a container joins as the `nextTier` of `tieredSandbox()` only when a command needs a real machine, managed by LittleDB's hosted service (account required) or self-hosted with Little Compute (not included in this public source snapshot). Harness runs fully without either.
 

@@ -52,7 +52,7 @@ your app or the CLI
 |---|---|
 | [`@little-stack/harness`](./packages/little-harness) | The agent runtime: sessions, tools, skills, files, traces, persistence, connectors, sandboxed execution, and the workflow harness adapter underneath Little Workflow. |
 | [`@little-stack/workflow`](./packages/little-workflow) | Workflow authoring, planner compilation, LWIR validation, durable Local World execution and replay, and the `little` CLI. |
-| [`@little-stack/littledb`](./packages/littledb-client) | The LittleDB client: one URL and one API key for traces, versions, scores, user feedback and experiments. Published from alpha.4; needs a LittleDB account; the LittleDB server is not open source. |
+| [`@little-stack/littledb`](./packages/littledb-client) | The LittleDB client: one URL and one API key for traces, versions, scores, user feedback and experiments. Needs a LittleDB account. The LittleDB server is not open source. |
 
 Both published packages target **AI SDK 7** (`ai` is a peer dependency) and **Node.js 22+**:
 
@@ -119,7 +119,7 @@ pnpm --filter kill-resume demo   # keyless durability proof
 ```
 packages/little-harness     # the agent runtime primitives
 packages/little-workflow    # the workflow SDK + `little` CLI
-packages/littledb-client    # the LittleDB client (published from alpha.4; account required)
+packages/littledb-client    # the LittleDB client (LittleDB account required)
 demos/                      # runnable demos
 apps/                       # documentation sites
 skills/                     # authored agent skills for the packages

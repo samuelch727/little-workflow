@@ -3,6 +3,7 @@ import { HarnessPathError } from "../errors.js";
 import { diffSnapshots, type FolderSnapshot } from "../files/diff.js";
 import { normalizeHarnessPrefix, resolveHarnessPath, type HarnessRootDirs } from "../files/path-policy.js";
 import { diskStorage, type WorkspaceStorage } from "../files/storage.js";
+import { isTurnMemoryDir } from "../memory/turn-memory.js";
 import { sha256Hex } from "../ids.js";
 import type { LocalHostPaths } from "../local-host/paths.js";
 import type { VirtualHostPaths } from "../virtual-host/paths.js";
@@ -15,11 +16,13 @@ import type {
   PersistentDirCommitOptions,
   PersistentDirCommitResult,
   PersistentDirEventOptions,
+  PersistentDirLoadResult,
   PersistenceStatus,
 } from "../types.js";
 
 export type PreparePersistentDirsOptions<TExtraBody = unknown> = {
   session: HarnessSession;
+  turnId?: string;
   /** Where the session's managed roots are: its directories, or its filesystem's folders. */
   roots: HarnessRootDirs;
   /** Where checkouts are written. Default: the disk. */
@@ -32,6 +35,8 @@ export type PreparePersistentDirsOptions<TExtraBody = unknown> = {
 
 export type PreparedPersistentDirs = {
   load(options?: PersistentDirEventOptions): Promise<void>;
+  dispose(): Promise<void>;
+  index(harnessDir: string): readonly string[] | undefined;
   commit(options?: PersistentDirCommitOptions): Promise<PersistenceStatus>;
 };
 
@@ -40,6 +45,7 @@ type LoadedDir<TExtraBody> = {
   checkoutRoot: string;
   before: FolderSnapshot;
   cursor?: unknown;
+  index?: readonly string[] | undefined;
   /** False when `canWrite` said no for this turn: the dir is mounted read-only and not stored. */
   writable: boolean;
 };
@@ -50,17 +56,24 @@ export async function preparePersistentDirs<TExtraBody>(
   const loaded: LoadedDir<TExtraBody>[] = [];
   const session = options.session;
   const storage = options.storage ?? diskStorage();
+  const temporary = new Set<string>();
 
   return {
     async load(loadOptions = {}) {
       loaded.length = 0;
       const writable = new Map<PersistentDir<TExtraBody>, boolean>();
       for (const dir of options.persistentDirs) {
-        writable.set(
-          dir,
-          dir.commit !== "read-only" &&
-            (dir.canWrite === undefined || (await dir.canWrite({ extraBody: options.extraBody })) === true),
-        );
+        try {
+          writable.set(dir, dir.commit !== "read-only" &&
+            (dir.canWrite === undefined || (await dir.canWrite({ extraBody: options.extraBody })) === true));
+        } catch (error) {
+          if (!isTurnMemoryDir(dir)) throw error;
+          writable.set(dir, false);
+          await loadOptions.emit?.({
+            type: "harness.memory.turn.warning",
+            metadata: { reason: "write_check_failed", harnessDir: dir.harnessDir },
+          });
+        }
       }
       session.setReadOnlyPersistentDirs(
         options.persistentDirs
@@ -80,16 +93,32 @@ export async function preparePersistentDirs<TExtraBody>(
         }
 
         const checkoutRoot = storage.locate(resolved);
-        await storage.removeTree(checkoutRoot);
-        await storage.makeDir(checkoutRoot);
-
-        const { files, cursor } = await loadDir(dir, options);
-        await writeSnapshot(storage, checkoutRoot, files);
-        const before = await storage.snapshot(checkoutRoot);
+        const turnScoped = isTurnMemoryDir(dir);
+        if (turnScoped) temporary.add(checkoutRoot);
+        let data: LoadedFiles;
+        let before: FolderSnapshot;
+        try {
+          await storage.removeTree(checkoutRoot);
+          await storage.makeDir(checkoutRoot);
+          data = await loadDir(dir, options);
+          await writeSnapshot(storage, checkoutRoot, data.files);
+          before = await storage.snapshot(checkoutRoot);
+        } catch (error) {
+          if (!turnScoped) throw error;
+          await storage.removeTree(checkoutRoot);
+          session.setReadOnlyPersistentDirs([...session.getReadOnlyPersistentDirs(), dir.harnessDir]);
+          await loadOptions.emit?.({
+            type: "harness.memory.turn.warning",
+            metadata: { reason: "load_failed", harnessDir: dir.harnessDir },
+          });
+          continue;
+        }
+        const { cursor, index } = data;
         loaded.push({
           dir,
           checkoutRoot,
           cursor,
+          index: index === undefined ? undefined : [...index],
           before,
           writable: writable.get(dir) ?? false,
         });
@@ -105,6 +134,20 @@ export async function preparePersistentDirs<TExtraBody>(
           },
         });
       }
+    },
+    async dispose() {
+      for (let i = loaded.length - 1; i >= 0; i--) {
+        if (isTurnMemoryDir(loaded[i]!.dir)) loaded.splice(i, 1);
+      }
+      if (temporary.size === 0) return;
+      const results = await Promise.allSettled([...temporary].map((root) => storage.removeTree(root)));
+      if (results.some((result) => result.status === "rejected")) throw new Error("Turn memory cleanup failed.");
+      temporary.clear();
+      session.setReadOnlyPersistentDirs(session.getReadOnlyPersistentDirs().filter((dir) =>
+        !options.persistentDirs.some((option) => isTurnMemoryDir(option) && option.harnessDir === dir)));
+    },
+    index(harnessDir) {
+      return loaded.find((item) => item.dir.harnessDir === harnessDir)?.index;
     },
     async commit(commitOptions = {}) {
       if (loaded.length === 0) {
@@ -127,12 +170,13 @@ export async function preparePersistentDirs<TExtraBody>(
           continue;
         }
 
-        const after = await storage.snapshot(item.checkoutRoot);
-        const changes = diffSnapshots(item.before, after);
-        const changeSummary = persistentDirChangeSummary(item.dir.harnessDir, changes, item.before);
+        const turnScoped = isTurnMemoryDir(item.dir);
         const commitStartedAt = Date.now();
-
+        let changeSummary;
         try {
+          const after = await storage.snapshot(item.checkoutRoot);
+          const changes = diffSnapshots(item.before, after);
+          changeSummary = persistentDirChangeSummary(item.dir.harnessDir, changes, item.before);
           await commitOptions.emit?.({
             type: "harness.persistent_dir.commit.started",
             metadata: {
@@ -146,6 +190,7 @@ export async function preparePersistentDirs<TExtraBody>(
             await item.dir.store({
               extraBody: options.extraBody,
               session: options.session,
+              ...(item.dir.includeTurnId && options.turnId !== undefined ? { turnId: options.turnId } : {}),
               harnessDir: item.dir.harnessDir,
               changes,
               snapshot: after,
@@ -170,7 +215,9 @@ export async function preparePersistentDirs<TExtraBody>(
               ...changeSummary,
             },
           });
-        } catch (error) {
+        } catch (failure) {
+          if (changeSummary === undefined && !turnScoped) throw failure;
+          const error = turnScoped ? new Error("Turn memory store failed.") : failure;
           commits.push({
             harnessDir: item.dir.harnessDir,
             commit: commitMode,
@@ -183,7 +230,7 @@ export async function preparePersistentDirs<TExtraBody>(
               harnessDir: item.dir.harnessDir,
               commit: commitMode,
               durationMs: Date.now() - commitStartedAt,
-              ...changeSummary,
+              ...(changeSummary ?? { changeCounts: { created: 0, updated: 0, deleted: 0 } }),
               error: createTraceErrorEnvelope(error),
             },
           });
@@ -201,16 +248,17 @@ export async function preparePersistentDirs<TExtraBody>(
 async function loadDir<TExtraBody>(
   dir: PersistentDir<TExtraBody>,
   options: PreparePersistentDirsOptions<TExtraBody>,
-): Promise<{ files: Record<string, FileContent>; cursor?: unknown }> {
+): Promise<LoadedFiles> {
   if (dir.load) {
     const result = await dir.load({
       extraBody: options.extraBody,
       session: options.session,
+      ...(dir.includeTurnId && options.turnId !== undefined ? { turnId: options.turnId } : {}),
       sessionHostPaths: options.hostPaths,
     });
 
     if (hasFilesResult(result)) {
-      return { files: result.files, cursor: result.cursor };
+      return result;
     }
 
     return { files: result };
@@ -307,10 +355,12 @@ async function toUint8Array(content: FileContent): Promise<Uint8Array> {
   return out;
 }
 
-function hasFilesResult(
-  result: Record<string, FileContent> | { files: Record<string, FileContent>; cursor?: unknown },
-): result is { files: Record<string, FileContent>; cursor?: unknown } {
-  return "files" in result && typeof result.files === "object" && result.files !== null;
+type LoadedFiles = Exclude<PersistentDirLoadResult, Record<string, FileContent>>;
+
+function hasFilesResult(result: PersistentDirLoadResult): result is LoadedFiles {
+  if (!("files" in result) || typeof result.files !== "object" || result.files === null) return false;
+  const proto = Object.getPrototypeOf(result.files);
+  return proto === Object.prototype || proto === null;
 }
 
 function resolveStorageFilePath(path: WorkspaceStorage["path"], root: string, file: string): string {

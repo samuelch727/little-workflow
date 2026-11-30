@@ -1,104 +1,47 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import type { HarnessTurnMemory, SnapshotCapabilityContext, SnapshotMemoryInstallation, SnapshotMemoryLayer } from "@little-stack/harness";
+import { posix } from "node:path";
+import { z } from "zod";
 import type { LittleDBErrorHandler } from "./exporter.js";
 import { LittleDBError, type Transport } from "./http.js";
-import { clipText, sha256Hex } from "./util.js";
-
-/**
- * Managed memory: Harness `memory()` options whose files LittleDB keeps. `db.memory.org()` is a
- * folder an org shares (company knowledge), `db.memory.user()` one per person. Each turn loads
- * its copy from LittleDB and stores what the turn changed; an org change waits for a person in
- * the Memory tab unless the space says otherwise. Offline (`littleDBFromEnv` without
- * `LITTLEDB_URL`) the same options are local folders.
- */
-
-/** Who is in the conversation, as your sign-in knows them. `id` is yours; send a hash if LittleDB should never see real ids. */
-export type MemoryPerson = { readonly id: string; readonly label?: string | undefined; readonly role?: string | undefined };
+import { clipText, memoryTurnKey, sha256Hex } from "./util.js";
 
 /** person: an agent's change waits for a person. after: it goes live at once and is listed. none: it goes live. */
 export type MemoryReview = "person" | "after" | "none";
 
-type FromTurn<TExtraBody, T> = (options: { readonly extraBody?: TExtraBody | undefined }) => T;
-
-type SharedOptions<TExtraBody> = {
-  /** Which org's copy this turn uses, from `extraBody`. Leave out for one org per project. Returning nothing fails the turn. */
-  readonly org?: FromTurn<TExtraBody, string | null | undefined> | undefined;
-  /** What the memory holds, shown to the agent every turn. Say who may change it. */
-  readonly description?: string | undefined;
-  /** Where the agent sees it. */
-  readonly harnessDir?: string | undefined;
-  /** Passed through to Harness `memory()`. */
-  readonly instructions?: string | undefined;
-  readonly maxIndexBytes?: number | undefined;
-  readonly skill?: false | undefined;
+export type MemoryStoreFile = {
+  readonly path: string;
+  readonly op: "put" | "delete";
+  readonly revision: string | null;
 };
 
-export type OrgMemoryOptions<TExtraBody = unknown> = SharedOptions<TExtraBody> & {
-  /** The shared folder's name, e.g. `lending-rules`. A harness and a workflow that name the same space share it. */
+/** The outcome of one writable memory's store in a turn. Paths are relative to harnessDir. */
+export type MemoryStoreReceipt = {
+  readonly sessionId: string;
+  readonly layer: "org" | "user";
   readonly space: string;
-  /** Who may change it from a conversation. Default: nobody (stricter than Harness's own default). */
-  readonly canWrite?: FromTurn<TExtraBody, boolean | Promise<boolean>> | undefined;
-  /** Default `person`. Set when the space is first seen; after that the Memory tab owns it. */
-  readonly review?: MemoryReview | undefined;
-  /**
-   * A folder in your repo that becomes version 1 of the space: a path (from the working
-   * directory), a `file:` URL (`new URL("./memory/lending-rules", import.meta.url)`), or the files
-   * themselves. Later edits arrive in the Memory tab as one "Changed in code" change.
-   */
-  readonly seed?: string | URL | Readonly<Record<string, string>> | undefined;
-  /** Who said it, so a change in the Memory tab names the person. */
-  readonly by?: FromTurn<TExtraBody, MemoryPerson | null | undefined> | undefined;
+  /** The LittleDB layer ID for an attached memory. */
+  readonly layerId?: string;
+  readonly harnessDir: string;
+  readonly status: "saved" | "waiting" | "unchanged" | "not_saved";
+  readonly change?: string;
+  readonly files: readonly MemoryStoreFile[];
 };
 
-export type UserMemoryOptions<TExtraBody = unknown> = SharedOptions<TExtraBody> & {
-  /** The person this turn is for: `{ id, label? }` or an id. Returning nothing fails the turn. */
-  readonly user: FromTurn<TExtraBody, MemoryPerson | string | null | undefined>;
-  /** The person space's name. Default `me`. */
-  readonly space?: string | undefined;
-  /** Who may change it. Default: the person, always. */
-  readonly canWrite?: FromTurn<TExtraBody, boolean | Promise<boolean>> | undefined;
+type Cursor = { readonly lease: string; readonly revisions: Readonly<Record<string, string>> };
+
+type LoadOptionsLike<TExtraBody> = {
+  readonly extraBody?: TExtraBody | undefined;
+  readonly session: { readonly id: string };
+  readonly turnId?: string | undefined;
 };
-
-/** What a load sends back to its store. */
-type Cursor = { readonly lease?: string; readonly revisions: Readonly<Record<string, string>>; readonly writable: boolean };
-
-type LoadOptionsLike<TExtraBody> = { readonly extraBody?: TExtraBody | undefined; readonly session: { readonly id: string } };
 type StoreOptionsLike<TExtraBody> = LoadOptionsLike<TExtraBody> & {
+  readonly harnessDir?: string;
   readonly changes: {
     readonly created: Readonly<Record<string, Uint8Array>>;
     readonly updated: Readonly<Record<string, Uint8Array>>;
     readonly deleted: readonly string[];
   };
   readonly cursor?: unknown;
-};
-
-const MANAGED = Symbol.for("@little-stack/littledb/memory");
-
-/**
- * What `db.memory.org()` and `db.memory.user()` return: an ordinary Harness `memory()` option
- * (`HarnessMemoryOptions` from `@little-stack/harness` takes it), with a LittleDB backend.
- */
-export type ManagedMemoryOption<TExtraBody = unknown> = {
-  readonly harnessDir: string;
-  readonly description?: string;
-  readonly instructions?: string;
-  readonly maxIndexBytes?: number;
-  readonly skill?: false;
-  readonly canWrite: FromTurn<TExtraBody, boolean | Promise<boolean>>;
-  readonly backend?: {
-    readonly load: (options: LoadOptionsLike<TExtraBody>) => Promise<{ files: Record<string, string>; cursor: Cursor }>;
-    readonly store: (options: StoreOptionsLike<TExtraBody>) => Promise<void>;
-  };
-  readonly [MANAGED]: ManagedMemoryInfo<TExtraBody>;
-};
-
-type ManagedMemoryInfo<TExtraBody> = {
-  readonly layer: "org" | "user";
-  readonly space: string;
-  readonly description: string | undefined;
-  /** Read it without a harness (a workflow's `prepare`): read-only. */
-  read(options: { readonly extraBody?: TExtraBody | undefined; readonly sessionId: string; readonly subject?: string }): Promise<LoadedMemory>;
 };
 
 /** One memory as a turn or run loaded it. */
@@ -120,16 +63,100 @@ export type PersonMemory = {
   }[];
 };
 
+export type ManagedMemoryIdentity = {
+  readonly agent: string;
+  readonly scope: "production" | `branch:${string}`;
+  readonly person: "end-user-token" | "anonymous" | "tester" | "automation" | "unknown";
+};
+
+export type AttachedMemoryOptions = {
+  readonly subject: string;
+  readonly session: string;
+  /** The authorized values from your backend, including person and org when applicable. */
+  readonly keys: Readonly<Record<string, string>>;
+  readonly userLabel?: string;
+  readonly managed?: ManagedMemoryIdentity;
+  readonly writable?: boolean;
+  readonly listBytes?: number;
+  readonly onStore?: (receipt: MemoryStoreReceipt) => void | Promise<void>;
+};
+
+export type SnapshotAttachedMemoryOptions = Readonly<{
+  policy: SnapshotMemoryInstallation["policy"];
+  layers: readonly SnapshotMemoryLayer[];
+  /** Resolve authorized attachment keys on the host for this request. */
+  requestForTurn(context: SnapshotCapabilityContext): Promise<Pick<AttachedMemoryOptions, "subject" | "keys"> & {
+    managed: ManagedMemoryIdentity;
+  }>;
+}>;
+
+export type AttachedMemoryLayer = {
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly personal: boolean;
+  readonly folder: string;
+  readonly writable: boolean;
+  /** Opaque reference returned by LittleDB for equality comparisons. */
+  readonly copy?: string;
+};
+
+export type AttachedMemoryOption = {
+  readonly harnessDir: string;
+  readonly description?: string;
+  readonly canWrite: (context: { extraBody?: unknown }) => boolean | Promise<boolean>;
+  readonly maxIndexBytes?: number;
+  readonly guide?: string;
+  readonly backend: {
+    readonly includeTurnId: true;
+    readonly load: (options: LoadOptionsLike<unknown>) => Promise<{
+      files: Record<string, string>;
+      cursor: object;
+      index?: readonly string[];
+    }>;
+    readonly store: (options: StoreOptionsLike<unknown>) => Promise<void>;
+  };
+};
+
+export type AttachedMemoryResult = {
+  readonly memory: readonly AttachedMemoryOption[];
+  readonly layers: readonly AttachedMemoryLayer[];
+  /** The current attachment count. Undefined when the load failed or the server omitted it. */
+  readonly attachments: number | undefined;
+};
+
 export type MemoryHandlerOptions = {
   /** Your session check: the person asking, or `null` to refuse with 401. */
   readonly authorize: (request: Request) => { readonly user: string; readonly org?: string | undefined } | null | undefined | Promise<{ readonly user: string; readonly org?: string | undefined } | null | undefined>;
 };
 
+type LayerTurn<TExtraBody> = { readonly session: { readonly id: string }; readonly extraBody?: TExtraBody | undefined };
+
+export type LayersMemoryOptions<TExtraBody = unknown> = {
+  readonly subject: string;
+  /** Return memory keys your backend has authorized for this conversation. */
+  readonly keys?: (turn: LayerTurn<TExtraBody>) => Record<string, string | null | undefined>
+    | null | undefined | Promise<Record<string, string | null | undefined> | null | undefined>;
+  readonly name?: (turn: LayerTurn<TExtraBody>) => string | null | undefined;
+  /** Can narrow writes to read-only. LittleDB decides the permission of each layer. */
+  readonly canWrite?: (turn: LayerTurn<TExtraBody>) => boolean | Promise<boolean>;
+  readonly listBytes?: number;
+  readonly onStore?: AttachedMemoryOptions["onStore"];
+};
+
+const READ_LAYERS = Symbol.for("@little-stack/littledb/memory-layers");
+
+export type LayersMemory<TExtraBody = unknown> = HarnessTurnMemory<TExtraBody> & {
+  readonly [READ_LAYERS]: (turn: LayerTurn<TExtraBody>) => Promise<readonly LoadedMemory[]>;
+};
+
 export type ManagedMemory = {
-  /** A folder an org shares, such as company knowledge. Read-only in conversations unless `canWrite`. */
-  org<TExtraBody = unknown>(options: OrgMemoryOptions<TExtraBody>): ManagedMemoryOption<TExtraBody>;
-  /** One folder per person: what the agent learns about them. Saves as it goes. */
-  user<TExtraBody = unknown>(options: UserMemoryOptions<TExtraBody>): ManagedMemoryOption<TExtraBody>;
+  /** Resolve LittleDB's authorized layers each time the harness starts a turn. */
+  layers<TExtraBody = unknown>(options: LayersMemoryOptions<TExtraBody>): LayersMemory<TExtraBody>;
+  /** Load the authorized attached layers for a single chat turn. */
+  attached(options: AttachedMemoryOptions): Promise<AttachedMemoryResult>;
+  /** An owner-installed, online-only adapter for a snapshot's read-only attached layers. */
+  snapshotAttached(options: SnapshotAttachedMemoryOptions): SnapshotMemoryInstallation;
   /**
    * A Fetch handler for your backend, so a person sees and forgets their own memory without the
    * key: `GET` lists it, `DELETE ?space=&path=` forgets a file, `DELETE ?all=true` forgets everything.
@@ -155,7 +182,14 @@ export type MemoryLoadLink = {
   readonly fallback?: "last_known" | "empty" | "offline" | undefined;
 };
 
-export type MemoryStoreLink = { readonly space: string; readonly status: "saved" | "waiting" | "unchanged" | "not_saved"; readonly change?: string | undefined };
+export type MemoryStoreLink = {
+  readonly space: string;
+  readonly spaceId?: string;
+  readonly status: "saved" | "waiting" | "unchanged" | "not_saved";
+  readonly change?: string | undefined;
+};
+
+type MemoryLinkSession = string | readonly [sessionId: string, turnId: string];
 
 /**
  * One client's tracers and memories, joined by session: the tracer says which harness, trace and
@@ -163,30 +197,30 @@ export type MemoryStoreLink = { readonly space: string; readonly status: "saved"
  * revisions a turn loaded and what its store did, so the trace can show it.
  */
 export type MemoryLinks = {
-  turn(sessionId: string, turn: { readonly subject?: string; readonly traceId?: string; readonly said?: string }): void;
-  turnOf(sessionId: string): { readonly subject?: string; readonly traceId?: string; readonly said?: string } | undefined;
-  loaded(sessionId: string, harnessDir: string, link: MemoryLoadLink): void;
-  loadOf(sessionId: string, harnessDir: string): MemoryLoadLink | undefined;
-  stored(sessionId: string, harnessDir: string, link: MemoryStoreLink): void;
-  storeOf(sessionId: string, harnessDir: string): MemoryStoreLink | undefined;
+  turn(session: MemoryLinkSession, turn: { readonly subject?: string; readonly traceId?: string; readonly said?: string }): void;
+  turnOf(session: MemoryLinkSession): { readonly subject?: string; readonly traceId?: string; readonly said?: string } | undefined;
+  loaded(session: MemoryLinkSession, harnessDir: string, link: MemoryLoadLink): void;
+  loadOf(session: MemoryLinkSession, harnessDir: string): MemoryLoadLink | undefined;
+  stored(session: MemoryLinkSession, harnessDir: string, link: MemoryStoreLink): void;
+  storeOf(session: MemoryLinkSession, harnessDir: string): MemoryStoreLink | undefined;
   /** The memories the session's turns loaded, by folder: where a step's paths belong. */
-  loadsOf(sessionId: string): readonly { readonly harnessDir: string; readonly link: MemoryLoadLink }[];
+  loadsOf(session: MemoryLinkSession): readonly { readonly harnessDir: string; readonly link: MemoryLoadLink }[];
   /** A step (its span) wrote or deleted a memory file, so the store can say which step each change came from. */
-  wrote(sessionId: string, harnessDir: string, path: string, spanId: string): void;
+  wrote(session: MemoryLinkSession, harnessDir: string, path: string, spanId: string): void;
   /** The steps that changed this memory's files since its last store, by path; taking them clears them. */
-  takeSteps(sessionId: string, harnessDir: string): Record<string, string>;
+  takeSteps(session: MemoryLinkSession, harnessDir: string): Record<string, string>;
 };
 
 const MAX_LINKS = 10_000;
 
-function bounded<V>(): { get(key: string): V | undefined; set(key: string, value: V): void } {
+function bounded<V>(limit = MAX_LINKS): { get(key: string): V | undefined; set(key: string, value: V): void } {
   const map = new Map<string, V>();
   return {
     get: (key) => map.get(key),
     set(key, value) {
       map.delete(key);
       map.set(key, value);
-      while (map.size > MAX_LINKS) {
+      while (map.size > limit) {
         const oldest = map.keys().next().value;
         if (oldest === undefined) break;
         map.delete(oldest);
@@ -201,31 +235,35 @@ export function createMemoryLinks(): MemoryLinks {
   const stores = bounded<MemoryStoreLink>();
   const dirs = bounded<string[]>();
   const steps = bounded<Record<string, string>>();
-  const key = (sessionId: string, harnessDir: string) => `${sessionId}\u0000${harnessDir}`;
+  const key = (session: MemoryLinkSession, harnessDir: string) => JSON.stringify([session, harnessDir]);
   return {
-    turn(sessionId, turn) {
-      turns.set(sessionId, { ...turns.get(sessionId), ...turn });
+    turn(session, turn) {
+      const id = JSON.stringify(session);
+      turns.set(id, { ...turns.get(id), ...turn });
     },
-    turnOf: (sessionId) => turns.get(sessionId),
-    loaded(sessionId, harnessDir, link) {
-      loads.set(key(sessionId, harnessDir), link);
-      const known = dirs.get(sessionId) ?? [];
-      dirs.set(sessionId, known.includes(harnessDir) ? known : [...known, harnessDir]);
+    turnOf: (session) => turns.get(JSON.stringify(session)),
+    loaded(session, harnessDir, link) {
+      loads.set(key(session, harnessDir), link);
+      const id = JSON.stringify(session);
+      const known = dirs.get(id) ?? [];
+      dirs.set(id, known.includes(harnessDir) ? known : [...known, harnessDir]);
     },
-    loadOf: (sessionId, harnessDir) => loads.get(key(sessionId, harnessDir)),
-    stored: (sessionId, harnessDir, link) => stores.set(key(sessionId, harnessDir), link),
-    storeOf: (sessionId, harnessDir) => stores.get(key(sessionId, harnessDir)),
-    loadsOf: (sessionId) =>
-      (dirs.get(sessionId) ?? []).flatMap((harnessDir) => {
-        const link = loads.get(key(sessionId, harnessDir));
+    loadOf: (session, harnessDir) => loads.get(key(session, harnessDir)),
+    stored: (session, harnessDir, link) => stores.set(key(session, harnessDir), link),
+    storeOf: (session, harnessDir) => stores.get(key(session, harnessDir)),
+    loadsOf: (session) =>
+      (dirs.get(JSON.stringify(session)) ?? []).flatMap((harnessDir) => {
+        const link = loads.get(key(session, harnessDir));
         return link === undefined ? [] : [{ harnessDir, link }];
       }),
-    wrote(sessionId, harnessDir, path, spanId) {
-      steps.set(key(sessionId, harnessDir), { ...steps.get(key(sessionId, harnessDir)), [path]: spanId });
+    wrote(session, harnessDir, path, spanId) {
+      const id = key(session, harnessDir);
+      steps.set(id, { ...steps.get(id), [path]: spanId });
     },
-    takeSteps(sessionId, harnessDir) {
-      const taken = steps.get(key(sessionId, harnessDir)) ?? {};
-      steps.set(key(sessionId, harnessDir), {});
+    takeSteps(session, harnessDir) {
+      const id = key(session, harnessDir);
+      const taken = steps.get(id) ?? {};
+      steps.set(id, {});
       return taken;
     },
   };
@@ -233,79 +271,177 @@ export function createMemoryLinks(): MemoryLinks {
 
 // --- Seeds -------------------------------------------------------------------------------------
 
-type Seed = { readonly hash: string; readonly files: Record<string, string> };
-
-function readFolder(root: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  const walk = (dir: string) => {
-    for (const name of readdirSync(dir).sort()) {
-      if (name.startsWith(".")) continue;
-      const full = join(dir, name);
-      if (statSync(full).isDirectory()) walk(full);
-      else out[relative(root, full).split(sep).join("/")] = readFileSync(full, "utf8");
-    }
-  };
-  walk(root);
-  return out;
-}
-
-function seedFiles(seed: OrgMemoryOptions["seed"]): Record<string, string> | undefined {
-  if (seed === undefined) return undefined;
-  if (typeof seed === "string" || seed instanceof URL) {
-    const root = typeof seed === "string" ? resolve(seed) : fileURLToPath(seed);
-    if (!existsSync(root)) throw new TypeError(`db.memory.org: the seed folder ${root} does not exist.`);
-    return readFolder(root);
-  }
-  return { ...seed };
-}
-
-function seedOf(files: Record<string, string>): Seed {
-  const entries = Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return { hash: `seed_${sha256Hex(JSON.stringify(entries)).slice(0, 40)}`, files };
-}
-
-// --- The helpers -------------------------------------------------------------------------------
-
-const SPACE = /^[a-z0-9][a-z0-9_.-]{0,63}$/u;
-const REVIEW_NOTE =
-  "A person reviews changes to this memory before other conversations use them. After you save a change here, tell the person it is waiting for review.";
 const decoder = new TextDecoder();
+const DEFAULT_MEMORY_MAX_INDEX_BYTES = 8000;
 
-type Spec<TExtraBody> = {
-  readonly layer: "org" | "user";
-  readonly space: string;
-  readonly harnessDir: string;
-  readonly description: string | undefined;
-  readonly review: MemoryReview | undefined;
-  readonly org: (extraBody: TExtraBody | undefined) => string;
-  readonly person: (extraBody: TExtraBody | undefined) => MemoryPerson | undefined;
-  readonly by: (extraBody: TExtraBody | undefined) => MemoryPerson | undefined;
-  readonly canWrite: FromTurn<TExtraBody, boolean | Promise<boolean>>;
-  readonly seed: () => Seed | undefined;
-};
-
-type Deps = {
+export type ManagedMemoryDependencies = {
   readonly transport: Transport;
   readonly onError: LittleDBErrorHandler;
   readonly links: MemoryLinks;
-  /** Keep memory in local folders here instead of LittleDB. */
-  readonly localDir?: string | undefined;
+  readonly offline?: boolean;
 };
 
-type LoadAnswer =
-  | { seedWanted: true }
-  | {
-      seedWanted?: undefined;
-      space: { id: string; layer: "org" | "user"; slug: string; review: MemoryReview };
-      files: Record<string, string>;
-      revisions: Record<string, string>;
-      snapshot: string;
-      lease: string;
-    };
+type StoreAnswer = {
+  status: "saved" | "waiting" | "unchanged";
+  change?: string;
+  revisions?: readonly (Omit<MemoryStoreFile, "op"> & { op?: MemoryStoreFile["op"] })[];
+};
 
-type StoreAnswer = { status: "saved" | "waiting" | "unchanged"; change?: string };
+type HeldMemory = {
+  sessionId: string;
+  files: Record<string, string>;
+  revisions: Record<string, string>;
+  snapshot: string;
+};
 
-const isPerson = (value: unknown): value is MemoryPerson => typeof value === "object" && value !== null && typeof (value as { id?: unknown }).id === "string";
+type HeldAttachedMemory = HeldMemory & { readonly copy?: string };
+
+function completeFiles(
+  answer: Pick<AttachedLoad, "since" | "files" | "revisions">,
+  held: HeldMemory | undefined,
+  mayReuse?: (revision: string) => boolean,
+) {
+  if (answer.since === undefined) return answer.files;
+  if (held === undefined || answer.since !== held.snapshot) return undefined;
+  const files: [string, string][] = [];
+  for (const [path, revision] of Object.entries(answer.revisions)) {
+    const source = Object.hasOwn(answer.files, path) ? answer.files : held.files;
+    if (source === held.files && (held.revisions[path] !== revision || mayReuse?.(revision) === false)) return undefined;
+    if (!Object.hasOwn(source, path) || typeof source[path] !== "string") return undefined;
+    files.push([path, source[path]]);
+  }
+  return Object.fromEntries(files);
+}
+
+const MAX_ATTACHED_LAYERS = 8;
+const MAX_ATTACHED_CACHE_BYTES = 16 * 1024 * 1024;
+const ATTACHED_COPY_REFERENCE = /^[A-Za-z0-9_-]{1,200}$/u;
+const ATTACHED_HTTP_ERROR_CODES = new Set([
+  "bad_request", "bad_lease", "invalid", "unauthenticated", "unauthorized", "forbidden", "not_found",
+  "conflict", "lease_expired", "unprocessable", "rate_limited", "internal", "unavailable",
+]);
+
+function attachedRequestError(message: string, failure: unknown): LittleDBError {
+  // The transport's error can carry response text and an arbitrary code or cause.
+  if (failure instanceof LittleDBError) {
+    const { status, code } = failure;
+    if (Number.isInteger(status) && status >= 100 && status <= 599) {
+      const errorClass = ATTACHED_HTTP_ERROR_CODES.has(code) ? code : `http_${status}`;
+      return new LittleDBError(`${message} (HTTP ${status}, ${errorClass})`, status, errorClass);
+    }
+    if (status === 0 && (code === "network" || code === "timeout")) {
+      return new LittleDBError(`${message} (${code})`, status, code);
+    }
+  }
+  return new LittleDBError(message, 0, "unknown_error");
+}
+
+const relativeMemoryPath = z.string().refine((file) =>
+  !/[\\\u0000-\u001f\u007f]/u.test(file) && file.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
+);
+const strings = z.record(relativeMemoryPath, z.string());
+const attachedAnswer = z.object({
+  attachments: z.number().int().min(0).max(MAX_ATTACHED_LAYERS).optional(),
+  layers: z.array(z.object({
+    layer: z.object({
+      id: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/u),
+      slug: z.string(),
+      name: z.string(),
+      personal: z.boolean(),
+      folder: z.string().refine((folder) =>
+        folder.startsWith("/persistent/") && !folder.endsWith("/") &&
+        posix.normalize(folder) === folder && !/[\\\p{Cc}]/u.test(folder),
+      ),
+      writable: z.boolean(),
+      review: z.enum(["person", "after", "none"]).optional(),
+      sharedBy: z.string().optional(),
+      belongs: z.string().max(2000).optional(),
+      notFor: z.string().max(2000).optional(),
+      belongsShort: z.string().optional(),
+      notForShort: z.string().optional(),
+      examples: z.array(z.object({ text: z.string(), belongs: z.boolean() })).optional(),
+      copy: z.unknown().optional(),
+    }),
+    // A misplaced reference must not be mistaken for a legacy response.
+    copy: z.unknown().optional(),
+    files: strings,
+    revisions: strings,
+    snapshot: z.string().min(1),
+    lease: z.string().min(1),
+    since: z.string().optional(),
+    listing: z.object({ order: z.array(z.string()), bytes: z.number().int().positive() }).optional(),
+  })).max(MAX_ATTACHED_LAYERS),
+});
+
+type AttachedAnswer = z.infer<typeof attachedAnswer>;
+type AttachedLoad = AttachedAnswer["layers"][number];
+type StoreSpec = {
+  readonly layer: "org" | "user";
+  readonly layerId: string;
+  readonly space: string;
+  readonly harnessDir: string;
+  readonly onStore: AttachedMemoryOptions["onStore"];
+};
+
+function attachedCachePartition(scope: string, keys: Record<string, string>) {
+  // Before a response arrives, the SDK only knows the input. Keep snapshot offers
+  // partitioned by every supplied key and by the implicit org.
+  const values = [...new Set([...Object.keys(keys), "org"])].sort().map((key) => [key, keys[key] ?? "default"]);
+  return sha256Hex(JSON.stringify([scope, values]));
+}
+
+function attachedGuide(layer: AttachedLoad["layer"]): string {
+  const guidance = [layer.belongs && `For: ${layer.belongs}`, layer.notFor && `Not for: ${layer.notFor}`].filter(Boolean);
+  const examples = (layer.examples ?? []).slice(0, 12).map(({ text, belongs }) => `- ${belongs ? "Belongs" : "Does not belong"}: ${text}`);
+  const ruleText = guidance.join("\n\n");
+  // Give every example room for its label and an excerpt while keeping both full rules.
+  if (examples.length === 0) return ruleText;
+  const heading = ruleText ? `${ruleText}\n\nExamples:\n` : "Examples:\n";
+  const full = heading + examples.join("\n");
+  if (full.length <= 6000) return full;
+  const exampleChars = Math.floor((6000 - heading.length - examples.length + 1) / examples.length);
+  return heading + examples.map((example) => clipText(example, exampleChars)).join("\n");
+}
+
+function compatibleFiles(files: Record<string, string>, revisions: Record<string, string>) {
+  const paths = Object.keys(files);
+  return paths.length === Object.keys(revisions).length && paths.every((path) => {
+    if (!Object.hasOwn(revisions, path)) return false;
+    for (let parent = posix.dirname(path); parent !== "."; parent = posix.dirname(parent)) {
+      if (Object.hasOwn(files, parent)) return false;
+    }
+    return true;
+  });
+}
+
+function createAttachedCache() {
+  const entries = new Map<string, { held: HeldAttachedMemory; bytes: number }>();
+  let total = 0;
+  return {
+    get: (key: string) => entries.get(key)?.held,
+    set(key: string, held: HeldAttachedMemory) {
+      // Count UTF-16 code units conservatively, including the additional revision map.
+      const bytes = Object.entries(held.files).reduce((size, [path, content]) =>
+        size + (path.length * 2 + content.length + held.revisions[path]!.length) * 2, 0);
+      total -= entries.get(key)?.bytes ?? 0;
+      entries.delete(key);
+      entries.set(key, { held, bytes });
+      total += bytes;
+      while (total > MAX_ATTACHED_CACHE_BYTES || entries.size > 64) {
+        const oldest = entries.keys().next().value!;
+        total -= entries.get(oldest)!.bytes;
+        entries.delete(oldest);
+      }
+    },
+  };
+}
+
+function attemptedFiles(changes: StoreOptionsLike<unknown>["changes"]): MemoryStoreFile[] {
+  return [
+    ...[...Object.keys(changes.created), ...Object.keys(changes.updated)].map((path) => ({ path, op: "put" as const, revision: null })),
+    ...changes.deleted.map((path) => ({ path, op: "delete" as const, revision: null })),
+  ];
+}
 
 function checkKey(value: string, what: string): string {
   if (value.length === 0 || value.length > 200 || value.includes("/") || /[\u0000-\u001f\u007f]/u.test(value)) {
@@ -314,100 +450,309 @@ function checkKey(value: string, what: string): string {
   return value;
 }
 
-export function createManagedMemory(deps: Deps): ManagedMemory {
-  const lastKnown = bounded<Record<string, string>>();
+export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMemory {
+  const attachedCache = createAttachedCache();
+  const knownAttachedLayers = bounded<ReadonlySet<string>>(64);
 
-  async function request<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
+  async function request<T>(method: "GET" | "POST" | "DELETE", path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    const options = signal === undefined ? undefined : { signal };
     try {
-      return await deps.transport.request<T>(method, path, body);
+      return await deps.transport.request<T>(method, path, body, options);
     } catch (error) {
-      if (!(error instanceof LittleDBError) || !error.retryable) throw error;
-      return await deps.transport.request<T>(method, path, body);
+      if (signal?.aborted || !(error instanceof LittleDBError) || !error.retryable) throw error;
+      return await deps.transport.request<T>(method, path, body, options);
     }
   }
 
-  async function load<TExtraBody>(spec: Spec<TExtraBody>, options: LoadOptionsLike<TExtraBody>, subject?: string) {
-    const extraBody = options.extraBody;
-    const org = spec.org(extraBody);
-    const person = spec.person(extraBody);
-    const writable = (await spec.canWrite({ extraBody })) === true;
-    const turn = deps.links.turnOf(options.session.id);
-    const seed = spec.seed();
-    const memoryKey = `${spec.layer}\u0000${spec.space}\u0000${org}\u0000${person?.id ?? ""}`;
-    const input = {
-      layer: spec.layer,
-      space: spec.space,
-      org,
-      ...(person === undefined ? {} : { user: person.id, ...(person.label === undefined ? {} : { userLabel: person.label }) }),
-      session: options.session.id,
-      ...((subject ?? turn?.subject) === undefined ? {} : { subject: subject ?? turn?.subject }),
-      ...(spec.description === undefined ? {} : { description: clipText(spec.description, 2000) }),
-      harnessDir: spec.harnessDir,
-      ...(spec.review === undefined ? {} : { review: spec.review }),
-      writable,
-      ...(seed === undefined ? {} : { seedHash: seed.hash }),
+  function reportAttachedError(
+    operation: "memory.attached" | "memory.store" | "memory.onStore",
+    failure: unknown,
+    layerId?: string,
+  ) {
+    const error = operation === "memory.onStore"
+      ? new Error(`Attached memory ${layerId}: store callback failed.`)
+      : attachedRequestError(layerId === undefined ? "Could not load attached memory." : `Attached memory ${layerId}: store failed.`, failure);
+    try {
+      deps.onError(error, { operation });
+    } catch {
+      // Diagnostics must leave the turn alone.
+    }
+    return error;
+  }
+
+  async function attached(
+    options: AttachedMemoryOptions,
+    pinnedLayers?: readonly SnapshotMemoryLayer[],
+    signal?: AbortSignal,
+  ): Promise<AttachedMemoryResult> {
+    const none = { memory: [], layers: [], attachments: undefined };
+    if (deps.offline) return none;
+    const { subject, session, userLabel, onStore } = options;
+    const managed = options.managed === undefined ? undefined : {
+      agent: options.managed.agent, scope: options.managed.scope, person: options.managed.person,
     };
+    const keys = Object.fromEntries(Object.entries(options.keys).filter(([name]) => name !== "agent" && name !== "scope"));
+    const by = managed === undefined && Object.hasOwn(keys, "person")
+      ? { id: keys.person!, ...(userLabel === undefined ? {} : { label: userLabel }) }
+      : undefined;
+    const listBytes = options.listBytes ?? DEFAULT_MEMORY_MAX_INDEX_BYTES;
+    const writable = options.writable ?? true;
+    const scope = sha256Hex(JSON.stringify([subject, managed?.agent, managed?.scope]));
+    const partition = attachedCachePartition(scope, keys);
+    const cacheKey = (id: string) => `${partition}:${id}`;
+    // Keep the exact entries that went on the wire, even if another load finishes while this
+    // request is in flight. A returned delta can use only the copy we offered for that layer.
+    const offered = new Map<string, HeldAttachedMemory>();
+    for (const id of pinnedLayers === undefined ? (knownAttachedLayers.get(scope) ?? []) : []) {
+      const held = attachedCache.get(cacheKey(id));
+      if (held !== undefined) offered.set(id, held);
+    }
+    const input = {
+      subject, session, keys, writable,
+      ...(userLabel === undefined ? {} : { userLabel }),
+      ...(managed === undefined ? {} : { managed }),
+      ...(by === undefined ? {} : { by }),
+      list: { bytes: listBytes },
+    };
+    async function fetchLayers(have: typeof offered | undefined) {
+      const json = await request<unknown>("POST", "/memory/layers/load", {
+        ...input,
+        ...(have?.size ? { have: Object.fromEntries([...have].map(([id, held]) => [id, held.snapshot])) } : {}),
+      }, signal);
+      const parsed = attachedAnswer.safeParse(json);
+      if (!parsed.success) throw new Error("Invalid attached memory response.");
+      const { layers, attachments } = parsed.data;
+      if (pinnedLayers !== undefined && (layers.length !== pinnedLayers.length ||
+          layers.some(({ layer }, i) => layer.id !== pinnedLayers[i]?.id || layer.folder !== pinnedLayers[i]?.harnessDir || layer.writable))) {
+        throw new Error("The authorized attached memory layers changed or were not read-only.");
+      }
+      if ((attachments !== undefined && attachments < layers.length) ||
+        new Set(layers.map(({ layer }) => layer.id)).size !== layers.length ||
+        layers.some(({ layer }, index) => layers.slice(0, index).some(({ layer: other }) =>
+          layer.folder === other.folder || layer.folder.startsWith(`${other.folder}/`) || other.folder.startsWith(`${layer.folder}/`),
+        ))) throw new Error("Invalid attached memory layers.");
+      return {
+        attachments,
+        layers: layers.map((entry) => {
+          const { copy: reference } = entry.layer;
+          const misplaced = entry.copy !== undefined;
+          const copy = !misplaced && typeof reference === "string" && ATTACHED_COPY_REFERENCE.test(reference)
+            ? reference : undefined;
+          // An invalid reference cannot take the legacy path. For valid and legacy
+          // responses alike, completeFiles also checks the exact offered snapshot.
+          const cacheable = !misplaced && (reference === undefined || copy !== undefined);
+          const previous = have?.get(entry.layer.id);
+          const held = cacheable && previous?.copy === copy ? previous : undefined;
+          // Waiting edits are always sent in full. Never complete a delta with another chat's
+          // waiting edits, even if the response unexpectedly references one of them.
+          const liveOnly = held === undefined || held.sessionId === session ? undefined
+            : (revision: string) => revision.startsWith("mrev_");
+          const files = completeFiles(entry, held, liveOnly);
+          const complete = files !== undefined && compatibleFiles(files, entry.revisions);
+          return { entry, copy, cacheable, files: complete ? files : undefined };
+        }),
+      };
+    }
+
     try {
-      let answer = await request<LoadAnswer>("POST", "/memory/load", input);
-      if (answer.seedWanted) answer = await request<LoadAnswer>("POST", "/memory/load", { ...input, seed: seed?.files ?? {} });
-      if (answer.seedWanted) throw new LittleDBError("LittleDB asked for the seed twice.", 500, "seed_loop");
-      lastKnown.set(memoryKey, answer.files);
-      deps.links.loaded(options.session.id, spec.harnessDir, {
-        layer: spec.layer,
-        space: spec.space,
-        spaceId: answer.space.id,
-        snapshot: answer.snapshot,
-        review: answer.space.review,
-        writable,
-        files: Object.keys(answer.files).length,
-        revisions: answer.revisions,
-      });
-      const cursor: Cursor = { lease: answer.lease, revisions: answer.revisions, writable };
-      return { files: answer.files, cursor, snapshot: answer.snapshot as string | undefined };
+      let answer = await fetchLayers(pinnedLayers === undefined ? offered : undefined);
+      if (pinnedLayers === undefined && answer.layers.some(({ files }) => files === undefined))
+        answer = await fetchLayers(undefined);
+      if (answer.layers.some(({ files }) => files === undefined)) throw new Error("Incomplete attached memory response.");
+      const memory: AttachedMemoryOption[] = [];
+      const layers: AttachedMemoryLayer[] = [];
+      const loadedIds = new Set<string>();
+      let mountedTurn: { id: string | undefined } | undefined;
+      for (const { entry, copy, cacheable, files } of answer.layers) {
+        const { layer, listing, revisions, snapshot, lease } = entry;
+        const { id, slug, name, personal, folder } = layer;
+        const canWrite = writable && layer.writable;
+        const content = files!;
+        loadedIds.add(id);
+        if (cacheable && pinnedLayers === undefined) {
+          attachedCache.set(cacheKey(id), { sessionId: session, files: content, revisions, snapshot, ...(copy === undefined ? {} : { copy }) });
+        }
+        const description = [
+          layer.sharedBy ? `${name}${/[.!?]$/u.test(name) ? "" : "."} ${layer.sharedBy}` : name,
+          layer.belongsShort && `For: ${layer.belongsShort}`,
+          layer.notForShort && `Not for: ${layer.notForShort}`,
+        ].filter(Boolean).join("\n");
+        const guide = attachedGuide(layer);
+        const spec: StoreSpec = {
+          layer: personal ? "user" : "org", space: slug, harnessDir: folder, layerId: id, onStore,
+        };
+        const cursor = {};
+        let loaded = false;
+        const belongsToTurn = ({ session: mounted, turnId }: LoadOptionsLike<unknown>) =>
+          mounted.id === session && (mountedTurn === undefined || mountedTurn.id === turnId);
+        memory.push({
+          harnessDir: folder,
+          description,
+          canWrite: () => canWrite,
+          maxIndexBytes: listing?.bytes ?? listBytes,
+          ...(guide === "" ? {} : { guide }),
+          backend: {
+            includeTurnId: true,
+            async load(context) {
+              if (!belongsToTurn(context) || loaded) throw new Error("An attached memory option is for one turn.");
+              mountedTurn = { id: context.turnId };
+              loaded = true;
+              if (context.turnId !== undefined) {
+                deps.links.loaded(memoryTurnKey(session, context.turnId), folder, {
+                  layer: spec.layer, space: slug, spaceId: id, snapshot, review: layer.review,
+                  writable: canWrite, files: Object.keys(content).length, revisions,
+                });
+              }
+              return { files: { ...content }, cursor, ...(listing === undefined ? {} : { index: [...listing.order] }) };
+            },
+            async store(context) {
+              if (!canWrite) return;
+              if (!belongsToTurn(context) || !loaded || context.cursor !== cursor ||
+                (context.harnessDir !== undefined && context.harnessDir !== folder)) {
+                throw new Error("An attached memory store needs its own turn and cursor.");
+              }
+              const linkSession = context.turnId === undefined ? undefined : memoryTurnKey(session, context.turnId);
+              try {
+                await store(spec, context, { lease, revisions }, linkSession);
+              } catch (error) {
+                throw reportAttachedError("memory.store", error, id);
+              }
+            },
+          },
+        });
+        layers.push({ id, slug, name, personal, folder, writable: canWrite, ...(copy === undefined ? {} : { copy }) });
+      }
+      if (pinnedLayers !== undefined) return { memory, layers, attachments: answer.attachments };
+      if (answer.attachments !== 0) {
+        // A layer without a key in this chat is absent from the response. Retain its ID
+        // for other chats that have a snapshot in their partition.
+        for (const id of knownAttachedLayers.get(scope) ?? []) {
+          if (loadedIds.size >= MAX_ATTACHED_LAYERS) break;
+          loadedIds.add(id);
+        }
+      }
+      knownAttachedLayers.set(scope, loadedIds);
+      return { memory, layers, attachments: answer.attachments };
     } catch (error) {
-      // A mistake in the code (a bad space name, a key without ingest) should be seen; an outage
-      // shouldn't stop the conversation: the last copy this process had, or none.
-      if (error instanceof LittleDBError && !error.retryable) throw error;
-      deps.onError(error, { operation: "memory.load" });
-      const files = lastKnown.get(memoryKey);
-      deps.links.loaded(options.session.id, spec.harnessDir, {
-        layer: spec.layer,
-        space: spec.space,
-        writable,
-        files: Object.keys(files ?? {}).length,
-        fallback: files === undefined ? "empty" : "last_known",
-      });
-      const cursor: Cursor = { revisions: {}, writable };
-      return { files: { ...(files ?? {}) }, cursor, snapshot: undefined };
+      if (pinnedLayers !== undefined) throw new Error("The authorized attached memory view is unavailable.");
+      reportAttachedError("memory.attached", error);
+      return none;
     }
   }
 
-  async function store<TExtraBody>(spec: Spec<TExtraBody>, options: StoreOptionsLike<TExtraBody>) {
-    const cursor = options.cursor as Cursor | undefined;
+  function snapshotAttached(options: SnapshotAttachedMemoryOptions): SnapshotMemoryInstallation {
+    const layers = Object.freeze(options.layers.map(layer => Object.freeze({ ...layer })));
+    const requestForTurn = options.requestForTurn;
+    return Object.freeze({
+      policy: options.policy,
+      layers,
+      async load(context: SnapshotCapabilityContext, turnId: string) {
+        const allowed = await requestForTurn(context);
+        context.signal?.throwIfAborted();
+        const result = await attached({
+          subject: allowed.subject,
+          keys: allowed.keys,
+          managed: allowed.managed,
+          session: context.sessionId,
+          writable: false,
+          listBytes: Math.max(...layers.map(layer => layer.maxIndexBytes)),
+        }, layers);
+        if (result.layers.length !== layers.length) throw new Error("Snapshot memory requires an authorized online view.");
+        const session = { id: context.sessionId };
+        return Promise.all(result.memory.map(async (mount, i) => {
+          const layer = layers[i]!;
+          const { files, index } = await mount.backend.load({ session, turnId });
+          const link = deps.links.loadOf(memoryTurnKey(context.sessionId, turnId), layer.harnessDir);
+          if (link?.snapshot === undefined || link.spaceId !== layer.id || link.writable)
+            throw new Error("The attached memory view has no read-only revision receipt.");
+          return {
+            id: layer.id,
+            harnessDir: layer.harnessDir,
+            receipt: sha256Hex(JSON.stringify([link.snapshot, Object.entries(link.revisions ?? {}).sort(), index])),
+            files,
+            ...(index === undefined ? {} : { index }),
+          };
+        }));
+      },
+    });
+  }
+
+  async function notifyStore<TExtraBody>(
+    spec: StoreSpec,
+    options: StoreOptionsLike<TExtraBody>,
+    outcome: Pick<MemoryStoreReceipt, "status" | "change" | "files">,
+  ) {
+    try {
+      await spec.onStore?.({
+        sessionId: options.session.id,
+        layer: spec.layer,
+        space: spec.space,
+        layerId: spec.layerId,
+        harnessDir: options.harnessDir ?? spec.harnessDir,
+        ...outcome,
+      });
+    } catch (error) {
+      reportAttachedError("memory.onStore", error, spec.layerId);
+    }
+  }
+
+  async function store<TExtraBody>(
+    spec: StoreSpec,
+    options: StoreOptionsLike<TExtraBody>,
+    cursor: Cursor,
+    linkSession: MemoryLinkSession | undefined,
+  ) {
+    const attempted = attemptedFiles(options.changes);
+    if (attempted.length === 0) {
+      await notifyStore(spec, options, { status: "unchanged", files: [] });
+      return;
+    }
+    const paths = attempted.map(({ path }) => path);
+    const linkStored = (status: MemoryStoreLink["status"], change?: string) => {
+      if (linkSession === undefined) return;
+      deps.links.stored(linkSession, spec.harnessDir, {
+        space: spec.space, status,
+        spaceId: spec.layerId,
+        ...(change === undefined ? {} : { change }),
+      });
+    };
+    let answer: StoreAnswer;
+    try {
+      answer = await sendStore(spec, options, cursor, paths, linkSession);
+    } catch (error) {
+      linkStored("not_saved");
+      await notifyStore(spec, options, { status: "not_saved", files: attempted });
+      throw error;
+    }
+    const change = answer.change === undefined ? {} : { change: answer.change };
+    linkStored(answer.status, answer.change);
+    const operations = new Map(attempted.map(({ path, op }) => [path, op]));
+    const files = answer.status === "unchanged" ? [] : answer.revisions?.map(({ path, op, revision }) => ({
+      path, op: op ?? operations.get(path) ?? "put", revision,
+    })) ?? attempted;
+    await notifyStore(spec, options, { status: answer.status, files, ...change });
+  }
+
+  async function sendStore<TExtraBody>(
+    spec: StoreSpec,
+    options: StoreOptionsLike<TExtraBody>,
+    cursor: Cursor,
+    paths: readonly string[],
+    linkSession: MemoryLinkSession | undefined,
+  ): Promise<StoreAnswer> {
     const created = Object.fromEntries(Object.entries(options.changes.created).map(([p, bytes]) => [p, decoder.decode(bytes)]));
     const updated = Object.fromEntries(Object.entries(options.changes.updated).map(([p, bytes]) => [p, decoder.decode(bytes)]));
     const deleted = [...options.changes.deleted];
-    const paths = [...Object.keys(created), ...Object.keys(updated), ...deleted];
-    if (paths.length === 0) return;
-    if (cursor?.lease === undefined) {
-      deps.links.stored(options.session.id, spec.harnessDir, { space: spec.space, status: "not_saved" });
-      deps.onError(
-        new Error(`memory ${spec.space}: this turn loaded it while LittleDB was unreachable, so its changes (${paths.join(", ")}) were not saved.`),
-        { operation: "memory.store" },
-      );
-      return;
-    }
     const base: Record<string, string> = {};
     for (const path of [...Object.keys(updated), ...deleted]) {
       const revision = cursor.revisions[path];
       if (revision !== undefined) base[path] = revision;
     }
-    const turn = deps.links.turnOf(options.session.id);
-    const by = spec.layer === "user" ? spec.person(options.extraBody) : spec.by(options.extraBody);
+    const turn = linkSession === undefined ? undefined : deps.links.turnOf(linkSession);
     // The step (span) in this turn's trace that wrote each file, when the tracer saw it.
-    const wrote = deps.links.takeSteps(options.session.id, spec.harnessDir);
+    const wrote = linkSession === undefined ? {} : deps.links.takeSteps(linkSession, spec.harnessDir);
     const steps = Object.fromEntries(paths.flatMap((path) => (wrote[path] === undefined ? [] : [[path, wrote[path]]])));
-    const answer = await request<StoreAnswer>("POST", "/memory/store", {
+    return await request<StoreAnswer>("POST", "/memory/store", {
       lease: cursor.lease,
       created,
       updated,
@@ -417,157 +762,67 @@ export function createManagedMemory(deps: Deps): ManagedMemory {
       ...(turn?.traceId === undefined ? {} : { traceId: turn.traceId }),
       ...(turn?.said === undefined ? {} : { said: clipText(turn.said, 4000) }),
       ...(Object.keys(steps).length === 0 ? {} : { steps }),
-      ...(by === undefined ? {} : { by: { id: by.id, ...(by.label === undefined ? {} : { label: by.label }), ...(by.role === undefined ? {} : { role: by.role }) } }),
     });
-    deps.links.stored(options.session.id, spec.harnessDir, { space: spec.space, status: answer.status, ...(answer.change === undefined ? {} : { change: answer.change }) });
   }
 
-  /** Offline: the folder this turn's copy lives in, seeded the first time. */
-  function localFolder<TExtraBody>(spec: Spec<TExtraBody>, extraBody: TExtraBody | undefined): string {
-    const root = resolve(deps.localDir!);
-    const org = encodeURIComponent(spec.org(extraBody));
-    const folder =
-      spec.layer === "org"
-        ? join(root, "org", org, spec.space)
-        : join(root, "people", org, encodeURIComponent(spec.person(extraBody)!.id), spec.space);
-    if (!existsSync(folder)) {
-      mkdirSync(folder, { recursive: true });
-      for (const [path, content] of Object.entries(spec.seed()?.files ?? {})) {
-        const target = join(folder, ...path.split("/"));
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, content);
+  function layers<TExtraBody>(options: LayersMemoryOptions<TExtraBody>): LayersMemory<TExtraBody> {
+    if (typeof options?.subject !== "string" || !options.subject.trim()) {
+      throw new TypeError("db.memory.layers needs a subject.");
+    }
+    const { subject, keys, name, canWrite, listBytes, onStore } = options;
+    async function resolve(turn: LayerTurn<TExtraBody>, readOnly: boolean, signal?: AbortSignal): Promise<AttachedMemoryResult> {
+      if (deps.offline) return { memory: [], layers: [], attachments: undefined };
+      try {
+        const supplied = await keys?.(turn);
+        if (supplied != null && (typeof supplied !== "object" ||
+          ![Object.prototype, null].includes(Object.getPrototypeOf(supplied)))) {
+          throw new TypeError("Memory keys must be a record.");
+        }
+        const entries: [string, string][] = [];
+        for (const [key, value] of Object.entries(supplied ?? {})) {
+          if (value == null || (typeof value === "string" && !value.trim())) continue;
+          if (typeof value !== "string") throw new TypeError("Memory keys must contain strings.");
+          entries.push([key, value]);
+        }
+        const userLabel = name?.(turn);
+        if (userLabel != null && typeof userLabel !== "string") throw new TypeError("Memory name must be a string.");
+        const writable = !readOnly && (canWrite === undefined || (await canWrite(turn)) === true);
+        signal?.throwIfAborted();
+        return await attached({
+          subject, session: turn.session.id, keys: Object.fromEntries(entries),
+          writable,
+          ...(userLabel == null ? {} : { userLabel }),
+          ...(listBytes === undefined ? {} : { listBytes }),
+          ...(onStore === undefined ? {} : { onStore }),
+        }, undefined, signal);
+      } catch (failure) {
+        signal?.throwIfAborted();
+        reportAttachedError("memory.attached", failure);
+        return { memory: [], layers: [], attachments: undefined };
       }
     }
-    return folder;
-  }
-
-  function option<TExtraBody>(spec: Spec<TExtraBody>, shared: SharedOptions<TExtraBody>): ManagedMemoryOption<TExtraBody> {
-    const instructions = [spec.layer === "org" && (spec.review ?? "person") === "person" && deps.localDir === undefined ? REVIEW_NOTE : undefined, shared.instructions?.trim()]
-      .filter((s): s is string => s !== undefined && s.length > 0)
-      .join("\n\n");
-    const info: ManagedMemoryInfo<TExtraBody> = {
-      layer: spec.layer,
-      space: spec.space,
-      description: spec.description,
-      async read({ extraBody, sessionId, subject }) {
-        if (deps.localDir !== undefined) {
-          const folder = localFolder(spec, extraBody);
-          return { layer: spec.layer, space: spec.space, description: spec.description, files: readFolder(folder), snapshot: undefined };
-        }
-        const readOnly: Spec<TExtraBody> = { ...spec, canWrite: () => false };
-        const loaded = await load(readOnly, { ...(extraBody === undefined ? {} : { extraBody }), session: { id: sessionId } }, subject);
-        return { layer: spec.layer, space: spec.space, description: spec.description, files: loaded.files, snapshot: loaded.snapshot };
-      },
-    };
-    const base = {
-      harnessDir: spec.harnessDir,
-      ...(spec.description === undefined ? {} : { description: spec.description }),
-      ...(instructions.length === 0 ? {} : { instructions }),
-      ...(shared.maxIndexBytes === undefined ? {} : { maxIndexBytes: shared.maxIndexBytes }),
-      ...(shared.skill === false ? { skill: false as const } : {}),
-      canWrite: spec.canWrite,
-      [MANAGED]: info,
-    };
-    if (deps.localDir !== undefined) {
-      // A folder per copy, read at load and written at store (Harness's own sourceDir must live in its dataDir).
-      return {
-        ...base,
-        backend: {
-          load: async ({ extraBody }) => ({ files: readFolder(localFolder(spec, extraBody)), cursor: { revisions: {}, writable: true } }),
-          store: async ({ extraBody, changes }) => {
-            const folder = localFolder(spec, extraBody);
-            for (const [path, bytes] of [...Object.entries(changes.created), ...Object.entries(changes.updated)]) {
-              const target = join(folder, ...path.split("/"));
-              mkdirSync(dirname(target), { recursive: true });
-              writeFileSync(target, bytes);
-            }
-            for (const path of changes.deleted) rmSync(join(folder, ...path.split("/")), { force: true });
-          },
-        },
-      };
-    }
     return {
-      ...base,
-      backend: {
-        load: async (options) => {
-          const { files, cursor } = await load(spec, options);
-          return { files, cursor };
-        },
-        store: (options) => store(spec, options),
+      async forTurn(turn) {
+        turn.abortSignal?.throwIfAborted();
+        return (await resolve({ session: turn.session, extraBody: turn.extraBody }, false, turn.abortSignal)).memory;
       },
-    };
-  }
-
-  function orgOf<TExtraBody>(fn: SharedOptions<TExtraBody>["org"], helper: string) {
-    return (extraBody: TExtraBody | undefined): string => {
-      if (fn === undefined) return "default";
-      const org = fn({ extraBody });
-      if (typeof org !== "string" || org.length === 0) throw new TypeError(`${helper}: org returned nothing for this turn, so it can't tell whose memory to load.`);
-      return checkKey(org, "org");
+      async [READ_LAYERS](turn) {
+        const result = await resolve(turn, true);
+        const turnId = turn.session.id;
+        return Promise.all(result.memory.map(async (mount, i) => {
+          const layer = result.layers[i]!;
+          const { files } = await mount.backend.load({ session: turn.session, turnId });
+          const snapshot = deps.links.loadOf(memoryTurnKey(turn.session.id, turnId), layer.folder)?.snapshot;
+          return { layer: layer.personal ? "user" : "org", space: layer.slug, description: mount.description, files, snapshot };
+        }));
+      },
     };
   }
 
   return {
-    org<TExtraBody = unknown>(options: OrgMemoryOptions<TExtraBody>) {
-      if (typeof options?.space !== "string" || !SPACE.test(options.space)) {
-        throw new TypeError("db.memory.org needs a space: lowercase letters, digits, '.', '_' or '-', up to 64.");
-      }
-      if (options.review !== undefined && !["person", "after", "none"].includes(options.review)) {
-        throw new TypeError('db.memory.org: review is "person", "after" or "none".');
-      }
-      let seed: Seed | null | undefined;
-      const by = options.by;
-      const spec: Spec<TExtraBody> = {
-        layer: "org",
-        space: options.space,
-        harnessDir: options.harnessDir ?? `/persistent/org/${options.space}`,
-        description: options.description,
-        review: options.review,
-        org: orgOf(options.org, "db.memory.org"),
-        person: () => undefined,
-        by: (extraBody) => {
-          const who = by?.({ extraBody });
-          return isPerson(who) ? who : undefined;
-        },
-        canWrite: options.canWrite ?? (() => false),
-        seed: () => {
-          if (seed === undefined) {
-            const files = seedFiles(options.seed);
-            seed = files === undefined ? null : seedOf(files);
-          }
-          return seed ?? undefined;
-        },
-      };
-      return option(spec, options);
-    },
-
-    user<TExtraBody = unknown>(options: UserMemoryOptions<TExtraBody>) {
-      if (typeof options?.user !== "function") throw new TypeError("db.memory.user needs user: ({ extraBody }) => ({ id, label }).");
-      const space = options.space ?? "me";
-      if (!SPACE.test(space)) throw new TypeError("db.memory.user: space is lowercase letters, digits, '.', '_' or '-', up to 64.");
-      const userFn = options.user;
-      const person = (extraBody: TExtraBody | undefined): MemoryPerson => {
-        const who = userFn({ extraBody });
-        const found = typeof who === "string" ? { id: who } : isPerson(who) ? who : undefined;
-        if (found === undefined || found.id.length === 0) throw new TypeError("db.memory.user: user returned nobody for this turn, so it can't tell whose memory to load.");
-        checkKey(found.id, "user id");
-        return found;
-      };
-      const spec: Spec<TExtraBody> = {
-        layer: "user",
-        space,
-        harnessDir: options.harnessDir ?? (space === "me" ? "/persistent/me" : `/persistent/me-${space}`),
-        description: options.description,
-        review: undefined,
-        org: orgOf(options.org, "db.memory.user"),
-        person,
-        by: person,
-        canWrite: options.canWrite ?? (() => true),
-        seed: () => undefined,
-      };
-      return option(spec, options);
-    },
-
+    layers,
+    attached,
+    snapshotAttached,
     handler(options) {
       if (typeof options?.authorize !== "function") throw new TypeError("db.memory.handler needs an authorize(request) function.");
       const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -579,7 +834,6 @@ export function createManagedMemory(deps: Deps): ManagedMemory {
           if (who === null || who === undefined || typeof who.user !== "string" || who.user.length === 0) return problem(401, "unauthorized", "Sign in to see your memory.");
           const query = new URLSearchParams({ user: who.user, ...(who.org === undefined ? {} : { org: who.org }) });
           const url = new URL(request.url, "http://localhost");
-          if (deps.localDir !== undefined) return localHandler(request.method, url, who);
           if (request.method === "GET") {
             const raw = await deps.transport.request<{ spaces: { space: { slug: string; description: string | null }; files: { path: string; summary: string | null; content: string; updatedAt: string | null }[] }[] }>(
               "GET",
@@ -614,67 +868,10 @@ export function createManagedMemory(deps: Deps): ManagedMemory {
 
     async forgetUser(options) {
       const query = new URLSearchParams({ user: checkKey(options.user, "user"), ...(options.org === undefined ? {} : { org: options.org }) });
-      if (deps.localDir !== undefined) return { files: forgetLocal(options) };
       return await deps.transport.request<{ files: number }>("DELETE", `/memory/person?${query}`);
     },
   };
 
-  // --- Offline: a person's folders under <localDir>/people/<org>/<user>/<space> ---------------------
-
-  function personDir(who: { readonly user: string; readonly org?: string | undefined }): string {
-    return join(resolve(deps.localDir!), "people", encodeURIComponent(who.org ?? "default"), encodeURIComponent(checkKey(who.user, "user")));
-  }
-
-  function forgetLocal(who: { readonly user: string; readonly org?: string | undefined }): number {
-    const dir = personDir(who);
-    if (!existsSync(dir)) return 0;
-    const spaces = readdirSync(dir).filter((name) => statSync(join(dir, name)).isDirectory());
-    const files = spaces.reduce((n, space) => n + Object.keys(readFolder(join(dir, space))).length, 0);
-    rmSync(dir, { recursive: true, force: true });
-    return files;
-  }
-
-  function localHandler(method: string, url: URL, who: { readonly user: string; readonly org?: string | undefined }): Response {
-    const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
-    const dir = personDir(who);
-    if (method === "GET") {
-      const spaces = existsSync(dir) ? readdirSync(dir).filter((name) => statSync(join(dir, name)).isDirectory()).sort() : [];
-      const out: PersonMemory = {
-        spaces: spaces.map((space) => ({
-          space,
-          description: null,
-          files: Object.entries(readFolder(join(dir, space))).map(([path, content]) => ({
-            path,
-            summary: localSummary(content),
-            content,
-            updatedAt: statSync(join(dir, space, ...path.split("/"))).mtime.toISOString(),
-          })),
-        })),
-      };
-      return reply(200, out);
-    }
-    const path = url.searchParams.get("path");
-    if (path !== null) {
-      const space = url.searchParams.get("space") ?? "me";
-      const parts = path.split("/");
-      if (!SPACE.test(space) || parts.some((part) => part === "" || part === "." || part === "..")) return reply(400, { error: { code: "bad_request", message: "Not a memory path." } });
-      const target = join(dir, space, ...parts);
-      if (!existsSync(target)) return reply(404, { error: { code: "not_found", message: "There is no such memory." } });
-      rmSync(target, { force: true });
-      return reply(200, { forgotten: path });
-    }
-    if (url.searchParams.get("all") !== "true") return reply(400, { error: { code: "bad_request", message: "Say what to forget: ?space=&path= for one file, or ?all=true for everything." } });
-    return reply(200, { forgotten: "all", files: forgetLocal(who) });
-  }
-}
-
-/** A file's line in a list: its frontmatter description, else its first line of text. */
-function localSummary(content: string): string | null {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(content);
-  const description = front ? /^description:[ \t]*(.+)$/mu.exec(front[1]!)?.[1]?.trim() : undefined;
-  if (description) return description.replace(/^"(.*)"$/u, "$1");
-  const body = front ? content.slice(front[0].length) : content;
-  return body.split("\n").map((line) => line.trim()).find((line) => line.length > 0)?.slice(0, 200) ?? null;
 }
 
 // --- Workflows ----------------------------------------------------------------------------------
@@ -688,20 +885,15 @@ export type WorkflowMemory = {
   note(): string;
 };
 
-export async function readWorkflowMemory(
-  memories: readonly ManagedMemoryOption<never>[] | readonly ManagedMemoryOption<unknown>[],
-  options: { readonly extraBody?: unknown; readonly sessionId: string; readonly subject: string },
+export async function readWorkflowMemory<TExtraBody>(
+  memory: LayersMemory<TExtraBody> | undefined,
+  context: LayerTurn<TExtraBody>,
 ): Promise<WorkflowMemory> {
-  const loaded: LoadedMemory[] = [];
-  for (const memory of memories as readonly ManagedMemoryOption<unknown>[]) {
-    const info = memory[MANAGED];
-    if (info === undefined) throw new TypeError("managedWorkflow memory takes db.memory.org(...) or db.memory.user(...).");
-    loaded.push(await info.read({ extraBody: options.extraBody, sessionId: options.sessionId, subject: options.subject }));
-  }
+  const loaded = memory === undefined ? [] : await memory[READ_LAYERS](context);
   return {
     loaded,
     note() {
-      const parts = ["# Memory", "What the organization has learned, kept in LittleDB. Use it; it is read-only here."];
+      const parts = ["# Memory", "Read-only layers kept in LittleDB."];
       for (const m of loaded) {
         parts.push(`## ${m.space}`);
         if (m.description !== undefined) parts.push(m.description);
@@ -714,9 +906,4 @@ export async function readWorkflowMemory(
       return bytes <= NOTE_MAX_BYTES ? text : `${Buffer.from(text).subarray(0, NOTE_MAX_BYTES).toString("utf8")}\n\n(Cut at ${NOTE_MAX_BYTES / 1024} KB.)`;
     },
   };
-}
-
-/** Whether a value is one of these options (for a memory array that mixes in your own). */
-export function isManagedMemory(value: unknown): value is ManagedMemoryOption<unknown> {
-  return typeof value === "object" && value !== null && MANAGED in value;
 }

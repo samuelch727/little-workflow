@@ -4,8 +4,8 @@ description: Create a Node or Next.js project with a Little Harness agent, or ad
 ---
 
 `little setup` is the guided way to start a project. It ships with Little
-Workflow, in this release as `@little-stack/workflow` `0.2.0-alpha.3`
-(3 November 2026) on the `alpha` and `latest` tags. It always includes a Little
+Workflow, published as `@little-stack/workflow` `0.2.0-alpha.5` on `alpha`.
+The `latest` tag remains `0.2.0-alpha.3`. It always includes a Little
 Harness agent. A sample durable Little Workflow is optional.
 
 This page is the canonical setup guide. The full command and flag reference is
@@ -90,7 +90,8 @@ recovered.
   assumptions.
 - **Replace local storage.** The generated filesystem and SQLite persistence is
   for local development.
-- **LittleDB and workspaces beyond your machine are not part of setup.** Neither is published on npm.
+- **LittleDB is published.** Setup prepares a LittleDB-managed starter only with `--littledb`; sign in and deploy separately.
+- **Workspaces beyond your machine stay outside setup.**
 
 ## Recover an interrupted setup
 
@@ -117,7 +118,11 @@ installer. See [Setup Recovery](/docs/workflow/v0.1.0-alpha/reference/setup-reco
   to define and run your own workflow.
 - [How they fit](/docs/how-they-fit) for what each product owns.
 
-## Existing projects and LittleDB (next alpha)
+<a id="existing-projects-and-littledb-next-alpha" />
+
+## Existing projects and LittleDB
+
+Follow the [LittleDB Quickstart](/docs/littledb/quickstart) to sign in, deploy, and find your first trace.
 
 For an existing project that is not a Next.js App Router app, use the additive
 `existing-node` template. It preserves your scripts and configuration and offers
@@ -146,7 +151,7 @@ npx @little-stack/workflow@alpha setup --here --template existing-next --littled
 npx @little-stack/workflow@alpha setup --here --template existing-node --littledb --yes --install --verify
 ```
 
-These additions ship in alpha.4. The LittleDB command needs an account; see [release status](/docs/releases).
+These additions ship in alpha.5. The LittleDB command needs an account; see [release status](/docs/releases).
 
 ## Move a Little project to LittleDB's model
 

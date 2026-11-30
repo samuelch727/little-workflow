@@ -1,0 +1,527 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHarness, createHarnessSnapshotRegistry, generateHarness, localHost } from "@little-stack/harness";
+import { MockLanguageModelV3 } from "ai/test";
+import { describe, expect, it } from "vitest";
+import { createLittleDB } from "./client.js";
+import type { SpanInput } from "./contract.js";
+import type { Exporter, LittleDBErrorHandler } from "./exporter.js";
+import { createHarnessTracer, createManagedMemory, createMemoryLinks, createTransport } from "./harness/index.js";
+import { LittleDBError, type AttachedMemoryOptions, type MemoryStoreReceipt } from "./index.js";
+
+const chat: AttachedMemoryOptions = {
+  subject: "desk", session: "chat-1",
+  keys: { person: "u:synthetic", project: "first" },
+  userLabel: "Synthetic Label",
+  managed: { agent: "agt_desk", scope: "production", person: "end-user-token" },
+};
+
+function layer(slug: string, personal = false) {
+  return {
+    layer: {
+      id: `msp_${slug}`, slug, name: slug === "project" ? "Project" : "Personal",
+      personal, folder: `/persistent/memory/${slug}`, writable: !personal, review: "none",
+      sharedBy: personal ? "Only this person sees this." : "Shared with the project.",
+      belongsShort: "The first sentence.", notForShort: "Other topics.",
+      belongs: "The first sentence. More context here.", notFor: "Other topics. More about exclusions.",
+      examples: [{ text: "A decision", belongs: true }, { text: "A nickname", belongs: false }],
+    },
+    listing: { bytes: personal ? 650 : 850, order: ["b.md", "a.md"] },
+    snapshot: `msnap_${slug}`, lease: `lease_${slug}`,
+    files: { "a.md": "synthetic A", "b.md": "synthetic B" },
+    revisions: { "a.md": "mrev_a", "b.md": "mrev_b" },
+  };
+}
+
+function withCopy<C>(entry: ReturnType<typeof layer>, copy: C) {
+  return { ...entry, layer: { ...entry.layer, copy } };
+}
+
+function fixture() {
+  const pending: (object | number)[] = [];
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  const errors: { error: unknown; operation: string }[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    calls.push({ path, body: JSON.parse(String(init?.body)) });
+    const response = pending.shift();
+    if (response === undefined) throw new Error("Missing synthetic response");
+    if (response instanceof Error) throw response;
+    if (response instanceof Response) return response;
+    if (typeof response === "number") return Response.json({ error: { message: "private response text" } }, { status: response });
+    return Response.json(response);
+  };
+  const connection = { url: "https://memory.invalid", apiKey: "synthetic", fetch: fetcher };
+  const onError: LittleDBErrorHandler = (error, { operation }) => { errors.push({ error, operation }); };
+  return { calls, errors, pending, onError, connection };
+}
+
+const read = (session = chat.session, turnId = "turn-1") => ({ session: { id: session }, turnId });
+
+function rejectedResponse(status: number, code: string) {
+  return Response.json({
+    error: { code, message: "synthetic provider text", details: { label: "synthetic label", value: "synthetic value" } },
+  }, { status });
+}
+
+function expectDiagnostic(error: unknown, status: number, code: string, message: string) {
+  expect(error).toBeInstanceOf(LittleDBError);
+  expect(error).toMatchObject({ status, code, message });
+  const diagnostic = error as LittleDBError;
+  expect(diagnostic.details).toBeUndefined();
+  expect(diagnostic.hint).toBeUndefined();
+  expect(diagnostic.problem).toBeUndefined();
+  expect(diagnostic.cause).toBeUndefined();
+}
+
+describe("read-only attached memory for snapshots", () => {
+  it("uses fresh online read-only views and keeps the scoped revision receipt outside the snapshot", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const project = layer("project");
+    const view = { ...project, layer: { ...project.layer, writable: false } };
+    const digest = ("sha256:" + "a".repeat(64)) as `sha256:${string}`;
+    const installation = db.memory.snapshotAttached({
+      policy: digest,
+      layers: [{ id: view.layer.id, harnessDir: view.layer.folder, maxIndexBytes: 512 }],
+      requestForTurn: async () => ({ subject: chat.subject, keys: chat.keys, managed: chat.managed! }),
+    });
+    const registry = await createHarnessSnapshotRegistry({
+      runtime: digest,
+      tools: {},
+      envelope: { allowedTools: ["read_file"] },
+      capabilities: { installation: digest, authorize: async () => "authorized_scope", memory: installation },
+    });
+    const model = new MockLanguageModelV3();
+    const snapshot = await registry.snapshot(registry.admit({ harnessFormat: 1, system: "Fixture", files: {} }).content, {
+      model, ...registry.capabilityPins!,
+    });
+    const turn = { snapshot, sessionId: chat.session };
+    const modified = { ...view, snapshot: "msnap_revised" };
+    pending.push({ layers: [view] }, { layers: [view] }, { layers: [modified] });
+    const first = await installation.load(turn, "first");
+    const next = await installation.load(turn, "second");
+    const changed = await installation.load(turn, "third");
+    expect(first).toEqual([{
+      id: view.layer.id, harnessDir: view.layer.folder, receipt: expect.any(String),
+      files: view.files, index: view.listing.order,
+    }]);
+    expect(next).toEqual(first);
+    expect(changed[0]?.receipt).not.toEqual(first[0]?.receipt);
+    expect(JSON.stringify(snapshot)).not.toMatch(/synthetic A|msnap_project|authorized_scope/);
+    for (const call of calls) {
+      expect(call).toMatchObject({ path: "/v1/memory/layers/load", body: { writable: false, list: { bytes: 512 } } });
+      expect(call.body).not.toHaveProperty("have");
+    }
+
+    pending.push({ layers: [] }, { layers: [project] }, { layers: [{ ...view, since: view.snapshot, files: {} }] }, 503, 503);
+    for (const label of ["missing", "writable", "delta", "unavailable"]) {
+      await expect(installation.load(turn, label)).rejects.toThrow(/view is unavailable/);
+    }
+    expect(calls).toHaveLength(8);
+    expect(calls.every(call => call.path === "/v1/memory/layers/load")).toBe(true);
+  });
+});
+
+describe("attached memory", () => {
+  it("loads two ordered mounts in one request and uses the authorized listing and guide", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const project = withCopy(layer("project"), "A");
+    const personal = layer("personal", true);
+    pending.push({ attachments: 3, layers: [project, personal] });
+    const { memory, layers, attachments } = await db.memory.attached({ ...chat, listBytes: 1500 });
+    expect(calls).toEqual([{
+      path: "/v1/memory/layers/load",
+      body: { ...chat, listBytes: undefined, writable: true, list: { bytes: 1500 } },
+    }]);
+    expect(attachments).toBe(3);
+    expect(layers).toEqual([
+      { id: "msp_project", slug: "project", name: "Project", personal: false, folder: "/persistent/memory/project", writable: true, copy: "A" },
+      { id: "msp_personal", slug: "personal", name: "Personal", personal: true, folder: "/persistent/memory/personal", writable: false },
+    ]);
+    expect(memory.map((option) => [option.harnessDir, option.maxIndexBytes, option.canWrite({})])).toEqual([
+      ["/persistent/memory/project", 850, true], ["/persistent/memory/personal", 650, false],
+    ]);
+    expect(memory[0]!.description).toBe("Project. Shared with the project.\nFor: The first sentence.\nNot for: Other topics.");
+    expect(memory[0]!.guide).toContain("For: The first sentence. More context here.\n\nNot for: Other topics. More about exclusions.");
+    expect(memory[0]!.guide).toContain("- Belongs: A decision\n- Does not belong: A nickname");
+    expect(await memory[0]!.backend.load(read())).toMatchObject({ files: project.files, index: ["b.md", "a.md"] });
+    expect(await memory[1]!.backend.load(read())).toMatchObject({ files: personal.files });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("sends app-key attribution only on the load and preserves omitted response fields", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const { managed: _managed, ...appChat } = chat;
+    pending.push({ layers: [] }, { attachments: 0, layers: [] });
+    expect(await db.memory.attached(appChat)).toEqual({ memory: [], layers: [], attachments: undefined });
+    expect(calls[0]!.body).toEqual({
+      ...appChat, by: { id: chat.keys.person, label: chat.userLabel }, writable: true, list: { bytes: 8000 },
+    });
+    expect(await db.memory.attached({ ...appChat, keys: {}, writable: false })).toEqual({ memory: [], layers: [], attachments: 0 });
+    expect(calls[1]!.body).not.toHaveProperty("by");
+  });
+
+  it("completes only the layers authorized by a fresh matching delta", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const project = withCopy(layer("project"), "Ab_-".repeat(50));
+    const personal = layer("personal", true);
+    pending.push(
+      { attachments: 2, layers: [project, personal] },
+      { attachments: 2, layers: [{ ...project, since: project.snapshot, files: {} }] },
+      { attachments: 2, layers: [personal] },
+    );
+    await db.memory.attached(chat);
+    const next = await db.memory.attached({ ...chat, session: "chat-2" });
+    expect(calls[1]!.body.have).toEqual({ msp_project: project.snapshot, msp_personal: personal.snapshot });
+    expect(calls[1]!.body).not.toHaveProperty("copy");
+    expect(next.layers.map(({ id }) => id)).toEqual([project.layer.id]);
+    expect(next.layers[0]!.copy).toBe(project.layer.copy);
+    expect(await next.memory[0]!.backend.load(read("chat-2"))).toMatchObject({ files: project.files });
+    await db.memory.attached({ ...chat, keys: { ...chat.keys, project: "second" } });
+    expect(calls[2]!.body).not.toHaveProperty("have");
+  });
+
+  it("completes legacy deltas within the same input partition and separates orgs and agent scopes", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const project = layer("project");
+    const response = { attachments: 1, layers: [project] };
+    pending.push(response, { attachments: 1, layers: [{ ...project, files: {}, since: project.snapshot }] }, response, response, response, response);
+    await db.memory.attached(chat);
+    const next = await db.memory.attached(chat);
+    expect(next.layers[0]).not.toHaveProperty("copy");
+    expect(await next.memory[0]!.backend.load(read())).toMatchObject({ files: project.files });
+    await db.memory.attached({ ...chat, keys: { ...chat.keys, project: "second" } });
+    await db.memory.attached({ ...chat, keys: { ...chat.keys, org: "another" } });
+    await db.memory.attached({ ...chat, managed: { ...chat.managed!, scope: "branch:other" } });
+    await db.memory.attached({ ...chat, managed: { ...chat.managed!, agent: "agt_other" } });
+    expect(calls[1]!.body.have).toEqual({ msp_project: project.snapshot });
+    expect(calls.slice(2).map(({ body }) => body.have)).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it.each([
+    { reason: "the copy changed", held: "copy_one", fresh: "copy_two", since: "msnap_project" },
+    { reason: "the snapshot differs", held: "copy_one", fresh: "copy_one", since: "msnap_different" },
+    { reason: "a copy first appears", held: undefined, fresh: "copy_one", since: "msnap_project" },
+    { reason: "a previously present copy is absent", held: "copy_one", fresh: undefined, since: "msnap_project" },
+  ])("loads in full when $reason", async ({ held, fresh, since }) => {
+    const { calls, errors, pending, connection, onError } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const project = layer("project");
+    const full = {
+      ...withCopy(project, fresh), snapshot: "msnap_fresh",
+      files: { "a.md": "fresh synthetic file", "b.md": "another fresh synthetic file" },
+    };
+    pending.push(
+      { attachments: 1, layers: [withCopy(project, held)] },
+      { attachments: 1, layers: [{ ...withCopy(project, fresh), since, files: {} }] },
+      { attachments: 1, layers: [full] },
+    );
+    await db.memory.attached(chat);
+    const next = await db.memory.attached(chat);
+    expect(calls[1]!.body.have).toEqual({ msp_project: project.snapshot });
+    expect(calls[2]!.body).toEqual(calls[0]!.body);
+    expect(next.layers[0]!.copy).toBe(fresh);
+    expect(await next.memory[0]!.backend.load(read())).toMatchObject({ files: full.files });
+    expect(errors).toEqual([]);
+  });
+
+  it.each([
+    ["empty", ""],
+    ["too long", "a".repeat(201)],
+    ["punctuated", "copy.invalid"],
+    ["non-ASCII", "copié"],
+    ["a trailing newline", "copy_one\n"],
+    ["null", null],
+    ["numeric", 42],
+  ])("loads in full for a delta with %s copy metadata", async (_reason, copy) => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const project = layer("project");
+    const full = { ...withCopy(project, "copy_fresh"), files: { ...project.files, "a.md": "fresh synthetic file" } };
+    pending.push(
+      { attachments: 1, layers: [project] },
+      { attachments: 1, layers: [{ ...withCopy(project, copy), since: project.snapshot, files: {} }] },
+      { attachments: 1, layers: [full] },
+    );
+    await db.memory.attached(chat);
+    const next = await db.memory.attached(chat);
+    expect(calls[1]!.body.have).toEqual({ msp_project: project.snapshot });
+    expect(calls[2]!.body).not.toHaveProperty("have");
+    expect(next.layers[0]!.copy).toBe(full.layer.copy);
+    expect(await next.memory[0]!.backend.load(read())).toMatchObject({ files: full.files });
+  });
+
+  it("mounts a complete authorized response without exposing or retaining its malformed copy metadata", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const project = layer("project");
+    pending.push({ attachments: 1, layers: [withCopy(project, "invalid copy")] }, { attachments: 1, layers: [project] });
+    const first = await db.memory.attached(chat);
+    expect(first.layers[0]).not.toHaveProperty("copy");
+    expect(await first.memory[0]!.backend.load(read())).toMatchObject({ files: project.files });
+    await db.memory.attached(chat);
+    expect(calls.map(({ body }) => body.have)).toEqual([undefined, undefined]);
+  });
+
+  it("loads in full when a copy reference appears outside the layer metadata", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const project = layer("project");
+    pending.push(
+      { attachments: 1, layers: [project] },
+      { attachments: 1, layers: [{ ...project, copy: "misplaced_reference", files: {}, since: project.snapshot }] },
+      { attachments: 1, layers: [withCopy(project, "copy_fresh")] },
+    );
+    await db.memory.attached(chat);
+    const next = await db.memory.attached(chat);
+    expect(calls[1]!.body.have).toEqual({ msp_project: project.snapshot });
+    expect(calls[2]!.body).not.toHaveProperty("have");
+    expect(next.layers[0]!.copy).toBe("copy_fresh");
+  });
+
+  it("offers and completes snapshots independently for two copies of one layer", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const first = withCopy(layer("project"), "copy_first");
+    const second = {
+      ...withCopy(first, "copy_second"), snapshot: "msnap_second",
+      files: { ...first.files, "a.md": "fixture file for the second copy" },
+    };
+    const otherChat = { ...chat, session: "chat-2", keys: { ...chat.keys, project: "second" } };
+    pending.push(
+      { attachments: 1, layers: [first] },
+      { attachments: 1, layers: [second] },
+      { attachments: 1, layers: [{ ...first, files: {}, since: first.snapshot }] },
+      { attachments: 1, layers: [{ ...second, files: {}, since: second.snapshot }] },
+    );
+    await db.memory.attached(chat);
+    await db.memory.attached(otherChat);
+    const left = await db.memory.attached(chat);
+    const right = await db.memory.attached(otherChat);
+    expect(calls.map(({ body }) => body.have)).toEqual([
+      undefined, undefined, { msp_project: first.snapshot }, { msp_project: second.snapshot },
+    ]);
+    expect(left.layers[0]!.copy).toBe(first.layer.copy);
+    expect(right.layers[0]!.copy).toBe(second.layer.copy);
+    expect(await left.memory[0]!.backend.load(read())).toMatchObject({ files: first.files });
+    expect(await right.memory[0]!.backend.load(read(otherChat.session))).toMatchObject({ files: second.files });
+  });
+
+  it("returns no mounts when a full load after a copy mismatch is refused", async () => {
+    const { calls, errors, pending, connection, onError } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const project = withCopy(layer("project"), "copy_known");
+    pending.push(
+      { attachments: 1, layers: [project] },
+      { attachments: 1, layers: [{ ...withCopy(project, "copy_other"), files: {}, since: project.snapshot }] },
+      rejectedResponse(403, "forbidden"),
+    );
+    await db.memory.attached(chat);
+    expect(await db.memory.attached(chat)).toEqual({ memory: [], layers: [], attachments: undefined });
+    expect(calls[1]!.body.have).toEqual({ msp_project: project.snapshot });
+    expect(calls[2]!.body).toEqual(calls[0]!.body);
+    expect(errors.map(({ operation }) => operation)).toEqual(["memory.attached"]);
+    expectDiagnostic(errors[0]?.error, 403, "forbidden", "Could not load attached memory. (HTTP 403, forbidden)");
+  });
+
+  it("reports a failed full load without including malformed copy or key metadata", async () => {
+    const { calls, errors, pending, connection, onError } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const project = withCopy(layer("project"), "copy_known");
+    const incomplete = {
+      attachments: 1,
+      layers: [{ ...withCopy(project, "invalid copy"), files: {}, since: project.snapshot }],
+    };
+    pending.push({ attachments: 1, layers: [project] }, incomplete, incomplete);
+    await db.memory.attached(chat);
+    expect(await db.memory.attached(chat)).toEqual({ memory: [], layers: [], attachments: undefined });
+    expect(calls[2]!.body).not.toHaveProperty("have");
+    expect(errors.map(({ operation }) => operation)).toEqual(["memory.attached"]);
+    expectDiagnostic(errors[0]?.error, 0, "unknown_error", "Could not load attached memory.");
+  });
+
+  it("reloads an incomplete delta in full and returns no mounts when disconnected", async () => {
+    const { calls, errors, pending, connection, onError } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const project = withCopy(layer("project"), "copy_project");
+    const response = { attachments: 1, layers: [project] };
+    const incomplete = { ...project, since: project.snapshot, files: {}, revisions: { ...project.revisions, "a.md": "mrev_changed" } };
+    pending.push(503, 503, response, { attachments: 1, layers: [incomplete] }, response, 503, 503);
+    expect(await db.memory.attached(chat)).toEqual({ memory: [], layers: [], attachments: undefined });
+    await db.memory.attached(chat);
+    const reloaded = await db.memory.attached(chat);
+    expect(calls[3]!.body.have).toEqual({ msp_project: project.snapshot });
+    expect(calls[4]!.body).not.toHaveProperty("have");
+    expect(await reloaded.memory[0]!.backend.load(read())).toMatchObject({ files: project.files });
+    expect(await db.memory.attached(chat)).toEqual({ memory: [], layers: [], attachments: undefined });
+    expect(errors.map(({ operation }) => operation)).toEqual(["memory.attached", "memory.attached"]);
+    for (const { error } of errors) {
+      expectDiagnostic(error, 503, "http_503", "Could not load attached memory. (HTTP 503, http_503)");
+    }
+  });
+
+  it.each([
+    [400, "bad_request", "bad_request"],
+    [403, "forbidden", "forbidden"],
+    [403, "synthetic_provider_class", "http_403"],
+  ])("reports an attached load rejected with HTTP %i (%s)", async (status, providerCode, errorClass) => {
+    const { calls, errors, pending, connection, onError } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const project = withCopy(layer("project"), "copy_project");
+    pending.push({ attachments: 1, layers: [project] }, rejectedResponse(status, providerCode));
+    await db.memory.attached(chat);
+
+    expect(await db.memory.attached(chat)).toEqual({ memory: [], layers: [], attachments: undefined });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.body.have).toEqual({ msp_project: project.snapshot });
+    expect(errors.map(({ operation }) => operation)).toEqual(["memory.attached"]);
+    expectDiagnostic(errors[0]?.error, status, errorClass, `Could not load attached memory. (HTTP ${status}, ${errorClass})`);
+  });
+
+  it.each([["network", "Error"], ["timeout", "TimeoutError"]])(
+    "reports a response-less load with a safe %s classification",
+    async (errorClass, name) => {
+      const { errors, pending, connection, onError } = fixture();
+      const db = createLittleDB({ ...connection, onError });
+      const failure = new Error("synthetic transport detail");
+      failure.name = name;
+      pending.push(failure, failure);
+      expect(await db.memory.attached(chat)).toEqual({ memory: [], layers: [], attachments: undefined });
+      expect(errors.map(({ operation }) => operation)).toEqual(["memory.attached"]);
+      expectDiagnostic(errors[0]?.error, 0, errorClass, `Could not load attached memory. (${errorClass})`);
+    },
+  );
+
+  it("mounts in the ordinary Harness turn and traces the host's turn ID", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "attached-memory-"));
+    try {
+      const { pending, connection, onError } = fixture();
+      const project = layer("project");
+      pending.push({ attachments: 1, layers: [project] });
+      const memoryLinks = createMemoryLinks();
+      const dbMemory = createManagedMemory({ transport: createTransport(connection), links: memoryLinks, onError });
+      const options = await dbMemory.attached(chat);
+      const spans: SpanInput[] = [];
+      const tracer = createHarnessTracer({ harness: "desk" }, {
+        exporter: { enqueue: (batch: { spans: SpanInput[] }) => spans.push(...batch.spans) } as unknown as Exporter,
+        onError, memoryLinks,
+      });
+      const model = new MockLanguageModelV3({
+        doGenerate: {
+          content: [{ type: "text", text: "done" }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: {
+            inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 1, text: 1, reasoning: 0 },
+          },
+          warnings: [],
+        },
+      });
+      const harness = createHarness({
+        host: localHost({ dataDir: dir }), model, memory: options.memory, runtime: { bash: false }, onEvent: tracer.onEvent,
+      });
+      let traceId: string | undefined;
+      await generateHarness({
+        harness, session: chat.session, prompt: "Start",
+        onTurnStart: ({ sessionId, turnId }) => { traceId = tracer.traceIdForTurn(sessionId, turnId); },
+      });
+      const prompt = model.doGenerateCalls[0]!.prompt.filter(({ role }) => role === "system").map(({ content }) => String(content)).join("\n");
+      expect(prompt).toContain(project.layer.folder);
+      expect(prompt.indexOf("b.md")).toBeLessThan(prompt.indexOf("a.md"));
+      expect(prompt).not.toContain("More context here.");
+      expect(spans.find(({ type }) => type === "retrieval")).toMatchObject({
+        traceId,
+        attributes: { memory: { spaceId: "msp_project", snapshot: project.snapshot } },
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports an unsuccessful store with a receipt and a fixed diagnostic", async () => {
+    const { pending, connection, errors, onError } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const receipts: MemoryStoreReceipt[] = [];
+    pending.push({ attachments: 1, layers: [layer("project")] }, rejectedResponse(409, "lease_expired"));
+    const mounts = await db.memory.attached({ ...chat, onStore: (receipt) => { receipts.push(receipt); } });
+    const { backend } = mounts.memory[0]!;
+    const context = read();
+    const { cursor } = await backend.load(context);
+    const store = backend.store({
+      ...context, cursor, changes: { created: {}, updated: {}, deleted: ["a.md"] },
+    });
+    await expect(store).rejects.toThrow(/^Attached memory msp_project: store failed\. \(HTTP 409, lease_expired\)$/u);
+    expect(receipts).toEqual([expect.objectContaining({ layerId: "msp_project", status: "not_saved" })]);
+    expect(errors.map(({ operation }) => operation)).toEqual(["memory.store"]);
+    expectDiagnostic(errors[0]?.error, 409, "lease_expired", "Attached memory msp_project: store failed. (HTTP 409, lease_expired)");
+    await expect(store).rejects.toBe(errors[0]?.error);
+  });
+
+  it("stores each mount with its own lease, receipt, and turn trace", async () => {
+    const { calls, pending, connection, onError } = fixture();
+    const memoryLinks = createMemoryLinks();
+    const memory = createManagedMemory({ transport: createTransport(connection), links: memoryLinks, onError });
+    const spans: SpanInput[] = [];
+    const tracer = createHarnessTracer({ harness: "desk" }, {
+      exporter: { enqueue: (batch: { spans: SpanInput[] }) => spans.push(...batch.spans) } as unknown as Exporter,
+      onError, memoryLinks,
+    });
+    const project = layer("project");
+    const personal = layer("personal", true);
+    const other = { ...project, snapshot: "msnap_other", lease: "lease_other" };
+    const receipts: MemoryStoreReceipt[] = [];
+    const onStore = (receipt: MemoryStoreReceipt) => { receipts.push(receipt); };
+    pending.push(
+      { attachments: 2, layers: [project, { ...personal, layer: { ...personal.layer, writable: true } }] },
+      { attachments: 2, layers: [other] },
+      { status: "saved", revisions: [{ path: "a.md", revision: "mrev_saved" }] },
+      { status: "waiting", change: "change_personal" },
+      { status: "saved" },
+    );
+    const first = await memory.attached({ ...chat, onStore });
+    const second = await memory.attached({ ...chat, keys: { ...chat.keys, project: "second" }, onStore });
+    const emit = (turnId: string, type: string, metadata: Record<string, unknown> = {}) => tracer.onEvent({
+      sessionId: chat.session, turnId, timestamp: "2026-01-01T00:00:00.000Z", type, metadata,
+    });
+    await emit("turn-1", "harness.session.started");
+    await emit("turn-2", "harness.session.started");
+    const a = await first.memory[0]!.backend.load(read());
+    const b = await first.memory[1]!.backend.load(read());
+    const c = await second.memory[0]!.backend.load(read(chat.session, "turn-2"));
+    const changes = { created: {}, updated: { "a.md": new TextEncoder().encode("Synthetic edit") }, deleted: [] };
+
+    for (const [option, loaded, turnId] of [
+      [first.memory[0]!, a, "turn-1"], [first.memory[1]!, b, "turn-1"], [second.memory[0]!, c, "turn-2"],
+    ] as const) {
+      const metadata = { harnessDir: option.harnessDir, changes: { updated: [{ path: "a.md" }] } };
+      await emit(turnId, "harness.persistent_dir.loaded", metadata);
+      await option.backend.store({ ...read(chat.session, turnId), harnessDir: option.harnessDir, cursor: loaded.cursor, changes });
+      await emit(turnId, "harness.persistent_dir.commit.succeeded", metadata);
+    }
+    const stores = calls.slice(2).map(({ body }) => body);
+    expect(stores.map(({ lease, by }) => [lease, by])).toEqual([
+      ["lease_project", undefined], ["lease_personal", undefined], ["lease_other", undefined],
+    ]);
+    expect(stores[0]!.traceId).toBe(stores[1]!.traceId);
+    expect(stores[0]!.traceId).not.toBe(stores[2]!.traceId);
+    expect(receipts.map(({ layer, layerId, status }) => [layer, layerId, status])).toEqual([
+      ["org", "msp_project", "saved"], ["user", "msp_personal", "waiting"], ["org", "msp_project", "saved"],
+    ]);
+    expect(spans.filter(({ type }) => type === "retrieval").map(({ traceId, attributes }) => [traceId, attributes?.memory])).toEqual([
+      [stores[0]!.traceId, expect.objectContaining({ spaceId: "msp_project", snapshot: project.snapshot })],
+      [stores[1]!.traceId, expect.objectContaining({ spaceId: "msp_personal", snapshot: personal.snapshot })],
+      [stores[2]!.traceId, expect.objectContaining({ spaceId: "msp_project", snapshot: other.snapshot })],
+    ]);
+    expect(spans.filter(({ type }) => type === "event").map(({ traceId, attributes }) => [traceId, attributes?.memory])).toEqual([
+      [stores[0]!.traceId, expect.objectContaining({ spaceId: "msp_project", status: "saved" })],
+      [stores[1]!.traceId, expect.objectContaining({ spaceId: "msp_personal", status: "waiting" })],
+      [stores[2]!.traceId, expect.objectContaining({ spaceId: "msp_project", status: "saved" })],
+    ]);
+  });
+});

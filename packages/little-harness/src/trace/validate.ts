@@ -439,6 +439,21 @@ const outcomeReportedMetadataSchema = z
   })
   .passthrough();
 
+const codeRunMetadata = z.object({
+  bundleHash: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+  durationMs: z.number().int().nonnegative(),
+});
+const codeRunMetadataSchema = z.discriminatedUnion("outcome", [
+  codeRunMetadata.extend({ outcome: z.literal("ok") }).strict(),
+  codeRunMetadata.extend({
+    outcome: z.literal("fallback"),
+    reason: z.enum([
+      "authorization_lost", "cpu_limit", "deadline_exceeded", "execution_failed", "invalid_input",
+      "invalid_output", "memory_limit", "resource_limit", "result_too_large", "runner_unavailable", "tool_denied",
+    ]),
+  }).strict(),
+]);
+
 export function validateTraceEvent(event: unknown): HarnessEvent<HarnessTraceEventType> {
   const parsed = traceEventSchema.parse(event);
   const metadata = metadataSchemaFor(parsed.type).parse(parsed.metadata);
@@ -452,12 +467,24 @@ function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
     case "harness.context.attempt":
     case "harness.context.checkpoint":
       return z.object({ attemptId: z.string() }).passthrough();
+    case "harness.snapshot.code_run":
+      return codeRunMetadataSchema;
     case "harness.snapshot.catalog_presented":
     case "harness.snapshot.file_opened":
     case "harness.snapshot.tool_effect":
     case "harness.snapshot.hook":
     case "harness.snapshot.warning":
       return z.object({ executionHash: z.string().regex(/^sha256:[a-f0-9]{64}$/) }).passthrough();
+    case "harness.code_flow.step":
+      return z.object({
+        executionHash: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
+        bundleHash: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
+        step: z.number().int().positive(),
+        durationMs: z.number().nonnegative(),
+        outcome: z.enum(["ok", "fallback"]),
+        reason: z.string().optional(),
+        path: z.enum(["default_flow", "fail_closed"]).optional(),
+      }).strict();
     case "harness.session.started":
     case "harness.session.completed":
     case "harness.session.failed":
@@ -474,6 +501,10 @@ function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
       return toolSucceededMetadataSchema;
     case "harness.tool_call.failed":
       return toolFailedMetadataSchema;
+    case "harness.mcp.connect_requested":
+      return z.object({ server: z.string().min(1), title: z.string().min(1), host: z.string().min(1) }).strict();
+    case "harness.mcp.server_unavailable":
+      return z.object({ server: z.string().min(1), reason: z.string().min(1) }).strict();
     case "harness.execute_step.started":
     case "harness.execute_step.succeeded":
       return stringRecordSchema;
@@ -511,6 +542,8 @@ function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
       return artifactCreatedMetadataSchema;
     case "harness.filesystem.mounted":
       return filesystemMountedMetadataSchema;
+    case "harness.memory.turn.warning":
+      return z.object({ reason: z.string(), harnessDir: z.string().optional() }).strict();
     case "harness.persistent_dir.loaded":
       return persistentDirLoadedMetadataSchema;
     case "harness.persistent_dir.commit.started":

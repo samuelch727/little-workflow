@@ -2,7 +2,7 @@ import { assertCompletedTurn } from "../test/completed-turn.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { MockLanguageModelV3 } from "ai/test";
-import { tool, type UIMessage } from "ai";
+import { readUIMessageStream, tool, type UIMessage } from "ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createHarness } from "../create-harness.js";
@@ -17,6 +17,7 @@ import { inputType } from "../input-types/input-type.js";
 import { generateHarness } from "./generate-harness.js";
 import { localHost } from "../local-host/index.js";
 import { withTempDir } from "../test/temp.js";
+import type { HarnessEvent } from "../types.js";
 import { streamHarness } from "./stream-harness.js";
 
 const mcpResolverMock = vi.hoisted(() => ({
@@ -427,6 +428,93 @@ describe("streamHarness", () => {
     });
   });
 
+  it.each([undefined, false])("controls UI reasoning with sendReasoning set to %s", async (sendReasoning) => {
+    await withTempDir(async (dir) => {
+      const reasoning = "Check the fixture before answering.";
+      const answer = "Fixture checked.";
+      const model = new MockLanguageModelV3({
+        provider: "test",
+        modelId: "reasoning-tool-loop",
+        doStream: [{
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              controller.enqueue({ type: "reasoning-start", id: "thinking" });
+              controller.enqueue({ type: "reasoning-delta", id: "thinking", delta: reasoning });
+              controller.enqueue({ type: "reasoning-end", id: "thinking" });
+              controller.enqueue({ type: "tool-call", toolCallId: "check", toolName: "check_fixture", input: "{}" });
+              controller.enqueue({
+                type: "finish",
+                finishReason: { unified: "tool-calls", raw: "tool-calls" },
+                usage: { ...usage, outputTokens: { total: 3, text: 0, reasoning: 3 } },
+              });
+              controller.close();
+            },
+          }),
+        }, {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              controller.enqueue({ type: "text-start", id: "reply" });
+              controller.enqueue({ type: "text-delta", id: "reply", delta: answer });
+              controller.enqueue({ type: "text-end", id: "reply" });
+              controller.enqueue(finishChunk());
+              controller.close();
+            },
+          }),
+        }],
+      });
+      const events: HarnessEvent[] = [];
+      const harness = createHarness({
+        host: localHost({ dataDir: dir }),
+        model,
+        runtime: { bash: false },
+        tools: { check_fixture: tool({ inputSchema: z.object({}), execute: async () => "ok" }) },
+        onEvent: (event) => { events.push(event); },
+      });
+      const result = streamHarness({
+        harness,
+        prompt: "Check the fixture.",
+        ...(sendReasoning === undefined ? {} : { uiMessageStream: { sendReasoning } }),
+      });
+
+      const [chunksStream, messagesStream] = result.toUIMessageStream().tee();
+      const chunksPromise = readStreamChunks(chunksStream);
+      let message: UIMessage | undefined;
+      for await (const snapshot of readUIMessageStream<UIMessage>({ stream: messagesStream, terminateOnError: true })) {
+        message = snapshot;
+      }
+      const chunks = await chunksPromise;
+      assertCompletedTurn(await result.finished);
+      expect(await result.text).toBe(answer);
+      expect(message?.parts).toContainEqual(expect.objectContaining({ type: "text", text: answer }));
+
+      const reasoningChunks = chunks.filter((chunk) => (chunk as { type: string }).type.startsWith("reasoning-"));
+      const reasoningParts = message?.parts.filter((part) => part.type === "reasoning");
+      if (sendReasoning === false) {
+        expect(reasoningChunks).toEqual([]);
+        expect(reasoningParts).toEqual([]);
+        expect(JSON.stringify(message)).not.toContain(reasoning);
+      } else {
+        expect(reasoningChunks).toEqual([
+          { type: "reasoning-start", id: "thinking" },
+          { type: "reasoning-delta", id: "thinking", delta: reasoning },
+          { type: "reasoning-end", id: "thinking" },
+        ]);
+        expect(reasoningParts).toEqual([expect.objectContaining({ text: reasoning })]);
+      }
+
+      expect(events.find((event) => event.type === "harness.model.responded")).toMatchObject({
+        metadata: { stepNumber: 1, reasoning: { captured: true, preview: reasoning } },
+      });
+      expect(model.doStreamCalls[1]?.prompt).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: "assistant", content: expect.arrayContaining([
+          expect.objectContaining({ type: "reasoning", text: reasoning }),
+        ]) }),
+      ]));
+    });
+  });
+
   it("reports a provider error through the turn without streamText's console.error default", async () => {
     await withTempDir(async (dir) => {
       const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -834,7 +922,8 @@ describe("streamHarness", () => {
       expect(await result.text).toBe("stream mcp done");
       await result.finished;
       expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledTimes(1);
-      expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledWith(mcpConfig);
+      // A harness without `auth` passes only the D17 warning hook for short hand-wired credentials.
+      expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledWith(mcpConfig, { onCredentialNotSearched: expect.any(Function) });
       expect(seenToolNames).toEqual(expect.arrayContaining(["mcp_call_tool", "mcp_list_tools"]));
       expect(seenPrompt).toContain("Streaming MCP guide body.");
       expect(close).toHaveBeenCalledTimes(1);
@@ -1337,6 +1426,65 @@ describe("streamHarness", () => {
       expect(seenPrompt).toContain("Keep this stream base system.");
       expect(seenPrompt).not.toContain("js-exec");
       expect(seenPrompt).not.toContain("tools.add");
+    });
+  });
+
+  it.each([
+    { toolName: "lookup_patient", errorName: "AI_NoSuchToolError", message: "Model tried to call unavailable tool 'lookup_patient'." },
+    { toolName: "lookup_order", errorName: "AI_InvalidToolInputError", message: 'Invalid input for tool lookup_order: AI_TypeValidationError: Type validation failed: Value: {"query":123}.' },
+  ])("records an invalid $toolName call and completes a streamed turn", async ({ toolName, errorName, message }) => {
+    await withTempDir(async (dir) => {
+      let calls = 0;
+      const input = { query: 123 };
+      const model = new MockLanguageModelV3({
+        provider: "test",
+        modelId: "invalid-tool",
+        doStream: async () => ({
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              if (++calls === 1) {
+                controller.enqueue({ type: "tool-call", toolCallId: "invalid_1", toolName, input: JSON.stringify(input) });
+                controller.enqueue({ type: "finish", finishReason: { unified: "tool-calls", raw: "tool-calls" }, usage });
+              } else {
+                controller.enqueue({ type: "text-start", id: "reply" });
+                controller.enqueue({ type: "text-delta", id: "reply", delta: "Finished after the tool error." });
+                controller.enqueue({ type: "text-end", id: "reply" });
+                controller.enqueue(finishChunk());
+              }
+              controller.close();
+            },
+          }),
+        }),
+      });
+      const execute = vi.fn(async () => "unexpected execution");
+      const events: HarnessEvent[] = [];
+      const harness = createHarness({
+        host: localHost({ dataDir: dir }),
+        model,
+        runtime: { bash: false },
+        tools: { lookup_order: tool({ inputSchema: z.object({ query: z.string() }), execute }) },
+        onEvent: (event) => { events.push(event); },
+      });
+
+      const result = streamHarness({
+        harness,
+        session: "invalid-call",
+        messages: [{ id: "m1", role: "user", parts: [{ type: "text", text: "Look up a record." }] }],
+      });
+
+      expect(await result.text).toBe("Finished after the tool error.");
+      assertCompletedTurn(await result.finished);
+      expect(model.doStreamCalls).toHaveLength(2);
+      expect(execute).not.toHaveBeenCalled();
+      expect(events.filter((event) => event.type.startsWith("harness.tool_call."))).toEqual([]);
+      expect(events.find((event) => event.type === "harness.model.responded")).toMatchObject({
+        metadata: { stepNumber: 1, toolCalls: [{
+          toolCallId: "invalid_1", toolName, invalid: true,
+          input: { captured: true, preview: JSON.stringify(input, null, 2) },
+          error: { name: errorName, message: expect.stringContaining(message) },
+        }] },
+      });
     });
   });
 

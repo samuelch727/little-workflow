@@ -83,6 +83,28 @@ model: gateway("anthropic/claude-sonnet-4.5")
 A `streamHarness()` or `generateHarness()` call can override the model for one
 run by passing its own `model`; otherwise this default is used.
 
+### `reasoning`
+
+`HarnessReasoning`
+
+Sets the reasoning level for the model call. The choices are `"default"`,
+`"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, and `"max"`.
+An explicit `streamHarness()` or `generateHarness()` option takes precedence,
+followed by the current `prepareStep` result, `turnOptions`, and this agent
+setting. Omission falls through to the next setting. Explicit `"default"`
+clears inherited reasoning and sends the model call without a reasoning level.
+
+For a named custom effort, set `reasoning: { custom: name }` and give the
+provider model `withCustomReasoning(name, fetch?)` from `@little-stack/harness`
+as its fetch. The name accepts 1–24 letters, digits, or hyphens. The wrapper
+supports JSON requests to `/messages`, `/chat/completions`, and `/responses`.
+It raises `CustomReasoningUnsupportedError` locally for unsupported requests.
+
+The LLM span records the requested level as `attributes.reasoning`, using
+`"custom"` for a named effort. `reasoningApplied` reflects a rewrite by the
+local wrapper during the model call. A provider's interpretation of the value
+is separate. Thinking text remains subject to `trace.content.captureReasoning`.
+
 ### `tools`
 
 `ToolSet`
@@ -144,44 +166,16 @@ configured. Rename configured or discovered tools that use them. See
 
 `HarnessMcpConfig`
 
-Declarative MCP servers exposed through ordinary AI SDK gateway tools. MCP is
-not a parallel execution API; the model normally lists capabilities with
-`mcp_list_tools` and invokes one MCP server tool with `mcp_call_tool`.
+Configure MCP servers with `servers`, an optional `gateway` for tool names and aliases,
+and an `auth` resolver when a server declares sign-in. Each server has an `id`, a
+`description`, a `transport` (`http`, `sse`, or `stdio`), optional tool policies and guide,
+and an optional `auth` declaration for an agent account or each user's account.
+HTTP and SSE transports accept `fetch`.
 
-```ts
-const harness = createHarness({
-  host: localHost({ dataDir: ".little-harness" }),
-  model,
-  mcp: {
-    servers: [
-      {
-        id: "figma",
-        description: "Read Figma design context and screenshots.",
-        transport: {
-          type: "stdio",
-          command: "node",
-          args: ["./mcp/figma.mjs"],
-        },
-        guide: {
-          description: "Use when a task depends on live Figma design context.",
-          body:
-            "Call `mcp_list_tools`, then `mcp_call_tool` with server `figma`.",
-        },
-      },
-    ],
-  },
-});
-```
-
-Gateway tools share the normal tool-call path: trace events, abort signal,
-durability replay, Runtime Tool Bridge access, and `toolResultSpooling` all work
-the same way as app tools. Oversized MCP outputs are spooled through the normal
-tool result artifact path.
-
-When `guide` is enabled, Little Harness stages a guide skill under
-`.agents/skills/<server-id>-mcp/SKILL.md`. Guide skills are only instructions;
-they do not grant capability. Tool availability is controlled by the `mcp`
-config and normal tool visibility.
+The default gateway tools are `mcp_list_tools` and `mcp_call_tool`. Their calls use the
+same tracing, replay, Runtime Tool Bridge, and result spooling as app tools. Little Harness
+stages server guide skills under `.agents/skills/<server-id>-mcp/SKILL.md`. For remote
+configuration and the per-turn resolver, see [Connect MCP servers](/docs/v0.1.0-alpha/build-agents/mcp-servers).
 
 ### `toolResultSpooling`
 
@@ -392,13 +386,12 @@ default.
 
 Opt-in long-term memory kept as plain files. `memory(...)` mounts a Persistent Dir,
 shows the agent a short note and one line per file every turn, and adds a built-in
-`memory` skill on how to save, change and forget memories. There is no memory tool:
-the agent writes, edits and deletes files with its file tools.
+`memory` skill on how to save, change and forget memories. The agent finds memories with `search_files` and writes, edits and deletes files with its file tools.
 
 Pass an array for layers, such as company knowledge plus one memory per user. Each
 needs its own `harnessDir`. `canWrite({ extraBody })` mounts a memory read-only for a
 turn, and `backend: { load, store }` keeps it in another service instead of a
-`sourceDir`. A skill named `memory` in `skills` replaces the built-in one. See
+`sourceDir`. A backend load can supply `{ files, index }` to order the note by relative path for that turn. Remaining paths follow in path order. A skill named `memory` in `skills` replaces the built-in one. See
 [Memory](/docs/v0.1.0-alpha/build-agents/memory).
 
 ```ts
@@ -472,7 +465,7 @@ runtime: {
 
 `bash` controls whether Little Harness exposes the built-in command tool to the
 model. It defaults to `true`. Set `bash: false` when app tools are the only
-capabilities the model should call. Without bash the harness adds `load_skill`
+capabilities the model should call. With memory, the harness adds `search_files` whether bash is on or off. Without bash the harness adds `load_skill`
 when the turn has skills, so the agent can still open them, and, with `memory`,
 `list_files`, `read_file`, `write_file` and `delete_file` limited to the memory
 folders.
@@ -1012,7 +1005,7 @@ const harness = createHarness({
 
 The source branch adds `createHarnessSnapshotRegistry()` and the per-call
 `executionSnapshot` option. This is an opt-in, local SDK seam; it does not enable
-control-plane admission, promotion, deployment, or candidate executable code.
+control-plane admission, promotion, or deployment.
 Existing calls without snapshots retain their current behavior.
 
 Install actual AI SDK tools with canonical validators and fixed hook handlers in
@@ -1063,13 +1056,49 @@ lower installed numeric ceilings, preserving the installed accounting callbacks.
 Per-call loop overrides and tool subsets are refused; put those decisions in the
 admitted content/registered hooks before calculating the execution hash.
 
-MCP, shell execution, workflows, agents, checkpoints, mutable memory, external
-skill sources and typed-input routes are explicitly unqualified and refused.
-Code tools can use the existing durable `ask`/answer flow with
-`humanInput:{tool:false}`; the person's answer and existing invocation guards are
-still required. The model-facing `ask_person` route remains unqualified. Snapshot
-tools currently require one JSON output; async iterable output and transforming
-output validators cannot produce a completed receipt.
+The managed SDK registry can install three optional capabilities. Pass its
+`capabilityPins` as the `toolState` and `memorySnapshot` inputs to
+`registry.snapshot` or `registry.codeSnapshot`. Keep `mcp` and `memory` off the
+ordinary Harness config for snapshot turns. The existing configuration still
+applies on calls without a snapshot.
+
+- **MCP.** Install exact HTTPS operations, their canonical input and output
+  schemas, read-only policy, alias and managed binding. The `schema` digest is
+  over the canonical `{ inputSchema, outputSchema }` projection. Equip the host
+  with the current policy catalog and the raw deployment-scoped managed gateway
+  fetch. Snapshot turns require the gateway's preflight and response marker.
+  They compare the catalog and invoke only a selected named read, with the
+  gateway's existing sign-in and redaction policy.
+  Runtime discovery, generic dispatch, unsupported sign-in, and writes or
+  unknown effects remain refused.
+- **Memory.** Use `db.memory.snapshotAttached()` to install an exact set of
+  read-only attached layer definitions. Authorized data is fetched online and
+  mounted in a private view for that turn. The selected `list_files`,
+  `read_file` and `search_files` tools read that view. The ordinary session
+  filesystem and commit path receive no memory bytes. File contents and
+  revision receipts are separate from the execution pins.
+- **Installed-tool human input.** Set `humanInput: { tool: false }` on the
+  harness and register the same delivery binding and the authorized
+  write-effect tools. Those tools can use durable `ask`/answer with current
+  authorization. The model receives neither `ask_person` nor implicit task
+  controls. The effective tool catalog must match the admitted selections.
+  Existing installed-tool snapshots with a current installation guard can
+  continue to use in-session `ask` without a delivery adapter.
+
+The capability authorizer verifies the authenticated session, current
+installation and operation-specific grants at use. MCP dispatch and result
+checks receive validated arguments as runtime data. The disclosure check must
+also cover previously visible results, including on resume. On success the
+authorizer returns the same opaque scope identifier throughout that logical turn. This identifier
+carries no credential and grants no access by itself. On cold continuation the
+runtime checks the original scope and memory receipts before opening the model.
+A missing or changed required binding or withdrawn grant fails closed.
+Capability turns keep tool results out of ordinary session spools.
+
+Bash, configured and dynamic workflows, task and workflow inspection tools,
+Agent Groups, checkpoints, configured skills, typed input, arbitrary
+persistent directories and late-bound connector catalogs remain refused.
+Snapshot tools require a single JSON output with a preserving validator.
 
 The saved logical-turn pin retains the exact snapshot across a promotion or a
 client/host restart. A missing installation, changed state identity, modified pin,
@@ -1091,3 +1120,22 @@ refused rather than silently overwritten. Both packages run the same conformance
 vectors. Updating the pin requires an explicit reviewed artifact update.
 
 `trace.redaction.values` accepts literal nonempty strings, merged across harness and run. It masks trace previews, spills and string metadata before clipping/hashing; it does not change tool/model data or authored files.
+
+### Format 2 code tools (private draft)
+
+Install a `CodeToolInstallation` with a qualified `CodeRunner`, artifact loader,
+schema compiler and live authority callbacks. Code-tool snapshots can use the
+same managed capabilities described above. Use `registry.admitCode(request)`
+and `registry.codeSnapshot(content, context)` before passing a format 2
+`executionSnapshot` to generate or stream. Source and artifact bytes, toolchain
+and owner policies are pinned. The `calls` list limits broker access and `hides`
+removes optional raw tools from the model catalog. The host checks actual operation
+effects and disclosure. The broker can use enabled, host-granted MCP and memory
+reads declared in `calls`. Direct calls to named installed human-input tools use
+the existing `ask` and continuation path with current host grants. The package
+includes `docs/execution-snapshots.md` and the runnable synthetic stock example
+at `docs/examples/code-tool.mjs`.
+
+## Installed application flows
+
+Use `codeFlow: { admission, input }` on generate, stream or a host `turnOptions` decision to run an installed format 2 application flow inline. The host supplies the pinned bundle, live authorization, isolated code runner and any qualified child or reply adapters. The final authorized value becomes the draft reply. Code steps have no tool authority. Child grants are limited to a single installed model slot and permitted reads.

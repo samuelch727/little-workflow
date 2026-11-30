@@ -43,6 +43,12 @@ The same just-bash runtime can run in two places, chosen by `localHost({ sandbox
 
 See [Execution Environments](/docs/v0.1.0-alpha/runtime/execution-environments).
 
+## Execution and storage limits
+
+Set `runtime.executionLimits` in your Harness config to pass interpreter budgets to both built-in adapters. For example, `{ maxOutputSize: 65536, maxLiveBytes: 8388608 }` bounds just-bash output and interpreter-accounted live bytes. The adapters use the just-bash defaults for omitted limits.
+
+Set `virtualHost({ maxTotalBytes: 8 * 1024 * 1024 })` to cap retained file-content bytes per default session filesystem. The ceiling covers files written through the shell and the session file API. A caller-supplied filesystem has its own limits.
+
 ## Runtime Tool Bridge
 
 When JavaScript is enabled, the default just-bash runtime exposes configured

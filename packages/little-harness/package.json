@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/harness",
-  "version": "0.2.0-alpha.4",
+  "version": "0.2.0-alpha.5",
   "description": "Local-first agent runtime primitives for AI SDK sessions, tools, files, traces, persistence, and Little Workflow harness integration.",
   "license": "Apache-2.0",
   "repository": {
@@ -99,6 +99,9 @@
       "types": "./dist/compiler.d.ts",
       "default": "./dist/compiler.js"
     },
+    "./code-types": {
+      "types": "./dist/reviewer-code-contract.d.ts"
+    },
     "./compiled": {
       "types": "./dist/compiled.d.ts",
       "default": "./dist/compiled.js"
@@ -115,9 +118,12 @@
   "dependencies": {
     "@ai-sdk/mcp": "^2.0.65",
     "@inquirer/prompts": "^8.5.2",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@types/json-schema": "7.0.15",
+    "ajv": "8.20.0",
     "jiti": "^2.7.0",
     "just-bash": "^3.0.3",
+    "quickjs-emscripten-core": "0.32.0",
     "zod": "^4.4.3"
   },
   "peerDependencies": {

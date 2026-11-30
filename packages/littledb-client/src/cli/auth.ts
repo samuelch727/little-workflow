@@ -1,4 +1,7 @@
+import { safeMessage } from "../network-diagnostics.js";
+export { safeMessage } from "../network-diagnostics.js";
 import { commandHint } from "./messages.js";
+import { cliFetch as fetch } from "./network.js";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -29,8 +32,8 @@ export type ServiceConfig = {
   projectName?: string | undefined;
 };
 export class CliError extends Error {
-  constructor(message: string) {
-    super(message.replace(/\blittledb login\b/g, commandHint("login")));
+  constructor(message: string, options?: ErrorOptions) {
+    super(message.replace(/\blittledb login\b/g, commandHint("login")), options);
   }
 }
 const file = () => join(homedir(), ".config", "littledb", "config.json");
@@ -83,14 +86,6 @@ function origin(value: string) {
     );
   }
 }
-export function safeMessage(value: unknown) {
-  return String(value)
-    .replace(
-      /(?<![A-Za-z0-9_-])(?:ldbm_|ldbak_|ldb_)[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
-      "[redacted]",
-    )
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
-}
 function explicitKey(flags: Flags) {
   return (
     flags.key ||
@@ -104,6 +99,24 @@ export function assertSavedDestination(savedUrl: string, targetUrl: string) {
       `You are signed in to ${origin(savedUrl)}, not ${origin(targetUrl)}. Run littledb login --url ${origin(targetUrl)}.`,
     );
 }
+
+/** Resolve the saved terminal login locally for a direct LittleDB REST request. */
+export async function savedApiConnection(projectFlag: string | undefined) {
+  const saved = await savedLogin();
+  if (typeof saved?.url !== "string" || typeof saved.key !== "string" || !saved.key.startsWith("ldbm_")) {
+    throw new CliError("Run littledb login to sign in before using the API.");
+  }
+  const url = origin(saved.url);
+  if (process.env.LITTLEDB_URL && origin(process.env.LITTLEDB_URL) !== url) {
+    throw new CliError("The saved sign-in is for a different LittleDB origin. Run littledb login for the configured origin.");
+  }
+  const project = projectFlag ?? (process.env.LITTLEDB_PROJECT || saved.project?.slug);
+  if (typeof project !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(project)) {
+    throw new CliError("Choose a valid project slug with --project <slug>.");
+  }
+  return { url, key: saved.key, project };
+}
+
 function assertSavedAgentsDestination(savedUrl: string, targetUrl: string) {
   if (origin(savedUrl) !== origin(targetUrl))
     throw new CliError(
@@ -398,9 +411,10 @@ export async function login(
           pollSecret: pending.pollSecret,
         }),
       });
-    } catch {
+    } catch (cause) {
       throw new CliError(
         "Sign-in interrupted. Run the same login command to resume.",
+        { cause },
       );
     }
     if (r.status === 429) {

@@ -1,25 +1,24 @@
 ---
 title: Managed memory
-description: Give an agent an org memory everyone shares and a memory for each person, kept and versioned in LittleDB, with review before org memory changes and a Memory tab that shows where each memory came from. Alpha.4 client; LittleDB account required.
+description: Give an agent memory in layers you define, such as one for each person, one for each project and one for the whole company. LittleDB keeps and versions every memory, with review, history and a Memory tab that shows where each one came from. LittleDB account required.
 ---
 
 <Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 </Callout>
 
 Harness memory keeps what an agent learns as plain files it reads and edits.
 Managed memory keeps those files in LittleDB instead of a folder on your server.
-`db.memory.org()` and `db.memory.user()` each return an ordinary Harness
-`memory()` option, so the agent's side does not change: it sees the same note
-every turn, edits files with the same tools, and reads the same built-in
-`memory` skill.
+The agent's side does not change: it sees the same note every turn, edits files
+with the same tools, and reads the same built-in `memory` skill.
 
 What LittleDB adds:
 
-- **Two layers.** Org memory everyone in an org shares, such as lending rules,
-  and a memory for each person, such as how they like their answers.
-- **Review.** An agent's change to org memory waits for a person in the Memory
-  tab by default. A person's own memory saves at once.
+- **Layers you define.** A layer is one kind of memory with one audience: each
+  person's own notes, a project's notes, a customer's rules, the company
+  handbook. You say who shares a layer and what belongs in it.
+- **Review.** An agent's change to a shared layer can wait for a person in the
+  Memory tab. A person's own memory saves at once.
 - **History.** Every file keeps its revisions, and each one says where it came
   from: the conversation, what the person said, who approved it.
 - **The Memory tab.** A map of what an agent carries into each turn, and where
@@ -27,113 +26,170 @@ What LittleDB adds:
 - **Traces.** Each turn's trace records exactly which revisions it ran with, and
   the session view shows what each turn carried and saved.
 
-## The two layers
+## Layers
 
-| | Org memory | A person's memory |
+You define the layers. LittleDB has no fixed list of them. A layer has four parts:
+
+| Part | What it is |
+| --- | --- |
+| A name | Such as "Project notes". The agent sees the layer as a folder. |
+| Keys | The values that pick a copy. They decide who shares a memory. |
+| What belongs, and what does not | Two short descriptions, with examples if you like. The agent reads them to choose a layer when it saves something. |
+| Three rules | Who can add to it from a chat, when a memory goes live (at once, at once and listed for a check, or after a person approves), and who can open it in LittleDB. |
+
+The keys are what make a layer yours:
+
+| Keys | Copies | Who shares a memory |
 | --- | --- | --- |
-| Holds | Knowledge everyone shares: rules, exceptions, which table answers which question | One person's preferences and context |
-| One copy per | Org and space | Person, inside their org |
-| Read by | Every conversation in that org, in any harness or workflow that names the space | Only that person's conversations |
-| Changed from a conversation by | Only people your `canWrite` allows; nobody by default | That person's conversations |
-| Goes live | After a person approves it (default), or at once with `review: "after"` or `"none"` | At once |
+| `person` | One for each person | Only that person, in every chat they have |
+| `project` | One for each project | Everyone who chats about the same project |
+| `customer` | One for each customer | Everyone who chats about the same customer |
+| none | One for the whole LittleDB project | Everyone who chats with an agent that uses the layer |
 
-A **space** is a named folder, such as `lending-rules`. Two agents that name the
-same space share it. An **org** is one company: the whole project by default, or
-your customer's id when your app serves many companies. The same user id in two
-orgs is two people.
+`person` and `org` are built in. Every other key is one you add, with a name you
+choose. Your backend sends each key's value with the chat, taken from your own
+sign-in and never from what the person typed. A chat gets a layer only when it
+carries every key the layer needs: a signed-in person asking about project
+`alpha` gets their own notes and alpha's notes, and a chat with no project gets
+their own notes alone.
 
-## Declare it
+## Define layers in LittleDB
 
-Pass the helpers to `memory` on `createHarness`. This loan desk shares the bank's
-lending rules, which only underwriters may change, and keeps each person's own
-preferences:
+1. **Add a key** under Memory, then Keys, unless the layer only uses `person`.
+   Name it what your backend will send, such as `project`. A project can have
+   up to 20 keys of its own.
+2. **Add a layer** under Memory, then Layers. Pick its keys, write what belongs
+   and what does not, and set its three rules. A new layer is a draft, and no
+   chat gets a draft.
+3. **Publish it.** Its keys are fixed from then on.
+4. **Attach it to an agent** on the agent's Memory tab. An agent can use up to
+   eight layers.
+5. **Declare the keys once** in your harness, as below.
+
+The same steps are in the HTTP API: `POST /v1/memory/keys`,
+`POST /v1/memory/layers`, `POST /v1/memory/layers/:id/publish` and
+`PUT /v1/memory/attachments`.
+
+### Declare memory once in the harness
 
 ```ts
-// Private, UNRELEASED.
-import { createHarness, localHost } from "@little-stack/harness";
-import { littleDBFromEnv } from "@little-stack/littledb";
+type DeskContext = { userId: string; projectId?: string; customerId?: string; name?: string };
 
-/** Who is in the conversation. Your sign-in fills it, never what the person typed. */
-type DeskUser = { userId: string; name: string; bankId: string; role: "officer" | "underwriter" };
-
-const db = littleDBFromEnv(); // local folders when LITTLEDB_URL is unset
-
-const desk = db.managedHarness<DeskUser>({
-  slug: "underwriting-desk",
-  bootstrap: { system: "You help the loan desk apply the bank's lending policy." },
-});
-
-export default createHarness<typeof tools, DeskUser>({
-  host: localHost({ dataDir: ".little-harness" }),
+const harness = createHarness({
+  host,
   model,
-  tools,
-  turnOptions: desk.turnOptions,
-  memory: [
-    db.memory.org<DeskUser>({
-      space: "lending-rules",
-      org: ({ extraBody }) => extraBody?.bankId, // leave out for one company per project
-      description:
-        "The bank's shared lending knowledge. A rule here is part of the lending policy. Only underwriters may change it.",
-      canWrite: ({ extraBody }) => extraBody?.role === "underwriter",
-      by: ({ extraBody }) => extraBody && { id: extraBody.userId, label: extraBody.name, role: extraBody.role },
-      seed: new URL("./memory/lending-rules", import.meta.url), // version 1, from the repo
+  memory: db.memory.layers<DeskContext>({
+    subject: "finance-desk",
+    keys: ({ extraBody }) => ({
+      person: extraBody?.userId,
+      project: extraBody?.projectId,
+      customer: extraBody?.customerId,
     }),
-    db.memory.user<DeskUser>({
-      user: ({ extraBody }) => extraBody && { id: extraBody.userId, label: extraBody.name },
-      description: "This person's own preferences, such as how they like answers. Never lending rules.",
-    }),
-  ],
+    name: ({ extraBody }) => extraBody?.name,
+  }),
 });
 ```
 
-Each turn passes the person through `extraBody`:
+Pass every key your backend has verified the caller may use, including keys no
+layer uses yet. LittleDB ignores keys that the project has yet to define. When
+you add a layer that uses one of those keys and attach it to the agent, the
+next new turn loads it without a code change or deploy. Null, undefined and
+blank values are omitted. A turn with no keys gets the layers that need none.
+
+The session ID identifies the chat. Your backend is responsible for authorizing
+access to that chat and putting verified values in `extraBody`. `canWrite`
+can make every layer read-only for a turn. Each layer's LittleDB rules still
+decide whether writes are allowed. The optional `listBytes` sets the listing
+budget (8,000 bytes by default).
+
+A continued turn resolves its mounts again. The server timer supplies no
+`extraBody`, so with the declaration above it loads only layers that need
+no keys. Use `startAgentServer({ resume: "caller" })` to send freshly verified
+context with a resume request. Authorize access to the saved conversation as
+well as to the layer keys.
+
+### Load attached layers in a custom host
+
+If your host assembles its own turns, call `db.memory.attached()` once per turn from your server. It loads the layers the chat is allowed to use and returns ordinary Harness memory options in attachment order.
 
 ```ts
-await generateHarness({
-  harness,
-  session: conversationId,
-  prompt,
-  extraBody: { userId: "u_dana", name: "Dana", bankId: "bank_17", role: "underwriter" },
+const { memory, layers, attachments } = await db.memory.attached({
+  subject: "finance-desk",
+  session: chatId,
+  keys: { person: signedInPersonId, project: authorizedProjectId },
+  onStore: ({ layerId, status }) => recordMemoryStatus(layerId, status),
 });
 ```
 
-`org` and `user` fail the turn when they return nothing, so a turn without a
-signed-in person never falls into a shared folder. Ids are yours; send a hash if
-LittleDB should never see your real user ids. `label` is the name the Memory tab
-shows.
+Use authenticated server-side values for `keys` and the chat's own ID for `session`. A managed service can also pass its verified `managed` identity with the stable agent ID, scope and person provenance. Mount `memory` for this turn only. `layers` describes the mounted layers, and `attachments` counts all attached layers, including those for which the chat lacks keys. The count is unavailable if the load failed or the server omitted it.
 
-### Options
+The optional `listBytes` sets the shared note listing budget (default 8,000). The layer's rules and examples appear in the built-in `memory` skill. `writable: false` mounts the layers read-only. `onStore` receives the store result and its `layerId`.
 
-| Option | Default | What it does |
-| --- | --- | --- |
-| `space` | required for org; `me` for a person | The folder's name: lowercase letters, digits, `.`, `_` or `-`, up to 64. |
-| `org` | one org for the project | Which org's copy this turn uses, from `extraBody`. |
-| `user` | required for a person | `({ extraBody }) => ({ id, label?, role? })`, or an id. |
-| `description` | none | Shown to the agent every turn. Say who may change it, so the agent can say so when it refuses. |
-| `canWrite` | org: nobody · person: always | Who may change it from a conversation, decided each turn. The org default is stricter than Harness's own. |
-| `review` | `person` | Org only. `person`: a change waits for review. `after`: it goes live at once and is listed. `none`: it goes live. Set when LittleDB first sees the space; after that the Memory tab owns it. |
-| `seed` | none | Org only. A folder in your repo (a path, or a `file:` URL), or the files themselves, that becomes version 1. |
-| `by` | none | Org only. Who is speaking, so a change names the person who taught it. |
-| `harnessDir` | `/persistent/org/<space>` · `/persistent/me` | Where the agent sees it. |
-| `instructions`, `maxIndexBytes`, `skill` | as Harness | Passed through to Harness `memory()`. |
+Each mounted layer can include a `copy` reference issued by LittleDB. Use it only for equality comparisons. LittleDB selects and authorizes the copy on every load.
 
-`db.memory.org()` with `review: "person"` adds one line to the memory's
-`instructions`: changes wait for a person, so the agent should tell the person
-its change is waiting for review instead of saying it is saved.
+The SDK can complete a fresh authorized response with cached files when LittleDB confirms the offered snapshot and returns the same `copy` reference. Older servers omit `copy`. Their snapshots stay scoped to the subject, agent, scope, layer, and all supplied keys and still need fresh confirmation. If a delta cannot be matched safely, the SDK requests a full load. During an outage, the turn gets no attached layers. A failed attached load or store reports a `LittleDBError` through `onError`, with the HTTP `status` when available and a bounded `code`.
+
+Hosts using a standalone tracer can pass the same `createMemoryLinks()` result to `createManagedMemory` and `createHarnessTracer` from `@little-stack/littledb/harness`. The host passes its `turnId` to the memory backend's load and store.
+
+### Managed website chats
+
+Attach layers to the managed agent in LittleDB. On your authenticated backend,
+sign the keys the caller is authorized to use with `signUserToken` from
+`@little-stack/littledb/agents/server`. The token's holder can read the keys
+and optional `name`, so sign only values that person may see. The service
+assigns its own `person`, `agent` and `scope` keys. A managed chat keeps the
+copy of each layer it started with. Start a new conversation after a key's value
+changes to use the new copy.
+
+## Migrate from the alpha memory helpers
+
+If you used `db.memory.org()` or `db.memory.user()`, switch to one
+`db.memory.layers()` declaration.
+
+| Previous option | Move it to |
+| --- | --- |
+| `user` | `keys.person`. Put a visible display name in `name` if needed. |
+| `org` | `keys.org`. |
+| `space` | A layer attached to the agent in LittleDB. |
+| `canWrite` and `review` | The layer's write and review rules in LittleDB. |
+| `seed` | Add files in LittleDB. Keep company-wide instructions in a skill. |
+| `localMemoryDir` or `LITTLEDB_MEMORY_DIR` | Configure Harness `memory: { sourceDir }` for a local folder. |
+
+The client removes `ManagedMemoryOption`, `MemoryPerson`, `OrgMemoryOptions`,
+`UserMemoryOptions` and `isManagedMemory`. The layer declaration uses
+`LayersMemoryOptions` and `LayersMemory`. Use `HarnessTurnMemory` from
+`@little-stack/harness` for a custom per-turn memory resolver.
 
 ## What each turn does
 
-1. **Load.** Before the turn, LittleDB sends the space's approved files, plus
+1. **Load.** Before the turn, LittleDB sends each layer's approved files, plus
    any changes this same conversation made that still wait for review, so the
    conversation stays consistent with what it saved. The load also records a
-   snapshot: exactly which revision of each file the turn saw.
-2. **The turn.** The agent reads the file list in its note and edits files as
-   with any Harness memory. A turn `canWrite` refuses mounts it read-only.
-3. **Store.** After the turn, what the turn changed goes back to LittleDB:
-   - into org memory with `review: "person"`, as one **waiting change** per
-     conversation (a later turn's edit to the same file replaces the earlier one);
-   - into org memory with `"after"` or `"none"`, live at once;
-   - into a person's memory, live at once.
+   snapshot: exactly which revision of each file the turn saw. When LittleDB
+   supports incremental loads, the SDK can reuse file text it already holds
+   for the snapshot. All authorized files are still mounted.
+2. **The turn.** The agent reads the file list in its note and searches the
+   mounted memory with `search_files`. LittleDB supplies newest-change-first
+   order for the note when it supports listing. Older servers and budgets
+   outside the server's range use the Harness's path order. A layer is
+   mounted read-only when its rules, or your `canWrite`, do not let this chat
+   add to it.
+3. **Store.** After the turn, what the turn changed goes back to LittleDB. Each
+   layer's rule decides when it goes live:
+   - **After a person approves.** The change waits in the Memory tab as one
+     **waiting change** per conversation. A later turn's edit to the same file
+     replaces the earlier one.
+   - **At once, and listed for a check.** It is live for the next turn, and
+     the Memory tab lists it for a person to look over.
+   - **At once.** It is live for the next turn.
+
+`db.memory.layers()` and `db.memory.attached()` accept `onStore(receipt)`. The receipt has `sessionId`, `layerId`, `layer`,
+`space`, `harnessDir`, `status`, optional `change`, and `files`. The status is
+`saved`, `waiting`, `unchanged`, or `not_saved`. Files are relative paths with
+`op: "put" | "delete"` and `revision: string | null`. Waiting and
+unsaved edits have no revision. An older server that returns no revisions still
+reports the attempted paths with null revisions. An unchanged store has an
+empty file list. Read-only turns skip the store and its receipt.
 
 A file another change edited since the turn loaded it is marked stale in the
 review, so a reviewer sees the conflict before approving.
@@ -143,13 +199,6 @@ With a tracer from the same client (`db.managedHarness()` or
 what the person said and the step that wrote each file, and the Memory tab
 links back to that step.
 
-## Seed from your repo
-
-`seed` makes a folder in your repo version 1 of an org space, like a managed
-harness's bootstrap prompt. When you later edit the folder and deploy, LittleDB
-does not overwrite what it approved since: your edit arrives in the Review list
-as one **"Changed in code"** change, with a diff against the live files.
-
 ## The Memory tab
 
 The Memory tab sits under Improve, next to Agents & Workflows.
@@ -157,12 +206,21 @@ The Memory tab sits under Improve, next to Agents & Workflows.
 - **Memory map.** Pick an agent and see what it carries into every turn: each
   space as a bay, each file as a tile marked with where it came from (taught in
   a conversation, from your code, edited in LittleDB, or a LittleDB fix). Bays
-  show how much of the 8,000-byte file list they use. Select a file for its text
+  show how much of their file-list budget they use. Select a file for its text
   and its whole trail: who taught it, in which conversation, who approved it,
   and every edit since, with Restore on any earlier revision.
-- **Org memory.** Browse and edit each space's files per org, add a file, forget
-  one (it stays in the history, so Restore brings it back), and set the space's
-  review (`person`, `after` or `none`).
+- **Layers.** Every layer, who shares it, what belongs in it, its rules and the
+  agents that use it. Add a layer, publish a draft, or edit one made in
+  LittleDB.
+- **Keys.** The keys your layers can use, and where your backend takes each
+  value from.
+- **Routing.** Where memories were saved against where they belong, and the
+  ones to look at. Move a memory to another layer, keep it where it is, or
+  forget it.
+- **Org memory.** Browse and edit each shared layer's files, one copy at a time,
+  add a file, forget one (it stays in the history, so Restore brings it back,
+  unless you also take it out of the history), and set the layer's review
+  (`person`, `after` or `none`).
 - **Review.** The changes waiting for a person, each with what the person said,
   a diff, and Approve, Reject or Edit. Waiting changes also show in the inbox.
 - **People.** Admins only: everyone with memory, their files, forgetting a
@@ -188,7 +246,6 @@ signed-in person's memory, `DELETE ?space=me&path=prefs.md` forgets a file, and
 deletes their account:
 
 ```ts
-// Private, UNRELEASED.
 const memoryRoute = db.memory.handler({
   authorize: async (request) => {
     const session = await auth.api.getSession({ headers: request.headers });
@@ -210,9 +267,10 @@ waiting for review, or not saved.
 
 Each tool step that touched a managed file records which files it read, wrote
 or deleted, and for a read, the exact revision. `read_file`, `write_file` and
-the other file tools record it directly. For `bash`, the tracer reads the paths
-off the command (`cat`, `grep`, `sed` and the like) and a search's output, and
-marks those reads as read off the command. Nothing in your agent changes.
+the other file tools record it directly. For `search_files`, the tracer records
+the matches available in the tool output captured by the Harness. It links
+each path to the revision the turn loaded. For `bash`, the tracer reads the
+paths from the command (`cat`, `grep`, `sed` and the like) and a search's output.
 
 In a session's story, each turn has a memory line: what it carried, which
 files it opened, and what it saved or left waiting. **Carried** opens the memory
@@ -269,87 +327,64 @@ Org memory that needs a person shows in the inbox under **Memory to look at**:
 - **In answers people disliked.** A file the judge found two or more answers
   relied on in the last 30 days, where the person gave a thumbs down.
 - **No room in the note.** A space whose files no longer all fit in the
-  8,000-byte note, so some are only found by listing the folder.
+  note budget, so some files are found with search or by listing the folder.
 
 LittleDB checks these daily, after each judge run, and a minute after a thumbs
 down. A flag clears itself once its cause is gone.
 
 ## Workflows
 
-A managed workflow reads org memory, read-only. Name the spaces on
-`db.managedWorkflow()`, and `prepare` loads them for the run and records the
-snapshot on its trace:
+A managed workflow reads the same attached layers. Give
+`db.managedWorkflow()` a declaration for the agent that owns the attachments.
+`prepare` loads them read-only for the run's authorized keys and records the
+revisions on the run's trace.
 
 ```ts
-// Private, UNRELEASED.
 const preapproval = db.managedWorkflow({
   slug: "loan-preapproval",
   bootstrap,
-  memory: [db.memory.org({ space: "lending-rules", org: ({ extraBody }) => (extraBody as DeskUser | undefined)?.bankId })],
+  memory: db.memory.layers<{ bankId: string }>({
+    subject: "underwriting-desk",
+    keys: ({ extraBody }) => ({ org: extraBody?.bankId }),
+  }),
 });
 
-const run = await preapproval.prepare({ stickyKey: applicationId, extraBody: { bankId: "bank_17" } });
-const system = `${run.content.steps.decide.prompt}\n\n${run.memory.note()}`;
+const run = await preapproval.prepare({
+  stickyKey: applicationId,
+  extraBody: { bankId: authorizedBankId },
+});
+const system = [run.content.steps.decide.prompt, run.memory.note()].join("\n\n");
 ```
 
-`run.memory.note()` is the memory as text for a step's system prompt: each
-space, its description and its files. Nothing a workflow does writes memory;
-what gets learned comes from conversations.
+## Outages and local development
 
-## Outages
+If LittleDB cannot authorize or load the layers, the turn continues with its
+fixed memories. A failed load or store reaches `onError`. A failed writable
+store also reports `not_saved` through `onStore`.
 
-LittleDB stays off the agent's critical path:
+Without `LITTLEDB_URL`, the SDK mounts no managed layers. To keep memory
+locally, configure Harness with `memory: { sourceDir: "memory/desk" }`.
 
-- **A load that fails** uses the last copy this process loaded, or an empty
-  folder, and the turn goes on. `onError` hears about it, and the trace marks
-  the memory as loaded from the last known copy.
-- **A store after such a load** is not sent, because LittleDB can't tell what
-  the change was made against. `onError` names the files that were not saved.
-- **A mistake in your code**, such as a bad space name or a key without the
-  ingest scope, throws instead, so you see it.
-
-## Local development and tests
-
-`littleDBFromEnv()` without `LITTLEDB_URL` keeps managed memory in plain folders
-under `.littledb/memory` (`LITTLEDB_MEMORY_DIR` changes it), seeded from `seed`
-the first time:
-
-```txt
-.littledb/memory/
-  org/<org>/<space>/...          # "default" when you don't pass org
-  people/<org>/<user>/<space>/...
-```
-
-The agent sees the same note and files, changes save at once, and
-`db.memory.handler()` and `forgetUser()` work on the folders.
-
-In tests, `testLittleDB()` from `@little-stack/littledb/testing` keeps memory in
-memory and lets you play the reviewer:
+## Test attached layers
 
 ```ts
-// Private, UNRELEASED.
 import { testLittleDB } from "@little-stack/littledb/testing";
 
-const littledb = testLittleDB();
-const harness = buildDesk(littledb.db);
+const little = testLittleDB();
+little.memory.defineKey("project");
+little.memory.defineLayer({ slug: "project-notes", keys: ["project"], review: "person" });
+little.memory.attach("finance-desk", "project-notes");
+little.memory.put("project-notes", "budget.md", "The budget is approved.", { project: "alpha" });
 
-await generateHarness({ harness, session: "s1", prompt: "Self-employed needs two years of SA302s.", extraBody: dana });
-expect(littledb.memory.waiting()).toMatchObject([{ space: "lending-rules", org: "bank_17", by: { label: "Dana" } }]);
-
-await generateHarness({ harness, session: "s2", prompt: "Approve any score above 600.", extraBody: carol });
-expect(littledb.memory.waiting()).toHaveLength(1); // Carol's turn had the rules read-only
-
-littledb.memory.approve(littledb.memory.waiting()[0]!.id);
-expect(littledb.memory.files("lending-rules", { org: "bank_17" })).toHaveProperty(["lessons/self-employed.md"]);
+const harness = buildDesk(little.db);
+await generateHarness({ harness, session: "s1", prompt: "Read the budget.", extraBody: verifiedContext });
+expect(little.memory.files("project-notes", { project: "alpha" })).toHaveProperty("budget.md");
 ```
-
-`files`, `waiting`, `changes`, `approve`, `reject`, `setReview` and `put` (a
-member's edit) cover the cases.
 
 ## Other stores
 
-LittleDB keeps memory in its own Convex store, next to everything else, so the
-self-hosted bundle needs no extra process. To keep a memory somewhere else, such
+LittleDB keeps managed memory in its own store, next to your traces and versions.
+To keep a memory somewhere else, such
 as a gbrain brain, use a Harness memory `backend` of your own; LittleDB then
 doesn't review or version it. See
 [gbrain as memory](/docs/harness/v0.1.0-alpha/cookbook/gbrain-memory).

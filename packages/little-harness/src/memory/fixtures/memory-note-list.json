@@ -1,0 +1,145 @@
+[
+  {
+    "name": "newest first and ties by path",
+    "bytes": 500,
+    "files": [
+      {
+        "path": "old.md",
+        "summary": "Old note",
+        "updatedAt": 1
+      },
+      {
+        "path": "z.md",
+        "summary": "Updated at the same time",
+        "updatedAt": 2
+      },
+      {
+        "path": "a.md",
+        "summary": "Another recent note",
+        "updatedAt": 2
+      }
+    ],
+    "listed": [
+      "a.md",
+      "z.md",
+      "old.md"
+    ],
+    "cut": []
+  },
+  {
+    "name": "dot files and folders stay mounted",
+    "bytes": 500,
+    "files": [
+      {
+        "path": ".env",
+        "summary": "Hidden",
+        "updatedAt": 5
+      },
+      {
+        "path": "notes/.cache/entry.md",
+        "summary": "Also hidden",
+        "updatedAt": 4
+      },
+      {
+        "path": "visible.md",
+        "summary": "Visible",
+        "updatedAt": 1
+      }
+    ],
+    "listed": [
+      "visible.md"
+    ],
+    "cut": []
+  },
+  {
+    "name": "summary is optional",
+    "bytes": 500,
+    "files": [
+      {
+        "path": "plain.md",
+        "summary": null,
+        "updatedAt": 2
+      },
+      {
+        "path": "described.md",
+        "summary": "A visible note",
+        "updatedAt": 1
+      }
+    ],
+    "listed": [
+      "plain.md",
+      "described.md"
+    ],
+    "cut": []
+  },
+  {
+    "name": "Traditional Chinese counts by UTF-8 bytes",
+    "bytes": 500,
+    "files": [
+      {
+        "path": "newest.md",
+        "summary": "繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試繁體中文記憶測試",
+        "updatedAt": 2
+      },
+      {
+        "path": "next.md",
+        "summary": "繁體中文",
+        "updatedAt": 1
+      }
+    ],
+    "listed": [
+      "newest.md"
+    ],
+    "cut": [
+      "next.md"
+    ]
+  },
+  {
+    "name": "exact byte fit",
+    "bytes": 500,
+    "files": [
+      {
+        "path": "exact.md",
+        "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "updatedAt": 2
+      },
+      {
+        "path": "next.md",
+        "summary": null,
+        "updatedAt": 1
+      }
+    ],
+    "listed": [
+      "exact.md"
+    ],
+    "cut": [
+      "next.md"
+    ]
+  },
+  {
+    "name": "a first line too large cuts the rest",
+    "bytes": 500,
+    "files": [
+      {
+        "path": "large.md",
+        "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "updatedAt": 3
+      },
+      {
+        "path": ".hidden",
+        "summary": null,
+        "updatedAt": 2
+      },
+      {
+        "path": "short.md",
+        "summary": null,
+        "updatedAt": 1
+      }
+    ],
+    "listed": [],
+    "cut": [
+      "large.md",
+      "short.md"
+    ]
+  }
+]

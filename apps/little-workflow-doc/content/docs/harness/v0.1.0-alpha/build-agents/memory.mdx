@@ -3,7 +3,7 @@ title: Memory
 description: Give a Little Harness agent long-term memory as plain files it reads and edits, in one folder or in layers such as company knowledge and per-user preferences.
 ---
 
-Harness memory is opt-in long-term memory. The agent keeps it as plain files in a folder, sees what the folder holds on every turn, and changes it with the same file tools it uses for everything else. There is no memory tool: saving is writing a file, changing a memory is editing its file, and forgetting is deleting it.
+Harness memory is opt-in long-term memory. The agent keeps it as plain files in a folder, sees a short file list every turn, and can search the mounted files with `search_files`. It saves by writing a file, changes a memory by editing its file, and forgets by deleting it.
 
 It is useful when an agent learns something it should reuse later, such as a rule a reviewer gave it, which table answers a repeated question, or how a person likes their answers.
 
@@ -56,7 +56,7 @@ await generateHarness({
 Little Harness then does three things:
 
 - mounts the folder as a Persistent Dir at `/persistent/memory`, and stores what the turn changed there when the turn ends
-- shows the agent a short note about the folder and one line per file, every turn
+- shows a note about the folder and as many file summaries as fit in the list budget
 - adds a built-in `memory` skill that says how to save, change and forget memories
 
 The backing `sourceDir` belongs to the host app. With Local Host, a relative `sourceDir` resolves under `localHost({ dataDir })`; use `projectDir(...)` only when you intentionally expose a project folder.
@@ -80,15 +80,23 @@ Files (one line each):
 
 The list is built from the files each turn; there is no index file to keep up to date. Each line is the file's frontmatter `description` when it has one, or else the start of its text, in its own words with only whitespace collapsed, up to 600 characters. The agent often acts on this line without opening the file, so the built-in skill tells it to make the description state the memory itself, not a title.
 
-The list stops at `maxIndexBytes` (8000 by default). Files that don't fit are counted in a last line that tells the agent to list the folder, and the turn's result carries a `policy_warning` with `reason: "memory_index_truncated"`. Hidden files, such as `.gitkeep`, are not listed.
+The list follows path order for local folders and backends without an order. LittleDB provides newest-change-first order when it supports listing. A different user message leaves the order and its byte budget alone.
+
+The file list stops at the first line that would exceed `maxIndexBytes` (8,000 UTF-8 bytes by default). The header and each listed line count toward the budget. The final line reports the omitted count and points to `search_files`. The turn's result carries a `policy_warning` with `reason: "memory_index_truncated"`. Dot files and files in dot folders stay mounted and are omitted from the note.
+
+## Search Memory
+
+`search_files({ query, path?, limit? })` searches the turn's mounted memory folders, including read-only folders. Use a query of 1–200 characters and optionally an absolute memory folder or subfolder. The tool returns up to eight matching files by default, or 1–20 with `limit`, plus an omitted match count. Each match has its path, a summary when available, and up to three matching lines of up to 200 characters each. Binary files and files over 1 MiB match by path. Ranking uses paths relative to each memory mount, along with summaries and text. Search runs locally over the mount and is available with bash on or off. The same trace, replay, and tool result spooling settings apply as for `read_file`.
 
 ## The Memory Skill
 
 When memory is on, the agent's skill list includes `memory`. It tells the agent to:
 
+- search before saying something is unknown, and search for an existing file before saving
 - keep one Markdown file per memory, named for its topic, with a one-line `description` in its frontmatter
-- change a memory by rewriting its file, and forget one by deleting it, instead of adding another
-- put shared knowledge in the shared folder and a person's preferences in their own
+- rewrite a file when its memory changes, and search for a memory before removing it from every file that holds it
+- use the narrowest folder that covers everyone the memory applies to
+- keep private names and other personal details out of folders other people share
 - never save secrets or one-off task details
 - when it may not change a folder, say so, and who can, instead of saving the change somewhere else
 
@@ -103,7 +111,7 @@ For "is this invoice paid?" questions, query billing_invoices first.
 orders and order_items don't carry payment status.
 ```
 
-The skill says nothing about where the folders are or who may write them. The per-turn note carries those, so your own version of the skill keeps working when they change.
+The per-turn note carries folder access and the file listing. Set `guide` to add up to 6,000 characters of rules and examples under that folder's heading in the built-in skill. The model sees the guide when it reads the skill.
 
 ### Use Your Own Skill
 
@@ -142,7 +150,7 @@ With `runtime: { bash: false }`, the agent cannot `cat` a skill or write a file 
 | `write_file` | Creates or replaces a file in a memory folder. |
 | `delete_file` | Deletes a file in a memory folder. |
 
-The file tools reach only the memory folders, and refuse a write to a folder that is read-only for the turn. A tool of your own with one of these names is rejected when bash is off; rename it.
+The file tools reach only the memory folders, and refuse a write to a folder that is read-only for the turn. These names are reserved when the harness adds their tools. `search_files` is reserved whenever the harness has memory.
 
 ## Configure Scope
 
@@ -256,31 +264,38 @@ memory({
 });
 ```
 
+- To supply a turn's note order, return `{ files, index: ["recent.md", "older.md"] }` from `load`. Paths are relative to `harnessDir`. Other mounted files follow in path order.
 - A file the agent created is in `changes.created`, one it edited in `changes.updated`, and one it deleted, a memory it forgot, in `changes.deleted`.
 - `canWrite` guards a backend too: `store` is not called for a turn that may not write.
 - `load` and `store` receive the turn's `extraBody` and `session`, so a backend can pick the person's space and use credentials scoped to it.
 
-## Managed By LittleDB
+## Resolve memory for each turn
 
-LittleDB can keep memory for you instead of a folder or a backend of your own. `db.memory.org()` and `db.memory.user()` from `@little-stack/littledb` each return an ordinary `memory()` option whose backend is LittleDB, so the agent's side stays exactly as on this page:
+Pass a `HarnessTurnMemory` on its own or beside fixed memories. Its
+`forTurn({ session, turnId, extraBody, abortSignal })` runs before each invocation
+prepares its workspace. Return backend memories with distinct mount folders.
+They appear after fixed memories and are removed when the invocation ends.
+Use automatic storage or a read-only mount. A resolver failure leaves the
+fixed memories in place. A continued turn resolves memory again using
+the context available to that invocation.
+
+## Managed by LittleDB
+
+Declare `db.memory.layers()` once and attach layers to the agent in LittleDB.
 
 ```ts
-// LittleDB account required; the server is not open source.
-memory: [
-  db.memory.org<DeskUser>({
-    space: "lending-rules",
-    description: "The bank's shared lending knowledge. Only underwriters may change it.",
-    canWrite: ({ extraBody }) => extraBody?.role === "underwriter",
+const harness = createHarness({
+  host,
+  model,
+  memory: db.memory.layers<DeskUser>({
+    subject: "finance-desk",
+    keys: ({ extraBody }) => ({ person: extraBody?.userId, org: extraBody?.bankId }),
   }),
-  db.memory.user<DeskUser>({
-    user: ({ extraBody }) => extraBody && { id: extraBody.userId, label: extraBody.name },
-  }),
-],
+});
 ```
 
-- **Org memory** is shared by everyone in an org. A change the agent makes waits for a person to approve it in LittleDB's Memory tab, unless the space says otherwise, and `canWrite` defaults to nobody.
-- **A person's memory** saves at once and only that person's conversations see it.
-- Every file keeps its history: which conversation wrote it, what the person said, and who approved it. Each turn's trace records exactly which revisions it ran with.
+Pass values your backend has authorized for the conversation. The next new
+turn loads new attachments whose keys are already supplied.
 
 See [Managed memory](/docs/littledb/memory) in the LittleDB docs.
 
@@ -307,6 +322,7 @@ memory<{ role: string }>({
 | `commit` | `after-turn` | `after-turn`, `manual`, or `read-only`. |
 | `canWrite` | anyone | `({ extraBody }) => boolean`, checked each turn. False makes the memory read-only for that turn. |
 | `instructions` | none | Guidance shown with the memory every turn, up to 4096 characters. |
+| `guide` | none | Guidance shown in the built-in memory skill, up to 6,000 characters. |
 | `maxIndexBytes` | `8000` | Most UTF-8 bytes of the file list shown every turn. |
 | `skill` | built-in skill | `false` leaves the built-in `memory` skill out for this memory. |
 

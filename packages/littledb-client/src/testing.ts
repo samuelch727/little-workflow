@@ -18,6 +18,7 @@ import {
 import type { ResolvedModel } from "./contract.js";
 import { modelOfContent } from "./models.js";
 import { bucket, sha256Hex } from "./util.js";
+import type { MemoryStoreFile } from "./memory.js";
 
 /** A version as the test server keeps it. */
 export type TestVersion = {
@@ -46,7 +47,7 @@ export type TestMemoryChange = {
   readonly space: string;
   readonly org: string;
   status: "waiting" | "approved" | "rejected";
-  readonly origin: "agent" | "code";
+  readonly origin: "agent";
   edits: { readonly path: string; readonly op: "put" | "delete"; readonly content?: string }[];
   readonly sessionId?: string;
   by?: { readonly id: string; readonly label?: string; readonly role?: string };
@@ -54,12 +55,29 @@ export type TestMemoryChange = {
   traceId?: string;
 };
 
-type TestMemorySpace = {
-  readonly layer: "org" | "user";
+type TestMemoryKeys = Readonly<Record<string, string>>;
+
+export type TestMemoryLayer = {
   readonly slug: string;
-  review: "person" | "after" | "none";
-  /** By `org\nuser`: path to text, and the seed last applied. */
-  readonly copies: Map<string, { files: Map<string, { content: string; number: number }>; seedHash?: string; seedFiles?: Record<string, string> }>;
+  readonly name?: string;
+  readonly folder?: string;
+  readonly keys?: readonly string[];
+  readonly writable?: boolean;
+  readonly review?: "person" | "after" | "none";
+};
+
+type TestMemorySpace = Omit<TestMemoryLayer, "keys" | "review"> & {
+  readonly id: string;
+  readonly keys: readonly string[];
+  review: NonNullable<TestMemoryLayer["review"]>;
+  readonly copies: Map<string, TestMemoryCopy>;
+};
+
+type TestMemoryCopy = {
+  readonly id: string;
+  readonly keys: TestMemoryKeys;
+  readonly files: Map<string, { content: string; revision: string; updatedAt: number }>;
+  readonly snapshots: Map<string, Readonly<Record<string, string>>>;
 };
 
 export type TestLittleDBOptions = Omit<LittleDBOptions, "url" | "apiKey" | "fetch"> & {
@@ -102,10 +120,12 @@ export type TestLittleDB = {
   readonly scores: ReadonlyMap<string, ScoreInput>;
   /** Every request the client made: method, path and body. */
   readonly requests: readonly { readonly method: string; readonly path: string; readonly body: unknown }[];
-  /** Managed memory as the test LittleDB keeps it (`db.memory.org`, `db.memory.user`). */
+  /** Define LittleDB layers and inspect their copies in an application test. */
   readonly memory: {
-    /** A copy's live files: org memory by `org` (default `default`), a person's by `user`. */
-    files(space: string, options?: { readonly org?: string; readonly user?: string }): Record<string, string>;
+    defineKey(name: string): void;
+    defineLayer(layer: TestMemoryLayer): void;
+    attach(subject: string, ...layers: string[]): void;
+    files(space: string, keys?: TestMemoryKeys): Record<string, string>;
     /** Org changes waiting for a person, oldest first. */
     waiting(): readonly TestMemoryChange[];
     /** Every change, decided or not. */
@@ -115,7 +135,7 @@ export type TestLittleDB = {
     /** What the Memory tab's review setting would do: `person`, `after` or `none`. */
     setReview(space: string, review: "person" | "after" | "none"): void;
     /** A member's edit in the Memory tab. */
-    put(space: string, path: string, content: string, options?: { readonly org?: string }): void;
+    put(space: string, path: string, content: string, keys?: TestMemoryKeys): void;
   };
 };
 
@@ -231,174 +251,189 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
 
   // --- Managed memory ---------------------------------------------------------------------------
   const memorySpaces = new Map<string, TestMemorySpace>();
-  const memoryChanges: TestMemoryChange[] = [];
-  const spaceOf = (layer: "org" | "user", slug: string, review?: "person" | "after" | "none") => {
-    const key = `${layer}:${slug}`;
-    let found = memorySpaces.get(key);
-    if (found === undefined) {
-      found = { layer, slug, review: layer === "user" ? "none" : (review ?? "person"), copies: new Map() };
-      memorySpaces.set(key, found);
-    }
-    return found;
+  const memoryKeys = new Set(["org", "person"]);
+  const memoryAttachments = new Map<string, readonly string[]>();
+  const memoryChanges: (TestMemoryChange & { updatedAt: number })[] = [];
+  const pendingCopies = new Map<string, TestMemoryCopy>();
+  const leases = new Map<string, { space: TestMemorySpace; copy: TestMemoryCopy; writable: boolean;
+    session: string; by?: TestMemoryChange["by"] }>();
+  let memoryClock = 0;
+  const normalizedSubject = (subject: string) => subject.replace(/^harness:/u, "");
+  const spaceOf = (slug: string) => {
+    const space = memorySpaces.get(slug);
+    if (space === undefined) throw new Error(`testLittleDB: unknown memory layer ${slug}`);
+    return space;
   };
-  const copyOf = (space: TestMemorySpace, org: string, user: string) => {
-    let copy = space.copies.get(`${org}\n${user}`);
+  const partition = (space: TestMemorySpace, keys: TestMemoryKeys) =>
+    JSON.stringify(space.keys.map((key) => keys[key]));
+  const copyOf = (space: TestMemorySpace, keys: TestMemoryKeys) => {
+    const key = partition(space, keys);
+    let copy = space.copies.get(key);
     if (copy === undefined) {
-      copy = { files: new Map() };
-      space.copies.set(`${org}\n${user}`, copy);
+      copy = {
+        id: nextId("mcopy"),
+        keys: Object.fromEntries(space.keys.map((name) => [name, keys[name]!])),
+        files: new Map(), snapshots: new Map(),
+      };
+      space.copies.set(key, copy);
     }
     return copy;
   };
-  const applyEdits = (copy: { files: Map<string, { content: string; number: number }> }, edits: TestMemoryChange["edits"]) => {
-    for (const e of edits) {
-      if (e.op === "delete") copy.files.delete(e.path);
-      else copy.files.set(e.path, { content: e.content ?? "", number: (copy.files.get(e.path)?.number ?? 0) + 1 });
-    }
+  const applyEdits = (copy: TestMemoryCopy, edits: TestMemoryChange["edits"]): MemoryStoreFile[] => {
+    const updatedAt = ++memoryClock;
+    return edits.map(({ path, op, content }) => {
+      const revision = op === "put" || copy.files.has(path) ? nextId("mrev") : null;
+      if (op === "delete") copy.files.delete(path);
+      else copy.files.set(path, { content: content ?? "", revision: revision!, updatedAt });
+      return { path, op, revision };
+    });
   };
-  const revisionOf = (path: string, file: { number: number }) => `mrev_test_${sha256Hex(path).slice(0, 8)}_${String(file.number)}`;
-  const encodeLease = (lease: Record<string, unknown>) => `mlease_test_${Buffer.from(JSON.stringify(lease)).toString("base64url")}`;
-  const decodeLease = (token: unknown): { space: string; layer: "org" | "user"; org: string; user: string; writable: boolean; session: string } | undefined => {
-    if (typeof token !== "string" || !token.startsWith("mlease_test_")) return undefined;
-    try {
-      return JSON.parse(Buffer.from(token.slice("mlease_test_".length), "base64url").toString()) as never;
-    } catch {
-      return undefined;
-    }
-  };
-  const waitingOf = (space: string, org: string, sessionId: string) =>
-    memoryChanges.find((c) => c.status === "waiting" && c.origin === "agent" && c.space === space && c.org === org && c.sessionId === sessionId);
+  const waitingOf = (copy: TestMemoryCopy, sessionId: string) =>
+    memoryChanges.find((change) => change.status === "waiting" && change.sessionId === sessionId &&
+      pendingCopies.get(change.id) === copy);
 
   function memoryLoad(body: Record<string, unknown>): Response {
-    const layer = body.layer === "user" ? "user" : "org";
-    const slug = String(body.space);
-    const org = typeof body.org === "string" && body.org.length > 0 ? body.org : "default";
-    const user = layer === "user" ? String(body.user ?? "") : "";
-    if (layer === "user" && user.length === 0) return json(400, { error: { code: "bad_request", message: "user memory needs a user" } });
-    const space = spaceOf(layer, slug, body.review as "person" | "after" | "none" | undefined);
-    const copy = copyOf(space, org, user);
-    if (layer === "org" && typeof body.seedHash === "string" && copy.seedHash !== body.seedHash) {
-      if (!isPlainRecord(body.seed)) return json(200, { seedWanted: true });
-      const seed = body.seed as Record<string, string>;
-      if (copy.seedHash === undefined && copy.files.size === 0) {
-        applyEdits(copy, Object.entries(seed).map(([path, content]) => ({ path, op: "put" as const, content })));
-      } else {
-        const old = copy.seedFiles ?? {};
-        const edits: TestMemoryChange["edits"] = [];
-        for (const path of [...new Set([...Object.keys(old), ...Object.keys(seed)])].sort()) {
-          if (old[path] === seed[path]) continue;
-          edits.push(seed[path] === undefined ? { path, op: "delete" } : { path, op: "put", content: seed[path]! });
-        }
-        if (edits.length > 0) {
-          if (space.review === "none") applyEdits(copy, edits);
-          else memoryChanges.push({ id: nextId("mchg"), space: slug, org, status: "waiting", origin: "code", edits });
-        }
-      }
-      copy.seedHash = body.seedHash;
-      copy.seedFiles = { ...seed };
+    const bytes = isPlainRecord(body.list) ? body.list.bytes : undefined;
+    if (body.list !== undefined && (typeof bytes !== "number" || !Number.isInteger(bytes) || bytes < 500 || bytes > 64_000)) {
+      return json(400, { error: { code: "bad_request", message: "Invalid memory note budget." } });
     }
-    const files: Record<string, string> = {};
-    const revisions: Record<string, string> = {};
+    const keys = Object.fromEntries(Object.entries(isPlainRecord(body.keys) ? body.keys : {}).flatMap(
+      ([name, value]) => memoryKeys.has(name) && typeof value === "string" ? [[name, value] as const] : [],
+    ));
+    const attachments = memoryAttachments.get(normalizedSubject(String(body.subject))) ?? [];
+    const layers = attachments.map(spaceOf).filter((space) => space.keys.every((key) => Object.hasOwn(keys, key)))
+      .map((space) => memoryLoadLayer(space, copyOf(space, keys), body, bytes as number | undefined));
+    return json(200, { attachments: attachments.length, layers });
+  }
+
+  function memoryLoadLayer(space: TestMemorySpace, copy: TestMemoryCopy, body: Record<string, unknown>, bytes: number | undefined) {
+    const session = String(body.session);
+    const files: Record<string, string> = Object.create(null);
+    const revisions: Record<string, string> = Object.create(null);
+    const dates = new Map<string, number>();
     for (const [path, file] of copy.files) {
       files[path] = file.content;
-      revisions[path] = revisionOf(path, file);
+      revisions[path] = file.revision;
+      dates.set(path, file.updatedAt);
     }
-    const own = layer === "org" ? waitingOf(slug, org, String(body.session)) : undefined;
+    const own = waitingOf(copy, session);
     for (const e of own?.edits ?? []) {
       if (e.op === "delete") {
         delete files[e.path];
         delete revisions[e.path];
+        dates.delete(e.path);
       } else {
         files[e.path] = e.content ?? "";
         revisions[e.path] = own!.id;
+        dates.set(e.path, own!.updatedAt);
       }
     }
-    const snapshot = `msnap_test_${sha256Hex(canonical([slug, org, user, revisions])).slice(0, 16)}`;
-    return json(200, {
-      space: { id: `msp_test_${layer}_${slug}`, layer, slug, review: space.review },
-      files,
-      revisions,
-      snapshot,
-      lease: encodeLease({ space: slug, layer, org, user, writable: body.writable === true, session: String(body.session) }),
-      leaseExpiresAt: new Date(Date.now() + 7 * 24 * 3600_000).toISOString(),
-    });
+    let listing: { order: string[]; bytes: number } | undefined;
+    let cut: string[] | undefined;
+    if (typeof bytes === "number") {
+      const order = [...dates.keys()]
+        .filter((path) => !path.split("/").some((part) => part.startsWith(".")))
+        .sort((a, b) => dates.get(b)! - dates.get(a)! || (a < b ? -1 : a > b ? 1 : 0));
+      listing = { order, bytes };
+      cut = cutMemoryNote(order, files, bytes);
+    }
+    const snapshot = `msnap_test_${sha256Hex(canonical([copy.id, revisions, bytes, cut])).slice(0, 16)}`;
+    const have = isPlainRecord(body.have) ? body.have[space.id] : undefined;
+    const prior = typeof have === "string" ? copy.snapshots.get(have) : undefined;
+    copy.snapshots.set(snapshot, revisions);
+    const sendFiles = prior === undefined ? files : Object.fromEntries(
+      Object.entries(files).filter(([path]) => revisions[path] !== prior[path] || revisions[path] === own?.id),
+    );
+    const writable = body.writable === true && space.writable !== false;
+    const lease = nextId("mlease");
+    leases.set(lease, { space, copy, writable, session,
+      ...(isPlainRecord(body.by) ? { by: body.by as TestMemoryChange["by"] & object } : {}) });
+    return {
+      layer: {
+        id: space.id, slug: space.slug, name: space.name ?? space.slug, personal: space.keys.includes("person"),
+        folder: space.folder ?? `/persistent/${space.slug}`, writable, review: space.review, copy: copy.id,
+      },
+      files: sendFiles, revisions, snapshot, lease,
+      ...(listing === undefined ? {} : { listing }),
+      ...(prior === undefined ? {} : { since: have }),
+    };
   }
 
   function memoryStore(body: Record<string, unknown>): Response {
-    const lease = decodeLease(body.lease);
+    const lease = typeof body.lease === "string" ? leases.get(body.lease) : undefined;
     if (lease === undefined) return json(400, { error: { code: "bad_lease", message: "The memory lease is not valid; load the memory again." } });
     if (!lease.writable) return json(403, { error: { code: "forbidden", message: "This turn loaded the memory read-only, so it can't change it." } });
-    const space = spaceOf(lease.layer, lease.space);
-    const copy = copyOf(space, lease.org, lease.user);
+    const { space, copy } = lease;
     const edits: TestMemoryChange["edits"] = [
       ...Object.entries({ ...(body.created as Record<string, string> | undefined), ...(body.updated as Record<string, string> | undefined) }).map(([path, content]) => ({ path, op: "put" as const, content })),
       ...((body.deleted as string[] | undefined) ?? []).map((path) => ({ path, op: "delete" as const })),
     ];
-    if (edits.length === 0) return json(200, { status: "unchanged" });
+    if (edits.length === 0) return json(200, { status: "unchanged", revisions: [] });
     const context = {
-      ...(isPlainRecord(body.by) ? { by: body.by as TestMemoryChange["by"] & object } : {}),
+      ...(lease.by === undefined ? {} : { by: lease.by }),
       ...(typeof body.said === "string" ? { said: body.said } : {}),
       ...(typeof body.traceId === "string" ? { traceId: body.traceId } : {}),
     };
-    if (space.layer === "user" || space.review === "none") {
-      applyEdits(copy, edits);
-      return json(200, { status: "saved" });
+    if (space.review === "none") {
+      return json(200, { status: "saved", revisions: applyEdits(copy, edits) });
     }
     if (space.review === "after") {
-      applyEdits(copy, edits);
-      const change: TestMemoryChange = { id: nextId("mchg"), space: lease.space, org: lease.org, status: "approved", origin: "agent", edits, sessionId: lease.session, ...context };
+      const revisions = applyEdits(copy, edits);
+      const change = { id: nextId("mchg"), space: space.slug, org: copy.keys.org ?? "default", status: "approved" as const, origin: "agent" as const, edits, sessionId: lease.session, updatedAt: ++memoryClock, ...context };
       memoryChanges.push(change);
-      return json(200, { status: "saved", change: change.id });
+      return json(200, { status: "saved", change: change.id, revisions });
     }
-    const open = waitingOf(lease.space, lease.org, lease.session);
+    const revisions = edits.map(({ path, op }) => ({ path, op, revision: null }));
+    const open = waitingOf(copy, lease.session);
     if (open !== undefined) {
       const merged = new Map(open.edits.map((e) => [e.path, e]));
       for (const e of edits) merged.set(e.path, e);
       open.edits = [...merged.values()];
-      Object.assign(open, context);
-      return json(200, { status: "waiting", change: open.id });
+      Object.assign(open, context, { updatedAt: ++memoryClock });
+      return json(200, { status: "waiting", change: open.id, revisions });
     }
-    const change: TestMemoryChange = { id: nextId("mchg"), space: lease.space, org: lease.org, status: "waiting", origin: "agent", edits, sessionId: lease.session, ...context };
+    const change = { id: nextId("mchg"), space: space.slug, org: copy.keys.org ?? "default", status: "waiting" as const, origin: "agent" as const, edits, sessionId: lease.session, updatedAt: ++memoryClock, ...context };
+    pendingCopies.set(change.id, copy);
     memoryChanges.push(change);
-    return json(200, { status: "waiting", change: change.id });
+    return json(200, { status: "waiting", change: change.id, revisions });
   }
 
   function memoryPerson(method: string, url: URL): Response {
     const org = url.searchParams.get("org") || "default";
     const user = url.searchParams.get("user") ?? "";
-    const spaces = [...memorySpaces.values()].filter((s) => s.layer === "user");
+    const matches = [...memorySpaces.values()].flatMap((space) => [...space.copies.entries()]
+      .filter(([, copy]) => copy.keys.person === user && (copy.keys.org ?? "default") === org)
+      .map(([key, copy]) => ({ space, key, copy })));
     if (method === "GET") {
-      return json(200, {
-        org,
-        user,
-        spaces: spaces
-          .filter((s) => s.copies.has(`${org}\n${user}`))
-          .map((s) => ({
-            space: { slug: s.slug, description: null },
-            files: [...s.copies.get(`${org}\n${user}`)!.files].map(([path, f]) => ({ path, summary: null, content: f.content, updatedAt: null })),
-          })),
-      });
+      return json(200, { org, user, spaces: matches.map(({ space, copy }) => ({
+        space: { slug: space.slug, description: null },
+        files: [...copy.files].map(([path, f]) => ({ path, summary: null, content: f.content, updatedAt: null })),
+      })) });
     }
     if (url.pathname.endsWith("/files")) {
-      const space = memorySpaces.get(`user:${url.searchParams.get("space") ?? "me"}`);
-      const files = space?.copies.get(`${org}\n${user}`)?.files;
-      const path = url.searchParams.get("path") ?? "";
-      if (files === undefined || !files.has(path)) return json(404, { error: { code: "not_found", message: "Memory file not found" } });
-      files.delete(path);
+      const match = matches.find(({ space }) => space.slug === (url.searchParams.get("space") ?? "me"));
+      if (!match?.copy.files.delete(url.searchParams.get("path") ?? "")) {
+        return json(404, { error: { code: "not_found", message: "Memory file not found" } });
+      }
       return json(200, { ok: true });
     }
     let count = 0;
-    for (const s of spaces) {
-      count += s.copies.get(`${org}\n${user}`)?.files.size ?? 0;
-      s.copies.delete(`${org}\n${user}`);
+    for (const { space, copy, key } of matches) {
+      count += copy.files.size;
+      space.copies.delete(key);
     }
     return json(200, { files: count });
   }
 
   const decide = (changeId: string, status: "approved" | "rejected") => {
-    const change = memoryChanges.find((c) => c.id === changeId);
-    if (change === undefined || change.status !== "waiting") throw new Error(`testLittleDB: no waiting memory change ${changeId}`);
+    const change = memoryChanges.find((item) => item.id === changeId);
+    const copy = pendingCopies.get(changeId);
+    if (change === undefined || change.status !== "waiting" || copy === undefined) {
+      throw new Error(`testLittleDB: no waiting memory change ${changeId}`);
+    }
     change.status = status;
-    if (status === "approved") applyEdits(copyOf(spaceOf("org", change.space), change.org, ""), change.edits);
+    pendingCopies.delete(changeId);
+    if (status === "approved") applyEdits(copy, change.edits);
   };
 
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -410,6 +445,7 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
     if (down) throw new TypeError("fetch failed: LittleDB is down (testLittleDB)");
     const planResponse = planStore.route(method, path, body);
     if (planResponse) return json(planResponse.status, planResponse.body);
+    if (method === "GET" && path === "/v1/subjects") return json(200, { subjects: [...subjects.keys()].map((ref) => ({ ref })) });
     if (method === "POST" && path === "/v1/resolve") return resolve(body);
     if (method === "POST" && path === "/v1/ingest") {
       const parsed = IngestBatchSchema.safeParse(body);
@@ -417,7 +453,7 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
       for (const trace of parsed.data.traces ?? []) traces.set(trace.id, { ...traces.get(trace.id), ...trace });
       for (const span of parsed.data.spans ?? []) spans.set(`${span.traceId}/${span.id}`, span);
       for (const score of parsed.data.scores ?? []) scores.set(score.id ?? nextId("scr"), score);
-      return json(200, {});
+      return json(200, { traces: parsed.data.traces?.length ?? 0, spans: parsed.data.spans?.length ?? 0, scores: parsed.data.scores?.length ?? 0 });
     }
     if (method === "POST" && path === "/v1/feedback") {
       const parsed = FeedbackRequestSchema.safeParse(body);
@@ -436,7 +472,7 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
       return json(200, { runs: runs.splice(0, limit) });
     }
     if (method === "POST" && /^\/v1\/worker\/runs\/[^/]+\/(complete|heartbeat)$/u.test(path)) return json(200, { ok: true });
-    if (method === "POST" && path === "/v1/memory/load") return memoryLoad(isPlainRecord(body) ? body : {});
+    if (method === "POST" && path === "/v1/memory/layers/load") return memoryLoad(isPlainRecord(body) ? body : {});
     if (method === "POST" && path === "/v1/memory/store") return memoryStore(isPlainRecord(body) ? body : {});
     if ((method === "GET" || method === "DELETE") && url.pathname.startsWith("/v1/memory/person")) return memoryPerson(method, url);
     return json(404, { error: { code: "not_found", message: `testLittleDB has no route for ${method} ${path}` } });
@@ -496,23 +532,73 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
     scores,
     requests,
     memory: {
-      files(space, options = {}) {
-        const layer = options.user === undefined ? "org" : "user";
-        const copy = memorySpaces.get(`${layer}:${space}`)?.copies.get(`${options.org ?? "default"}\n${options.user ?? ""}`);
-        return Object.fromEntries([...(copy?.files ?? new Map<string, { content: string }>())].map(([path, f]) => [path, f.content]));
+      defineKey(name) {
+        memoryKeys.add(name);
+      },
+      defineLayer(layer) {
+        const keys = [...new Set(layer.keys ?? [])];
+        if (memorySpaces.has(layer.slug) || keys.some((key) => !memoryKeys.has(key))) {
+          throw new Error("testLittleDB: memory layer already exists or uses an undefined key.");
+        }
+        memorySpaces.set(layer.slug, { ...layer, keys, review: layer.review ?? "none", id: nextId("msp"), copies: new Map() });
+      },
+      attach(subject, ...layers) {
+        layers.forEach(spaceOf);
+        memoryAttachments.set(normalizedSubject(subject), layers);
+      },
+      files(slug, keys = {}) {
+        const space = spaceOf(slug);
+        const files = space.copies.get(partition(space, keys))?.files;
+        return Object.fromEntries([...(files ?? [])].map(([path, file]) => [path, file.content]));
       },
       waiting: () => memoryChanges.filter((c) => c.status === "waiting"),
       changes: memoryChanges,
       approve: (changeId) => decide(changeId, "approved"),
       reject: (changeId) => decide(changeId, "rejected"),
       setReview(space, review) {
-        spaceOf("org", space).review = review;
+        spaceOf(space).review = review;
       },
-      put(space, path, content, options = {}) {
-        applyEdits(copyOf(spaceOf("org", space), options.org ?? "default", ""), [{ path, op: "put", content }]);
+      put(space, path, content, keys = {}) {
+        applyEdits(copyOf(spaceOf(space), keys), [{ path, op: "put", content }]);
       },
     },
   };
+}
+
+/** Apply the server's note budget when deriving the fake's snapshot identity. */
+function cutMemoryNote(order: readonly string[], files: Readonly<Record<string, string>>, budget: number): string[] {
+  let bytes = Buffer.byteLength("Files (one line each):");
+  for (const [i, path] of order.entries()) {
+    const summary = testMemorySummary(files[path]!);
+    bytes += Buffer.byteLength(summary === undefined ? `- ${path}` : `- ${path}: ${summary}`) + 1;
+    if (bytes > budget) return order.slice(i);
+  }
+  return [];
+}
+
+function testMemorySummary(text: string): string | undefined {
+  if (text.includes("\u0000")) return undefined;
+  const normalized = text.replace(/^﻿/, "");
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(normalized);
+  const body = match ? normalized.slice(match[0].length) : normalized;
+  let description: string | undefined;
+  if (match) {
+    const line = /^description:[ \t]*(.*)$/m.exec(match[1] ?? "")?.[1]?.trim();
+    if (line) {
+      if (line.length >= 2 && line.startsWith('"') && line.endsWith('"')) {
+        try {
+          description = JSON.parse(line) as string;
+        } catch {
+          description = line.slice(1, -1);
+        }
+      } else if (line.length >= 2 && line.startsWith("'") && line.endsWith("'")) description = line.slice(1, -1).replace(/''/g, "'");
+      else if (!["|", ">", "|-", ">-"].includes(line)) description = line;
+    }
+  }
+  const source = description ?? body.replace(/^#{1,6}[ \t]+/gm, "");
+  const one = source.replace(/\s+/g, " ").trim();
+  if (one.length === 0) return undefined;
+  return one.length <= 600 ? one : `${one.slice(0, 600)}…`;
 }
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

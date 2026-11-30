@@ -1,0 +1,47 @@
+import type { BuildOptions, BuildResult, Plugin } from "esbuild";
+import { sharedModules, workerdBuildOptions, workerdBuiltins, workerdStubs } from "./plugins.js";
+
+export type AgentEntry = {
+  agent: string;
+  tools: readonly { name: string; file: string }[];
+  workflows: readonly string[];
+  schedules: readonly { name: string; file: string }[];
+  skills: readonly ({ name: string; module: string } | { name: string; files: Readonly<Record<string, string>> })[];
+  instructions: string;
+};
+
+/** Generate the entry from discovered sources without importing any of the agent's code. */
+export async function agentEntry(
+  sources: AgentEntry, readText: (file: string) => Promise<string | undefined>,
+): Promise<{ entry: string; instructions: string | undefined }> {
+  const imports = [`import * as agent_module from ${JSON.stringify(sources.agent)};`];
+  const add = (name: string, file: string) => {
+    imports.push(`import ${name} from ${JSON.stringify(file)};`);
+    return name;
+  };
+  const tools = sources.tools.map(({ name, file }, index) => `${JSON.stringify(name)}: ${add(`tool_${index}`, file)}`);
+  const workflows = sources.workflows.map((file, index) => add(`workflow_${index}`, file));
+  const schedules = sources.schedules.map(({ name, file }, index) => `${JSON.stringify(name)}: ${add(`schedule_${index}`, file)}`);
+  const skills = sources.skills.map((skill, index) => "module" in skill ? add(`skill_${index}`, skill.module) : JSON.stringify(skill));
+  const instructions = await readText(sources.instructions);
+  const entry = `${imports.join("\n")}\n` +
+    `export default { harness: agent_module.default, managed: agent_module.managed, sandbox: agent_module.sandbox, tools: { ${tools.join(", ")} }, skills: [${skills.join(", ")}], workflows: [${workflows.join(", ")}], schedules: { ${schedules.join(", ")} }` +
+    `${instructions === undefined ? "" : `, instructions: ${JSON.stringify(instructions)}`} };\n`;
+  return { entry, instructions };
+}
+
+/** The caller supplies native esbuild or its WASM equivalent and any filesystem adapter. */
+export function compileAgentBundle(
+  builder: { build: (options: BuildOptions & { metafile: true; write: false }) => Promise<BuildResult<{ metafile: true; write: false }>> },
+  entry: string, directory: string, plugins: readonly Plugin[] = [],
+) {
+  return builder.build({
+    ...workerdBuildOptions(),
+    absWorkingDir: directory,
+    metafile: true,
+    stdin: { contents: entry, resolveDir: directory, loader: "js", sourcefile: "little-agent-entry.js" },
+    write: false,
+    outfile: "agent.js",
+    plugins: [sharedModules(), workerdBuiltins(), workerdStubs(), ...plugins],
+  });
+}

@@ -3,8 +3,11 @@ import type { ToolSet } from "ai";
 import { resolveDynamicWorkflows } from "./dynamic-workflows/config.js";
 import { authoredPlansPersistentDir } from "./dynamic-workflows/authored-plans-store.js";
 import { HarnessInputError } from "./errors.js";
+import { validateMcpAuthConfig } from "./mcp-config.js";
+import { splitMemoryOptions } from "./memory/turn-memory.js";
 import { resolveHarnessMemory } from "./memory/memory.js";
 import { MEMORY_FILE_TOOL_NAMES } from "./memory/file-tools.js";
+import { SEARCH_FILES_TOOL_NAME } from "./memory/search.js";
 import { LOAD_SKILL_TOOL_NAME } from "./skills/load-skill-tool.js";
 import { resolveTraceOptions } from "./trace/options.js";
 import {
@@ -53,6 +56,10 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
   const userTools = (options.tools ?? {}) as TTools;
   assertSafeUserTools(userTools);
   const humanInput = resolveHumanInput(rawHumanInput, userTools);
+  validateMcpAuthConfig(options.mcp, [
+    ...Object.keys(userTools),
+    ...(humanInput === undefined || humanInput.tool === false ? [] : [humanInput.toolName ?? DEFAULT_ASK_PERSON_TOOL_NAME]),
+  ]);
   for (const name of ["taskTools", "workflowTools"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "boolean") {
       throw new HarnessInputError(`${name} must be a boolean.`);
@@ -61,8 +68,9 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
   if (options.taskTools === false && humanInput !== undefined && humanInput.tool !== false) {
     throw new HarnessInputError(`taskTools: false cannot be used with model-facing humanInput tool ${humanInput.toolName ?? DEFAULT_ASK_PERSON_TOOL_NAME}; it directs the model to await_tasks. Leave taskTools out, or set humanInput.tool: false.`);
   }
-  const resolvedMemory = resolveHarnessMemory(options.memory);
-  assertNoBuiltInFileToolCollisions(options, userTools, resolvedMemory.configs.length > 0);
+  const { fixed, turn } = splitMemoryOptions(options.memory);
+  const resolvedMemory = resolveHarnessMemory(fixed);
+  assertNoBuiltInFileToolCollisions(options, userTools, resolvedMemory.configs.length > 0 || turn.length > 0);
   const dynamicWorkflows = resolveDynamicWorkflows(rawDynamicWorkflows);
   const dynamicPlanDirs = dynamicWorkflows
     ? [authoredPlansPersistentDir<TExtraBody>()]
@@ -79,6 +87,7 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
     skills: options.skills ?? [],
     persistentDirs,
     memory: resolvedMemory.configs,
+    ...(turn.length === 0 ? {} : { turnMemory: turn }),
     trace: resolveTraceOptions(options.trace, undefined),
     workflowBudgets: resolveWorkflowBudgets(options.workflowBudgets),
     ...(dynamicWorkflows ? { dynamicWorkflows } : {}),
@@ -128,26 +137,24 @@ function resolveHumanInput(
 }
 
 /**
- * With bash off, a turn adds `load_skill` when it has skills and plain file tools when it has
- * memory. A configured tool with one of those names would collide on the first turn, so say so
- * now.
+ * Memory adds search_files. With bash off, a turn also adds load_skill and the other memory
+ * file tools as applicable. Catch collisions before the first turn.
  */
 function assertNoBuiltInFileToolCollisions(
   options: CreateHarnessOptions<any, any>,
   userTools: ToolSet,
   hasMemory: boolean,
 ): void {
-  if (options.runtime?.bash !== false) {
-    return;
-  }
+  const bashOff = options.runtime?.bash === false;
   const names = [
-    ...(hasMemory || (options.skills?.length ?? 0) > 0 || options.mcp !== undefined ? [LOAD_SKILL_TOOL_NAME] : []),
-    ...(hasMemory ? MEMORY_FILE_TOOL_NAMES : []),
+    ...(bashOff && (hasMemory || (options.skills?.length ?? 0) > 0 || options.mcp !== undefined) ? [LOAD_SKILL_TOOL_NAME] : []),
+    ...(hasMemory ? [SEARCH_FILES_TOOL_NAME] : []),
+    ...(hasMemory && bashOff ? MEMORY_FILE_TOOL_NAMES : []),
   ];
   for (const name of names) {
     if (Object.hasOwn(userTools, name)) {
       throw new HarnessInputError(
-        `With bash off the harness adds its own ${name} tool; rename this tool.`,
+        `The harness adds its own ${name} tool; rename this tool.`,
         { toolName: name },
       );
     }

@@ -8,10 +8,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createLittleDB } from "../client.js";
 import { fakeLittleDB } from "../test/fake-littledb.js";
-import type { SpanInput, TraceInput } from "../contract.js";
+import type { IngestBatch, SpanInput, TraceInput } from "../contract.js";
 import { createMemoryLinks } from "../memory.js";
+import { redactStrings } from "../redact.js";
 import { toLittleDBCompute } from "../util.js";
-import { createHarnessTracer, turnTraceId } from "./tracer.js";
+import { createHarnessTracer, turnTraceId, type HarnessEventLike } from "./tracer.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -52,6 +53,22 @@ function supportModel(preamble?: string) {
   });
 }
 
+const liveAt = "2026-11-18T00:00:00.000Z";
+const liveTraceId = turnTraceId("session", "turn-1");
+const captured = (preview: string) => ({ captured: true, preview });
+
+function recordLiveSpans(options: { captureContent?: boolean; traceId?: string; redact?: ReturnType<typeof redactStrings> } = {}) {
+  const fake = fakeLittleDB();
+  const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch, flushIntervalMs: 60_000, redact: options.redact });
+  const tracer = db.harnessTracer({ harness: "live-spans", captureContent: options.captureContent, traceId: options.traceId });
+  const event = async (type: string, metadata: Record<string, unknown> = {}, fields: Partial<HarnessEventLike> = {}) => {
+    await tracer.onEvent({ type, sessionId: "session", turnId: "turn-1", timestamp: liveAt, metadata, ...fields });
+    await db.flush();
+  };
+  const spans = () => fake.ingestBatches.flatMap((batch) => (batch as IngestBatch).spans ?? []);
+  return { event, spans, fake };
+}
+
 async function harnessWith(onEvent: Parameters<typeof createHarness>[0]["onEvent"], preamble?: string) {
   const dir = await mkdtemp(join(tmpdir(), "ldb-tracer-"));
   dirs.push(dir);
@@ -72,6 +89,163 @@ async function harnessWith(onEvent: Parameters<typeof createHarness>[0]["onEvent
 }
 
 describe("harnessTracer", () => {
+  it.each([true, false])("streams turn and step updates in order with captureContent set to %s", async (captureContent) => {
+    const { event, spans, fake } = recordLiveSpans({ captureContent });
+    const request = { system: captured("System"), messages: [{ role: "user", content: captured("Question") }] };
+    const model = { provider: "anthropic.messages", modelId: "fixture-model" };
+    const tool = { toolCallId: "call-1", toolName: "lookup", caller: "model" };
+    const step1 = { stepId: "step_1", occurrenceId: "occurrence-1" };
+    const step2 = { stepId: "step_2", occurrenceId: "occurrence-2" };
+    const end = { timestamp: "2026-11-18T00:00:01.000Z" };
+
+    await event("harness.session.started");
+    expect(spans()).toEqual([{
+      traceId: liveTraceId, id: "turn", name: "turn", type: "agent", status: "running",
+      startTime: liveAt, attributes: { sessionId: "session", turnId: "turn-1" },
+    }]);
+    await event("harness.model.called", { stepNumber: 1, request, model }, step1);
+    await event("harness.model.responded", { text: "Checking.", usage, finishReason: "tool-calls" }, { ...step1, ...end });
+    await event("harness.tool_call.started", { ...tool, input: captured('{"item":1}') });
+    await event("harness.tool_call.succeeded", { ...tool, input: captured('{"item":1}'), output: captured('{"found":true}'), durationMs: 1000 }, end);
+    await event("harness.model.called", { stepNumber: 2, request, model }, step2);
+    await event("harness.model.responded", { text: "Found it.", usage, finishReason: "stop" }, { ...step2, ...end });
+    await event("harness.session.completed", {}, end);
+
+    const rows = spans();
+    expect(rows.map(({ id, status }) => [id, status])).toEqual([
+      ["turn", "running"],
+      ...(captureContent ? [["turn", "running"]] : []),
+      ["llm:turn-1:occurrence-1", "running"],
+      ["llm:turn-1:occurrence-1", "ok"],
+      ["tool:turn-1:call-1", "running"],
+      ["tool:turn-1:call-1", "ok"],
+      ["llm:turn-1:occurrence-2", "running"],
+      ["llm:turn-1:occurrence-2", "ok"],
+      ["turn", "ok"],
+    ]);
+    const [first, lookup, second] = rows.filter(({ status, type }) => status === "running" && type !== "agent");
+    expect(first).toMatchObject({ model: "fixture-model", provider: "anthropic", attributes: { step: 1 }, startTime: liveAt, parentId: "turn" });
+    expect(lookup).toMatchObject({ attributes: { toolCallId: "call-1", caller: "model" }, parentId: "turn" });
+    expect(second).toMatchObject({ attributes: { step: 2 } });
+    for (const row of rows.filter(({ status }) => status === "running")) {
+      expect(row).not.toHaveProperty("endTime");
+      expect(row).not.toHaveProperty("output");
+    }
+    for (const row of rows.filter(({ status, type }) => status === "ok" && type !== "agent")) {
+      expect(row).not.toHaveProperty("input");
+      expect(row.endTime).toBe(end.timestamp);
+    }
+    if (captureContent) {
+      expect(rows[1]).toMatchObject({ input: "Question" });
+      expect(first?.input).toEqual({ system: "System", messages: [{ role: "user", content: "Question" }] });
+      expect(lookup?.input).toEqual({ item: 1 });
+      expect(rows.at(-1)).toMatchObject({ input: "Question", output: "Checking.\n\nFound it." });
+      expect(fake.spansOf(liveTraceId).find(({ type }) => type === "tool")).toMatchObject({
+        input: { item: 1 }, output: { found: true }, attributes: { durationMs: 1000 },
+      });
+    } else {
+      expect(rows.every((row) => !Object.hasOwn(row, "input") && !Object.hasOwn(row, "output"))).toBe(true);
+    }
+  });
+
+  it("redacts the new input rows and leaves model response reasoning until completion", async () => {
+    const inputMarker = "fixture-private-input";
+    const reasoningMarker = "fixture-private-response";
+    const maskedReasoning = "[masked-response]";
+    const { event, spans, fake } = recordLiveSpans({
+      redact: redactStrings((text) => text.replaceAll(inputMarker, "[masked]").replaceAll(reasoningMarker, maskedReasoning)),
+    });
+    const request = { messages: [{ role: "user", content: captured(inputMarker) }] };
+    // Flush the first turn row before model.called adds input to the same span.
+    await event("harness.session.started");
+    await event("harness.model.called", { request, stepNumber: 1, reasoning: captured(reasoningMarker) });
+    await event("harness.tool_call.started", { toolCallId: "call", toolName: "lookup", input: { query: inputMarker } });
+    const running = spans();
+    expect(running).toMatchObject([
+      { id: "turn", type: "agent", status: "running" },
+      { id: "turn", type: "agent", status: "running", input: "[masked]" },
+      { id: "llm:turn-1:step_1", type: "llm", status: "running", input: { messages: [{ role: "user", content: "[masked]" }] } },
+      { id: "tool:turn-1:call", type: "tool", status: "running", input: { query: "[masked]" } },
+    ]);
+    expect(running[0]).not.toHaveProperty("input");
+    const beforeResponse = JSON.stringify(fake.ingestBatches);
+    expect(beforeResponse).not.toContain(inputMarker);
+    expect(beforeResponse).not.toContain(reasoningMarker);
+    expect(beforeResponse).not.toContain(maskedReasoning);
+    expect(beforeResponse).not.toContain("reasoning");
+
+    await event("harness.model.responded", { stepNumber: 1, text: "Reply", reasoning: captured(reasoningMarker) });
+    const completed = spans().at(-1);
+    expect(completed).toMatchObject({ id: "llm:turn-1:step_1", type: "llm", status: "ok", output: { reasoning: maskedReasoning } });
+    expect(completed).not.toHaveProperty("input");
+    const afterResponse = JSON.stringify(fake.ingestBatches);
+    expect(afterResponse).not.toContain(inputMarker);
+    expect(afterResponse).not.toContain(reasoningMarker);
+  });
+
+  it("keeps full inputs on forced closures when the turn aborts", async () => {
+    const { event, spans } = recordLiveSpans();
+    const step = { occurrenceId: "interrupted-model" };
+    const model = { provider: "anthropic.messages", modelId: "fixture-model" };
+    await event("harness.model.called", { stepNumber: 1, model, request: { system: captured("System") } }, step);
+    await event("harness.tool_call.started", { caller: "code", toolCallId: "interrupted-tool", toolName: "lookup", input: { item: 1 } });
+    const timestamp = "2026-11-18T00:00:01.000Z";
+    await event("harness.session.failed", { error: { name: "AbortError", message: "Fixture aborted" } }, { timestamp });
+
+    expect(spans().slice(-3)).toMatchObject([
+      { id: "llm:turn-1:interrupted-model", status: "error", startTime: liveAt, endTime: timestamp,
+        model: "fixture-model", provider: "anthropic", attributes: { step: 1 }, input: { system: "System", messages: [] },
+        error: { message: "Unfinished when the turn ended." } },
+      { id: "tool:turn-1:interrupted-tool", status: "error", startTime: liveAt, endTime: timestamp,
+        attributes: { caller: "code", toolCallId: "interrupted-tool" }, input: { item: 1 },
+        error: { message: "Unfinished when the turn ended." } },
+      { id: "turn", status: "error", startTime: liveAt, endTime: timestamp, error: { type: "AbortError", message: "Fixture aborted" } },
+    ]);
+  });
+
+  it("omits input when a started step fails and retains input on a replayed terminal-only tool event", async () => {
+    const { event, spans } = recordLiveSpans();
+    const model = { provider: "anthropic.messages", modelId: "fixture-model" };
+    await event("harness.model.called", { stepNumber: 1, model, request: { system: captured("System") } });
+    await event("harness.model.failed", { stepNumber: 1, error: { name: "FixtureError", message: "Model failed" } });
+    const tool = { toolCallId: "failed-call", toolName: "lookup", input: { item: 1 } };
+    await event("harness.tool_call.started", tool);
+    await event("harness.tool_call.failed", { ...tool, error: { name: "FixtureError", message: "Tool failed" } });
+    await event("harness.tool_call.succeeded", { ...tool, toolCallId: "replayed-call", output: "Recovered" });
+    const [llm, failedTool, replayedTool] = spans().filter(({ status }) => status !== "running");
+    expect(llm).toMatchObject({ status: "error", type: "llm", error: { type: "FixtureError", message: "Model failed" } });
+    expect(failedTool).toMatchObject({ status: "error", type: "tool", error: { type: "FixtureError", message: "Tool failed" } });
+    expect(llm).not.toHaveProperty("input");
+    expect(failedTool).not.toHaveProperty("input");
+    expect(replayedTool).toMatchObject({ status: "ok", type: "tool", input: { item: 1 }, output: "Recovered" });
+  });
+
+  it("keeps the shared root lifecycle and turn hierarchy across live updates", async () => {
+    const { event, spans } = recordLiveSpans({ traceId: "shared" });
+    await event("harness.session.started");
+    expect(spans()).toEqual([]);
+    await event("harness.model.called", { stepNumber: 1, request: { messages: [{ role: "user", content: captured("First") }] } });
+    await event("harness.model.responded", { stepNumber: 1, text: "First answer" });
+    await event("harness.session.completed");
+    const next = { turnId: "turn-2", timestamp: "2026-11-18T00:00:02.000Z" };
+    await event("harness.session.started", {}, next);
+    await event("harness.model.called", { stepNumber: 1, request: { messages: [{ role: "user", content: captured("Second") }] } }, next);
+    await event("harness.model.responded", { stepNumber: 1, text: "Second answer" }, next);
+    await event("harness.session.completed", {}, next);
+    expect(spans().filter(({ type }) => type === "agent")).toEqual([
+      { traceId: "shared", id: "root", name: "session", type: "agent", status: "running", startTime: liveAt, input: "First", attributes: { sessionId: "session" } },
+      { traceId: "shared", id: "turn:turn-1", parentId: "root", name: "turn", type: "agent", status: "ok", startTime: liveAt, endTime: liveAt,
+        input: "First", output: "First answer", attributes: { sessionId: "session", turnId: "turn-1" } },
+      { traceId: "shared", id: "root", name: "session", type: "agent", status: "ok", startTime: liveAt, endTime: liveAt,
+        input: "First", output: "First answer", attributes: { sessionId: "session" } },
+      { traceId: "shared", id: "turn:turn-2", parentId: "root", name: "turn", type: "agent", status: "ok", startTime: next.timestamp, endTime: next.timestamp,
+        input: "Second", output: "Second answer", attributes: { sessionId: "session", turnId: "turn-2" } },
+      { traceId: "shared", id: "root", name: "session", type: "agent", status: "ok", startTime: liveAt, endTime: next.timestamp,
+        input: "First", output: "Second answer", attributes: { sessionId: "session" } },
+    ]);
+    expect(spans().filter(({ type, status }) => type === "llm" && status === "running").map(({ parentId }) => parentId)).toEqual(["turn:turn-1", "turn:turn-2"]);
+  });
+
   it.each(["界", "x"])("retains the legacy default preview visible to LittleDB for %s text", async character => {
     const fake = fakeLittleDB();
     const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch });
@@ -144,6 +318,144 @@ describe("harnessTracer", () => {
       output: { orderId: "A1", status: "shipped" },
     });
     expect(fake.spans.size).toBe(spans.length);
+  });
+
+  it.each([true, false])("records each invalid call once with content capture set to %s", async (captureContent) => {
+    const fake = fakeLittleDB();
+    const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch, flushIntervalMs: 60_000 });
+    const tracer = db.harnessTracer({ harness: "invalid-calls", captureContent });
+    const at = "2026-11-18T00:00:00.000Z";
+    const event = (type: string, metadata: Record<string, unknown> = {}): HarnessEventLike => ({
+      type, metadata, sessionId: "s", turnId: "t", stepId: "step_1", timestamp: at,
+    });
+    const input = { query: "synthetic input" };
+    const query = { captured: true, preview: JSON.stringify(input) };
+    const unknownTool = {
+      toolName: "lookup_patient", toolCallId: "missing", invalid: true, input: query,
+      error: { name: "AI_NoSuchToolError", message: "The model requested an unavailable tool." },
+    };
+    const invalidInput = {
+      toolName: "lookup_order", toolCallId: "bad", invalid: true, input: query,
+      error: { name: "AI_InvalidToolInputError", message: "Expected a number, received synthetic input." },
+    };
+    const response = event("harness.model.responded", {
+      stepNumber: 1,
+      text: "",
+      reasoning: { captured: true, preview: "Synthetic reasoning", mediaType: "text/plain" },
+      toolCalls: [unknownTool, invalidInput, invalidInput],
+      usage: { outputTokens: 7, outputTokenDetails: { reasoningTokens: 4 } },
+    });
+    const hookMetadata = { toolCallId: "bad", toolName: "lookup_order", input: query };
+    await tracer.onEvent(event("harness.tool_call.started", hookMetadata));
+    await tracer.onEvent(response);
+    await tracer.onEvent(response);
+    await db.flush();
+    await tracer.onEvent(event("harness.tool_call.started", hookMetadata));
+    await tracer.onEvent(event("harness.tool_call.succeeded", hookMetadata));
+    await tracer.onEvent({ ...event("harness.model.responded", { text: "Answer" }), stepId: "step_2" });
+    await tracer.onEvent(event("harness.session.completed"));
+    await tracer.onEvent(event("harness.tool_call.failed", hookMetadata));
+
+    await db.flush();
+    const sent = fake.ingestBatches.flatMap((batch) => (batch as IngestBatch).spans ?? []);
+    const tools = sent.filter((span) => span.type === "tool");
+    expect(tools).toHaveLength(2);
+    expect(tools).toEqual([
+      { traceId: turnTraceId("s", "t"), id: "tool:t:bad", name: "lookup_order", type: "tool", status: "error",
+        parentId: "turn", startTime: at, endTime: at, ...(captureContent ? { input } : {}),
+        error: { type: "InvalidToolInputError", message: captureContent ? invalidInput.error.message : "Tool input failed validation." },
+        attributes: { toolCallId: "bad", invalidToolCall: "invalid_input", step: 1 } },
+      { traceId: turnTraceId("s", "t"), id: "tool:t:missing", name: "lookup_patient", type: "tool", status: "error",
+        parentId: "turn", startTime: at, endTime: at, ...(captureContent ? { input } : {}),
+        error: { type: "NoSuchToolError", message: unknownTool.error.message },
+        attributes: { toolCallId: "missing", invalidToolCall: "unknown_tool", step: 1 } },
+    ]);
+    const llm = sent.find((span) => span.type === "llm");
+    const turn = sent.filter((span) => span.id === "turn").at(-1);
+    expect(llm).toMatchObject({ status: "ok", usage: { outputTokens: 7, reasoningTokens: 4 } });
+    expect(turn).toMatchObject({ status: "ok" });
+    if (captureContent) {
+      expect(llm?.output).toMatchObject({
+        text: "", reasoning: "Synthetic reasoning",
+        toolCalls: [{ toolName: "lookup_patient", input, invalid: true }, { toolName: "lookup_order", input, invalid: true },
+          { toolName: "lookup_order", input, invalid: true }],
+      });
+      expect(turn?.output).toBe("Answer");
+    } else {
+      expect(llm).not.toHaveProperty("output");
+      expect(turn).not.toHaveProperty("output");
+      expect(JSON.stringify(sent)).not.toContain("synthetic input");
+      expect(JSON.stringify(sent)).not.toContain("Synthetic reasoning");
+    }
+  });
+
+  it("exports a refused tool once when the refusal reaches the wire before duplicate hooks", async () => {
+    const { event, spans } = recordLiveSpans();
+    const call = { toolCallId: "refused-call", toolName: "lookup", caller: "model", input: captured('{"item":') };
+    const protectedInput = { ...call.input, previewTruncated: true, truncated: true };
+    const invalidCall = {
+      ...call, input: protectedInput, invalid: true,
+      error: { name: "AI_InvalidToolInputError", message: "Fixture message with withheld input" },
+    };
+    await event("harness.model.called", { stepNumber: 1 });
+    await event("harness.model.responded", { stepNumber: 1, text: "Reply", toolCalls: [invalidCall, invalidCall] });
+    await event("harness.tool_call.started", call);
+    await event("harness.tool_call.failed", call);
+    await event("harness.session.completed");
+    const tools = spans().filter(({ type }) => type === "tool");
+    expect(tools).toEqual([{
+      traceId: liveTraceId, id: "tool:turn-1:refused-call", parentId: "turn",
+      name: "lookup", type: "tool", status: "error", startTime: liveAt, endTime: liveAt,
+      input: '{"item":', attributes: { toolCallId: "refused-call", invalidToolCall: "invalid_input", step: 1, truncated: true },
+      error: { type: "InvalidToolInputError", message: "Tool input failed validation." },
+    }]);
+    expect(JSON.stringify(spans())).not.toContain("Fixture message with withheld input");
+  });
+
+  it("reads captured reasoning parts and handles truncated, disabled and unavailable reasoning", async () => {
+    const fake = fakeLittleDB();
+    const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch });
+    const tracer = db.harnessTracer({ harness: "reasoning" });
+    const at = "2026-11-18T00:00:00.000Z";
+    const cases = [
+      {
+        reasoning: { captured: true, mediaType: "application/json", preview: JSON.stringify([
+          { type: "reasoning", text: "First thought" }, { type: "reasoning", text: "Second thought" },
+        ]) },
+        output: { text: "Reply", reasoning: "First thought\n\nSecond thought" },
+        attributes: {},
+      },
+      {
+        reasoning: { captured: true, preview: "Short preview", truncated: true },
+        output: { text: "Reply", reasoning: "Short preview" },
+        attributes: { truncated: true },
+      },
+      {
+        reasoning: { captured: false, preview: "Hidden thinking" },
+        output: { text: "Reply" },
+        attributes: {},
+      },
+      {
+        reasoning: { captured: false, unavailableReason: "storage_limit", bytes: 123, storageLimitBytes: 100, preview: "Hidden thinking" },
+        output: { text: "Reply" },
+        attributes: { truncated: true, contentUnavailable: {
+          reasoning: { unavailable: true, reason: "storage_limit", bytes: 123, storageLimitBytes: 100 },
+        } },
+      },
+    ];
+    for (const [i, fixture] of cases.entries()) {
+      const turnId = String(i);
+      const common = { sessionId: "s", turnId, timestamp: at };
+      await tracer.onEvent({ type: "harness.model.responded", ...common, metadata: { text: "Reply", reasoning: fixture.reasoning } });
+      await tracer.onEvent({ type: "harness.session.completed", ...common });
+    }
+    await db.flush();
+    for (const [i, fixture] of cases.entries()) {
+      const spans = fake.spansOf(turnTraceId("s", String(i)));
+      expect(spans.find((span) => span.type === "llm")).toMatchObject({ attributes: fixture.attributes });
+      expect(spans.find((span) => span.type === "llm")?.output).toEqual(fixture.output);
+      expect(spans.find((span) => span.type === "agent")?.output).toBe("Reply");
+    }
   });
 
   it("takes as the turn's output everything it said, including text written before a tool call", async () => {
@@ -310,7 +622,7 @@ describe("memory a step touched", () => {
     await event("harness.tool_call.started", { toolName: "bash", toolCallId: "c3", input: { command: "ls /tmp" } });
     await event("harness.tool_call.succeeded", { toolName: "bash", toolCallId: "c3", output: { stdout: "", stderr: "", exitCode: 0 } });
 
-    const [searched, wrote, elsewhere] = spans.filter((s) => s.type === "tool");
+    const [searched, wrote, elsewhere] = spans.filter((s) => s.type === "tool" && s.status === "ok");
     expect(searched?.attributes?.memoryAccess).toEqual({
       how: "command",
       files: [
@@ -433,4 +745,28 @@ describe("memory a step touched", () => {
     // The row with the usage went out before the turn's spans closed it.
     expect(fake.spansOf(trace!.id).find((span) => span.id === "turn")?.status).toBe("ok");
   });
+});
+
+it("adds only MCP identity and account mode to started and terminal tool spans", async () => {
+  const fake = fakeLittleDB();
+  const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch });
+  const tracer = db.harnessTracer({ harness: "mcp-fixture", captureContent: false });
+  const event = { sessionId: "mcp-session", turnId: "mcp-turn", timestamp: "2026-11-19T00:00:00.000Z" };
+  await tracer.onEvent({ ...event, type: "harness.session.started" });
+  const syntheticOnly = { ignored: "synthetic-trace-marker" };
+  for (const [i, auth] of (["none", "agent", "user"] as const).entries()) {
+    const metadata = { toolName: "mcp_call_tool", toolCallId: `mcp-${i}`, mcp: { server: "tasks", tool: `original_${i}`, auth, ...syntheticOnly } };
+    // An exporter that joins partway through a turn may receive only the terminal event.
+    if (i !== 2) await tracer.onEvent({ ...event, type: "harness.tool_call.started", metadata });
+    await tracer.onEvent({ ...event, type: i === 2 ? "harness.tool_call.failed" : "harness.tool_call.succeeded", metadata: i === 1 ? { toolName: metadata.toolName, toolCallId: metadata.toolCallId } : metadata });
+  }
+  await tracer.onEvent({ ...event, type: "harness.session.completed" });
+  await db.flush();
+  const spans = fake.spansOf(tracer.traceIdFor(event.sessionId)!).filter(span => span.type === "tool");
+  expect(spans).toHaveLength(3);
+  for (const [i, auth] of (["none", "agent", "user"] as const).entries()) {
+    const attributes = spans.find(span => span.attributes?.toolCallId === `mcp-${i}`)?.attributes ?? {};
+    expect(Object.fromEntries(Object.entries(attributes).filter(([key]) => key.startsWith("mcp")))).toEqual({ "mcp.server": "tasks", "mcp.tool": `original_${i}`, "mcp.auth": auth });
+  }
+  expect(JSON.stringify(spans)).not.toContain(syntheticOnly.ignored);
 });

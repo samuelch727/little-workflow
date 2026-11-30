@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type {
   HarnessEvent,
   HarnessEventInput,
@@ -7,8 +8,11 @@ import type {
   PersistentDir,
 } from "../types.js";
 import { preparePersistentDirs } from "../persistent-dir/commit.js";
-import { stageResolvedSkills } from "../skills/stage-skills.js";
-import { createLocalHarnessDurableServices } from "./durable-services.js";
+import { diskStorage } from "../files/storage.js";
+import { journalTurnMemory } from "../memory/checkout-journal.js";
+import { isTurnMemoryDir } from "../memory/turn-memory.js";
+import { turnSkillStaging } from "../skills/stage-skills.js";
+import { createFileDurableStore, createLocalHarnessDurableServices } from "./durable-services.js";
 import {
   resolveSandbox,
   type HarnessSandboxMode,
@@ -49,6 +53,7 @@ export function localHost<TExtraBody = unknown>(
 ): HarnessHost<TExtraBody> {
   const paths = resolveLocalHostPaths(options);
   const sessions = new LocalSessionStore<TExtraBody>(paths);
+  const turnMemoryState = createFileDurableStore(paths.dataDir);
   const queue = new LocalSessionQueue(options);
   const durable =
     options.orchestration ?? createLocalHarnessDurableServices({ rootDir: paths.dataDir });
@@ -66,13 +71,24 @@ export function localHost<TExtraBody = unknown>(
       // recover its own concrete session type here.
       const localSession = session as LocalHarnessSession;
       const trace = new LocalTrace(localSession.paths.traceFile);
+      const storage = diskStorage();
+      const memoryJournal = join(localSession.paths.turnsDir, "memory-checkout.json");
+      const clearMemoryJournal = await journalTurnMemory({
+        read: () => turnMemoryState.readJson(memoryJournal),
+        write: (folders) => turnMemoryState.writeJson(memoryJournal, folders),
+        clear: () => turnMemoryState.remove(memoryJournal),
+        remove: turnMemoryState.remove,
+      }, storage, localSession.paths, persistentDirs);
       const preparedPersistentDirs = await preparePersistentDirs({
         hostPaths: paths,
         session: localSession,
+        turnId,
         roots: localSession.paths,
+        storage,
         persistentDirs: persistentDirs as PersistentDir<TExtraBody>[],
         extraBody,
       });
+      const skills = turnSkillStaging(localSession.paths.root, persistentDirs.some(isTurnMemoryDir), storage);
       const emit = async (event: PreparedTurnEvent) =>
         preparedTurnEmit(trace, session.id, event);
 
@@ -82,9 +98,18 @@ export function localHost<TExtraBody = unknown>(
         trace: trace.ref,
         orchestration: durable,
         emit,
-        stageSkills: (skills) => stageResolvedSkills(localSession.paths.root, skills),
+        stageSkills: skills.stage,
         loadPersistentDirs: preparedPersistentDirs.load,
+        persistentDirIndex: preparedPersistentDirs.index,
         commitPersistentDirs: preparedPersistentDirs.commit,
+        async dispose() {
+          try {
+            await preparedPersistentDirs.dispose();
+          } finally {
+            await skills.dispose();
+          }
+          await clearMemoryJournal?.();
+        },
         createSandbox: async (runtimeOptions) => {
           const environmentOptions = turnSandboxOptions(
             session,

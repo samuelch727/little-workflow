@@ -13,6 +13,7 @@ import { createTraceErrorEnvelope } from "../trace/error.js";
 import { withStepToolContext } from "../runtime/step-tools.js";
 import { createHumanInputTurn } from "../human-input/tool.js";
 import { sessionResultsDir } from "../human-input/requests.js";
+import type { SnapshotTurnCapabilities } from "../snapshot-capabilities.js";
 import type { HumanInputAsk } from "../human-input/types.js";
 import type {
   FileWriter,
@@ -23,6 +24,7 @@ import type {
   HarnessRuntimeOptions,
   HarnessSession,
   HarnessWarning,
+  PreparedTurn,
   ResolvedHarnessConfig,
   ResolvedSkill,
 } from "../types.js";
@@ -59,10 +61,14 @@ export const RUNTIME_RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set(["bash"]
 
 export type AssembleTurnToolsOptions<TExtraBody = unknown> = {
   config: ResolvedHarnessConfig<ToolSet, TExtraBody>;
+  authorizeHumanInput?: SnapshotTurnCapabilities["humanInput"];
   /** The executable configured tools for this turn (post abstract-tool partitioning). */
   baseTools: ToolSet;
   session: HarnessSession;
   turnId: string;
+  extraBody?: TExtraBody | undefined;
+  emit?: (event: HarnessEventInput) => Promise<void>;
+  onMcpWarning?: (warning: HarnessWarning) => void;
   /** Turn-scoped orchestration services (from PreparedTurn); absent when the host has none. */
   orchestration: HarnessOrchestrationServices | undefined;
   abortSignal?: AbortSignal | undefined;
@@ -77,6 +83,7 @@ export type AssembleTurnToolsOptions<TExtraBody = unknown> = {
 export type AssembledTurnTools = {
   /** The resolved MCP gateway; the caller owns closing it when the turn ends. */
   mcp: ResolvedHarnessMcpGateway;
+  mcpConnectRequested: () => boolean;
   resolvedSkills: ResolvedSkill[];
   manifest: ReturnType<typeof resolveAgentManifest>;
   /** Configured + MCP + workflow + task-control + inspection tools, collision-checked. */
@@ -97,7 +104,42 @@ export async function assembleTurnTools<TExtraBody>(
 ): Promise<AssembledTurnTools> {
   const { config, baseTools, session, turnId, orchestration } = options;
   const warnings: HarnessWarning[] = [];
-  const mcp = await resolveHarnessMcpGateway(config.mcp);
+  let mcpConnectRequested = false;
+  const warn = (warning: HarnessWarning) => {
+    if (options.onMcpWarning === undefined) warnings.push(warning);
+    else options.onMcpWarning(warning);
+  };
+  // A credential wired by hand that is too short to search for in a server's answers (D17).
+  const onCredentialNotSearched = (metadata: { server: string } & ({ header: string } | { parameter: string })) => {
+    const name = "header" in metadata ? `header ${metadata.header}` : `query parameter ${metadata.parameter}`;
+    warn({
+      code: "mcp_credential_not_searched",
+      message: `The ${name} of MCP server ${metadata.server} is shorter than 12 characters, so it is not removed from the server's answers.`,
+      metadata,
+    });
+  };
+  const mcp = config.mcp?.servers.some((server) => server.auth !== undefined)
+    ? await resolveHarnessMcpGateway(config.mcp, {
+      configuredToolNames: Object.keys(baseTools),
+      turn: {
+        session: session.id,
+        turnId,
+        extraBody: options.extraBody,
+        ...(options.abortSignal === undefined ? {} : { signal: options.abortSignal }),
+      },
+      onUnavailable: async (metadata) => {
+        // The warning may name the header a refusal is about; the event keeps its fixed shape.
+        warn({ code: "mcp_server_unavailable", message: metadata.reason, metadata });
+        const event = { server: metadata.server, reason: metadata.reason };
+        await options.emit?.({ type: "harness.mcp.server_unavailable", metadata: event, payload: event });
+      },
+      onConnect: async (metadata) => {
+        await options.emit?.({ type: "harness.mcp.connect_requested", metadata, payload: metadata });
+        mcpConnectRequested = true;
+      },
+      onCredentialNotSearched,
+    })
+    : await resolveHarnessMcpGateway(config.mcp, { onCredentialNotSearched });
 
   try {
     const turnSkills = [...config.skills, ...mcp.skills];
@@ -254,6 +296,7 @@ export async function assembleTurnTools<TExtraBody>(
       ? undefined
       : createHumanInputTurn({
           options: config.humanInput,
+          authorize: options.authorizeHumanInput,
           services: { tasks: orchestration.tasks, results: orchestration.results },
           session,
           sessionDataDir: sessionResultsDir(session),
@@ -288,14 +331,21 @@ export async function assembleTurnTools<TExtraBody>(
         turnTools,
         {
           ...(turnResolvedSkills.length === 0 ? {} : createLoadSkillTool(turnResolvedSkills)),
-          ...(config.memory.length === 0 ? {} : createMemoryFileTools(config.memory)),
         },
         "built-in file",
+      );
+    }
+    if (config.memory.length > 0) {
+      turnTools = mergedTurnTools(
+        turnTools,
+        createMemoryFileTools(config.memory, config.runtime?.bash !== false),
+        "built-in memory file",
       );
     }
 
     return {
       mcp,
+      mcpConnectRequested: () => mcpConnectRequested,
       resolvedSkills: turnResolvedSkills,
       manifest: {
         ...manifest,
@@ -358,6 +408,25 @@ export async function disposeTurnRuntime(
     await emit?.({ type: "harness.runtime.usage", metadata: usage });
   } catch {
     // Usage accounting is observability; it never fails the turn.
+  }
+}
+
+export async function disposePreparedTurn(
+  prepared: Pick<PreparedTurn, "dispose"> | undefined,
+  emit?: (event: HarnessEventInput) => Promise<unknown>,
+): Promise<void> {
+  try {
+    await prepared?.dispose?.();
+  } catch {
+    // Host errors may contain sensitive paths or contents. Keep the diagnostic generic.
+    try {
+      await emit?.({
+        type: "harness.runtime.dispose.failed",
+        metadata: { error: createTraceErrorEnvelope(new Error("Turn workspace disposal failed.")) },
+      });
+    } catch {
+      // Preserve the turn outcome if reporting fails.
+    }
   }
 }
 

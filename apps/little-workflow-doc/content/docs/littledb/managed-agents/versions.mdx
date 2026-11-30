@@ -1,0 +1,115 @@
+---
+title: Versions and branches
+description: Choose a production version, inspect history, and retain a rollback target.
+---
+
+You will have a development version you can promote, inspect, and roll back without changing your website's URL.
+
+## 1. Inspect the version and its destination
+
+```bash
+npx @little-stack/littledb@alpha versions support
+npx @little-stack/littledb@alpha history support
+npx @little-stack/littledb@alpha status support
+```
+
+Read these three terms separately:
+
+| Term | What it means |
+| --- | --- |
+| Version | An immutable numbered upload of your agent folder |
+| Branch | A name pointing to a version, with its own stable URL |
+| Production | The chosen branch followed by the agent's production URL |
+
+Production follows `main` until you choose another branch.
+Versions of managed prompts are separate from these code uploads.
+Check both when investigating an improvement or rollback.
+
+`versions` shows version numbers, source information, and serving branches.
+`history` shows uploads and pointer changes. `status` shows the current destinations.
+
+## 2. Upload a development version
+
+```bash
+npx @little-stack/littledb@alpha deploy agents/support --branch dev -m "Try updated instructions"
+npx @little-stack/littledb@alpha url support --branch dev
+npx @little-stack/littledb@alpha chat support --branch dev
+```
+
+Try the returned development URL before releasing it, or use [Try it](/docs/littledb/managed-agents/try) in the app.
+An upload to `dev` leaves production on its existing version.
+Uploading directly to the production branch changes what production serves.
+
+## 3. Promote the version you tried
+
+Move the development branch's current version to production:
+
+```bash
+npx @little-stack/littledb@alpha promote support dev
+```
+
+Alternatively, select a specific retained version:
+
+```bash
+npx @little-stack/littledb@alpha promote support v1
+```
+
+These are alternative release choices. The production URL stays the same.
+An example confirmation, using invented values, is:
+
+```text
+main now serves v1.
+  production URL: https://agents.your-littledb.example/c/lc_example_prod
+```
+
+In the app, open **Managed agents → support**.
+Choose **Promote** beside the intended branch, review the confirmation, then select **Promote**.
+
+## 4. Roll back when needed
+
+Return to the production branch's previous deployment:
+
+```bash
+npx @little-stack/littledb@alpha rollback support
+```
+
+To select a retained version explicitly, use this form instead:
+
+```bash
+npx @little-stack/littledb@alpha rollback support --to v1
+```
+
+The app's agent page also has **Roll back** with a version confirmation.
+After either action, inspect `status`, try the production URL, and check the new trace.
+
+## 5. Change or retire a branch
+
+To make the stable production URL follow `dev`, choose it explicitly:
+
+```bash
+npx @little-stack/littledb@alpha production support dev
+```
+
+Production schedules then follow that branch's deployment too.
+To retire an unused development branch, first keep another branch as production.
+Then delete the unused `dev` branch:
+
+```bash
+npx @little-stack/littledb@alpha production support main
+npx @little-stack/littledb@alpha branch delete support dev
+```
+
+Its URL stops working. Its versions remain available.
+Deploying to `dev` again later creates a new branch with a new URL.
+
+## Limits
+
+- Production changes also select the deployment's schedules.
+- A rollback needs code compatible with the user's existing files and your external services.
+- Branch deletion is separate from [deleting a user's data](/docs/littledb/managed-agents/users#4-export-or-delete-one-user).
+
+## Next
+
+- [Connect a website](/docs/littledb/managed-agents/website)
+- [Schedules and webhooks](/docs/littledb/managed-agents/schedules)
+- [Guardrails and autonomy](/docs/littledb/guardrails)

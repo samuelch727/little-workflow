@@ -12,9 +12,11 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { HarnessMcpConfig } from "@little-stack/harness";
 import * as esbuild from "esbuild";
-import { parseSandboxSpec, type AgentManifest, type JsonSchema, type ManifestTool, type SandboxSpec, type ScheduleSpec } from "../protocol.js";
-import { sharedModules, workerdBuildOptions, workerdBuiltins, workerdStubs } from "./plugins.js";
+import { manifestMcpDiagnostic, parseManifestMcp, parseSandboxSpec, type AgentManifest, type JsonSchema, type ManifestMcpServer, type ManifestTool, type SandboxSpec, type ScheduleSpec } from "../protocol.js";
+import { agentEntry, compileAgentBundle } from "./compiler.js";
+import { privateSourceName } from "../source.js";
 import { compilerInputs, packageInputs, resolutionInputs, TraversalInputs } from "./provenance.js";
 
 export type BundleResult = {
@@ -35,7 +37,7 @@ export type BundleResult = {
 };
 
 const SOURCE = /\.(ts|mts|js|mjs)$/;
-export const IGNORED_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", ".little-harness", ".littledb", "dist"]);
+export { IGNORED_DIRS } from "../source.js";
 export const AGENT_ENTRY_FILES = ["agent.ts", "agent.mts", "agent.js", "agent.mjs"] as const;
 const MAX_SKILL_BYTES = 2_000_000;
 
@@ -49,48 +51,15 @@ export async function bundleAgent(folder: string, options: { name?: string | und
   const workflows = await sourceFiles(join(dir, "workflows"));
   const schedules = await sourceFiles(join(dir, "schedules"));
   const skills = await discoverSkills(join(dir, "skills"), warnings);
-  const instructions = await readText(join(dir, "instructions.md"));
-
-  const imports: string[] = [`import * as agent_module from ${JSON.stringify(agentFile)};`];
-  const toolEntries: string[] = [];
-  tools.forEach((file, index) => {
-    imports.push(`import tool_${index} from ${JSON.stringify(file)};`);
-    toolEntries.push(`${JSON.stringify(stem(file))}: tool_${index}`);
-  });
-  const workflowEntries: string[] = [];
-  workflows.forEach((file, index) => {
-    imports.push(`import workflow_${index} from ${JSON.stringify(file)};`);
-    workflowEntries.push(`workflow_${index}`);
-  });
-  const scheduleEntries: string[] = [];
-  schedules.forEach((file, index) => {
-    imports.push(`import schedule_${index} from ${JSON.stringify(file)};`);
-    scheduleEntries.push(`${JSON.stringify(stem(file))}: schedule_${index}`);
-  });
-  const skillEntries: string[] = [];
-  skills.forEach((skill, index) => {
-    if (skill.module !== undefined) {
-      imports.push(`import skill_${index} from ${JSON.stringify(skill.module)};`);
-      skillEntries.push(`skill_${index}`);
-    } else {
-      skillEntries.push(JSON.stringify({ name: skill.name, files: skill.files }));
-    }
-  });
-  const entry =
-    `${imports.join("\n")}\n` +
-    `export default { harness: agent_module.default, managed: agent_module.managed, sandbox: agent_module.sandbox, tools: { ${toolEntries.join(", ")} }, skills: [${skillEntries.join(", ")}], workflows: [${workflowEntries.join(", ")}], schedules: { ${scheduleEntries.join(", ")} }` +
-    `${instructions === undefined ? "" : `, instructions: ${JSON.stringify(instructions)}`} };\n`;
-
-  const built = await esbuild.build({
-    ...workerdBuildOptions(),
-    absWorkingDir: dir,
-    metafile: true,
-    stdin: { contents: entry, resolveDir: dir, loader: "js", sourcefile: "little-agent-entry.js" },
-    write: false,
-    outfile: join(dir, "agent.js"),
-    plugins: [sharedModules(), workerdBuiltins(), workerdStubs()],
-    logLevel: "silent",
-  }).catch((error: unknown) => {
+  const { entry, instructions } = await agentEntry({
+    agent: agentFile,
+    tools: tools.map((file) => ({ name: stem(file), file })),
+    workflows,
+    schedules: schedules.map((file) => ({ name: stem(file), file })),
+    skills: skills.map(({ name, module, files }) => module === undefined ? { name, files: files ?? {} } : { name, module }),
+    instructions: join(dir, "instructions.md"),
+  }, readText);
+  const built = await compileAgentBundle(esbuild, entry, dir).catch((error: unknown) => {
     throw new Error(`Building ${basename(dir)} failed:\n${formatEsbuildError(error)}`);
   });
   const bundle = built.outputFiles[0]!.text;
@@ -111,11 +80,13 @@ export async function bundleAgent(folder: string, options: { name?: string | und
   const manifest: AgentManifest = {
     format: 1,
     tools: inspected.tools,
+    ...(inspected.mcp === undefined ? {} : { mcp: inspected.mcp }),
     skills: skills.map((skill) => skill.name),
     schedules: inspected.schedules,
     workflows: workflows.map(stem),
     instructions: instructions !== undefined,
     ...(inspected.managed ? { managed: true } : {}),
+    ...(inspected.managedKnowledge ? { managedKnowledge: true } : {}),
     ...(inspected.sandbox === undefined ? {} : { sandbox: inspected.sandbox }),
     sdk: { harness: packageVersion(dir, "@little-stack/harness"), ai: packageVersion(dir, "ai") },
     files: await hashFolder(dir),
@@ -137,7 +108,7 @@ async function inspectFolder(
   entry: string,
   scheduleFiles: readonly string[],
   warnings: string[],
-): Promise<{ tools: ManifestTool[]; managed: boolean; sandbox: SandboxSpec | undefined; schedules: ScheduleSpec[] }> {
+): Promise<{ tools: ManifestTool[]; managed: boolean; managedKnowledge?: boolean; sandbox: SandboxSpec | undefined; schedules: ScheduleSpec[]; mcp?: readonly ManifestMcpServer[] }> {
   // Timer errors must refuse deployment even when the agent cannot load to describe its tools.
   const schedules = await inspectSchedules(dir, scheduleFiles);
   const scratch = await mkdtemp(join(tmpdir(), "little-agent-"));
@@ -156,7 +127,7 @@ async function inspectFolder(
     // Write next to the folder so its bare imports resolve from its node_modules.
     const file = join(dir, `.little-agent-inspect-${randomUUID()}.mjs`);
     await writeFile(file, built.outputFiles[0]!.text);
-    let definition: { default: { harness: { config?: { tools?: Record<string, unknown> } }; tools: Record<string, unknown>; managed?: unknown; sandbox?: unknown } };
+    let definition: { default: { harness: { config?: { tools?: Record<string, unknown>; mcp?: HarnessMcpConfig } }; tools: Record<string, unknown>; managed?: unknown; sandbox?: unknown } };
     try {
       definition = await import(pathToFileURL(file).href);
     } finally {
@@ -164,14 +135,15 @@ async function inspectFolder(
     }
     const all = { ...definition.default.tools, ...(definition.default.harness?.config?.tools ?? {}) };
     if (definition.default.harness?.config === undefined) throw new Error("agent.ts must default-export createHarness(...).");
-    const managed = definition.default.managed;
+    const managed = definition.default.managed as { bootstrap?: unknown; resolveOnly?: unknown; knowledge?: unknown } | null | undefined;
     if (managed !== undefined) {
-      const bootstrap = (managed as { bootstrap?: unknown } | null)?.bootstrap;
+      const bootstrap = managed?.bootstrap;
       if (bootstrap === null || typeof bootstrap !== "object" || Array.isArray(bootstrap)) {
         throw new Error("agent.ts's `managed` export must be { bootstrap: { ... } }: the settings LittleDB starts from.");
       }
     }
     const sandbox = sandboxSpec(definition.default.sandbox);
+    const mcp = inspectMcp(definition.default.harness.config.mcp, warnings);
     const { asSchema } = (await import(pathToFileURL(createRequire(join(dir, "package.json")).resolve("ai")).href)) as typeof import("ai");
     const out: ManifestTool[] = [];
     for (const [name, value] of Object.entries(all)) {
@@ -184,7 +156,10 @@ async function inspectFolder(
       }
       out.push({ name, kind: typeof tool.execute === "function" ? "server" : "client", ...(tool.description === undefined ? {} : { description: tool.description }), ...(inputSchema === undefined ? {} : { inputSchema }) });
     }
-    return { tools: out, managed: managed !== undefined, sandbox, schedules };
+    return {
+      tools: out, managed: managed !== undefined, managedKnowledge: managed?.resolveOnly === true && managed.knowledge === true,
+      sandbox, schedules, ...(mcp === undefined ? {} : { mcp }),
+    };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("agent.ts")) throw error;
     warnings.push(`Could not load the folder to list its tools: ${error instanceof Error ? error.message : String(error)}`);
@@ -202,6 +177,30 @@ async function inspectFolder(
     return { tools: [], managed: /export\s+(const|let|var)\s+managed\b/.test(source), sandbox, schedules };
   } finally {
     await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+function inspectMcp(config: HarnessMcpConfig | undefined, warnings: string[]): readonly ManifestMcpServer[] | undefined {
+  if (config === undefined) return undefined;
+  try {
+    const servers = config.servers.flatMap((server) => {
+      const transport = server.transport;
+      if (transport.type === "stdio") {
+        warnings.push("stdio MCP servers do not run in a managed agent.");
+        return [];
+      }
+      const auth = server.auth;
+      const manifestAuth: ManifestMcpServer["auth"] = auth === undefined ? { mode: "none" }
+        : "user" in auth ? { mode: "user", ...(auth.scopes === undefined ? {} : { scopes: auth.scopes }) }
+        : "bearer" in auth.agent ? { mode: "agent", header: "authorization", scheme: "bearer", secret: auth.agent.bearer }
+        : { mode: "agent", header: auth.agent.header, secret: auth.agent.secret };
+      return [{ id: server.id, description: server.description, transport: transport.type, url: transport.url, auth: manifestAuth }];
+    });
+    return parseManifestMcp(servers);
+  } catch (error) {
+    const diagnostic = manifestMcpDiagnostic(error);
+    if (diagnostic !== undefined) throw new Error(`agent.ts's \`mcp\` config: ${diagnostic}`);
+    throw new Error("agent.ts's `mcp` config must declare valid MCP servers, HTTP or SSE URLs, and sign-in modes.");
   }
 }
 
@@ -294,7 +293,7 @@ async function sourceFiles(dir: string): Promise<string[]> {
 async function walk(dir: string): Promise<string[]> {
   const out: string[] = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".little-agent-inspect")) continue;
+    if (privateSourceName(entry.name)) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) out.push(...(await walk(path)));
     else if (entry.isFile()) out.push(path);
@@ -305,6 +304,7 @@ async function walk(dir: string): Promise<string[]> {
 async function hashFolder(dir: string): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const file of await walk(dir)) {
+    if (relative(dir, file).split(sep, 1)[0]?.toLowerCase() === "knowledge") continue;
     if ((await stat(file)).size > 5_000_000) continue;
     out[relative(dir, file).split(sep).join("/")] = createHash("sha256").update(await readFile(file)).digest("hex").slice(0, 16);
   }

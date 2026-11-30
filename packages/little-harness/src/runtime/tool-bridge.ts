@@ -1,6 +1,7 @@
 import type { ToolSet } from "ai";
 import { canonicalJson } from "../events/durability.js";
 import { toolCallEventData } from "../execution/tool-events.js";
+import { mcpToolMetadata } from "../mcp-tool-metadata.js";
 import { createEventId } from "../ids.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
 import type {
@@ -263,6 +264,7 @@ async function emitToolCallEvent<TExtraBody>(
         toolCallId: event.toolCallId,
         input: event.input,
       },
+      mcp: mcpToolMetadata(options.tools, event.toolName, runtimeToolInput(event.input)),
       callIndex: event.callIndex,
       ...(event.scope === undefined ? {} : { scope: event.scope }),
       ...(event.success === undefined ? {} : { success: event.success }),
@@ -281,3 +283,8 @@ async function emitToolCallEvent<TExtraBody>(
   });
 }
 
+
+function runtimeToolInput(input: unknown): unknown {
+  const args = input as RuntimeToolDurableArgs | undefined;
+  return args?.type === "harness.runtime_tool.args" ? args.value : undefined;
+}

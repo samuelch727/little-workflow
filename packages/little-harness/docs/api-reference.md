@@ -2,6 +2,8 @@
 
 Little Harness is the agent runtime package underneath Little Workflow. Use it directly when you need a generic agent session runtime with tools, skills, local files, artifacts, trace events, persistent directories, and AI SDK-compatible streaming.
 
+[Format 2 code hooks](reviewer-code-hooks.md) cover result shaping and declared replies.
+
 ## Entry Points
 
 ```ts
@@ -19,13 +21,14 @@ import {
 The root entry point exports only what an app needs to build and run an agent. `src/index.test.ts`
 pins the list. Everything else has its own subpath:
 
-> `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases). Little Compute remains unpublished.
+> `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases). Little Compute remains unpublished.
 
 - `@little-stack/harness/sandbox` — for writing your own sandbox: `createShellRuntime`,
   `createEnvironmentToolBridge`, `createRuntimeToolBridge`, `localSessionWorkspace`, `resolveSandbox`,
   the just-bash building blocks, tracked-mount helpers and tier-0 command classification
   (`classifyCommand`, `detectEmulationGap`, `tier0CapabilityMatrix`). The ready-made sandboxes
-  (`justBashSandbox`, `tieredSandbox`, `subprocessSandbox`) stay on the root.
+  (`justBashSandbox`, `tieredSandbox`, `subprocessSandbox`) stay on the root. The
+  [local CodeRunner guide](./code-runner.md) covers the runner exports and runtime budgets.
 - `@little-stack/harness/host` — for writing or tuning a host: `createInMemoryOrchestrationServices`,
   `createDurableOrchestrationServices`, the durable stores, `resolveLocalHostPaths`, `LocalSessionStore`,
   `LocalSessionQueue`, `LocalHarnessSession`, `sessionKeyToPathKey`, `HarnessOrchestrationServices`, the
@@ -1411,3 +1414,7 @@ refused; pass concrete model handles. `onEvent` remains observational.
 ### Managed filesystem links and terminal artifact discovery
 
 In-process hosts refuse creation of symbolic links in managed workspace roots. Existing links in a persisted virtual filesystem are not followed by file/artifact listings; links and entries that vanish with `ENOENT` are skipped, while other listing errors propagate. A failure to list artifacts after a model response completes does not turn that answer into a model failure: both `generateHarness` and `streamHarness().finished` return an empty artifact list and an `artifact_list_warning` with `metadata.stage: "artifact_list"` and the filesystem error code when available. Other terminal-stage errors retain their original `cause` without including it in the public error message.
+
+## Pinned application flows
+
+[`runPinnedCodeFlow`, `createInlineCodeFlowChildRunner`, `CodeFlowError` and `PinnedCodeFlow`](code-flow.md) support host-admitted format 2 flows. Use `codeFlow` on generate or stream to run the flow as an inline Harness turn.

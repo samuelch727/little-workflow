@@ -1,0 +1,123 @@
+---
+title: Users
+description: Choose anonymous or signed identity, then inspect, export, or delete a user's agent data.
+---
+
+You will have a clear user identity boundary and commands to manage that user's saved chats and files.
+
+## 1. Choose anonymous or signed users
+
+The browser client creates an anonymous ID and keeps it in that browser.
+For a site with accounts, authenticate on your own backend and supply a signed user token.
+Choose one mode for the agent:
+
+```bash
+# Accept anonymous visitors and signed users
+npx @little-stack/littledb@alpha users support anonymous
+
+# Require a token from your backend instead
+npx @little-stack/littledb@alpha users support signed
+```
+
+Each user keeps separate chats and files for that agent and connection scope.
+Chat history and session files are per conversation. Persistent files are shared across that user's conversations.
+Those files survive a new agent version. A development connection has users separate from production.
+
+## 2. Sign the user on your backend
+
+Read the agent's signing secret in your own terminal:
+
+```bash
+npx @little-stack/littledb@alpha user-secret support
+```
+
+Store the result as `LITTLEDB_USER_SECRET` on your website's backend.
+Do not place it in browser code or a public environment variable.
+The following server-only example uses your existing authentication function:
+
+```ts
+import { createHmac } from "node:crypto";
+
+export async function GET(request: Request) {
+  const session = await currentSession(request); // Your site's session check.
+  if (!session) return new Response("Sign in", { status: 401 });
+  const secret = process.env.LITTLEDB_USER_SECRET;
+  if (!secret) throw new Error("Configure LITTLEDB_USER_SECRET on the backend.");
+  const payload = Buffer.from(JSON.stringify({
+    sub: session.user.id,
+    exp: Math.floor(Date.now() / 1000) + 300,
+  })).toString("base64url");
+  const signature = createHmac("sha256", secret).update(`lut1.${payload}`).digest("base64url");
+  return Response.json({ token: `lut1.${payload}.${signature}` }, {
+    headers: { "cache-control": "no-store" },
+  });
+}
+```
+
+Mount it at `/api/agent-token`. Replace `currentSession` with your site's authenticated session lookup.
+Derive the subject from that session; do not accept a user ID supplied by the browser.
+The example token expires after five minutes. Fetch a fresh token when the client needs one.
+Pass it to [the website client](/docs/littledb/managed-agents/website#5-handle-errors-and-signed-users) through its `user` option.
+
+## 3. List the users in the intended scope
+
+```bash
+npx @little-stack/littledb@alpha users list support
+npx @little-stack/littledb@alpha users list support --branch dev
+```
+
+Without `--branch`, the command lists production users.
+Use the identifier from that list for exports and deletion, never the token itself.
+The list shows activity times and turn counts; recent activity can take an hour to appear.
+[Try it](/docs/littledb/managed-agents/try)'s test users stay out of this list.
+The app's **Managed agents → support → Users** view also lets you select the connection scope.
+
+## 4. Export or delete one user
+
+These examples use the invented anonymous identifier `anon:support` from an example user list:
+
+```bash
+npx @little-stack/littledb@alpha users export support anon:support --branch dev --out support.json
+```
+
+The JSON document contains saved chats and workspace files.
+To omit files, use a chats-only export instead:
+
+```bash
+npx @little-stack/littledb@alpha users export support anon:support --branch dev --files 0 --out support.json
+```
+
+To delete that user's data in the same scope, explicitly confirm the deletion:
+
+```bash
+npx @little-stack/littledb@alpha users delete support anon:support --branch dev --yes
+```
+
+Deletion stops the user's active work and removes scoped data.
+Read the printed `complete` and `errors` fields before treating cleanup as complete.
+An incomplete result fails the command; retry the same deletion to continue cleanup.
+After completed cleanup, the same identifier can start a fresh workspace.
+
+## 5. Set idle retention
+
+Inspect the current policy, then choose your own idle period if you want automatic deletion:
+
+```bash
+npx @little-stack/littledb@alpha retention support
+npx @little-stack/littledb@alpha retention support --idle-days 30
+```
+
+Here, 30 days is an invented example policy. The minimum supported idle period is seven days.
+Retention uses the same cleanup flow as explicit deletion.
+
+## Limits
+
+- Exports are limited to 50 MB. Unsynced command output, project traces, and personal memory are outside the export.
+- Cleanup can report retained data; a missing linked cleanup result does not prove that data was removed.
+- These users belong to your agent. They are separate from the people signing in to LittleDB itself.
+
+## Next
+
+- [Connect a website](/docs/littledb/managed-agents/website)
+- [Secrets and settings](/docs/littledb/managed-agents/secrets)
+- [Versions and branches](/docs/littledb/managed-agents/versions)

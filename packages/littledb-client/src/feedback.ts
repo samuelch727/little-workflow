@@ -1,3 +1,4 @@
+import { admitRedacted, RedactionError, type Redact } from "./redact.js";
 import {
   FeedbackRequestSchema,
   FeedbackResultSchema,
@@ -105,15 +106,22 @@ export type FeedbackApi = {
   retractFeedback(id: string, options?: RetractFeedbackOptions): Promise<FeedbackRetracted>;
 };
 
-export function createFeedbackApi(deps: { readonly transport: Transport; readonly exporter: Exporter }): FeedbackApi {
+export function createFeedbackApi(deps: { readonly transport: Transport; readonly exporter: Exporter; readonly redact?: Redact | undefined }): FeedbackApi {
   return {
     async feedback(input) {
-      const checked = checkFeedback(input);
+      let checked;
+      try { checked = checkFeedback(input); }
+      catch (error) {
+        if (deps.redact === undefined) throw error;
+        throw new RedactionError("feedback", "not_json");
+      }
       if (!checked.ok) throw new TypeError(`Invalid feedback: ${checked.error}`);
+      // Mask the validated request and snapshot before any flush wait.
+      const value = deps.redact === undefined ? checked.value : admitRedacted("feedback", checked.value, deps.redact);
       // With only a session, LittleDB picks the session's latest trace: send the queued traces
       // first, so the turn the user just saw is there. A trace id needs no such wait.
-      if (checked.value.traceId === undefined) await deps.exporter.flush();
-      const raw = await deps.transport.request("POST", "/feedback", checked.value);
+      if (value.traceId === undefined) await deps.exporter.flush();
+      const raw = await deps.transport.request("POST", "/feedback", value);
       return FeedbackResultSchema.parse(raw);
     },
     async retractFeedback(id, options = {}) {

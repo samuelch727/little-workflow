@@ -150,6 +150,9 @@ export function bashOptionsForRuntime(
     javascript: extras.javascript,
     defenseInDepth: extras.defenseInDepth,
   };
+  if (runtime?.executionLimits !== undefined) {
+    bashOptions.executionLimits = runtime.executionLimits;
+  }
   if (runtime?.network === true) {
     bashOptions.network = { dangerouslyAllowFullInternetAccess: true };
   } else if (typeof runtime?.network === "object") {

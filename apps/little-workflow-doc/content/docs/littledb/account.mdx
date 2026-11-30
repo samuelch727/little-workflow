@@ -1,0 +1,81 @@
+---
+title: Your account
+description: Change your name, email or password, see every browser you're signed in on, leave an organization, or delete your LittleDB account. Settings → Account; the same in every organization and project.
+---
+
+<Callout title="LittleDB account required" type="warn">
+  LittleDB needs an account; the server is not open source. Little Harness and Little Workflow work without it.
+</Callout>
+
+Your account is yours, not a project's: it is the same in every organization
+and project you belong to. Open it from the menu at the bottom of the sidebar
+(your name, then **Account**), or under **Settings → Account**.
+
+## Name
+
+How you appear to the people you work with: in Members, on comments and in
+the activity log. Up to 80 characters. The change shows everywhere at once.
+
+## Email
+
+You sign in with it, and people in your organizations can see it. What
+changing it takes depends on whether your LittleDB can send email:
+
+- **Without email**, you enter your password and the change happens at once.
+  You sign in with the new address from then on.
+- **With email**, two links: one sent to your current address to approve the
+  change, then one sent to the new address to confirm it. Nothing changes
+  until both are opened, and each link works for one hour. While a change is
+  waiting, the Email section shows it and lets you cancel; a link opened after
+  Cancel does nothing.
+
+An address already used by another account is refused either way.
+
+## Password
+
+At least 10 characters. Changing it signs you out of every other device; the
+one you're on stays signed in. If you forgot it: with email on, ask for a
+reset link from the sign-in page or from this section; without, an admin of
+your organization sets a new one under Members.
+
+## Where you're signed in
+
+Every browser with an open session on your account, with the browser and
+system, when it was last active, when it signed in, and the network address it
+came from. The one you're reading this from is marked. **Sign out** ends one
+of them; **Sign out everywhere else** ends all but this one. Use either when
+you don't recognize a session.
+
+Terminals signed in with `littledb login` are not sessions: they hold a
+management key of the organization, and appear under **Settings → API keys**.
+
+## Your organizations
+
+The organizations you belong to, with your role in each. **Leave** takes you
+out of one; the switcher at the top of the sidebar moves between the rest. If
+you are the only owner, make someone else an owner first, under Members. Your
+traces, labels, reviews and comments there stay, shown as *Someone who left*.
+
+Leaving your last organization keeps your account; the welcome page then
+offers to make a new organization or to wait for an invitation.
+
+## Delete your account
+
+Removes your sign-in and takes you out of every organization. Your password
+confirms it, and with email on, a link sent to you completes it (it works for
+24 hours). There is no undo.
+
+Before it asks for your password, the page lists anything in the way:
+
+- **You set up this LittleDB.** The account that installed it owns the
+  deployment and can't be deleted.
+- **You are the only owner of an organization that has other members.** Make
+  one of them an owner first, under Members.
+- **An organization would be left with nobody in it.** This doesn't stop you,
+  but the organization and its projects stay on the LittleDB with no members.
+  Invite someone first if they should keep access.
+
+What goes with the account: your memberships, invitations you sent that were
+not yet accepted, terminal sign-ins you made, and your conversations with the
+LittleDB agent. What stays: traces, labels, reviews, comments and the activity
+log, shown as *Someone who left*.

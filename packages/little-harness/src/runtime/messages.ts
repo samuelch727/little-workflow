@@ -18,6 +18,7 @@ export type BuildModelMessagesOptions<TExtraBody = unknown> = {
   config: ResolvedHarnessConfig<any, TExtraBody>;
   session: HarnessSession;
   files?: FileWriter;
+  persistentDirIndex?: ((harnessDir: string) => readonly string[] | undefined) | undefined;
   messages?: UIMessage[];
   type?: string;
   input?: unknown;
@@ -69,6 +70,7 @@ export async function buildModelMessages<TExtraBody>(
     const memory = await buildMemorySystemContext(options.config.memory, options.files, {
       readOnlyDirs: options.session.getReadOnlyPersistentDirs(),
       hasMemorySkill: skills.some((skill) => skill.name === MEMORY_SKILL_NAME),
+      indexFor: options.persistentDirIndex,
     });
     warnings.push(...memory.warnings);
     if (memory.text) {

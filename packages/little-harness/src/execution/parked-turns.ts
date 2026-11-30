@@ -4,6 +4,7 @@ import { sessionResultsDir } from "../human-input/requests.js";
 import { presentTasks } from "../tasks/control-tools.js";
 import type { HarnessContinuationRecord, HarnessContinuationWaitRecord } from "../tasks/ledger.js";
 import type { HarnessTaskRecord } from "../tasks/types.js";
+import type { SnapshotContinuationReceipts } from "../snapshot-capabilities.js";
 import type { BuildModelMessagesResult } from "../runtime/messages.js";
 import type { HarnessOrchestrationServices, HarnessSession, HarnessTurnMetadata } from "../types.js";
 import { withCallsToRunAgain } from "./waiting-tools.js";
@@ -24,6 +25,7 @@ type ParkedTurnSnapshot = {
   readonly pin?: unknown;
   readonly metadata?: HarnessTurnMetadata;
   readonly parkedAt: string;
+  readonly snapshotReceipts?: SnapshotContinuationReceipts;
 };
 
 export type ParkedTurn = {
@@ -50,6 +52,7 @@ export async function saveParkedTurn(input: {
   readonly pin?: unknown;
   readonly metadata?: HarnessTurnMetadata | undefined;
   readonly budgetRef?: unknown;
+  readonly snapshotReceipts?: SnapshotContinuationReceipts | undefined;
 }): Promise<void> {
   const idempotencyKey = snapshotKey(input.continuationId);
   const existing = await input.services.results.getByIdempotencyKey({ sessionId: input.session.id, idempotencyKey });
@@ -64,6 +67,7 @@ export async function saveParkedTurn(input: {
     ...(input.metadata === undefined ? {} : { metadata: jsonSafe(input.metadata) as HarnessTurnMetadata }),
     ...(input.budgetRef === undefined ? {} : { budgetRef: jsonSafe(input.budgetRef), budgetAccounting: "logical-turn" as const }),
     parkedAt: new Date().toISOString(),
+    ...(input.snapshotReceipts === undefined ? {} : { snapshotReceipts: input.snapshotReceipts }),
   };
   const allocated = await input.services.results.allocate({
     kind: "continuation",
@@ -83,7 +87,7 @@ export async function parkedTurnDecision(input: {
   readonly services: Pick<HarnessOrchestrationServices, "results"> | undefined;
   readonly session: HarnessSession;
   readonly continuationId: string;
-}): Promise<{ readonly pin?: unknown; readonly metadata?: HarnessTurnMetadata }> {
+}): Promise<{ readonly pin?: unknown; readonly metadata?: HarnessTurnMetadata; readonly snapshotReceipts?: unknown }> {
   if (input.services === undefined) return {};
   const stored = await input.services.results.getByIdempotencyKey({
     sessionId: input.session.id,
@@ -94,6 +98,7 @@ export async function parkedTurnDecision(input: {
   return {
     ...(snapshot.pin === undefined ? {} : { pin: snapshot.pin }),
     ...(snapshot.metadata === undefined ? {} : { metadata: snapshot.metadata }),
+    ...(snapshot.snapshotReceipts === undefined ? {} : { snapshotReceipts: snapshot.snapshotReceipts }),
   };
 }
 

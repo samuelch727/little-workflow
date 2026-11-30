@@ -1,10 +1,10 @@
 ---
 title: User feedback
-description: Send what your users say about an agent's replies (thumbs, ratings, comments, surveys) to LittleDB, where reviews, trials and rollback weigh it next to the judges. Alpha.4 client; LittleDB account required.
+description: Send what your users say about an agent's replies (thumbs, ratings, comments, surveys) to LittleDB, where reviews, trials and rollback weigh it next to the judges. LittleDB account required.
 ---
 
 <Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 </Callout>
 
 An LLM judge grades what it can see in a trace. Your users notice what it
@@ -35,7 +35,6 @@ turns each one into user feedback, and the same sink works for outcomes your
 code reports:
 
 ```ts
-// Private, UNRELEASED.
 const tracer = db.harnessTracer({ harness: "support-desk" });
 const feedback = db.outcomeSink({ tracer });
 
@@ -66,7 +65,6 @@ counts it as a failed sink.
 ## From your backend
 
 ```ts
-// Private, UNRELEASED.
 import { feedbackId } from "@little-stack/littledb";
 
 await db.feedback({
@@ -108,7 +106,7 @@ turnId)`. Keep it with the message you show and send it back with the feedback.
 ## From the browser
 
 ```ts
-// app/api/feedback/route.ts. Private, UNRELEASED.
+// app/api/feedback/route.ts.
 const handler = db.feedbackHandler({
   authorize: async (request) => {
     const user = await currentUser(request);

@@ -1,7 +1,8 @@
-import { isStepCount, type ToolSet } from "ai";
+import { isStepCount, type ToolSet, type UIMessage } from "ai";
 import type {
   HarnessAgentOptions,
   HarnessEventInput,
+  HarnessSession,
   HarnessTurnContext,
   ResolvedHarnessConfig,
 } from "../types.js";
@@ -9,18 +10,37 @@ import { HarnessInputError } from "../errors.js";
 import {
   assertSnapshotRegistry,
   type HarnessExecutionSnapshot,
+  type CodeToolSnapshot,
   type SnapshotEvent,
 } from "../execution-snapshot.js";
 import { digest, json, object, parseHarnessFiles } from "../harness-contract-v1/harness.js";
+import { assertInstalledCodeHooks, type PreparedCodeHooks } from "../reviewer-code-hooks.js";
+import type { SnapshotTurnCapabilities } from "../snapshot-capabilities.js";
 import type { HarnessTurnLimits } from "./turn-limits.js";
 
 const STATE = Symbol("harness.executionSnapshot");
 type Config = ResolvedHarnessConfig<ToolSet, unknown>;
-type Turn = HarnessAgentOptions & { harness: { config: unknown }; turnPin?: unknown };
+type Turn = HarnessAgentOptions & {
+  harness: { config: unknown };
+  turnPin?: unknown;
+  extraBody?: unknown;
+  abortSignal?: AbortSignal;
+  connectorTools?: ToolSet;
+  toolPolicy?: unknown;
+};
+export type SnapshotResumeContext = NonNullable<HarnessTurnContext["resumed"]> & {
+  snapshotReceipts?: unknown;
+};
+type SnapshotEventSink = (event: SnapshotEvent) => Promise<void>;
 type State = {
-  snapshot: HarnessExecutionSnapshot;
+  snapshot: HarnessExecutionSnapshot | CodeToolSnapshot;
+  codeHooks?: PreparedCodeHooks;
+  deadlineAtMs?: number | undefined;
+  checkCodeCatalog?: () => Promise<void>;
+  verifyCode?: () => Promise<unknown>;
   registry: NonNullable<Config["executionRegistry"]>;
   tools: ToolSet;
+  capabilities: SnapshotTurnCapabilities | undefined;
   pending: SnapshotEvent[];
   emit: (event: SnapshotEvent) => Promise<void>;
 };
@@ -61,7 +81,8 @@ function limits(
 /** Prepare immutable turn-local data before any runtime, remote source or model is opened. */
 export async function prepareSnapshotTurn<T extends Turn>(
   turn: T,
-  resumed?: HarnessTurnContext["resumed"],
+  session: HarnessSession,
+  resumed?: SnapshotResumeContext,
 ): Promise<T> {
   const config = turn.harness.config as Config;
   const resumedPin =
@@ -75,7 +96,33 @@ export async function prepareSnapshotTurn<T extends Turn>(
   const model = turn.model ?? config.model;
   if (!model || typeof model === "string")
     fail("Snapshots require a concrete installed model handle.");
-  const { snapshot } = await registry.verify(candidate, model);
+  const isCode = typeof candidate === "object" && candidate !== null &&
+    Object.getOwnPropertyDescriptor(candidate, "format")?.value === 2;
+  const installation = isCode ? config.codeHooks : undefined;
+  if (installation !== undefined) assertInstalledCodeHooks(installation, registry);
+  const hookProfile = installation !== undefined &&
+    (!registry.hasCodeToolInstallation || installation.matchesSnapshot(candidate));
+  const pending: SnapshotEvent[] = [];
+  let emit: SnapshotEventSink = async (event) => { pending.push(event); };
+  if (hookProfile && resumed !== undefined) fail("Code hook snapshots cannot continue a parked turn.");
+  const hookTurn = hookProfile ? await installation.prepare(candidate, model, session.id, (event) => emit(event)) : undefined;
+  const verifiedCode = isCode && hookTurn === undefined
+    ? await registry.verifyCode(candidate, model, session.id)
+    : undefined;
+  const snapshot = hookTurn?.snapshot ?? verifiedCode?.snapshot ?? (await registry.verify(candidate, model)).snapshot;
+  if (hookTurn?.hooks.protectsContent) {
+    const { messages, sessionLog, inbox, output, connector } = turn as Turn & {
+      messages?: UIMessage[];
+      sessionLog?: unknown;
+      inbox?: unknown;
+      output?: unknown;
+      connector?: unknown;
+    };
+    if (messages?.some((message) =>
+      message.role === "system" || message.parts.some((part) => part.type !== "text")) ||
+      config.sessionLog || sessionLog || inbox || output || connector)
+      fail("Code hook turns require the text loop without durable logging, connectors or inbox.");
+  }
   const sameLimits = (value: HarnessTurnLimits | undefined) =>
     value === undefined ||
     ["maxSteps", "maxCostUsd", "deadlineMs", "accounting", "price", "refusedBeforeEffect"].every(
@@ -94,6 +141,8 @@ export async function prepareSnapshotTurn<T extends Turn>(
     turn.stopWhen ||
     turn.providerOptions ||
     turn.headers ||
+    turn.reasoning !== undefined ||
+    config.reasoning !== undefined ||
     turn.maxOutputTokens !== undefined ||
     config.maxOutputTokens !== undefined ||
     turn.toolChoice ||
@@ -115,12 +164,19 @@ export async function prepareSnapshotTurn<T extends Turn>(
     config.checkpoints ||
     (config.humanInput && config.humanInput.tool !== false) ||
     config.skills.length ||
-    config.memory.length ||
+    config.memory.length || config.turnMemory?.length ||
+    config.persistentDirs.length ||
+    (turn.connectorTools && Object.keys(turn.connectorTools).length > 0) ||
+    turn.toolPolicy !== undefined ||
     (turn as { type?: unknown }).type !== undefined
   )
     fail(
-      "Snapshot v1 currently qualifies inline skills and installed tools with bash:false; MCP, workflows, taskTools:true, workflowTools:true, agents, checkpoints, model-facing humanInput, memory, external skills and typed input require further qualification.",
+      "Snapshot v1 requires bash:false and owner-installed capabilities. Dynamic MCP, ordinary memory or persistent directories, connector tools or policy, workflows, taskTools:true, workflowTools:true, agents, checkpoints, model-facing humanInput, configured skills and typed input require further qualification.",
     );
+  if (snapshot.format === 2 && (
+    (turn.contextPolicy ?? config.contextPolicy) ||
+    (turn.toolResultSpooling ?? config.toolResultSpooling)))
+    fail("Code snapshots require a qualified tool route without compaction providers or spooling.");
   if (turn.system !== undefined && turn.system !== snapshot.content.system)
     fail("A call cannot replace the snapshot system.");
   if (
@@ -130,18 +186,45 @@ export async function prepareSnapshotTurn<T extends Turn>(
   )
     fail("Install protected system rules in the owner envelope before using snapshots.");
   await registry.assertTools(config.tools);
-  const pending: SnapshotEvent[] = [];
+  const capabilities = registry.prepareCapabilities({
+    snapshot, sessionId: session.id, extraBody: turn.extraBody, signal: turn.abortSignal,
+    ...(resumed === undefined ? {} : { continuationId: resumed.continuationId }),
+  }, config.humanInput, resumed?.snapshotReceipts);
+  await capabilities?.admit();
   const state: State = {
     snapshot,
+    ...(hookTurn === undefined ? {} : { codeHooks: hookTurn.hooks }),
     registry,
     tools: {},
+    capabilities,
     pending,
     emit: async (event) => {
       pending.push(event);
     },
   };
-  const emit = (event: SnapshotEvent) => state.emit(event);
-  state.tools = await registry.tools(snapshot, emit, config.tools);
+  emit = hookTurn === undefined
+    ? (event) => state.emit(event)
+    : (event) => state.emit({ ...event, metadata: { ...event.metadata, executionHash: snapshot.executionHash } });
+  let checkCodeCurrent = hookTurn?.hooks.assertToolCurrent;
+  if (hookTurn) {
+    state.verifyCode = async () => {
+      registry.readCodeHookSnapshot(hookTurn.snapshot, turn.model ?? config.model!);
+      await registry.verify(hookTurn.base, turn.model ?? config.model!);
+      await hookTurn.hooks.current();
+    };
+    const catalog = await registry.codeHookTools(
+      hookTurn, hookTurn.base, emit, config.tools, () => state.deadlineAtMs,
+      hookTurn.hooks.protectsContent ? hookTurn.hooks : undefined,
+    );
+    state.tools = catalog.tools;
+    if (catalog.checkCatalog) state.checkCodeCatalog = catalog.checkCatalog;
+  } else if (verifiedCode) {
+    state.verifyCode = () => registry.verifyCode(verifiedCode.snapshot, turn.model ?? config.model!, session.id);
+    const catalog = await registry.codeTools(verifiedCode, emit, config.tools, () => state.deadlineAtMs, undefined, capabilities);
+    state.tools = catalog.tools;
+    state.checkCodeCatalog = catalog.checkCatalog;
+    checkCodeCurrent = catalog.checkCurrent;
+  } else state.tools = await registry.tools(snapshot, emit, config.tools, capabilities);
   const enabled = Object.keys(state.tools);
   const active = turn.activeTools ?? enabled;
   if (active.length !== enabled.length || new Set(active).size !== enabled.length)
@@ -194,7 +277,7 @@ export async function prepareSnapshotTurn<T extends Turn>(
   const hookLimits = await registry.hook(snapshot, "turnLimits", {}, emit, (value) => {
     limits(registry.ownerLimits, undefined, value);
     return value;
-  });
+  }, checkCodeCurrent);
   const out = {
     ...turn,
     [STATE]: state,
@@ -203,12 +286,15 @@ export async function prepareSnapshotTurn<T extends Turn>(
     activeTools: [...active],
     turnLimits: limits(registry.ownerLimits, undefined, hookLimits),
     maxRetries: 0,
+    ...(capabilities === undefined ? {} : { toolResultSpooling: false as const }),
     turnPin: {
       ...(turn.turnPin === undefined ? {} : object(turn.turnPin, "/pin")),
       harnessSnapshot: snapshot,
     },
     prepareStep: async (event: Parameters<NonNullable<HarnessAgentOptions["prepareStep"]>>[0]) => {
-      await registry.current(snapshot);
+      if (snapshot.format === 1) await registry.current(snapshot);
+      else if (state.checkCodeCatalog) await state.checkCodeCatalog();
+      else await checkCodeCurrent?.();
       let result: Record<string, unknown> = {};
       for (const slot of ["compaction", "prepareStep"] as const) {
         const selected = await registry.hook(
@@ -217,6 +303,7 @@ export async function prepareSnapshotTurn<T extends Turn>(
           { messages: result.messages ?? event.messages, stepNumber: event.stepNumber },
           emit,
           (value) => checkedStep(value, result.messages ?? event.messages),
+          checkCodeCurrent,
         );
         if (selected !== undefined) result = { ...result, ...(selected as object) };
       }
@@ -234,19 +321,30 @@ export async function prepareSnapshotTurn<T extends Turn>(
             if (typeof value !== "boolean") fail("stopWhen hooks must return a boolean.");
             return value;
           },
+          checkCodeCurrent,
         )) === true,
     ],
   };
   return out as T;
 }
 
-export function snapshotConfig<T extends { tools: ToolSet; skills: unknown }>(
-  config: T,
-  turn: unknown,
-): T {
+export function snapshotConfig<T extends { tools: ToolSet; skills: unknown }>(config: T, turn: unknown): T {
   const state = snapshotState(turn);
-  return state === undefined ? config : { ...config, tools: state.tools, skills: [] };
+  if (state === undefined) return config;
+  return {
+    ...config, tools: state.tools, skills: [], taskTools: false, workflowTools: false,
+  };
 }
+
+export function assertSnapshotCatalog(state: State | undefined, actual: ToolSet): void {
+  if (state === undefined) return;
+  const names = Object.keys(actual);
+  if (names.length !== Object.keys(state.tools).length ||
+      names.some(name => !Object.hasOwn(state.tools, name) || actual[name] !== state.tools[name])) {
+    fail("The assembled tool catalog differs from the admitted snapshot.");
+  }
+}
+
 export async function bindSnapshotEvents(
   turn: unknown,
   emit: (event: HarnessEventInput) => Promise<unknown>,
@@ -279,9 +377,23 @@ export async function bindSnapshotEvents(
 export async function guardSnapshotInvocation(turn: unknown): Promise<void> {
   const state = snapshotState(turn);
   if (!state) return;
-  await state.registry.verify(
-    state.snapshot,
-    (turn as Turn).model ?? ((turn as Turn).harness.config as Config).model!,
-  );
+  if (state.verifyCode) {
+    await state.verifyCode();
+    await state.checkCodeCatalog?.();
+  } else {
+    await state.registry.verify(
+      state.snapshot,
+      (turn as Turn).model ?? ((turn as Turn).harness.config as Config).model!,
+    );
+  }
   await state.registry.assertTools(((turn as Turn).harness.config as Config).tools);
+  await state.capabilities?.checkCurrent();
+}
+
+/** Give both entry points the running turn deadline and refuse unqualified durable tool replay. */
+export function startCodeSnapshotRun(turn: unknown, deadlineAtMs: number | undefined, hasReplay: boolean): void {
+  const state = snapshotState(turn);
+  if (state?.snapshot.format !== 2) return;
+  if (hasReplay) fail("Durable replay of code snapshots requires a qualified result and effect receipt adapter.");
+  state.deadlineAtMs = deadlineAtMs;
 }

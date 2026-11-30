@@ -1,3 +1,4 @@
+import type { McpToolMetadata } from "../mcp-tool-metadata.js";
 import { captureTraceContent } from "../trace/content.js";
 import { createTraceErrorEnvelope } from "../trace/error.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
@@ -8,6 +9,7 @@ export type ToolCallMetadataInput = {
     toolCall: { toolName: string; toolCallId: string; input?: unknown };
     caller?: "model" | "code" | "runtime" | string | undefined;
     callIndex?: number | undefined;
+    mcp?: McpToolMetadata | undefined;
     scope?: JsonObject | undefined;
     success?: boolean | undefined;
     durationMs?: number | undefined;
@@ -63,6 +65,7 @@ export async function toolCallMetadata(
     toolName: event.toolCall.toolName,
     toolCallId: event.toolCall.toolCallId,
     caller: event.caller ?? "model",
+    ...(event.mcp === undefined ? {} : { mcp: event.mcp }),
   };
   if (event.stepNumber !== undefined) {
     metadata.stepId = `step_${event.stepNumber + 1}`;

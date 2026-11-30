@@ -19,10 +19,11 @@
  * No dependencies (AI SDK's types only, nothing at runtime); also served by the service as
  * `/client.js` for pages without a bundler.
  */
-import type { ChatTransport, UIMessage, UIMessageChunk as AIUIMessageChunk } from "ai";
-import type { ChatRequestBody, ChatSummary, ConnectionInfo, JsonSchema, PageToolSpec, WireUIMessage } from "../protocol.js";
+import type { ChatTransport, JSONValue, UIMessage, UIMessageChunk as AIUIMessageChunk } from "ai";
+import type { ChatRequestBody, ChatSummary as StoredChatSummary, ConnectionInfo, JsonSchema, PageToolSpec, WireUIMessage } from "../protocol.js";
+import { MAX_TOOL_INPUT_PREVIEW_LENGTH, parsePartialJson } from "./partial-json.js";
 
-export type { AgentLimitError, AgentLimitErrorCode, ChatSummary, ConnectionInfo, GitHubPullRequestContext } from "../protocol.js";
+export type { AgentLimitError, AgentLimitErrorCode, ConnectionInfo, GitHubPullRequestContext } from "../protocol.js";
 
 /** An HTTP error from the service, including limit details a page can use to offer a retry. */
 export class LittleAgentError extends Error {
@@ -96,6 +97,31 @@ export type UIMessageChunk = { readonly type: string; readonly [key: string]: un
 /** AI SDK's `ChatTransport`, what `useChat({ transport })` takes. */
 export type LittleChatTransport = ChatTransport<UIMessage>;
 
+export type ChatSummary = StoredChatSummary & {
+  /** The app's saved JSON metadata, when present. */
+  readonly metadata?: JSONValue;
+};
+
+export type ChatPageOptions = {
+  /** Omit for the first page. Pass the previous page's cursor to continue. */
+  readonly cursor?: string | null | undefined;
+  /** Maximum number of chats to return, up to 100. */
+  readonly limit?: number | undefined;
+};
+
+export type ChatPage = {
+  readonly chats: ChatSummary[];
+  /** The cursor for the next page, or null at the end. */
+  readonly cursor: string | null;
+};
+
+export type ChatUpdate = {
+  /** At most 200 characters. */
+  readonly title?: string | undefined;
+  /** At most 4 KB when serialized to JSON. */
+  readonly metadata?: JSONValue | undefined;
+};
+
 export type LittleAgent = {
   readonly url: string;
   /** Which agent, branch and version the URL serves, and the client tools it declares. */
@@ -104,8 +130,12 @@ export type LittleAgent = {
   transport(options?: ChatOptions): LittleChatTransport;
   /** A chat without a framework. */
   chat(options?: ChatOptions & { id?: string; onChange?: (messages: WireUIMessage[], status: ChatStatus) => void }): LittleChat;
-  /** The user's chats with this agent, newest first. */
+  /** @deprecated The array form stays for one release. Use `chats({})` to get the first page. */
   chats(): Promise<ChatSummary[]>;
+  /** A page of the user's chats with this agent, newest first. */
+  chats(options: ChatPageOptions): Promise<ChatPage>;
+  /** Update the supplied title or metadata on an existing chat. */
+  updateChat(chatId: string, update: ChatUpdate): Promise<void>;
   /** A chat's messages, to show it again (`useChat({ messages })`). Traced replies carry `metadata.littledb.traceId`. */
   history(chatId: string): Promise<UIMessage[]>;
   deleteChat(chatId: string): Promise<void>;
@@ -193,10 +223,25 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     );
   };
 
+  async function chats(): Promise<ChatSummary[]>;
+  async function chats(options: ChatPageOptions): Promise<ChatPage>;
+  async function chats(options?: ChatPageOptions): Promise<ChatSummary[] | ChatPage> {
+    const params = new URLSearchParams();
+    if (options?.cursor != null) params.set("cursor", options.cursor);
+    if (options?.limit !== undefined) params.set("limit", String(options.limit));
+    const query = params.toString();
+    const response = await request(query === "" ? "/chats" : `/chats?${query}`);
+    const page = (await response.json()) as { chats: ChatSummary[]; cursor?: string | null };
+    return options === undefined ? page.chats : { chats: page.chats, cursor: page.cursor ?? null };
+  }
+
   const agent: LittleAgent = {
     url: base,
     info: async () => (await (await request("")).json()) as ConnectionInfo,
-    chats: async () => ((await (await request("/chats")).json()) as { chats: ChatSummary[] }).chats,
+    chats,
+    updateChat: async (chatId, { title, metadata }) => {
+      await request(`/chats/${encodeURIComponent(chatId)}`, { method: "PATCH", body: JSON.stringify({ title, metadata }) });
+    },
     history: async (chatId) => uiMessages(((await (await request(`/chats/${encodeURIComponent(chatId)}`)).json()) as { messages?: unknown }).messages),
     deleteChat: async (chatId) => {
       await request(`/chats/${encodeURIComponent(chatId)}`, { method: "DELETE" });
@@ -208,7 +253,13 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
         // The service streams AI SDK's own chunks (createUIMessageStreamResponse).
         return (await turn(chatId, last, chatOptions, abortSignal)) as ReadableStream<AIUIMessageChunk>;
       },
-      reconnectToStream: async () => null,
+      reconnectToStream: async ({ chatId, abortSignal }) => {
+        const response = await request(`/chats/${encodeURIComponent(chatId)}/stream?cursor=0`, { method: "GET", signal: abortSignal ?? null });
+        if (response.status === 204) return null;
+        if (response.body === null) throw new Error("The service sent no stream.");
+        // A fresh page needs the full reply. Read its chunks without the send path's tool runner.
+        return sseChunks(response.body) as ReadableStream<AIUIMessageChunk>;
+      },
     }),
     chat: (chatOptions = {}) => {
       const id = chatOptions.id ?? randomId("chat");
@@ -362,6 +413,7 @@ export class MessageBuilder {
   readonly #parts: Record<string, unknown>[] = [];
   readonly #open = new Map<string, Record<string, unknown>>();
   readonly #tools = new Map<string, Record<string, unknown>>();
+  readonly #toolInputText = new Map<string, string>();
 
   constructor(id: string) {
     this.#id = id;
@@ -379,6 +431,7 @@ export class MessageBuilder {
         return;
       case "finish":
       case "message-metadata":
+        if (chunk.type === "finish") this.#toolInputText.clear();
         if (chunk.messageMetadata !== undefined) this.#metadata = chunk.messageMetadata;
         return;
       case "start-step":
@@ -404,7 +457,12 @@ export class MessageBuilder {
         return;
       }
       case "tool-input-start":
+        if (typeof chunk.toolCallId !== "string" || this.#tools.has(chunk.toolCallId)) return;
+        this.#toolInputText.set(chunk.toolCallId, "");
         this.#tool(chunk, { state: "input-streaming", input: undefined });
+        return;
+      case "tool-input-delta":
+        this.#toolInputDelta(chunk);
         return;
       case "tool-input-available":
         this.#tool(chunk, { state: "input-available", input: chunk.input });
@@ -426,8 +484,24 @@ export class MessageBuilder {
     }
   }
 
+  #toolInputDelta({ toolCallId, inputTextDelta }: UIMessageChunk): void {
+    if (typeof toolCallId !== "string" || typeof inputTextDelta !== "string" || inputTextDelta.length === 0) return;
+    const previous = this.#toolInputText.get(toolCallId);
+    const part = this.#tools.get(toolCallId);
+    if (previous === undefined || part === undefined) return;
+    if (previous.length + inputTextDelta.length > MAX_TOOL_INPUT_PREVIEW_LENGTH) {
+      this.#toolInputText.delete(toolCallId);
+      return;
+    }
+    const text = previous + inputTextDelta;
+    this.#toolInputText.set(toolCallId, text);
+    const input = parsePartialJson(text);
+    if (input !== undefined) part.input = input;
+  }
+
   #tool(chunk: UIMessageChunk, update: Record<string, unknown>): void {
     const id = String(chunk.toolCallId);
+    if (update.state !== "input-streaming") this.#toolInputText.delete(id);
     let part = this.#tools.get(id);
     if (part === undefined) {
       const dynamic = chunk.dynamic === true;

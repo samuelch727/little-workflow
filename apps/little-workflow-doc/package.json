@@ -8,6 +8,7 @@
     "start": "next start",
     "typecheck": "next typegen && fumadocs-mdx && tsc --noEmit",
     "verify:site": "node scripts/verify-site.mjs",
+    "check:littledb": "node scripts/check-littledb-commands.mjs",
     "postinstall": "fumadocs-mdx",
     "lint": "eslint"
   },

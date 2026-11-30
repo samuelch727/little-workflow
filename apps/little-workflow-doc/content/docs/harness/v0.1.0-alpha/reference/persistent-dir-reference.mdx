@@ -80,6 +80,12 @@ promise of false), the directory behaves as `read-only` for that turn: writes fa
 once, `store` is not called, and the commit result lists the directory as `skipped`.
 Without it, every turn may write. `localDir({ canWrite })` passes it through.
 
+## Custom host lifecycle
+
+Pass the `turnId` from `prepareTurn` to the directory's `load` and `store` callbacks when `includeTurnId` is set. Attached LittleDB memory uses that ID to join files and writes to the turn's trace. Surface the backend's listing through `PreparedTurn.persistentDirIndex`.
+
+If your host uses a separate sandbox filesystem, flush the sandbox's writes into the turn's file view inside `commitPersistentDirs`, before taking the snapshot for the diff. Set `PreparedTurn.dispose` to release that view after sandbox teardown. Harness calls it when a prepared turn finishes, fails, is cancelled, or parks.
+
 ## Conflict Handling
 
 The alpha API does not lock the conflict API yet. A likely shape is for `load` to return a version cursor and `store` to receive it back.

@@ -42,6 +42,16 @@ subpath, listed under [Other subpaths](#other-subpaths). The root also re-export
 is a peer dependency (`^7.0.0`); install with `pnpm add @little-stack/harness@alpha ai@^7 zod @ai-sdk/<provider>`
 on Node.js 22+.
 
+### Format 2 code hooks
+
+The SDK source exposes `createHarnessCodeHooks()` for owner-installed format 2
+snapshots. `afterToolResult` shapes an admitted tool's result before the model
+receives it. `beforeReply` selects a schema-checked, owner-declared output or the
+authorized chat path. Both run through a host-supplied `CodeRunner`. Generate
+returns `declaredOutput` when selected, and stream also exposes it on
+`finished` and emits a `data-declared-output` UI part for presentation.
+See `docs/reviewer-code-hooks.md` in the SDK package for the synthetic example.
+
 ### `@little-stack/harness/connectors`
 
 The connector subpath is optional. It exports `chatSdkConnector`, `emailConnector`, `loadChatSdkConnector`,

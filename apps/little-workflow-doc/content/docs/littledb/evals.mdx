@@ -1,0 +1,76 @@
+---
+title: Evals
+description: Evals score what your agent says. Create an AI judge or a code check, choose watch-only or gate, set how many live runs it scores, find its scores on a run, and add controls. LittleDB account required.
+---
+
+<Callout title="LittleDB account required" type="warn">
+  LittleDB needs an account; the server is not open source. Little Harness and Little Workflow work without it.
+</Callout>
+
+**Evals measure; guardrails forbid.** An eval is an AI judge or a code check that scores runs (pass or fail, or on a scale). A low score is recorded. It never stops a run, and it decides nothing unless you make the eval a gate. Once it is a gate, the improvement loop uses its scores to compare a new version with the live one before the change goes live, and the release watch can roll a version back when those scores drop after it goes live.
+
+A [guardrail](/docs/littledb/guardrails) is a rule in your words, with exact checks, that limits what LittleDB may change when it improves your agent. A change that breaks an active guardrail never goes live. Neither an eval nor a guardrail stops your agent's own actions while it runs.
+
+## Create an eval
+
+Both examples use a fictional field guide agent. To create either eval through the API, send its JSON body to `POST /v1/evaluators` with a project API key that has the `write` scope. Set `subject` to an existing agent or workflow, or leave it out to apply the eval to the whole project.
+
+### AI judge
+
+An AI judge uses a model to score a run against a rubric. In the LittleDB app, open **Evals** and choose **New eval**. Choose **AI judge**, name it **Useful next step**, enter the rubric below, and choose **Pass or fail**. Under **Applies to**, select the agent. Set **Role** to **Watch** and the share of live runs to 10%, then create the eval.
+
+```json
+{
+  "name": "Useful next step",
+  "kind": "judge",
+  "config": {
+    "rubric": "Pass if the reply gives one concrete next step for identifying the plant.",
+    "scale": "binary"
+  },
+  "subject": "harness:field-guide-demo",
+  "sampleRate": 0.1,
+  "enabled": true,
+  "role": "watch"
+}
+```
+
+### Code check
+
+A code check applies an exact rule. This one passes when the reply contains `Field note`. Open **Evals** and choose **New eval**. Choose **Code check**, name it **Field note present**, and select **Output contains**. Enter `Field note` under **Text**. Select the agent under **Applies to**, set **Role** to **Watch** and the share of live runs to 100%, then create the eval.
+
+```json
+{
+  "name": "Field note present",
+  "kind": "code",
+  "config": {
+    "check": "contains",
+    "value": "Field note"
+  },
+  "subject": "harness:field-guide-demo",
+  "sampleRate": 1,
+  "enabled": true,
+  "role": "watch"
+}
+```
+
+## Watch-only or gate
+
+A watch-only eval never decides anything. It can't keep a change from going live, and it can't roll one back. Its scores are recorded for you to review, and they still appear in the release watch's checks. A gate eval can supply scores for comparing a candidate with the live version before a change goes live, according to your policy. Leave `role` out and the eval is a gate.
+
+After promotion, the release watch can use a gate eval's live scores and roll back to the previous version when policy enables automatic rollback and enough live evidence shows a drop beyond the configured margin.
+
+## Sampling and cost
+
+`sampleRate` sets the share of eligible live runs to score, from `0` to `1`. Set it to `0` for experiment scoring only. [Experiments](/docs/littledb/experiments) score eligible runs regardless of this rate. An AI judge uses a model call to score a run, so lowering its rate reduces live judging cost. A code check runs without a model call.
+
+## Find a score on a run
+
+Open the run's trace and select **Scores**. A score appears under the eval's name unless you set a separate score name. You'll see **Pass**, **Fail**, or a number, along with the source and any explanation the eval recorded.
+
+## Controls
+
+A control is a reply a person marked good or bad. An eval written by LittleDB must pass a reply marked good, fail a reply marked bad, and get every control right before it can score runs. While an active eval is missing validated controls, the app shows **Waiting on its controls**. An eval you write can run without controls.
+
+Control results apply to the exact rubric or code and, for an AI judge, the model used to measure them. Test on controls again after changing any of these.
+
+In **Evals**, select the eval written by LittleDB and find **Controls** under **What backs it**. Choose **Add a reply**, pick a finished run, then select **Add as good** or **Add as bad**. Choose **Test on controls** to measure the current version.

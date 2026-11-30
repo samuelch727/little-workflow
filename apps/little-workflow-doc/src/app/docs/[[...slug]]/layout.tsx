@@ -36,7 +36,7 @@ export default function Layout({ children }: LayoutProps<'/docs/[[...slug]]'>) {
         { title: 'Overview', description: 'Get started with Little Stack', url: '/docs', icon: <StackIcon name="brand" size={24} className="stack-tab-icon" /> },
         { title: 'Little Harness', description: 'Agent runtime · published alpha', url: '/docs/harness', icon: <StackIcon name="harness" size={24} className="stack-tab-icon" /> },
         { title: 'Little Workflow', description: 'Durable workflows · published alpha', url: '/docs/workflow', icon: <StackIcon name="workflow" size={24} className="stack-tab-icon" /> },
-        { title: 'LittleDB', description: 'Tracing & improvement · private source', url: '/docs/littledb', icon: <StackIcon name="littledb" size={24} className="stack-tab-icon" /> },
+        { title: 'LittleDB', description: 'Managed agents and tracing · published alpha', url: '/docs/littledb', icon: <StackIcon name="littledb" size={24} className="stack-tab-icon" /> },
         { title: 'Little Compute', description: 'Workspace engine · unpublished source', url: '/docs/compute', icon: <StackIcon name="compute" size={24} className="stack-tab-icon" /> },
       ]}
     >

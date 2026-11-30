@@ -1,0 +1,160 @@
+---
+title: Connect a website
+description: Stream a managed agent's replies and connect tools that act on your page.
+---
+
+You will have a website chat that streams replies, runs page tools, and displays connection errors.
+
+## 1. Choose the connection and allowed origin
+
+Print the production URL, or choose the development branch:
+
+```bash
+npx @little-stack/littledb@alpha url support
+npx @little-stack/littledb@alpha url support --branch dev
+```
+
+Copy the URL for the version you want your website to use.
+The examples below use an invented development connection at `https://agents.your-littledb.example/c/lc_example_dev`.
+
+A new agent allows any website (`*`) until you set a list.
+Allow your website's origin. Replace the example origin with the origin of your page:
+
+```bash
+npx @little-stack/littledb@alpha origins support https://app.example.com
+```
+
+To allow any website again:
+
+```bash
+npx @little-stack/littledb@alpha origins support '*'
+```
+
+You can also change allowed websites under **Managed agents → support → Settings**.
+Origin filtering controls browser access; signed users provide authenticated identity.
+
+## 2. Make a chat without a framework
+
+Use the browser entry point in your website's JavaScript:
+
+```ts
+import { littleAgent, LittleAgentError } from "@little-stack/littledb/agents/client";
+
+const agent = littleAgent("https://agents.your-littledb.example/c/lc_example_dev");
+const chat = agent.chat({
+  id: "support",
+  onChange(messages, status) {
+    const output = document.querySelector("output");
+    if (output) output.textContent = JSON.stringify({ messages, status });
+  },
+});
+
+document.querySelector("form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.querySelector("input");
+  if (!input?.value) return;
+  await chat.send(input.value);
+  if (chat.errorDetails instanceof LittleAgentError) {
+    const output = document.querySelector("output");
+    if (output) output.textContent = chat.errorDetails.message;
+  }
+});
+```
+
+Mount a form, text input, and output element in your page:
+
+```html
+<form><input aria-label="Message" /><button>Send</button></form>
+<output aria-live="polite"></output>
+```
+
+The output changes as the reply streams. Render the messages as text or your own components.
+Reuse a chat ID to continue that conversation; call `await chat.load()` after a reload.
+Choose a fresh ID for a new conversation. Call `chat.stop()` to stop reading the current stream.
+
+## 3. Use an AI SDK interface
+
+For a React client component, pass the transport to `useChat`:
+
+```tsx
+"use client";
+import { useChat } from "@ai-sdk/react";
+import { littleAgent } from "@little-stack/littledb/agents/client";
+
+const agent = littleAgent("https://agents.your-littledb.example/c/lc_example_dev");
+
+export function Support() {
+  const { messages, sendMessage, status } = useChat({
+    id: "support",
+    transport: agent.transport(),
+  });
+  return <>
+    <button disabled={status === "streaming"} onClick={() => sendMessage({ text: "Hello" })}>Say hello</button>
+    {messages.map((message) => <p key={message.id}>
+      {message.parts.map((part) => part.type === "text" ? part.text : "").join("")}
+    </p>)}
+  </>;
+}
+```
+
+The transport implements AI SDK's `ChatTransport`. Your interface owns rendering and input controls.
+
+## 4. Give the page tools
+
+| Kind | Defined in | Runs in |
+| --- | --- | --- |
+| Server tool | Agent `tools/` module with `execute` | The agent, with its secrets |
+| Client tool | Agent `tools/` module without `execute` | A website function with the same tool name |
+| UI tool | Website `uiTool` definition | The website |
+
+Pass this option to `agent.chat` or `agent.transport`:
+
+```ts
+import { uiTool } from "@little-stack/littledb/agents/client";
+
+const options = {
+  context: { locale: "en" },
+  tools: {
+    showMessage: uiTool<{ text: string }>({
+      description: "Show a message on the page.",
+      input: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false },
+      run: ({ text }) => {
+        const output = document.querySelector("output");
+        if (output) output.textContent = text;
+        return { shown: true };
+      },
+    }),
+  },
+};
+```
+
+Use `agent.chat(options)` or `agent.transport(options)` to offer that tool.
+The model waits for its result. A client tool missing from the page is not offered to the model.
+`context` reaches the agent as `extraBody`; send public request context, never a signing secret.
+
+## 5. Handle errors and signed users
+
+After `chat.send`, inspect `chat.status` and `chat.errorDetails`.
+An HTTP refusal is a `LittleAgentError`, with `status`, optional `code`, and optional `retryAfterSeconds`.
+Display the error and respect its retry delay. Other errors can be ordinary `Error` objects.
+
+For signed users, first [sign a token on your backend](/docs/littledb/managed-agents/users#2-sign-the-user-on-your-backend).
+Then supply a token loader to the browser client:
+
+```ts
+const agent = littleAgent("https://agents.your-littledb.example/c/lc_example_dev", {
+  user: async () => {
+    const response = await fetch("/api/agent-token");
+    if (!response.ok) throw new Error("Sign in before chatting.");
+    return (await response.json()).token;
+  },
+});
+```
+
+That endpoint authenticates your site's session and returns only its user's short-lived token.
+
+## Next
+
+- [Users](/docs/littledb/managed-agents/users)
+- [Secrets and settings](/docs/littledb/managed-agents/secrets)
+- [Versions and branches](/docs/littledb/managed-agents/versions)

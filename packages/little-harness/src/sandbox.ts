@@ -63,3 +63,16 @@ export { TIER_REFUSED_EXIT_CODE } from "./runtime/tiered-runtime.js";
 export { resolveSubprocessWorkerPath } from "./sandbox/subprocess/subprocess-sandbox.js";
 export { resolveTraceOptions } from "./trace/options.js";
 export type { ResolvedHarnessTraceOptions } from "./trace/types.js";
+export { createSubprocessCodeRunner } from "./sandbox/subprocess/code-runner.js";
+export { createInProcessCodeRunnerForTests } from "./sandbox/subprocess/in-process-code-runner.js";
+export type {
+  CodeBundle,
+  CodeEntryPoint,
+  CodeIO,
+  CodeModuleExport,
+  CodeRunFailure,
+  CodeRunLimits,
+  CodeRunner,
+  CodeRunnerResult,
+  CodeToolCallResult,
+} from "./reviewer-code-contract.js";

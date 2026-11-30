@@ -13,6 +13,7 @@ export const DEFAULT_MEMORY_HARNESS_DIR = "/persistent/memory";
 export const DEFAULT_MEMORY_MAX_INDEX_BYTES = 8000;
 /** Most characters of `instructions` one memory may show every turn. */
 export const MAX_MEMORY_INSTRUCTIONS_CHARS = 4096;
+const MAX_MEMORY_GUIDE_CHARS = 6000;
 /** Characters of a memory shown in the index; the rest stays in its file. */
 export const MEMORY_INDEX_SUMMARY_CHARS = 600;
 /** Larger files are listed by name only, so a stray upload is not read every turn. */
@@ -58,7 +59,7 @@ export function resolveHarnessMemory<TExtraBody = unknown>(
 /** Options the remember-tool memory took; memory is now files and a skill, so they do nothing. */
 const REMOVED_MEMORY_OPTIONS = ["tool", "indexPath", "maxEntryBytes", "now"] as const;
 
-function resolveMemoryLayer<TExtraBody>(
+export function resolveMemoryLayer<TExtraBody>(
   options: HarnessMemoryOptions<TExtraBody>,
 ): { persistentDir: PersistentDir<TExtraBody>; config: ResolvedHarnessMemoryConfig } {
   for (const key of REMOVED_MEMORY_OPTIONS) {
@@ -95,6 +96,9 @@ function resolveMemoryLayer<TExtraBody>(
       { harnessDir },
     );
   }
+  if (options.guide !== undefined && (typeof options.guide !== "string" || options.guide.length > MAX_MEMORY_GUIDE_CHARS)) {
+    throw new HarnessInputError(`Memory guide must be a string of at most ${MAX_MEMORY_GUIDE_CHARS} characters.`, { harnessDir });
+  }
   if (options.canWrite !== undefined && typeof options.canWrite !== "function") {
     throw new HarnessInputError("Memory canWrite must be a function.", { harnessDir });
   }
@@ -121,11 +125,16 @@ function resolveMemoryLayer<TExtraBody>(
   if (instructions) {
     config.instructions = instructions;
   }
+  const guide = options.guide?.trim();
+  if (guide) {
+    config.guide = guide;
+  }
 
   let persistentDir: PersistentDir<TExtraBody>;
   if (options.backend) {
     const backend = options.backend;
     persistentDir = { harnessDir, commit, load: (loadOptions) => backend.load(loadOptions) };
+    if (backend.includeTurnId) persistentDir.includeTurnId = true;
     if (backend.store) {
       const store = backend.store;
       persistentDir.store = (storeOptions) => store(storeOptions);
@@ -144,6 +153,8 @@ export type MemorySystemContextOptions = {
   readOnlyDirs: readonly string[];
   /** Whether a skill named `memory` is in this turn's skill list. */
   hasMemorySkill: boolean;
+  /** The backend's relative paths for this turn, by memory folder. */
+  indexFor?: ((harnessDir: string) => readonly string[] | undefined) | undefined;
 };
 
 export type MemorySystemContext = {
@@ -173,7 +184,7 @@ export async function buildMemorySystemContext(
     const writable = !options.readOnlyDirs.some(
       (dir) => config.harnessDir === dir || config.harnessDir.startsWith(`${dir}/`),
     );
-    const index = await buildMemoryIndex(files, config);
+    const index = await buildMemoryIndex(files, config, options.indexFor?.(config.harnessDir));
     if (index.omitted > 0) {
       warnings.push({
         code: "policy_warning",
@@ -211,6 +222,7 @@ type MemoryIndex = { text: string; shown: number; omitted: number };
 async function buildMemoryIndex(
   files: FileWriter,
   config: ResolvedHarnessMemoryConfig,
+  index: readonly string[] | undefined,
 ): Promise<MemoryIndex> {
   let entries: FileEntry[];
   try {
@@ -223,11 +235,20 @@ async function buildMemoryIndex(
     }
   }
   // Hidden files (.gitkeep, .DS_Store) are not memories; they stay mounted but are not listed.
-  const memoryFiles = entries
+  const byPath = entries
     .filter((entry) => entry.kind === "file" && entry.path.startsWith(`${config.harnessDir}/`))
     .map((entry) => ({ ...entry, relative: entry.path.slice(config.harnessDir.length + 1) }))
     .filter((entry) => !entry.relative.split("/").some((part) => part.startsWith(".")))
     .sort((left, right) => (left.relative < right.relative ? -1 : left.relative > right.relative ? 1 : 0));
+  const remaining = new Map(byPath.map((entry) => [entry.relative, entry]));
+  const memoryFiles = [];
+  for (const relative of index ?? []) {
+    const entry = remaining.get(relative);
+    if (entry === undefined) continue;
+    memoryFiles.push(entry);
+    remaining.delete(relative);
+  }
+  memoryFiles.push(...remaining.values());
   if (memoryFiles.length === 0) {
     return { text: "No memories yet.", shown: 0, omitted: 0 };
   }
@@ -255,7 +276,7 @@ async function buildMemoryIndex(
     bytes += lineBytes;
   }
   if (omitted > 0) {
-    lines.push(`- … ${omitted} more not shown. List ${config.harnessDir} to see them.`);
+    lines.push(`- … ${omitted} more not shown. Before you say you don't know something, search them with search_files.`);
   }
   return { text: [header, ...lines].join("\n"), shown: memoryFiles.length - omitted, omitted };
 }

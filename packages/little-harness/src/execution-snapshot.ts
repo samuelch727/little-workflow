@@ -1,9 +1,21 @@
 import { asSchema, jsonSchema, tool, zodSchema, type LanguageModel, type ToolSet } from "ai";
 import { z } from "zod";
 import * as contract from "./harness-contract-v1/harness.js";
+import { installSnapshotCapabilities, type SnapshotCapabilityContext, type SnapshotManagedCapabilities, type SnapshotTurnCapabilities } from "./snapshot-capabilities.js";
 import { HarnessInputError } from "./errors.js";
+import type { HumanInputAsk, HumanInputOptions } from "./human-input/types.js";
 import { isParkedToolOutput } from "./execution/park-resume.js";
 import type { HarnessTurnLimits } from "./execution/turn-limits.js";
+import {
+  admitCodeTools, codeContentParts, codeFileLimits, codeInstallationPins,
+  codeToolCatalogBudget, resolveCodeBundle,
+} from "./execution/code-snapshot.js";
+import {
+  assembleCodeTools, codeToolAccess, installCodeToolSchemas, InvalidCodeToolArguments,
+  type CodeToolInstallation, type CodeToolSnapshot,
+} from "./execution/code-tools.js";
+
+export type { CodeToolInstallation, CodeToolFailure, CodeToolScope, CodeToolSnapshot } from "./execution/code-tools.js";
 
 export type SnapshotDigest = contract.Digest;
 export type SnapshotContent = contract.AdmittedHarnessContent;
@@ -15,6 +27,7 @@ export type SnapshotEvent = {
     | "harness.snapshot.file_opened"
     | "harness.snapshot.tool_effect"
     | "harness.snapshot.hook"
+    | "harness.snapshot.code_run"
     | "harness.snapshot.warning";
   metadata: Record<string, contract.Json>;
 };
@@ -43,6 +56,19 @@ export type HarnessExecutionSnapshot = {
   executionHash: SnapshotDigest;
   modelDecision: contract.Json;
   warnings: contract.HarnessWarning[];
+};
+type VerifiedCodeSnapshot = {
+  snapshot: CodeToolSnapshot;
+  scope: import("./execution/code-tools.js").CodeToolScope;
+  bundle: import("./reviewer-code-contract.js").CodeBundle;
+  installation: CodeToolInstallation;
+};
+type InstalledSnapshot = HarnessExecutionSnapshot | CodeToolSnapshot;
+type CodeHookToolDelivery = {
+  protectsTool(name: string): boolean;
+  afterToolResult(name: string, result: unknown, disclose?: (value: contract.Json) => Promise<void>): Promise<contract.Json>;
+  assertToolCurrent(): Promise<void>;
+  safeToolError(error: unknown): Error;
 };
 export type SnapshotContext = {
   model: LanguageModel;
@@ -122,7 +148,9 @@ export async function createHarnessSnapshotRegistry(options: {
   exactCounter?: (
     parts: Record<string, contract.StaticPart>,
   ) => contract.ExactAccounting | Promise<contract.ExactAccounting>;
-  assertCurrent?: (snapshot: HarnessExecutionSnapshot) => void | Promise<void>;
+  capabilities?: SnapshotManagedCapabilities;
+  assertCurrent?: (snapshot: InstalledSnapshot) => void | Promise<void>;
+  code?: CodeToolInstallation;
 }) {
   contract.hash(options.runtime, "/runtime");
   const exactCounter = options.exactCounter;
@@ -135,7 +163,12 @@ export async function createHarnessSnapshotRegistry(options: {
       .filter((key) => ownerLimits[key as keyof HarnessTurnLimits] !== undefined)
       .map((key) => [key, ownerLimits[key as keyof HarnessTurnLimits]]),
   );
-  const definitions = { ...options.tools };
+  const capabilities = options.capabilities === undefined ? undefined : installSnapshotCapabilities(options.capabilities, options.runtime);
+  const builtIns = capabilities?.definitions ?? {};
+  for (const name of Object.keys(builtIns))
+    if (Object.hasOwn(options.tools, name) || name === "load_skill")
+      fail(`Snapshot capability tool ${name} conflicts with an installed tool.`);
+  const definitions = { ...options.tools, ...builtIns };
   if (Object.hasOwn(definitions, "load_skill"))
     fail("load_skill is reserved by the immutable snapshot loader.");
   definitions.load_skill = {
@@ -179,6 +212,9 @@ export async function createHarnessSnapshotRegistry(options: {
     const inputSchema = schemaData(await input.jsonSchema);
     const outputSchema = output ? schemaData(await output.jsonSchema) : null;
     const schemaHash = contract.digest({ inputSchema, outputSchema });
+    const expectedSchema = capabilities?.expectedSchemas.get(name);
+    if (expectedSchema !== undefined && schemaHash !== expectedSchema)
+      fail(`The installed MCP schema for ${name} differs from its catalog pin.`);
     Object.freeze(input);
     if (output) Object.freeze(output);
     native.set(name, {
@@ -241,6 +277,60 @@ export async function createHarnessSnapshotRegistry(options: {
     }),
   );
   const owner = freeze(contract.harnessOwner(descriptor, envelope));
+  for (const name of capabilities?.humanInputTools ?? []) {
+    if (options.tools[name]?.effect !== "write" || !owner.envelope.allowedTools.includes(name))
+      fail("Snapshot human input requires installed write-effect tools in the owner envelope.");
+  }
+  const codeInstallation = options.code && Object.freeze({
+    ...options.code,
+    runner: Object.freeze({ run: options.code.runner.run.bind(options.code.runner) }),
+    limits: Object.freeze({ ...options.code.limits }),
+    callableTools: Object.freeze([...options.code.callableTools]),
+    fallbackTools: Object.freeze({ ...options.code.fallbackTools }),
+  });
+  const fileLimits = codeFileLimits(codeInstallation?.files);
+  const callable = new Set(codeInstallation?.callableTools);
+  const installedNames = new Set(native.keys());
+  const codePins = codeInstallation && codeInstallationPins(codeInstallation.toolchain, {
+    ...codeInstallation.policy,
+    capabilityPolicyHash: contract.digest({
+      host: contract.hash(codeInstallation.policy.capabilityPolicyHash, "/codePolicy/capability"),
+      callableTools: [...callable].sort(),
+      ...(capabilities === undefined ? {} : { managed: capabilities.pins }),
+    }),
+    fallbackPolicyHash: contract.digest({
+      host: contract.hash(codeInstallation.policy.fallbackPolicyHash, "/codePolicy/fallback"),
+      tools: codeInstallation.fallbackTools,
+    }),
+    limitsPolicyHash: contract.digest({
+      host: contract.hash(codeInstallation.policy.limitsPolicyHash, "/codePolicy/limits"),
+      files: fileLimits,
+      invocation: { ...codeInstallation.limits, wallMs: codeInstallation.limits.wallMs ?? 1000 },
+    }),
+  });
+  if (codeInstallation) {
+    for (const name of callable)
+      if (name === "load_skill" || !owner.envelope.allowedTools.includes(name))
+        fail("Code tool grants must name owner-installed callable raw tools.");
+    for (const target of Object.values(codeInstallation.fallbackTools))
+      if (target === "load_skill" || !owner.envelope.allowedTools.includes(target))
+        fail("Code tool fallback must name an owner-installed raw tool.");
+    for (const key of ["cpuMs", "memoryBytes", "outputBytes"] as const)
+      contract.integer(codeInstallation.limits[key], `/codeLimits/${key}`, 1);
+    contract.integer(codeInstallation.limits.wallMs ?? 1000, "/codeLimits/wallMs", 1, 1000);
+  }
+  function assertNativeCodeRegistry() {
+    if (capabilities) fail("Code hook snapshots require a native-tool registry.");
+  }
+  function installedCode() {
+    if (!codeInstallation || !codePins) fail("The pinned code-tool installation is unavailable.");
+    return { installation: codeInstallation, installationPins: codePins };
+  }
+  const validateCode = (raw: unknown, content: SnapshotContent, parts: Record<string, contract.StaticPart>) => {
+    const code = freeze(admitCodeTools(raw, content, fileLimits, callable, owner.envelope.requiredTools, installedNames));
+    codeToolCatalogBudget(code, parts, owner.envelope.staticLimits);
+    return code;
+  };
   const fixedPins = freeze({
     runtime: contract.digest({
       build: options.runtime,
@@ -264,7 +354,7 @@ export async function createHarnessSnapshotRegistry(options: {
       return undefined;
     }
   };
-  const read = (input: unknown): HarnessExecutionSnapshot => {
+  const read = (input: unknown, format: 1 | 2) => {
     const raw = contract.object(contract.json(input), "/snapshot", [
       "format",
       "content",
@@ -275,7 +365,7 @@ export async function createHarnessSnapshotRegistry(options: {
       "modelDecision",
       "warnings",
     ]);
-    if (raw.format !== 1) fail("Unsupported execution snapshot format.");
+    if (raw.format !== format) fail("Unsupported execution snapshot format.");
     if (!Array.isArray(raw.warnings) || raw.warnings.length > 128)
       fail("Invalid snapshot warnings.");
     for (const warning of raw.warnings) {
@@ -284,16 +374,70 @@ export async function createHarnessSnapshotRegistry(options: {
       contract.text(value.path, "/warnings/path", 1024);
       contract.text(value.reason, "/warnings/reason", 128);
     }
-    return raw as unknown as HarnessExecutionSnapshot;
+    return raw;
+  };
+  const makePins = (context: SnapshotContext) => ({
+    ...fixedPins,
+    model: contract.digest({ model: snapshotModelIdentity(context.model), decision: context.modelDecision ?? null }),
+    toolState: contract.hash(context.toolState, "/pins/toolState"),
+    memorySnapshot: contract.hash(context.memorySnapshot, "/pins/memorySnapshot"),
+  });
+  const verifyFixed = (snapshot: InstalledSnapshot, model: LanguageModel) => {
+    if (snapshot.registryHash !== owner.registryHash || snapshot.envelopeHash !== owner.envelopeHash)
+      fail("The pinned snapshot installation or owner policy is unavailable.");
+    for (const key of ["runtime", "renderer", "accounting"] as const)
+      if (snapshot.pins?.[key] !== fixedPins[key]) fail(`Snapshot ${key} pin mismatch.`);
+    const expectedModel = contract.digest({ model: snapshotModelIdentity(model), decision: snapshot.modelDecision });
+    if (snapshot.pins.model !== expectedModel) fail("Snapshot model pin mismatch.");
+  };
+  const readCodeIdentity = (input: unknown, model: LanguageModel): CodeToolSnapshot => {
+    const snapshot = freeze(read(input, 2)) as unknown as CodeToolSnapshot;
+    verifyFixed(snapshot, model);
+    const pins = contract.object(snapshot.pins, "/pins", [...contract.EXECUTION_PIN_KEYS, "code"]);
+    for (const key of contract.EXECUTION_PIN_KEYS) contract.hash(pins[key], `/pins/${key}`);
+    assertCapabilityPins(snapshot.pins);
+    if (pins.code === undefined) fail("The required code pin is missing.");
+    const { executionHash, warnings: _warnings, ...identity } = snapshot;
+    if (contract.digest(identity) !== executionHash) fail("Snapshot code execution identity mismatch.");
+    return snapshot;
+  };
+  const assertCapabilityPins = (pins: Pick<SnapshotContext, "toolState" | "memorySnapshot">) => {
+    if (capabilities && (pins.toolState !== capabilities.pins.toolState || pins.memorySnapshot !== capabilities.pins.memorySnapshot))
+      fail("Snapshot capability pins changed or are missing.");
+  };
+  const installedTool = (tools: ToolSet, name: string) => {
+    const builtIn = Object.hasOwn(builtIns, name) ? builtIns[name]?.tool : undefined;
+    if (builtIn !== undefined && Object.hasOwn(tools, name)) fail(`Cannot replace snapshot capability tool ${name}.`);
+    return builtIn ?? tools[name];
   };
   const api = {
+    assertNativeCodeRegistry,
+    hasCodeToolInstallation: codeInstallation !== undefined,
+    codeHookSchemaCompiler: codeInstallation?.compileSchema.bind(codeInstallation),
+    codeHookToolPolicyHash: codePins?.policyHash,
+    readCodeHookSnapshot(input: unknown, model: LanguageModel) {
+      assertNativeCodeRegistry();
+      return readCodeIdentity(input, model);
+    },
+    prepareCapabilities(context: SnapshotCapabilityContext, humanInput: HumanInputOptions | undefined, receipts: unknown) {
+      if (capabilities === undefined) {
+        // Existing installed-tool snapshots can continue with their installed
+        // current-authority check. Delivery adapters need the new policy pin.
+        if (humanInput !== undefined && (context.snapshot.format === 2 || humanInput.deliver !== undefined || assertCurrent === undefined))
+          fail("Snapshot human input requires an installed authorization and delivery policy.");
+        return undefined;
+      }
+      capabilities.validateHumanInput(humanInput);
+      return capabilities.forTurn(context, receipts);
+    },
+    capabilityPins: capabilities?.pins,
     descriptor,
     envelope,
     registryHash: owner.registryHash,
     envelopeHash: owner.envelopeHash,
     fixedPins,
     ownerLimits,
-    current: async (snapshot: HarnessExecutionSnapshot) => {
+    current: async (snapshot: InstalledSnapshot) => {
       await assertCurrent?.(snapshot);
     },
     requiredTools: owner.envelope.requiredTools,
@@ -306,15 +450,8 @@ export async function createHarnessSnapshotRegistry(options: {
       warnings: contract.HarnessWarning[] = [],
     ): Promise<HarnessExecutionSnapshot> {
       const modelDecision = context.modelDecision ?? null;
-      const pins = {
-        ...fixedPins,
-        model: contract.digest({
-          model: snapshotModelIdentity(context.model),
-          decision: modelDecision,
-        }),
-        toolState: contract.hash(context.toolState, "/pins/toolState"),
-        memorySnapshot: contract.hash(context.memorySnapshot, "/pins/memorySnapshot"),
-      };
+      const pins = makePins(context);
+      assertCapabilityPins(pins);
       const refinement = await refine(content);
       const normalized = contract.validateHarnessContent(content, descriptor, envelope, refinement);
       const identity = contract.harnessExecutionIdentity(
@@ -334,23 +471,13 @@ export async function createHarnessSnapshotRegistry(options: {
           executionHash: identity.executionHash,
           modelDecision,
           warnings,
-        }),
+        }, 1) as unknown as HarnessExecutionSnapshot,
       );
     },
     async verify(input: unknown, model: LanguageModel) {
-      const snapshot = read(input);
-      if (
-        snapshot.registryHash !== owner.registryHash ||
-        snapshot.envelopeHash !== owner.envelopeHash
-      )
-        fail("The pinned snapshot installation or owner policy is unavailable.");
-      for (const key of ["runtime", "renderer", "accounting"] as const)
-        if (snapshot.pins?.[key] !== fixedPins[key]) fail(`Snapshot ${key} pin mismatch.`);
-      const expectedModel = contract.digest({
-        model: snapshotModelIdentity(model),
-        decision: snapshot.modelDecision,
-      });
-      if (snapshot.pins.model !== expectedModel) fail("Snapshot model pin mismatch.");
+      const snapshot = read(input, 1) as unknown as HarnessExecutionSnapshot;
+      verifyFixed(snapshot, model);
+      assertCapabilityPins(snapshot.pins);
       const refinement = await refine(snapshot.content);
       const identity = contract.harnessExecutionIdentity(
         snapshot.content,
@@ -367,10 +494,104 @@ export async function createHarnessSnapshotRegistry(options: {
         ...contract.validateHarnessContent(snapshot.content, descriptor, envelope, refinement),
       };
     },
+    async admitCode(request: unknown): Promise<CodeToolSnapshot["content"]> {
+      const { installation, installationPins } = installedCode();
+      const { legacy, code: raw } = codeContentParts(request);
+      const admitted = contract.admitHarnessContent(legacy, descriptor, envelope);
+      const code = validateCode(raw, admitted.content, admitted.parts);
+      installCodeToolSchemas(installation, code.tools);
+      await resolveCodeBundle(code, installation.loadArtifacts, installationPins);
+      return freeze({ ...admitted.content, harnessFormat: 2, code });
+    },
+    async codeSnapshot(
+      content: CodeToolSnapshot["content"],
+      context: SnapshotContext,
+      warnings: contract.HarnessWarning[] = [],
+    ): Promise<CodeToolSnapshot> {
+      const { installation, installationPins } = installedCode();
+      const snapshotPins = makePins(context);
+      assertCapabilityPins(snapshotPins);
+      const { legacy, code: raw } = codeContentParts(content);
+      const admitted = contract.validateHarnessContent(legacy, descriptor, envelope, await refine(legacy));
+      const code = validateCode(raw, admitted.content, admitted.parts);
+      installCodeToolSchemas(installation, code.tools);
+      const { pins } = await resolveCodeBundle(code, installation.loadArtifacts, installationPins);
+      const identity = {
+        format: 2 as const,
+        content: { ...admitted.content, harnessFormat: 2 as const, code },
+        registryHash: owner.registryHash,
+        envelopeHash: owner.envelopeHash,
+        modelDecision: context.modelDecision ?? null,
+        pins: { ...snapshotPins, code: pins },
+      };
+      return freeze(read({ ...identity, executionHash: contract.digest(identity), warnings }, 2)) as unknown as CodeToolSnapshot;
+    },
+    async verifyCode(input: unknown, model: LanguageModel, sessionId: string): Promise<VerifiedCodeSnapshot> {
+      const { installation, installationPins } = installedCode();
+      const snapshot = readCodeIdentity(input, model);
+      for (const [key, value] of Object.entries(installationPins))
+        if (snapshot.pins.code?.[key as keyof typeof installationPins] !== value)
+          fail(`The installed code ${key} pin is missing or changed.`);
+      const scope = Object.freeze({ snapshot, sessionId });
+      if (capabilities) await api.current(snapshot);
+      await installation.assertCurrent(scope);
+      const { legacy, code: raw } = codeContentParts(snapshot.content);
+      const admitted = contract.validateHarnessContent(legacy, descriptor, envelope, await refine(legacy));
+      const code = validateCode(raw, admitted.content, admitted.parts);
+      if (contract.digest({ ...admitted.content, harnessFormat: 2, code }) !== contract.digest(snapshot.content))
+        fail("The admitted code content changed.");
+      const { pins: expected, bundle } = await resolveCodeBundle(code, installation.loadArtifacts, installationPins);
+      if (contract.digest(expected) !== contract.digest(snapshot.pins.code))
+        fail("The pinned code source or artifact is missing or changed.");
+      if (capabilities) await api.current(snapshot);
+      await installation.assertCurrent(scope);
+      return { snapshot, scope, bundle, installation };
+    },
+    async codeTools(
+      verified: VerifiedCodeSnapshot,
+      emit: SnapshotEmitter,
+      tools: ToolSet,
+      turnDeadline: () => number | undefined,
+      delivery?: CodeHookToolDelivery,
+      turnCapabilities?: SnapshotTurnCapabilities,
+    ): Promise<{ tools: ToolSet; checkCatalog: () => Promise<void>; checkCurrent: () => Promise<void> }> {
+      const { snapshot, scope, bundle, installation } = verified;
+      const access = codeToolAccess(installation, scope, turnCapabilities && (async () => {
+        await api.current(snapshot);
+        await turnCapabilities.checkCurrent();
+      }));
+      const raw = await api.tools(snapshot, emit, tools, turnCapabilities, access.rawGuard, delivery);
+      const schemas = installCodeToolSchemas(installation, snapshot.content.code.tools);
+      const catalog = await assembleCodeTools({ installation, access, scope, bundle, raw, schemas, emit, turnDeadline });
+      const checkCatalog = async () => {
+        await access.current();
+        for (const name of Object.keys(catalog))
+          await access.requireAccess({ route: "model", phase: "expose", tool: name });
+      };
+      return { tools: catalog, checkCatalog, checkCurrent: access.current };
+    },
+    async codeHookTools(
+      verified: Pick<VerifiedCodeSnapshot, "snapshot" | "scope" | "bundle">,
+      base: HarnessExecutionSnapshot,
+      emit: SnapshotEmitter,
+      tools: ToolSet,
+      turnDeadline: () => number | undefined,
+      delivery?: CodeHookToolDelivery,
+    ): Promise<{ tools: ToolSet; checkCatalog?: () => Promise<void> }> {
+      assertNativeCodeRegistry();
+      if (codeInstallation) {
+        // A registry with code tools installed still applies its catalog, effect and disclosure
+        // checks to a hook-only snapshot. The hook adapter has already verified its own pins.
+        return api.codeTools({ ...verified, installation: codeInstallation }, emit, tools, turnDeadline, delivery);
+      }
+      return {
+        tools: await api.tools(delivery ? verified.snapshot : base, emit, tools, undefined, undefined, delivery),
+      };
+    },
     async assertTools(tools: ToolSet) {
       for (const [name, registered] of native) {
         if (name === "load_skill") continue;
-        const actual = tools[name];
+        const actual = installedTool(tools, name);
         if (
           !actual ||
           actual.execute !== registered.execute ||
@@ -394,11 +615,12 @@ export async function createHarnessSnapshotRegistry(options: {
       }
     },
     async hook(
-      snapshot: HarnessExecutionSnapshot,
+      snapshot: InstalledSnapshot,
       slot: SnapshotHookSlot,
       input: unknown,
       emit: SnapshotEmitter,
       validate?: (output: unknown) => unknown,
+      checkCodeCurrent?: () => void | Promise<void>,
     ) {
       const selection = snapshot.content.hooks[slot];
       if (!selection) return undefined;
@@ -410,7 +632,9 @@ export async function createHarnessSnapshotRegistry(options: {
         contract.hookParameters(registered.parameters, selection.parameters, `/hooks/${slot}`),
       );
       try {
-        await assertCurrent?.(snapshot);
+        if (snapshot.format === 1) await assertCurrent?.(snapshot);
+        else if (checkCodeCurrent) await checkCodeCurrent();
+        else fail("Installed code hooks require a current authorization check.");
         const output = await handler(parameters, freeze(contract.json(input)));
         const checked = validate ? validate(output) : output;
         await emit({
@@ -438,8 +662,11 @@ export async function createHarnessSnapshotRegistry(options: {
         throw error;
       }
     },
-    render(snapshot: HarnessExecutionSnapshot) {
-      const data = contract.resolveHarnessContent(snapshot.content, owner, true);
+    render(snapshot: InstalledSnapshot) {
+      const data = contract.resolveHarnessContent(
+        snapshot.format === 2 ? codeContentParts(snapshot.content).legacy : snapshot.content,
+        owner, true,
+      );
       return Object.values(data.parts)
         .filter((part) => part.category !== "tools")
         .map((part) => part.text)
@@ -447,23 +674,36 @@ export async function createHarnessSnapshotRegistry(options: {
         .join("\n\n");
     },
     async tools(
-      snapshot: HarnessExecutionSnapshot,
+      snapshot: InstalledSnapshot,
       emit: SnapshotEmitter,
       tools: ToolSet,
+      turnCapabilities?: SnapshotTurnCapabilities,
+      rawGuard?: ReturnType<typeof codeToolAccess>["rawGuard"],
+      delivery?: CodeHookToolDelivery,
     ): Promise<ToolSet> {
+      if (snapshot.format === 2 && !rawGuard && !delivery)
+        fail("Code snapshot raw tools require an installed guard.");
       await api.assertTools(tools);
+      if (capabilities && turnCapabilities === undefined) fail("Snapshot capability tools require an authorized turn.");
       const out: ToolSet = {};
       for (const name of owner.envelope.allowedTools) {
         const selection = snapshot.content.tools[name]!;
         if (!selection.enabled) continue;
         const registered = native.get(name)!;
         const canonical = owner.registry.tools[name]!;
+        const protectedResult = delivery?.protectsTool(name) === true;
+        if (delivery && canonical.effect !== "read")
+          fail("Code hook turns require tools with an installed read-only effect classification.");
+        if (rawGuard && registered.outputRendererRef)
+          fail(`The code snapshot route cannot qualify the installed output renderer for ${name}.`);
+        const isMcpTool = capabilities?.expectedSchemas.has(name) === true;
+        const isMemoryTool = Object.hasOwn(builtIns, name) && !isMcpTool;
         const display = contract.overlayParameterDescriptions(
           canonical.inputSchema,
           selection.parameterDescriptions,
           canonical.parameterDescriptionPaths,
         );
-        const original = name === "load_skill" ? snapshotLoader(snapshot, emit) : tools[name]!;
+        const original = name === "load_skill" ? snapshotLoader(snapshot, emit) : installedTool(tools, name)!;
         const receipts = new Map<unknown, string>();
         const outputReceipts = new Map<unknown, { hash: string; count: number }>();
         const checkedInput = async (input: unknown) => {
@@ -486,7 +726,8 @@ export async function createHarnessSnapshotRegistry(options: {
           ...original,
           description: selection.description,
           inputSchema: jsonSchema(display.schema, { validate: checkedInput }),
-          ...(registered.output
+          ...(protectedResult ? { toModelOutput: undefined, outputSchema: undefined } : {}),
+          ...(registered.output && !protectedResult
             ? {
                 outputSchema: jsonSchema(canonical.outputSchema as Record<string, unknown>, {
                   validate: async (value: unknown) => {
@@ -515,23 +756,58 @@ export async function createHarnessSnapshotRegistry(options: {
               effect: canonical.effect,
             };
             let dispatched = false;
+            let stubbed = false;
+            let effect = canonical.effect;
+            let recorded = false;
             await emit({
               type: "harness.snapshot.tool_effect",
               metadata: { ...metadata, outcome: "attempted" },
             });
             try {
-              await api.current(snapshot);
+              if (snapshot.format === 1) await api.current(snapshot);
               await api.assertTools(tools);
               const stamp = contract.digest(input);
               if (receipts.get(input) !== stamp) {
                 const checked = await checkedInput(input);
-                if (!checked.success) throw checked.error;
+                if (!checked.success) {
+                  if (isMcpTool) fail("The managed MCP input did not match its installed schema.");
+                  throw rawGuard ? new InvalidCodeToolArguments() : checked.error;
+                }
                 input = checked.value;
               }
               receipts.delete(input);
-              dispatched = true;
               const execute = name === "load_skill" ? original.execute! : registered.execute!;
-              const result = await execute(input, context);
+              const ask = (context as typeof context & { ask?: HumanInputAsk }).ask;
+              const canAsk = capabilities?.canAsk(name) === true && (rawGuard?.isModelCall(context) ?? true);
+              const liveHumanInput = canAsk && typeof ask === "function" && !delivery;
+              const parkedReceipts = new Set<string>();
+              if (delivery) await delivery.assertToolCurrent();
+              const invoke = (checkAccess?: () => Promise<void>) => {
+                if (isMcpTool)
+                  return turnCapabilities!.executeMcp(name, input, () => { dispatched = true; }, context.abortSignal, checkAccess);
+                let installedAsk = canAsk ? ask : undefined;
+                if (liveHumanInput && checkAccess) {
+                  installedAsk = async (...args) => {
+                    await checkAccess();
+                    const result = await ask(...args);
+                    if (result.status === "parked") parkedReceipts.add(contract.digest(result.output));
+                    return result;
+                  };
+                }
+                const executionContext = capabilities === undefined ? context : {
+                  ...context,
+                  ask: installedAsk,
+                  ...(isMemoryTool ? { files: turnCapabilities?.files } : {}),
+                };
+                dispatched = true;
+                return execute(input, executionContext);
+              };
+              const result = rawGuard
+                ? await rawGuard.dispatch(name, input, canonical.effect, context, liveHumanInput, invoke, (actual, usedStub) => {
+                  effect = actual;
+                  stubbed = usedStub;
+                })
+                : await invoke();
               // Streaming tool outputs need a separate consumption receipt. Never certify one here.
               if (result && typeof result === "object" && Symbol.asyncIterator in result)
                 fail(
@@ -540,32 +816,55 @@ export async function createHarnessSnapshotRegistry(options: {
               contract.json(result);
               if (registered.output) {
                 const checked = await registered.output.validate!(result);
-                if (!checked.success) throw checked.error;
+                if (!checked.success) {
+                  if (isMcpTool) fail("The managed MCP result did not match its installed output schema.");
+                  throw checked.error;
+                }
                 // Keep the SDK's output validator authoritative; transformed outputs are not
                 // certified by this first slice because a second parse may change them again.
                 if (contract.digest(checked.value) !== contract.digest(result))
                   fail("Snapshot output validators must preserve the JSON output.");
-                const receipt = outputReceipts.get(result);
-                outputReceipts.set(result, {
-                  hash: contract.digest(result),
-                  count: (receipt?.count ?? 0) + 1,
-                });
+                if (!protectedResult) {
+                  const receipt = outputReceipts.get(result);
+                  outputReceipts.set(result, {
+                    hash: contract.digest(result),
+                    count: (receipt?.count ?? 0) + 1,
+                  });
+                }
               }
+              if ((rawGuard || delivery) && isParkedToolOutput(result) && !parkedReceipts.has(contract.digest(result)))
+                fail("Code routes require a completed JSON result.");
+              await turnCapabilities?.discloseTool();
               await emit({
                 type: "harness.snapshot.tool_effect",
                 metadata: {
                   ...metadata,
+                  effect,
                   outcome: isParkedToolOutput(result) ? "uncertain" : "completed",
-                  inputHash: contract.digest(input),
-                  outputHash: contract.digest(result),
+                  ...(rawGuard || delivery ? (stubbed ? { stubbed } : {}) : { inputHash: contract.digest(input), outputHash: contract.digest(result) }),
                 },
               });
+              recorded = true;
+              await rawGuard?.disclose(name, input, result, context);
+              if (protectedResult) {
+                return await delivery.afterToolResult(
+                  name, result, rawGuard && ((shaped) => rawGuard.disclose(name, input, shaped, context)),
+                );
+              }
+              if (delivery) await delivery.assertToolCurrent();
               return result;
             } catch (error) {
               await emit({
                 type: "harness.snapshot.tool_effect",
-                metadata: { ...metadata, outcome: dispatched ? "uncertain" : "denied" },
+                metadata: {
+                  ...metadata, effect,
+                  outcome: dispatched && !recorded ? "uncertain" : "denied",
+                  ...(recorded ? { stage: "disclosure" } : {}),
+                },
               });
+              if (delivery) throw delivery.safeToolError(error);
+              if (rawGuard && !(error instanceof InvalidCodeToolArguments))
+                fail("The installed code snapshot tool was unavailable or unauthorized.");
               throw error;
             }
           },
@@ -573,7 +872,7 @@ export async function createHarnessSnapshotRegistry(options: {
       }
       return out;
     },
-    skills(snapshot: HarnessExecutionSnapshot) {
+    skills(snapshot: InstalledSnapshot) {
       return contract.parseHarnessFiles(snapshot.content.files).skills.map((skill) => ({
         name: skill.name,
         description: skill.description,
@@ -595,7 +894,7 @@ export async function createHarnessSnapshotRegistry(options: {
 export type HarnessSnapshotRegistry = Awaited<ReturnType<typeof createHarnessSnapshotRegistry>>;
 
 function snapshotLoader(
-  snapshot: HarnessExecutionSnapshot,
+  snapshot: InstalledSnapshot,
   emit: SnapshotEmitter,
 ): ToolSet[string] {
   const parsed = contract.parseHarnessFiles(snapshot.content.files);

@@ -6,6 +6,11 @@ export function sha256Hex(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/** Attached backends use the same turn ID as Harness events, separate from legacy session links. */
+export function memoryTurnKey(sessionId: string, turnId: string): readonly [string, string] {
+  return [sessionId, turnId];
+}
+
 /** A LittleDB id (at most 200 characters): the parts joined with `:`, hashed when too long. */
 export function boundedId(...parts: readonly string[]): string {
   const joined = parts.join(":");
@@ -92,7 +97,7 @@ export function toLittleDBCompute(metadata: unknown): ComputeUsage | undefined {
  *
  * The AI SDK reports `inputTokens` as the TOTAL input, with cache reads and writes inside it
  * (`inputTokenDetails`, or `cachedInputTokens` in older payloads). LittleDB wants `inputTokens`
- * without them, so the four numbers never double-count and the cache rates apply to the cached part.
+ * without them so cache rates apply to the cached part. Reasoning is included in output.
  */
 export function toLittleDBUsage(usage: unknown): Usage | undefined {
   if (!isRecord(usage)) return undefined;
@@ -102,10 +107,14 @@ export function toLittleDBUsage(usage: unknown): Usage | undefined {
   const cacheWrite = count(details.cacheWriteTokens) ?? count(usage.cacheWriteTokens) ?? 0;
   const noCache = count(details.noCacheTokens) ?? (total === undefined ? undefined : Math.max(0, total - cacheRead - cacheWrite));
   const output = count(usage.outputTokens);
-  if (noCache === undefined && output === undefined && cacheRead === 0 && cacheWrite === 0) return undefined;
+  const outputDetails = isRecord(usage.outputTokenDetails) ? usage.outputTokenDetails : {};
+  const reportedReasoning = count(outputDetails.reasoningTokens) ?? count(usage.reasoningTokens) ?? 0;
+  const reasoning = output === undefined ? reportedReasoning : Math.min(reportedReasoning, output);
+  if (noCache === undefined && output === undefined && reasoning === 0 && cacheRead === 0 && cacheWrite === 0) return undefined;
   return {
     ...(noCache === undefined ? {} : { inputTokens: noCache }),
     ...(output === undefined ? {} : { outputTokens: output }),
+    ...(reasoning === 0 ? {} : { reasoningTokens: reasoning }),
     ...(cacheRead === 0 ? {} : { cacheReadTokens: cacheRead }),
     ...(cacheWrite === 0 ? {} : { cacheWriteTokens: cacheWrite }),
   };

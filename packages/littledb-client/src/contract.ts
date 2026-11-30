@@ -23,12 +23,13 @@ export const SubjectKindSchema = z.enum(["harness", "workflow"]);
 
 /**
  * Token counts for one model call. `inputTokens` EXCLUDES cache reads and writes (the Anthropic
- * convention), so the four numbers add up to everything the provider billed for input and output.
+ * convention). When present, reasoning tokens are part of the output total.
  */
 export const UsageSchema = z
   .object({
     inputTokens: z.number().int().min(0),
     outputTokens: z.number().int().min(0),
+    reasoningTokens: z.number().int().min(0),
     cacheReadTokens: z.number().int().min(0),
     cacheWriteTokens: z.number().int().min(0),
   })
@@ -184,6 +185,8 @@ export const ResolveModeSchema = z.enum(["live", "trial", "holdout", "none"]);
 /** What LittleDB did with the bootstrap you sent: matches the code version, a new edit, an older deploy, or switched off. */
 export const CodeStateSchema = z.enum(["in_sync", "changed", "stale", "ignored"]);
 
+export const ReasoningLevelSchema = z.enum(["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
 /**
  * The model a harness run uses, held in LittleDB: the version's `model` (a `provider/model` id),
  * else the agent's model setting, else the project's default; and who pays for its calls, the
@@ -193,6 +196,11 @@ export const ResolvedModelSchema = z.object({
   id: z.string(),
   paidBy: z.enum(["key", "credits"]),
   source: z.enum(["version", "agent", "project"]),
+  reasoning: z.union([
+    ReasoningLevelSchema,
+    z.strictObject({ custom: z.string().regex(/^[A-Za-z0-9-]{1,24}$/) }),
+  ]).optional(),
+  reasoningSource: z.enum(["version", "agent", "none"]).optional(),
   contextWindow: z.object({ tokens: z.number().int().positive(), source: z.string().url(), checkedAt: z.string() }).optional(),
   contextPolicy: z.union([z.literal(false), z.object({
     triggerTokens: z.number().int().positive(), keepLastTurns: z.number().int().positive().optional(),

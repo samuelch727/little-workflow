@@ -180,7 +180,7 @@ describe("tracingWorld", () => {
     const events = await wrapped!.listEvents("run_1");
     expect(events.map((e) => e.type)).toContain("RunCompleted");
     await db.shutdown();
-    expect(onError).toHaveBeenCalledWith(expect.anything(), { operation: "ingest" });
+    expect(onError).toHaveBeenCalledWith(expect.anything(), { operation: "ingest", dropped: 13, attempts: 1 });
   });
 
   it("tags an eval run's trace with the experiment and version", async () => {

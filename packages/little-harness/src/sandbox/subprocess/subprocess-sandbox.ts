@@ -2,9 +2,7 @@ import { tier0DeniedCommands } from "../../runtime/command-policy.js";
 import { AsyncResource } from "node:async_hooks";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import { HarnessInputError } from "../../errors.js";
 import { createEnvironmentToolBridge } from "../../runtime/just-bash-runtime.js";
 import { createShellRuntime, type ShellCommandInput, type ShellCommandResult } from "../../runtime/shell-runtime.js";
@@ -16,6 +14,7 @@ import type {
   HarnessSandbox,
   JsonObject,
 } from "../../types.js";
+import { compiledSubprocessWorkerCandidates } from "./worker-path.js";
 import {
   serializeWorkspace,
   type ParentToWorkerMessage,
@@ -109,23 +108,9 @@ export function resolveSubprocessWorkerPath(explicit?: string): string {
     }
     return explicit;
   }
-  const moduleWorkerPath = fileURLToPath(new URL("./worker.js", import.meta.url));
-  // Running from TypeScript sources (tests): swap the package's OWN src segment for dist.
-  // Anchored to the module tail so a repo checked out under some other src/ directory
-  // cannot match first.
-  const srcTail = join("src", "sandbox", "subprocess", "worker.js");
-  const distTail = join("dist", "sandbox", "subprocess", "worker.js");
-  const candidates = [moduleWorkerPath];
-  if (moduleWorkerPath.endsWith(srcTail)) {
-    candidates.push(
-      `${moduleWorkerPath.slice(0, moduleWorkerPath.length - srcTail.length)}${distTail}`,
-    );
-  }
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
+  const candidates = compiledSubprocessWorkerCandidates("worker.js", import.meta.url);
+  const workerPath = candidates.find(existsSync);
+  if (workerPath !== undefined) return workerPath;
   throw new HarnessInputError(
     "Subprocess sandbox worker module not found; build little-harness (pnpm build) first. " +
       "Bundlers do not include the worker automatically — bundled consumers must pass " +
@@ -380,6 +365,9 @@ class SubprocessWorkerClient {
         ...(this.environmentOptions.runtime?.network === undefined
           ? {}
           : { network: this.environmentOptions.runtime.network }),
+        ...(this.environmentOptions.runtime?.executionLimits === undefined
+          ? {}
+          : { executionLimits: this.environmentOptions.runtime.executionLimits }),
       },
       mounts: this.environmentOptions.mounts ?? [],
       toolBridge: this.getToolBridge() !== undefined,

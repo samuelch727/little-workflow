@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/workflow",
-  "version": "0.2.0-alpha.4",
+  "version": "0.2.0-alpha.5",
   "description": "Local-first TypeScript workflow orchestration with validated LWIR, durable Local World execution, replay, and an alpha CLI.",
   "license": "Apache-2.0",
   "repository": {

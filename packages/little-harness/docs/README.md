@@ -5,6 +5,8 @@ This directory ships with the `@little-stack/harness` npm package so agents and 
 Start with:
 
 - `api-reference.md` for `createHarness`, `localHost`, `generateHarness`, `streamHarness`, `inputType`, `skill`, `memory`, files, artifacts, persistent dirs, callbacks, workflows as tools, chat connectors (attachments, reactions), outcome capture, and execution environments (modes, the Tier-0 security contract, command classification, tiered execution).
+- [Execution snapshots](execution-snapshots.md) for format 1 configuration and format 2 code tools.
+- [Pinned code hooks](reviewer-code-hooks.md) for shapers, declared outputs and a synthetic example.
 - `workflow-harness.md` for the Little Workflow adapter exported from `@little-stack/harness/workflow-harness`.
 - `trace-and-durability.md` for trace files, event names (including `outcome.reported`), the session log and durability replay, and redaction settings.
 

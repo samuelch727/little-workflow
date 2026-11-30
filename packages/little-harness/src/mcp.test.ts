@@ -211,12 +211,12 @@ describe("resolveHarnessMcpGateway", () => {
     expect(gateway.manifest.servers[0]?.transport).not.toHaveProperty("stderr");
   });
 
-  it("strips credentials query and hash from HTTP manifest transport identity", async () => {
+  it("strips query and hash from HTTP manifest transport identity", async () => {
     const gateway = await resolveHarnessMcpGateway({
       servers: [{
         id: "remote",
         description: "Remote MCP.",
-        transport: { type: "http", url: "https://user:pass@example.com/mcp?token=secret#frag" },
+        transport: { type: "http", url: "https://example.com/mcp?token=secret#frag" },
       }],
     }, {
       createClient: async () => ({
@@ -230,7 +230,7 @@ describe("resolveHarnessMcpGateway", () => {
     expect(gateway.manifest.servers[0]?.transport.url).toBe("https://example.com/mcp");
     const description = (gateway.tools.mcp_call_tool as ExecutableTestTool).description ?? "";
     expect(description).toContain("https://example.com/mcp");
-    expect(description).not.toMatch(/\b(user|pass|token|secret)\b/);
+    expect(description).not.toMatch(/\b(token|secret|frag)\b/);
   });
 
   it("applies include policy before exposing MCP tools", async () => {

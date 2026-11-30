@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { HarnessInputError } from "../errors.js";
 import { resolveLocalHostPaths } from "../local-host/paths.js";
@@ -177,7 +178,53 @@ describe("memorySummary", () => {
   });
 });
 
+type NoteFixture = {
+  name: string;
+  bytes: number;
+  files: { path: string; summary: string | null }[];
+  listed: string[];
+  cut: string[];
+};
+
+// Byte-for-byte copy from LittleDB 8e206788395f6444790614b0936cd90c9a722730.
+const noteFixture = JSON.parse(readFileSync(new URL("./fixtures/memory-note-list.json", import.meta.url), "utf8")) as NoteFixture[];
+
 describe("buildMemorySystemContext", () => {
+  it.each(noteFixture)("matches LittleDB's note for $name", async ({ bytes, files: fixtureFiles, listed, cut }) => {
+    await withSession(async (files) => {
+      const { configs } = resolveHarnessMemory(memory({ sourceDir: "x", maxIndexBytes: bytes }));
+      for (const { path, summary } of fixtureFiles) {
+        await files.writeText(`/persistent/memory/${path}`, summary ?? "");
+      }
+      const note = await buildMemorySystemContext(configs, files, {
+        readOnlyDirs: [],
+        hasMemorySkill: false,
+        indexFor: () => [...listed, ...cut],
+      });
+      const lines = note.text!.split("\n").filter((line) => line.startsWith("- ") && !line.startsWith("- …"));
+      expect(lines.map((line) => line.slice(2).split(": ", 1)[0])).toEqual(listed);
+      if (cut.length > 0) expect(note.warnings[0]?.metadata?.omitted).toBe(cut.length);
+      else expect(note.warnings).toEqual([]);
+      expect(Buffer.byteLength(["Files (one line each):", ...lines].join("\n"))).toBeLessThanOrEqual(bytes);
+      if (listed.includes("exact.md")) expect(Buffer.byteLength(["Files (one line each):", ...lines].join("\n"))).toBe(bytes);
+    });
+  });
+
+  it("lists unnamed files by path after the supplied order and keeps the legacy order without it", async () => {
+    await withSession(async (files) => {
+      const { configs } = resolveHarnessMemory(memory({ sourceDir: "x" }));
+      for (const path of ["b.md", "a.md", "z.md", ".keep"]) await files.writeText(`/persistent/memory/${path}`, "");
+      const options = { readOnlyDirs: [], hasMemorySkill: false };
+      const paths = (note: string) => note.split("\n").filter((line) => line.startsWith("- "));
+      const indexed = await buildMemorySystemContext(configs, files, {
+        ...options, indexFor: () => ["unknown.md", ".keep", "z.md", "z.md"],
+      });
+      expect(paths(indexed.text!)).toEqual(["- z.md", "- a.md", "- b.md"]);
+      const legacy = await buildMemorySystemContext(configs, files, options);
+      expect(paths(legacy.text!)).toEqual(["- a.md", "- b.md", "- z.md"]);
+    });
+  });
+
   it("shows each memory's folder, description, access and files every turn", async () => {
     await withSession(async (files) => {
       const { configs } = resolveHarnessMemory(layers());
@@ -245,7 +292,7 @@ describe("buildMemorySystemContext", () => {
       expect(context.text).toContain("- a.md: Memory a is about twenty bytes.");
       expect(context.text).toContain("- b.md: Memory b is about twenty bytes.");
       expect(context.text).not.toContain("- c.md");
-      expect(context.text).toContain("- … 3 more not shown. List /persistent/memory to see them.");
+      expect(context.text).toContain("- … 3 more not shown. Before you say you don't know something, search them with search_files.");
       expect(context.warnings).toEqual([
         expect.objectContaining({
           code: "policy_warning",
@@ -289,6 +336,21 @@ describe("the built-in memory skill", () => {
       other,
     ]);
     expect(withMemorySkill([other], [])).toEqual([other]);
+  });
+
+  it("adds folder guides to the built-in skill in memory order", () => {
+    const { configs } = resolveHarnessMemory([
+      memory({ sourceDir: "x", harnessDir: "/persistent/memory/project", guide: "Project decisions." }),
+      memory({ sourceDir: "y", harnessDir: "/persistent/memory/unused" }),
+      memory({ sourceDir: "z", harnessDir: "/persistent/memory/person", guide: "Personal preferences." }),
+    ]);
+    const [skill] = withMemorySkill([], configs);
+    const body = new TextDecoder().decode(skill!.files["SKILL.md"]);
+    expect(body.slice(MEMORY_SKILL_BODY.length)).toBe(
+      "\n## `/persistent/memory/project`\n\nProject decisions.\n\n## `/persistent/memory/person`\n\nPersonal preferences.\n",
+    );
+    expect(withMemorySkill([own], configs)).toEqual([own]);
+    expect(() => resolveHarnessMemory(memory({ sourceDir: "x", guide: "x".repeat(6001) }))).toThrow("6000 characters");
   });
 
   it("says how to keep memories without naming folders or who may write", () => {
@@ -378,5 +440,98 @@ describe("load_skill (bash off)", () => {
     const tool = createLoadSkillTool(skills).load_skill as any;
     await expect(tool.execute({ name: "billing" }, {})).rejects.toThrow("Available skills: memory");
     await expect(tool.execute({ name: "memory", file: "nope.md" }, {})).rejects.toThrow("has no file nope.md");
+  });
+});
+
+describe("search_files", () => {
+  it("matches words in the mount-relative path without scoring the mount prefix", async () => {
+    await withSession(async (files, session) => {
+      await files.writeText("/persistent/company/ignore.md", "An unrelated sample.");
+      await files.writeText("/persistent/me/other.md", "A separate sample.");
+      await files.writeText("/persistent/me/archive/company.md", "A match by its file name.");
+      const search = createMemoryFileTools(resolveHarnessMemory(layers()).configs).search_files!;
+      expect(await search.execute!({ query: "company" }, { files, session } as any)).toEqual({
+        matches: [{ path: "/persistent/me/archive/company.md", summary: "A match by its file name.", lines: [] }],
+        more: 0,
+      });
+    });
+  });
+
+  it("finds a single CJK character inside longer runs in the path, summary and text", async () => {
+    await withSession(async (files, session) => {
+      await files.writeText("/persistent/company/舌色.md", "");
+      await files.writeText("/persistent/company/summary.md", "---\ndescription: 觀舌色\n---\n");
+      await files.writeText("/persistent/company/body.md", "---\ndescription: A synthetic note\n---\n觀舌色");
+      const search = createMemoryFileTools(resolveHarnessMemory(layers()).configs).search_files!;
+      const run = (query: string) => search.execute!({ query }, { files, session } as any);
+      expect(await run("舌")).toEqual({
+        matches: [
+          { path: "/persistent/company/舌色.md", lines: [] },
+          { path: "/persistent/company/summary.md", summary: "觀舌色", lines: ["description: 觀舌色"] },
+          { path: "/persistent/company/body.md", summary: "A synthetic note", lines: ["觀舌色"] },
+        ],
+        more: 0,
+      });
+      expect(await run("紅舌")).toEqual({ matches: [], more: 0 });
+    });
+  });
+
+  it("ranks path, summary and text, normalizes terms, and sorts equally scored files by path", async () => {
+    await withSession(async (files, session) => {
+      const root = "/persistent/company";
+      await files.writeText(`${root}/orchard.md`, "Unrelated heading");
+      await files.writeText(`${root}/summary.md`, "---\ndescription: Orchard\n---\nA note.");
+      for (const name of ["z", "b"]) {
+        await files.writeText(`${root}/${name}.md`, "---\ndescription: Fruit\n---\nOrchard again.");
+      }
+      const search = createMemoryFileTools(resolveHarnessMemory(layers()).configs).search_files!;
+      expect(await search.execute!({ query: "ＴＨＥ ＯＲＣＨＡＲＤ a orchard", limit: 2 }, { files, session } as any)).toEqual({
+        matches: [
+          { path: `${root}/orchard.md`, summary: "Unrelated heading", lines: [] },
+          { path: `${root}/summary.md`, summary: "Orchard", lines: ["description: Orchard"] },
+        ],
+        more: 2,
+      });
+      const result = await search.execute!({ query: "orchard" }, { files, session } as any) as { matches: { path: string }[] };
+      expect(result.matches.map(({ path }) => path)).toEqual(["orchard", "summary", "b", "z"].map((name) => `${root}/${name}.md`));
+    });
+  });
+
+  it("ranks a rare term higher and bounds CJK results and snippets", async () => {
+    await withSession(async (files, session) => {
+      const root = "/persistent/company";
+      for (let i = 0; i < 9; i++) {
+        await files.writeText(`${root}/${i}.md`, "---\ndescription: Sample\n---\nordinary");
+      }
+      const longLine = `繁體中文 ${"好".repeat(220)}`;
+      await files.writeText(`${root}/archive/readme.md`, `---\ndescription: Sample\n---\nsingular\n${longLine}\n繁體測試\n繁體內容\n繁體例子`);
+      await files.writeText("/persistent/me/about.md", "繁體中文");
+      session.setReadOnlyPersistentDirs([root]);
+      const search = createMemoryFileTools(resolveHarnessMemory(layers()).configs).search_files!;
+      const rare = await search.execute!({ query: "ordinary singular" }, { files, session } as any) as { matches: { path: string }[]; more: number };
+      expect(rare.matches[0]?.path).toBe(`${root}/archive/readme.md`);
+      expect(rare.matches).toHaveLength(8);
+      expect(rare.more).toBe(2);
+      expect(await search.execute!({ query: "繁體", path: `${root}/archive`, limit: 1 }, { files, session } as any)).toEqual({
+        matches: [{ path: `${root}/archive/readme.md`, summary: "Sample", lines: [[...longLine].slice(0, 200).join(""), "繁體測試", "繁體內容"] }],
+        more: 0,
+      });
+      await expect(search.execute!({ query: "繁體", path: `${root}/../../session` }, { files, session } as any)).rejects.toThrow("outside your memory folders");
+    });
+  });
+
+  it("matches binary and oversized files by path only", async () => {
+    await withSession(async (files, session) => {
+      const root = "/persistent/company";
+      await files.write(`${root}/binary.data`, new Uint8Array([...encode("needle"), 0]));
+      await files.writeText(`${root}/large.txt`, "needle " + "x".repeat(1024 * 1024));
+      const search = createMemoryFileTools(resolveHarnessMemory(layers()).configs).search_files!;
+      const result = (query: string) => search.execute!({ query }, { files, session } as any);
+      expect(await result("needle")).toEqual({ matches: [], more: 0 });
+      expect(await result("binary large")).toEqual({
+        matches: [{ path: `${root}/binary.data`, lines: [] }, { path: `${root}/large.txt`, lines: [] }],
+        more: 0,
+      });
+    });
   });
 });

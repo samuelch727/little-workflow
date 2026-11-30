@@ -1,3 +1,4 @@
+import type { FilledCodeOutput } from "../reviewer-code-contract.js";
 import type {
   ArtifactRef,
   HarnessSession,
@@ -24,6 +25,8 @@ export type HarnessParkedResult = {
 
 export type HarnessCompletedResult<TOutput = string> = {
   status: "completed";
+  /** Validated owner-declared output selected by the installed filler. */
+  declaredOutput?: FilledCodeOutput;
   /** A soft stop completed while calling tools: harness step cap or caller condition. */
   stopReason?: "step-limit" | "stop-condition";
   text: string;
@@ -44,6 +47,8 @@ export type HarnessTurnResult<TOutput = string> =
 
 export type StreamHarnessCompletedResult = {
   status: "completed";
+  /** Validated owner-declared output selected by the installed filler. */
+  declaredOutput?: FilledCodeOutput;
   /** A soft stop completed while calling tools: harness step cap or caller condition. */
   stopReason?: "step-limit" | "stop-condition";
   session: HarnessSession;

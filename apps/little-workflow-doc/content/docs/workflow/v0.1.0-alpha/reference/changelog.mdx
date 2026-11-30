@@ -7,6 +7,14 @@ This page summarizes the changes that matter to Little Workflow users. The full,
 
 Little Workflow is in its **alpha phase**: the LWIR wire format, public APIs, and persistence formats can change between alpha releases.
 
+## 0.2.0-alpha.5 — 30 November 2026
+
+`createPinnedCodeFlowPlan` and `runPinnedCodeWorkflow` run a pinned Workflow
+child inside a Harness code-flow turn. The host supplies the runner and result
+authority. The LittleDB client adds `db.check()`, client-side redaction and
+automatic CLI proxy handling on supported Node.js. For the MCP URL migration
+and the other package changes, see [Releases](https://little-stack.dev/docs/releases).
+
 ## 0.2.0-alpha.4 — 16 November 2026
 
 This release adds the first public

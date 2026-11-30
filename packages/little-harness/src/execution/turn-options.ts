@@ -1,3 +1,4 @@
+import { HarnessInputError } from "../errors.js";
 import type {
   HarnessAgentOptions,
   HarnessEvent,
@@ -7,7 +8,7 @@ import type {
   HarnessTurnMetadata,
   HarnessTurnOptions,
 } from "../types.js";
-import { prepareSnapshotTurn } from "./snapshot-turn.js";
+import { prepareSnapshotTurn, type SnapshotResumeContext } from "./snapshot-turn.js";
 
 /** The turn options a `generateHarness` or `streamHarness` call reads: the per-run overrides and `onEvent`. */
 type TurnCallOptions = HarnessAgentOptions & {
@@ -19,7 +20,9 @@ type TurnCallOptions = HarnessAgentOptions & {
 
 const OVERRIDE_KEYS = [
   "executionSnapshot",
+  "codeFlow",
   "model",
+  "reasoning",
   "system",
   "temperature",
   "maxOutputTokens",
@@ -51,9 +54,18 @@ export type TurnDecision = {
 export async function withTurnOptions<T extends TurnCallOptions>(
   options: T,
   session: HarnessSession,
-  resumed?: HarnessTurnContext["resumed"],
+  resumed?: SnapshotResumeContext,
 ): Promise<T & TurnDecision> {
-  return prepareSnapshotTurn(await resolveTurnOptions(options, session, resumed), resumed);
+  const hookResume = resumed === undefined ? undefined : {
+    continuationId: resumed.continuationId,
+    ...(resumed.pin === undefined ? {} : { pin: resumed.pin }),
+    ...(resumed.metadata === undefined ? {} : { metadata: resumed.metadata }),
+  };
+  const resolved = await resolveTurnOptions(options, session, hookResume);
+  if (resolved.codeFlow && (resolved.executionSnapshot !== undefined || resumed !== undefined)) {
+    throw new HarnessInputError("Pinned code flow requires a fresh inline turn with its own admission.");
+  }
+  return prepareSnapshotTurn(resolved, session, resumed);
 }
 
 async function resolveTurnOptions<T extends TurnCallOptions>(

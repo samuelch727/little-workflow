@@ -1,5 +1,6 @@
 import type {
   PrepareStepFunction,
+  PrepareStepResult,
   CallSettings,
   JSONValue,
   LanguageModel,
@@ -11,6 +12,7 @@ import type {
   ToolSet,
   UIMessage,
 } from "ai";
+import type { HarnessReasoning } from "./reasoning.js";
 import type { IFileSystem } from "just-bash";
 import type { ZodType } from "zod";
 import type { HarnessEventType } from "./events/names.js";
@@ -42,7 +44,7 @@ export type FileContent =
   | ReadableStream<Uint8Array>;
 
 export type HarnessWarning = {
-  code: "undefined_input_type" | "provider_warning" | "staging_warning" | "artifact_list_warning" | "policy_warning";
+  code: "undefined_input_type" | "provider_warning" | "staging_warning" | "artifact_list_warning" | "policy_warning" | "mcp_server_unavailable" | "mcp_credential_not_searched";
   message: string;
   metadata?: JsonObject;
 };
@@ -271,6 +273,8 @@ export type HarnessRuntimeOptions = {
   javascript?: boolean;
   network?: boolean | HarnessNetworkPolicy;
   toolBridge?: boolean;
+  /** Interpreter budgets used by the built-in just-bash adapters. */
+  executionLimits?: NonNullable<import("just-bash").BashOptions["executionLimits"]>;
 };
 
 export type HarnessWorkflowBudgets = {
@@ -414,18 +418,31 @@ export type HarnessTrigger = {
   readonly label?: string;
 };
 
+type HarnessPrepareStepResult = Omit<NonNullable<PrepareStepResult<any>>, "reasoning"> & {
+  reasoning?: HarnessReasoning | "provider-default" | undefined;
+};
+
+export type HarnessPrepareStepFunction = (options: Parameters<PrepareStepFunction<any>>[0]) =>
+  | HarnessPrepareStepResult
+  | undefined
+  | PromiseLike<HarnessPrepareStepResult | undefined>;
+
 export type HarnessAgentOptions = {
   contextPolicy?: false | import("./context-policy/types.js").ContextPolicy;
   /** Immutable, admitted per-turn content. Requires an owner-installed executionRegistry. */
-  executionSnapshot?: import("./execution-snapshot.js").HarnessExecutionSnapshot;
+  executionSnapshot?: import("./execution-snapshot.js").HarnessExecutionSnapshot | import("./execution-snapshot.js").CodeToolSnapshot;
+  /** Host-admitted format 2 flow for this inline turn. */
+  codeFlow?: import("./code-flow/types.js").CodeFlowTurn;
   model?: LanguageModel;
+  /** Requested reasoning level. Explicit default clears an inherited setting. */
+  reasoning?: HarnessReasoning | undefined;
   system?: string | ModelMessage | ModelMessage[];
   runtime?: HarnessRuntimeOptions;
   temperature?: CallSettings["temperature"];
   /** Maximum completion tokens; also reserved by an enabled context policy. */
   maxOutputTokens?: CallSettings["maxOutputTokens"];
   stopWhen?: StopCondition<any> | Array<StopCondition<any>>;
-  prepareStep?: PrepareStepFunction<any>;
+  prepareStep?: HarnessPrepareStepFunction;
   toolChoice?: ToolChoice<any>;
   activeTools?: string[];
   providerOptions?: Record<string, Record<string, JSONValue | undefined>>;
@@ -508,6 +525,8 @@ export type HarnessMemorySource<TExtraBody = unknown> =
  * relative to the memory's `harnessDir`). A file the model deleted is a memory it forgot.
  */
 export type HarnessMemoryBackend<TExtraBody = unknown> = {
+  /** Ask the host to pass the prepared turn's ID to load and store. */
+  includeTurnId?: true;
   load: (options: PersistentDirLoadOptions<TExtraBody>) => Promise<PersistentDirLoadResult> | PersistentDirLoadResult;
   store?: (options: PersistentDirStoreOptions<TExtraBody>) => Promise<void> | void;
 };
@@ -530,6 +549,8 @@ export type HarnessMemoryOptions<TExtraBody = unknown> = {
   canWrite?: (options: { extraBody?: TExtraBody | undefined }) => boolean | Promise<boolean>;
   /** Guidance shown with this memory every turn, up to 4096 characters. */
   instructions?: string;
+  /** Guidance shown when the built-in memory skill is read, up to 6000 characters. */
+  guide?: string;
   /** Most bytes of the file list shown every turn. Default: 8000. */
   maxIndexBytes?: number;
   /**
@@ -539,11 +560,22 @@ export type HarnessMemoryOptions<TExtraBody = unknown> = {
   skill?: false;
 };
 
+export type HarnessTurnMemory<TExtraBody = unknown> = {
+  /** Resolve backend memories once before the host prepares each invocation of a turn. */
+  forTurn(options: {
+    session: { id: string };
+    turnId: string;
+    extraBody?: TExtraBody | undefined;
+    abortSignal?: AbortSignal | undefined;
+  }): Promise<readonly HarnessMemoryOptions<TExtraBody>[]> | readonly HarnessMemoryOptions<TExtraBody>[];
+};
+
 export type ResolvedHarnessMemoryConfig = {
   harnessDir: string;
   commit: "after-turn" | "manual" | "read-only";
   description?: string;
   instructions?: string;
+  guide?: string;
   maxIndexBytes: number;
   /** Whether this memory points the model at the `memory` skill. */
   skill: boolean;
@@ -552,6 +584,8 @@ export type ResolvedHarnessMemoryConfig = {
 export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = unknown> = {
   /** Installed tools, canonical validators, fixed hook code and owner capability envelope. */
   executionRegistry?: import("./execution-snapshot.js").HarnessSnapshotRegistry;
+  /** Owner-installed format 2 result shapers and reply filler, bound to executionRegistry. */
+  codeHooks?: import("./reviewer-code-hooks.js").HarnessCodeHooks;
   host: HarnessHost<TExtraBody>;
   /**
    * The model every turn runs unless `turnOptions` or the call names another. Optional: where
@@ -560,6 +594,8 @@ export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = 
    * model fails with "Little Harness model is required".
    */
   model?: LanguageModel;
+  /** The reasoning level to inherit when a turn or hook supplies none. */
+  reasoning?: HarnessReasoning | undefined;
   maxOutputTokens?: CallSettings["maxOutputTokens"];
   system?: string | ModelMessage | ModelMessage[];
   tools?: TTools;
@@ -569,7 +605,8 @@ export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = 
    * such as company knowledge everyone shares and one memory per user; each needs its own
    * `harnessDir`.
    */
-  memory?: HarnessMemoryOptions<TExtraBody> | readonly HarnessMemoryOptions<TExtraBody>[];
+  memory?: HarnessMemoryOptions<TExtraBody> | HarnessTurnMemory<TExtraBody>
+    | readonly (HarnessMemoryOptions<TExtraBody> | HarnessTurnMemory<TExtraBody>)[];
   mcp?: HarnessMcpConfig;
   /** Workflows exposed to the agent as callable tools (one named tool per workflow). */
   workflows?: readonly import("./workflows.js").HarnessWorkflow[];
@@ -639,6 +676,7 @@ export type ResolvedHarnessConfig<TTools extends ToolSet = ToolSet, TExtraBody =
       skills: SkillInput[];
       persistentDirs: PersistentDir<TExtraBody>[];
       memory: ResolvedHarnessMemoryConfig[];
+      turnMemory?: readonly HarnessTurnMemory<TExtraBody>[];
       trace: ResolvedHarnessTraceOptions;
       workflowBudgets: HarnessWorkflowBudgets;
       dynamicWorkflows?: import("./dynamic-workflows/config.js").ResolvedDynamicWorkflows;
@@ -722,7 +760,12 @@ export type PreparedTurn<TExtraBody = unknown> = {
   emit(event: Omit<HarnessEvent, "timestamp" | "sessionId">): Promise<HarnessEvent>;
   stageSkills(skills: ResolvedSkill[]): Promise<void>;
   loadPersistentDirs(options?: PersistentDirEventOptions): Promise<void>;
+  /** Relative file order supplied by this turn's load, if the backend provides one. */
+  persistentDirIndex?(harnessDir: string): readonly string[] | undefined;
+  /** Commit this turn's directories. Flush any sandbox writes into the turn's view before taking the diff. */
   commitPersistentDirs(options?: PersistentDirCommitOptions): Promise<PersistenceStatus>;
+  /** Release the host's turn-scoped resources after sandbox disposal, on completion, failure or cancellation. */
+  dispose?(): Promise<void> | void;
   createSandbox(options: {
     tools?: ToolSet;
     toolContext?: HarnessToolExecutionContext<TExtraBody>;
@@ -914,6 +957,8 @@ export type ResolvedSkill = {
 };
 
 export type PersistentDir<TExtraBody = unknown> = {
+  /** Ask the host to pass the prepared turn's ID to load and store. */
+  includeTurnId?: true;
   harnessDir: string;
   commit?: "after-turn" | "manual" | "read-only";
   /**
@@ -933,12 +978,19 @@ export type PersistentDir<TExtraBody = unknown> = {
 export interface PersistentDirLoadOptions<TExtraBody = unknown> {
   extraBody?: TExtraBody | undefined;
   session: HarnessSession;
+  /** The ID passed to the host's prepareTurn, for resources scoped to one turn. */
+  turnId?: string | undefined;
   sessionHostPaths?: unknown;
 }
 
 export type PersistentDirLoadResult =
   | Record<string, FileContent>
-  | { files: Record<string, FileContent>; cursor?: unknown };
+  | {
+      files: Record<string, FileContent>;
+      cursor?: unknown;
+      /** Relative paths in memory note order. Unlisted paths follow in path order. */
+      index?: readonly string[];
+    };
 
 export type PersistentDirEntry = { path: string; kind: "file" | "directory" };
 
@@ -972,6 +1024,8 @@ export type FileChangeSet = {
 export interface PersistentDirStoreOptions<TExtraBody = unknown> {
   extraBody?: TExtraBody | undefined;
   session: HarnessSession;
+  /** The same turn ID passed to load. */
+  turnId?: string | undefined;
   harnessDir: string;
   changes: FileChangeSet;
   snapshot: Record<string, Uint8Array>;

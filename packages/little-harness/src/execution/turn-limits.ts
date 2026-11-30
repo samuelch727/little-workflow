@@ -68,6 +68,8 @@ export type TurnLimiter = {
   readonly maxSteps: number | undefined;
   /** Starts the deadline. Call once the turn actually runs, after it has the session. */
   start(): void;
+  /** The absolute deadline once the turn has started. */
+  deadlineAtMs(): number | undefined;
   /** Why the run stopped early, if a limit stopped it. */
   exceeded(): HarnessTurnLimitError | undefined;
   /** What the run's model calls cost so far, when there is a `price`. */
@@ -86,6 +88,7 @@ export function createTurnLimiter(
       stopWhen: undefined,
       maxSteps: undefined,
       start() {},
+      deadlineAtMs: () => undefined,
       exceeded: () => undefined,
       costUsd: () => undefined,
       dispose() {},
@@ -97,6 +100,7 @@ export function createTurnLimiter(
   let spent: number | undefined;
   const deadline = deadlineMs === undefined ? undefined : new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let deadlineAtMs: number | undefined;
   const stopAtStep = maxSteps === undefined ? undefined : isStepCount(maxSteps);
 
   const stopWhen: StopCondition<any> = async (options) => {
@@ -134,12 +138,14 @@ export function createTurnLimiter(
     maxSteps,
     start() {
       if (deadline === undefined || timer !== undefined) return;
+      deadlineAtMs = Date.now() + deadlineMs!;
       timer = setTimeout(() => {
         reason ??= new HarnessTurnLimitError("Interrupted", `The turn took longer than ${deadlineMs} ms.`, { deadlineMs });
         deadline.abort(reason);
       }, deadlineMs);
       timer.unref?.();
     },
+    deadlineAtMs: () => deadlineAtMs,
     exceeded: () => reason,
     costUsd: () => spent,
     dispose() {

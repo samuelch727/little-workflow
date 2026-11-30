@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/littledb",
-  "version": "0.2.0-alpha.4",
+  "version": "0.2.0-alpha.5",
   "description": "LittleDB client for Little Harness and Little Workflow: managed harnesses and workflows, resolve versions, trace turns and runs, review agent-made workflows, run experiments, send user feedback.",
   "license": "Apache-2.0",
   "repository": {
@@ -60,9 +60,23 @@
       "types": "./dist/agents/client/index.d.ts",
       "default": "./dist/agents/client/index.js"
     },
+    "./agents/server": {
+      "types": "./dist/agents/server/index.d.ts",
+      "workerd": "./dist/agents/server/index.js",
+      "edge-light": "./dist/agents/server/index.js",
+      "deno": "./dist/agents/server/index.js",
+      "bun": "./dist/agents/server/index.js",
+      "node": "./dist/agents/server/index.js",
+      "browser": "./dist/agents/server/browser.js",
+      "default": "./dist/agents/server/index.js"
+    },
     "./agents/protocol": {
       "types": "./dist/agents/protocol.d.ts",
       "default": "./dist/agents/protocol.js"
+    },
+    "./agents/bundle/compiler": {
+      "types": "./dist/agents/bundle/compiler.d.ts",
+      "default": "./dist/agents/bundle/compiler.js"
     },
     "./agents/bundle/plugins": {
       "types": "./dist/agents/bundle/plugins.d.ts",
@@ -88,14 +102,15 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "skills"
   ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "build": "node scripts/prepare-harness-contract.mjs && tsc -p tsconfig.build.json && node scripts/prepare-harness-contract.mjs --copy-dist && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
-    "prepack": "pnpm run build",
+    "prepack": "pnpm run build && node scripts/prepare-package-skill.mjs littledb",
     "typecheck": "node scripts/prepare-harness-contract.mjs && tsc --noEmit",
     "test": "node scripts/prepare-harness-contract.mjs && vitest run",
     "lint": "node scripts/prepare-harness-contract.mjs && tsc --noEmit"
@@ -121,14 +136,18 @@
     "tag": "alpha"
   },
   "peerDependencies": {
-    "@little-stack/harness": "^0.2.0-alpha.4",
-    "@little-stack/workflow": "^0.2.0-alpha.4"
+    "@little-stack/harness": "^0.2.0-alpha.5",
+    "@little-stack/workflow": "^0.2.0-alpha.5",
+    "ai": "^7.0.126"
   },
   "peerDependenciesMeta": {
     "@little-stack/harness": {
       "optional": true
     },
     "@little-stack/workflow": {
+      "optional": true
+    },
+    "ai": {
       "optional": true
     }
   }

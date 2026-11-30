@@ -1,10 +1,10 @@
 ---
 title: LittleDB with Little Workflow
-description: A tracing wrapper around any Workflow World that sends each run to LittleDB as a trace. Alpha.4 client; LittleDB account required.
+description: A tracing wrapper around any Workflow World that sends each run to LittleDB as a trace. LittleDB account required.
 ---
 
 <Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 </Callout>
 
 `db.tracingWorld(inner, options)` wraps a Little Workflow `World` so each run is
@@ -15,7 +15,6 @@ It only watches the events the runtime appends.
 ## Use
 
 ```ts
-// Private, UNRELEASED.
 import { localWorld, runWorkflow } from "@little-stack/workflow";
 import { createLittleDB } from "@little-stack/littledb";
 
@@ -85,7 +84,6 @@ periodic plan uploads.
 started from your code.
 
 ```ts
-// Private, UNRELEASED.
 await runWorkflow(preapproval, input, {
   world,
   trigger: { kind: "api", source: "POST /loans", from: applicant.email },
@@ -144,7 +142,6 @@ version's content. Keep them there and build the plan from what `resolve`
 returns:
 
 ```ts
-// Private, UNRELEASED.
 const bootstrap = {
   steps: {
     classify: { model: "fast", prompt: "Classify this message: {{ input.message }}" },
@@ -177,16 +174,15 @@ db.score({ traceId: runTraceId(result.runId), name: "resolved", value: 1 });
 which version a key runs and wraps your World with the version:
 
 ```ts
-// Private, UNRELEASED.
 const triageVersions = db.managedWorkflow({ slug: "support.triage", bootstrap, schema: TriageContent });
 
 const run = await triageVersions.prepare({ stickyKey: ticketId });
 const result = await runWorkflow(buildTriage(run.content), input, { world: run.world(localWorld({ dataDir })) });
 ```
 
-`memory: [db.memory.org({ space: "lending-rules" })]` on `managedWorkflow` reads org memory
-for each run, read-only: `run.memory.note()` is the text to give a step, and the run's trace
-records the revisions it read. See [Managed memory](/docs/littledb/memory#workflows).
+Pass `memory: db.memory.layers({ subject, keys })` to `managedWorkflow` to read the
+agent's attached layers for a run. `run.memory.note()` gives a step the read-only
+memory text, and the run's trace records the revisions it read. See [Managed memory](/docs/littledb/memory#workflows).
 
 As with a harness, the bootstrap becomes version 1, a later edit to it becomes a
 "Changed in code" proposal, `schema` keeps candidates to what `buildTriage` can
@@ -200,7 +196,6 @@ built once, from code, so LittleDB's changes to its steps never reach it. Build
 it per run instead with `versionedHarnessWorkflow`, from `@little-stack/workflow`:
 
 ```ts
-// Private, UNRELEASED.
 import { versionedHarnessWorkflow } from "@little-stack/workflow";
 
 createHarness({
@@ -238,7 +233,6 @@ run, for the runs of workflows an agent defined with `define_workflow` and of
 one-shot plans. Wrap the default store with the tracing World:
 
 ```ts
-// Private, UNRELEASED.
 import { dynamicWorkflows, localWorld } from "@little-stack/workflow";
 
 dynamicWorkflows({

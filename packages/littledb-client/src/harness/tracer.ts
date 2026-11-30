@@ -1,4 +1,4 @@
-import type { ComputeUsage, Environment, SpanInput, TraceInput, Trigger } from "../contract.js";
+import { ReasoningLevelSchema, type ComputeUsage, type Environment, type SpanInput, type TraceInput, type Trigger } from "../contract.js";
 import type { Exporter, LittleDBErrorHandler } from "../exporter.js";
 import type { MemoryLinks } from "../memory.js";
 import type { Resolution } from "../resolve.js";
@@ -13,6 +13,7 @@ import {
   errorInfo,
   isRecord,
   messageContent,
+  memoryTurnKey,
   providerName,
   sha256Hex,
   stringValue,
@@ -136,6 +137,28 @@ function userText(reference: unknown): string | undefined {
   return text.length > 0 ? text : undefined;
 }
 
+function reasoningAttributes(metadata: Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {
+  const level = metadata.reasoningLevel;
+  if (typeof level !== "string" || (level !== "custom" && !ReasoningLevelSchema.safeParse(level).success)) {
+    return undefined;
+  }
+  const code = metadata.reasoningCode;
+  return {
+    reasoning: level,
+    ...(level === "custom" && typeof metadata.reasoningApplied === "boolean"
+      ? { reasoningApplied: metadata.reasoningApplied }
+      : {}),
+    ...(code === "mapped" || code === "dropped" || code === "unsupported" ? { reasoningCode: code } : {}),
+  };
+}
+
+function reasoningText(value: unknown): string | undefined {
+  const parts = isRecord(value) && value.mediaType !== "text/plain" ? contentValue(value) : value;
+  if (!Array.isArray(parts)) return contentText(value);
+  const texts = parts.flatMap((part) => isRecord(part) && typeof part.text === "string" ? [part.text] : []);
+  return texts.length === 0 ? undefined : texts.join("\n\n");
+}
+
 type UnavailableContent = { unavailable: true; reason: "storage_limit"; bytes?: number; sha256?: string; storageLimitBytes?: number };
 
 /** Non-null evidence of missing content also replaces stale values in merge-based stores. */
@@ -197,8 +220,9 @@ type MemoryTouch = { harnessDir: string; layer: "org" | "user"; space: string; p
  */
 type MemoryAccess = { how: "tool" | "command"; files: MemoryTouch[]; listed: string[]; search: boolean };
 
-const MEMORY_FILE_TOOLS: Readonly<Record<string, "read" | "list" | "write" | "delete">> = {
+const MEMORY_FILE_TOOLS: Readonly<Record<string, "read" | "list" | "write" | "delete" | "search">> = {
   read_file: "read",
+  search_files: "search",
   list_files: "list",
   write_file: "write",
   delete_file: "delete",
@@ -246,6 +270,7 @@ type Turn = {
 type SharedRoot = { readonly startTime: string; input?: unknown; inputPreview?: string | undefined; failed: boolean; unavailableWritten?: boolean };
 
 const MAX_OPEN_TURNS = 1_000;
+const MAX_INVALID_TOOL_CALLS = 10_000;
 const MAX_SESSIONS = 10_000;
 const MAX_TRACES_PER_SESSION = 200;
 
@@ -257,6 +282,8 @@ export function createHarnessTracer(
   const fixedTrace = options.traceId;
   const name = clipText(options.name ?? (fixedTrace === undefined ? "turn" : "session"), 500);
   const turns = new Map<string, Turn>();
+  // Keep recent invalid calls after turn close so late hooks cannot overwrite their spans.
+  const invalidToolCalls = new Set<string>();
   const sessions = new Map<string, string[]>();
   let shared: SharedRoot | undefined;
   // With `traceId` every turn shares one trace, which keeps the trigger of the turn that began it.
@@ -267,16 +294,29 @@ export function createHarnessTracer(
 
   const send = (traces: TraceInput[], spans: SpanInput[]) => deps.exporter.enqueue({ traces, spans });
 
-  /** Where an absolute path sits among the memories this session loaded. */
-  function memoryAt(sessionId: string, path: string) {
-    for (const { harnessDir, link } of deps.memoryLinks?.loadsOf(sessionId) ?? []) {
+  function memoryLoads(turn: Turn) {
+    const links = deps.memoryLinks;
+    if (links === undefined) return [];
+    const scoped = links.loadsOf(memoryTurnKey(turn.sessionId, turn.turnId));
+    const dirs = new Set(scoped.map(({ harnessDir }) => harnessDir));
+    return [...scoped, ...links.loadsOf(turn.sessionId).filter(({ harnessDir }) => !dirs.has(harnessDir))];
+  }
+
+  function memoryLinkSession(turn: Turn, harnessDir: string) {
+    const scoped = memoryTurnKey(turn.sessionId, turn.turnId);
+    return deps.memoryLinks?.loadOf(scoped, harnessDir) === undefined ? turn.sessionId : scoped;
+  }
+
+  /** Where an absolute path sits among the memories this turn loaded. */
+  function memoryAt(turn: Turn, path: string) {
+    for (const { harnessDir, link } of memoryLoads(turn)) {
       if (path === harnessDir || path.startsWith(`${harnessDir}/`)) return { harnessDir, link, path: path.slice(harnessDir.length + 1) };
     }
     return undefined;
   }
 
-  function touchMemory(access: MemoryAccess, sessionId: string, absolute: string, op: "read" | "list" | "write" | "delete", glob = false): void {
-    const at = memoryAt(sessionId, absolute);
+  function touchMemory(access: MemoryAccess, turn: Turn, absolute: string, op: "read" | "list" | "write" | "delete", glob = false): void {
+    const at = memoryAt(turn, absolute);
     if (at === undefined) return;
     const revisions = at.link.revisions ?? {};
     const known = Object.keys(revisions);
@@ -285,7 +325,7 @@ export function createHarnessTracer(
     const folder = at.path === "" || (revisions[at.path] === undefined && known.some(inside));
     if (op === "read" && folder) {
       if (glob) {
-        for (const p of known.filter(inside)) touchMemory(access, sessionId, `${at.harnessDir}/${p}`, "read");
+        for (const p of known.filter(inside)) touchMemory(access, turn, `${at.harnessDir}/${p}`, "read");
         return;
       }
       op = "list";
@@ -309,43 +349,52 @@ export function createHarnessTracer(
   }
 
   /** A tool step that starts in a session with managed memory: what its input says it reads. */
-  function startMemoryAccess(sessionId: string, toolName: string, input: unknown): MemoryAccess | undefined {
-    const loads = deps.memoryLinks?.loadsOf(sessionId) ?? [];
+  function startMemoryAccess(turn: Turn, toolName: string, input: unknown): MemoryAccess | undefined {
+    const loads = memoryLoads(turn);
     if (loads.length === 0) return undefined;
     const op = MEMORY_FILE_TOOLS[toolName];
-    const access: MemoryAccess = { how: op === undefined ? "command" : "tool", files: [], listed: [], search: false };
-    if (op !== undefined) {
+    const access: MemoryAccess = { how: op === undefined ? "command" : "tool", files: [], listed: [], search: op === "search" };
+    if (op !== undefined && op !== "search") {
       const path = isRecord(input) ? stringValue(input.path) : undefined;
-      if (path !== undefined) touchMemory(access, sessionId, path, op);
-      else if (op === "list") for (const { harnessDir } of loads) touchMemory(access, sessionId, harnessDir, "list");
+      if (path !== undefined) touchMemory(access, turn, path, op);
+      else if (op === "list") for (const { harnessDir } of loads) touchMemory(access, turn, harnessDir, "list");
     } else if (toolName === "bash") {
       const command = isRecord(input) ? stringValue(input.command) : undefined;
       if (command !== undefined) {
         access.search = SEARCH_COMMAND.test(command);
-        for (const { path, glob } of memoryPathsIn(command, loads.map((l) => l.harnessDir))) touchMemory(access, sessionId, path, "read", glob);
+        for (const { path, glob } of memoryPathsIn(command, loads.map((l) => l.harnessDir))) touchMemory(access, turn, path, "read", glob);
       }
     }
     return access;
   }
 
   /** A tool step's memory as its span sends it, and the steps that changed files, for the store. */
-  function finishMemoryAccess(sessionId: string, open: OpenSpan, failed: boolean, output: unknown): Record<string, unknown> | undefined {
+  function finishMemoryAccess(turn: Turn, open: OpenSpan, failed: boolean, output: unknown): Record<string, unknown> | undefined {
     const access = open.memory;
     if (access === undefined) return undefined;
     if (access.search && !failed) {
-      // A search's hits are files it read: grep prints each match after its path.
       const out = contentValue(output);
-      const stdout = isRecord(out) ? stringValue(out.stdout) : typeof out === "string" ? out : undefined;
-      const dirs = (deps.memoryLinks?.loadsOf(sessionId) ?? []).map((l) => l.harnessDir);
-      if (stdout !== undefined) for (const { path } of memoryPathsIn(stdout, dirs)) touchMemory(access, sessionId, path, "read");
+      if (access.how === "tool") {
+        const matches = isRecord(out) && Array.isArray(out.matches) ? out.matches : [];
+        for (const match of matches) {
+          const path = isRecord(match) ? stringValue(match.path) : undefined;
+          if (path !== undefined) touchMemory(access, turn, path, "read");
+        }
+      } else {
+        // Grep prints each match after its path.
+        const stdout = isRecord(out) ? stringValue(out.stdout) : typeof out === "string" ? out : undefined;
+        const dirs = memoryLoads(turn).map((l) => l.harnessDir);
+        if (stdout !== undefined) for (const { path } of memoryPathsIn(stdout, dirs)) touchMemory(access, turn, path, "read");
+      }
     }
     // A failed step read nothing; what it changed on disk is still saved, so it still counts.
     const files = access.files.filter((f) => !failed || f.op !== "read");
-    for (const f of files) if (f.op !== "read") deps.memoryLinks?.wrote(sessionId, f.harnessDir, f.path, open.id);
+    for (const f of files) if (f.op !== "read") deps.memoryLinks?.wrote(memoryLinkSession(turn, f.harnessDir), f.harnessDir, f.path, open.id);
     if (files.length === 0 && access.listed.length === 0) return undefined;
     return {
       how: access.how,
       files: files.map(({ harnessDir: _dir, ...f }) => f),
+      ...(access.search && access.how === "tool" ? { search: true } : {}),
       ...(access.listed.length === 0 ? {} : { listed: access.listed }),
     };
   }
@@ -433,10 +482,11 @@ export function createHarnessTracer(
     deps.turnTraceIds?.set(event.sessionId, turnId, traceId);
     // A memory this turn saves says which harness, trace and message it came from.
     deps.memoryLinks?.turn(event.sessionId, { subject: `harness:${options.harness}`, traceId });
+    deps.memoryLinks?.turn(memoryTurnKey(event.sessionId, turnId), { subject: `harness:${options.harness}`, traceId });
     if (fixedTrace !== undefined && shared === undefined) {
       shared = { startTime: event.timestamp, failed: false };
     }
-    send([traceRow(turn, turn.trigger)], []);
+    send([traceRow(turn, turn.trigger)], fixedTrace === undefined ? [turnSpan(turn, "running")] : []);
     return turn;
   }
 
@@ -460,13 +510,9 @@ export function createHarnessTracer(
     };
   }
 
-  function endTurn(turn: Turn, endTime: string, status: "ok" | "error", error?: { message: string; type?: string }) {
-    const spans: SpanInput[] = [];
-    for (const open of turn.open.values()) {
-      spans.push(closedSpan(turn, open, endTime, "error", undefined, { message: "Unfinished when the turn ended." }));
-    }
-    turn.open.clear();
-    spans.push({
+  function turnSpan(turn: Turn, status: "running" | "ok" | "error", endTime?: string, error?: SpanInput["error"]): SpanInput {
+    const output = endTime === undefined ? undefined : turn.output;
+    return {
       traceId: turn.traceId,
       id: turn.spanId,
       ...(turn.parentId === null ? {} : { parentId: turn.parentId }),
@@ -474,12 +520,22 @@ export function createHarnessTracer(
       type: "agent",
       status,
       startTime: turn.startTime,
-      endTime,
+      ...(endTime === undefined ? {} : { endTime }),
       ...(turn.input === undefined ? {} : { input: turn.input }),
-      ...(turn.output === undefined ? {} : { output: turn.output }),
-      attributes: { sessionId: turn.sessionId, turnId: turn.turnId, ...contentStatus(turn.input, turn.output, turn.inputPreview, turn.outputPreview) },
+      ...(output === undefined ? {} : { output }),
+      attributes: { sessionId: turn.sessionId, turnId: turn.turnId, ...contentStatus(turn.input, output, turn.inputPreview, endTime === undefined ? undefined : turn.outputPreview) },
       ...(error === undefined ? {} : { error }),
-    });
+    };
+  }
+
+  function endTurn(turn: Turn, endTime: string, status: "ok" | "error", error?: SpanInput["error"]) {
+    const spans: SpanInput[] = [];
+    for (const open of turn.open.values()) {
+      const extra = open.input === undefined ? undefined : { input: open.input };
+      spans.push(closedSpan(turn, open, endTime, "error", extra, { message: "Unfinished when the turn ended." }));
+    }
+    turn.open.clear();
+    spans.push(turnSpan(turn, status, endTime, error));
     if (fixedTrace !== undefined && shared !== undefined) {
       if (status === "error") shared.failed = true;
       spans.push(sharedRootSpan(turn, endTime, turn.output));
@@ -493,30 +549,48 @@ export function createHarnessTracer(
     } else send([], spans);
   }
 
-  function closedSpan(
-    turn: Turn,
-    open: OpenSpan,
-    endTime: string,
-    status: "ok" | "error",
-    extra: Partial<SpanInput> | undefined,
-    error?: { message: string; type?: string },
-  ): SpanInput {
+  function stepSpan(turn: Turn, open: OpenSpan): SpanInput {
     return {
       traceId: turn.traceId,
       id: open.id,
       parentId: turn.spanId,
       name: open.name,
       type: open.type,
-      status,
       startTime: open.startTime,
-      endTime,
       ...(open.model === undefined ? {} : { model: open.model }),
       ...(open.provider === undefined ? {} : { provider: open.provider }),
-      ...(open.input === undefined ? {} : { input: open.input }),
       attributes: open.attributes,
+    };
+  }
+
+  function startSpan(turn: Turn, key: string, open: OpenSpan): void {
+    turn.open.set(key, open);
+    send([], [{
+      ...stepSpan(turn, open),
+      status: "running",
+      ...(open.input === undefined ? {} : { input: open.input }),
+    }]);
+  }
+
+  function closedSpan(
+    turn: Turn,
+    open: OpenSpan,
+    endTime: string,
+    status: "ok" | "error",
+    extra: Partial<SpanInput> | undefined,
+    error?: SpanInput["error"],
+  ): SpanInput {
+    return {
+      ...stepSpan(turn, open),
+      status,
+      endTime,
       ...extra,
       ...(error === undefined ? {} : { error }),
     };
+  }
+
+  function invalidToolCallKey(event: HarnessEventLike, callId: string): string {
+    return JSON.stringify([event.sessionId, event.turnId ?? "turn", callId]);
   }
 
   function handle(event: HarnessEventLike): void {
@@ -572,16 +646,21 @@ export function createHarnessTracer(
             turn.inputPreview = unavailablePreview(lastUser.content);
           }
           const said = isRecord(lastUser) ? userText(lastUser.content) : undefined;
-          if (said !== undefined && said.length > 0) deps.memoryLinks?.turn(event.sessionId, { said });
+          if (said !== undefined && said.length > 0) {
+            deps.memoryLinks?.turn(event.sessionId, { said });
+            deps.memoryLinks?.turn(memoryTurnKey(event.sessionId, turn.turnId), { said });
+          }
           if (fixedTrace !== undefined && shared !== undefined && shared.input === undefined) {
             shared.input = turn.input;
             shared.inputPreview = turn.inputPreview;
             send([], [sharedRootSpan(turn, undefined, undefined)]);
+          } else if (fixedTrace === undefined && turn.input !== undefined) {
+            send([], [turnSpan(turn, "running")]);
           }
         }
         const modelId = stringValue(model.modelId);
         const provider = providerName(model.provider);
-        turn.open.set(key, {
+        startSpan(turn, key, {
           id: boundedId("llm", turn.turnId, key),
           name: clipText(modelId ?? "model", 500),
           type: "llm",
@@ -621,8 +700,12 @@ export function createHarnessTracer(
           ...(provider === undefined ? {} : { provider }),
         };
         turn.open.delete(key);
+        const levelAttributes = reasoningAttributes(metadata);
         if (event.type === "harness.model.failed") {
-          send([], [closedSpan(turn, open, event.timestamp, "error", undefined, errorInfo(metadata.error))]);
+          const extra = levelAttributes === undefined
+            ? undefined
+            : { attributes: { ...open.attributes, ...levelAttributes } };
+          send([], [closedSpan(turn, open, event.timestamp, "error", extra, errorInfo(metadata.error))]);
           return;
         }
         const text = contentText(metadata.text);
@@ -636,32 +719,87 @@ export function createHarnessTracer(
           turn.output = turn.output === undefined ? text : `${turn.output}\n\n${text}`;
           turn.outputPreview = undefined;
         }
-        const toolCalls = Array.isArray(metadata.toolCalls)
-          ? metadata.toolCalls.map((call) =>
-              isRecord(call) ? { toolName: call.toolName, ...(capture ? { input: contentValue(call.input) } : {}) } : call,
-            )
+        const reasoning = capture ? reasoningText(metadata.reasoning) : undefined;
+        const missingReasoning = capture ? unavailableContent(metadata.reasoning) : undefined;
+        const calls: unknown[] = Array.isArray(metadata.toolCalls) ? metadata.toolCalls : [];
+        const toolCalls = capture
+          ? calls.filter((call) => unavailable === undefined || (isRecord(call) && call.invalid === true))
+            .map((call) => isRecord(call) ? {
+              toolName: call.toolName,
+              input: contentValue(call.input),
+              ...(call.invalid === true ? { invalid: true } : {}),
+            } : call)
           : [];
+        const truncated = contentTruncated(metadata.text) ||
+          (capture && (missingReasoning !== undefined || contentTruncated(metadata.reasoning)));
         const usage = toLittleDBUsage(metadata.usage);
-        send([], [
-          closedSpan(turn, open, event.timestamp, "ok", {
-            ...(modelId === undefined ? {} : { model: modelId }),
-            ...(provider === undefined ? {} : { provider }),
-            ...(capture ? { output: unavailable ?? { text: text ?? "", ...(toolCalls.length === 0 ? {} : { toolCalls }) } } : {}),
-            ...(usage === undefined ? {} : { usage }),
+        const spans = [closedSpan(turn, open, event.timestamp, "ok", {
+          ...(modelId === undefined ? {} : { model: modelId }),
+          ...(provider === undefined ? {} : { provider }),
+          ...(capture ? { output: {
+            ...(unavailable ?? { text: text ?? "" }),
+            ...(reasoning === undefined ? {} : { reasoning }),
+            ...(toolCalls.length === 0 ? {} : { toolCalls }),
+          } } : {}),
+          ...(usage === undefined ? {} : { usage }),
+          attributes: {
+            ...open.attributes,
+            ...levelAttributes,
+            ...(typeof metadata.finishReason === "string" ? { finishReason: metadata.finishReason } : {}),
+            ...(truncated ? { truncated: true } : {}),
+            ...(capture && (unavailable !== undefined || missingReasoning !== undefined) ? { contentUnavailable: {
+              ...unavailable,
+              ...(missingReasoning === undefined ? {} : { reasoning: missingReasoning }),
+            } } : {}),
+            ...(capture && unavailablePreview(metadata.text) !== undefined ? { contentPreview: { output: unavailablePreview(metadata.text) } } : {}),
+          },
+        })];
+
+        for (const call of calls) {
+          if (!isRecord(call) || call.invalid !== true) continue;
+          const callId = stringValue(call.toolCallId);
+          if (!callId) continue;
+          const invalidKey = invalidToolCallKey(event, callId);
+          if (invalidToolCalls.has(invalidKey)) continue;
+          invalidToolCalls.add(invalidKey);
+          if (invalidToolCalls.size > MAX_INVALID_TOOL_CALLS) {
+            invalidToolCalls.delete(invalidToolCalls.values().next().value!);
+          }
+          turn.open.delete(`tool:${callId}`);
+          const toolName = stringValue(call.toolName) || "tool";
+          const error = errorInfo(call.error);
+          const type = error.type?.replace(/^AI_/, "") ?? "InvalidToolInputError";
+          const unknownTool = type === "NoSuchToolError";
+          const missingInput = capture ? unavailableContent(call.input) : undefined;
+          const input = capture ? missingInput ?? contentValue(call.input) : undefined;
+          const inputTruncated = capture && contentTruncated(call.input);
+          const protectedInput = isRecord(call.input) &&
+            (call.input.captured === false || call.input.redacted === true || call.input.previewTruncated === true);
+          const message = unknownTool || (capture && !inputTruncated && !protectedInput)
+            ? error.message
+            : "Tool input failed validation.";
+          spans.push(closedSpan(turn, {
+            id: boundedId("tool", turn.turnId, callId),
+            name: clipText(toolName, 500),
+            type: "tool",
+            startTime: event.timestamp,
             attributes: {
-              ...open.attributes,
-              ...(typeof metadata.finishReason === "string" ? { finishReason: metadata.finishReason } : {}),
-              ...(contentTruncated(metadata.text) ? { truncated: true } : {}),
-              ...(capture && unavailable !== undefined ? { contentUnavailable: unavailable } : {}),
-              ...(capture && unavailablePreview(metadata.text) !== undefined ? { contentPreview: { output: unavailablePreview(metadata.text) } } : {}),
+              toolCallId: callId,
+              invalidToolCall: unknownTool ? "unknown_tool" : "invalid_input",
+              ...(typeof metadata.stepNumber === "number" ? { step: metadata.stepNumber } : {}),
+              ...(inputTruncated || missingInput !== undefined ? { truncated: true } : {}),
+              ...(missingInput === undefined ? {} : { contentUnavailable: { input: missingInput } }),
             },
-          }),
-        ]);
+          }, event.timestamp, "error", input === undefined ? undefined : { input }, { message, type }));
+        }
+        send([], spans);
         return;
       }
       case "harness.tool_call.started": {
+        const reportedId = stringValue(metadata.toolCallId) ?? event.occurrenceId;
+        if (reportedId !== undefined && invalidToolCalls.has(invalidToolCallKey(event, reportedId))) return;
         const turn = turnOf(event);
-        const callId = stringValue(metadata.toolCallId) ?? event.occurrenceId ?? `tool_${turn.open.size}`;
+        const callId = reportedId ?? `tool_${turn.open.size}`;
         const toolName = stringValue(metadata.toolName) ?? "tool";
         const open: OpenSpan = {
           id: boundedId("tool", turn.turnId, callId),
@@ -671,14 +809,15 @@ export function createHarnessTracer(
           ...(capture && metadata.input !== undefined ? { input: unavailableContent(metadata.input) ?? contentValue(metadata.input) } : {}),
           attributes: {
             toolCallId: callId,
+            ...mcpSpanAttributes(metadata.mcp),
             ...(typeof metadata.caller === "string" ? { caller: metadata.caller } : {}),
             ...(contentTruncated(metadata.input) ? { truncated: true } : {}),
           },
         };
         // Paths only, never content: the memory a step touched is traced even without captureContent.
-        const memory = startMemoryAccess(event.sessionId, toolName, contentValue(metadata.input));
+        const memory = startMemoryAccess(turn, toolName, contentValue(metadata.input));
         if (memory !== undefined) open.memory = memory;
-        turn.open.set(`tool:${callId}`, open);
+        startSpan(turn, `tool:${callId}`, open);
         return;
       }
       case "harness.file.created":
@@ -687,20 +826,22 @@ export function createHarnessTracer(
         // A memory file changed while a step ran (the harness diffs the folders around each
         // command): that step wrote it.
         const path = stringValue(metadata.path);
-        if (path === undefined || memoryAt(event.sessionId, path) === undefined) return;
         const turn = turns.get(`${event.sessionId}\u0000${event.turnId ?? "turn"}`);
-        const running = turn === undefined ? undefined : [...turn.open.entries()].reverse().find(([k]) => k.startsWith("tool:"))?.[1];
+        if (path === undefined || turn === undefined || memoryAt(turn, path) === undefined) return;
+        const running = [...turn.open.entries()].reverse().find(([k]) => k.startsWith("tool:"))?.[1];
         if (running === undefined) return;
         running.memory ??= { how: MEMORY_FILE_TOOLS[running.name] === undefined ? "command" : "tool", files: [], listed: [], search: false };
-        touchMemory(running.memory, event.sessionId, path, event.type === "harness.file.deleted" ? "delete" : "write");
+        touchMemory(running.memory, turn, path, event.type === "harness.file.deleted" ? "delete" : "write");
         return;
       }
       case "harness.tool_call.succeeded":
       case "harness.tool_call.failed": {
-        const turn = turnOf(event);
         const callId = stringValue(metadata.toolCallId) ?? event.occurrenceId ?? "tool";
+        if (invalidToolCalls.has(invalidToolCallKey(event, callId))) return;
+        const turn = turnOf(event);
         const toolName = stringValue(metadata.toolName) ?? "tool";
-        const open: OpenSpan = turn.open.get(`tool:${callId}`) ?? {
+        const started = turn.open.get(`tool:${callId}`);
+        const open: OpenSpan = started ?? {
           id: boundedId("tool", turn.turnId, callId),
           name: clipText(toolName, 500),
           type: "tool",
@@ -710,7 +851,7 @@ export function createHarnessTracer(
         };
         turn.open.delete(`tool:${callId}`);
         const failed = event.type === "harness.tool_call.failed";
-        const memoryAccess = finishMemoryAccess(event.sessionId, open, failed, metadata.output);
+        const memoryAccess = finishMemoryAccess(turn, open, failed, metadata.output);
         send([], [
           closedSpan(
             turn,
@@ -718,9 +859,12 @@ export function createHarnessTracer(
             event.timestamp,
             failed ? "error" : "ok",
             {
+              // A replay can deliver just the terminal event. Keep its input in that case.
+              ...(started === undefined && open.input !== undefined ? { input: open.input } : {}),
               ...(capture && !failed && metadata.output !== undefined ? { output: unavailableContent(metadata.output) ?? contentValue(metadata.output) } : {}),
               attributes: {
                 ...open.attributes,
+                ...mcpSpanAttributes(metadata.mcp),
                 ...(typeof metadata.durationMs === "number" ? { durationMs: metadata.durationMs } : {}),
                 ...(contentTruncated(metadata.output) ? { truncated: true } : {}),
                 ...(memoryAccess === undefined ? {} : { memoryAccess }),
@@ -734,7 +878,9 @@ export function createHarnessTracer(
       case "harness.persistent_dir.loaded": {
         // A managed memory (db.memory.*): which space, and exactly which revisions, this turn carried.
         const harnessDir = stringValue(metadata.harnessDir);
-        const link = harnessDir === undefined ? undefined : deps.memoryLinks?.loadOf(event.sessionId, harnessDir);
+        const scoped = memoryTurnKey(event.sessionId, event.turnId ?? "turn");
+        const link = harnessDir === undefined ? undefined
+          : deps.memoryLinks?.loadOf(scoped, harnessDir) ?? deps.memoryLinks?.loadOf(event.sessionId, harnessDir);
         if (link === undefined || harnessDir === undefined) return;
         const turn = turnOf(event);
         send([], [
@@ -768,10 +914,13 @@ export function createHarnessTracer(
       case "harness.persistent_dir.commit.failed": {
         // What a managed memory's store did with this turn's changes: saved, or waiting for a person.
         const harnessDir = stringValue(metadata.harnessDir);
-        const loaded = harnessDir === undefined ? undefined : deps.memoryLinks?.loadOf(event.sessionId, harnessDir);
-        if (loaded === undefined || harnessDir === undefined) return;
+        if (harnessDir === undefined) return;
+        const scoped = memoryTurnKey(event.sessionId, event.turnId ?? "turn");
+        const attached = deps.memoryLinks?.loadOf(scoped, harnessDir);
+        const loaded = attached ?? deps.memoryLinks?.loadOf(event.sessionId, harnessDir);
+        if (loaded === undefined) return;
         const failed = event.type === "harness.persistent_dir.commit.failed";
-        const link = failed ? undefined : deps.memoryLinks?.storeOf(event.sessionId, harnessDir);
+        const link = failed ? undefined : deps.memoryLinks?.storeOf(attached === undefined ? event.sessionId : scoped, harnessDir);
         const changes = isRecord(metadata.changes) ? metadata.changes : {};
         const pathsOf = (key: string) => (Array.isArray(changes[key]) ? changes[key] : []).map((f) => (isRecord(f) ? stringValue(f.path) : undefined)).filter((p): p is string => p !== undefined);
         // A turn that changed nothing in this memory saved nothing: no event.
@@ -791,6 +940,7 @@ export function createHarnessTracer(
               memory: {
                 layer: loaded.layer,
                 space: loaded.space,
+                ...(attached?.spaceId === undefined ? {} : { spaceId: attached.spaceId }),
                 harnessDir,
                 status: failed ? "failed" : (link?.status ?? "saved"),
                 ...(link?.change === undefined ? {} : { change: link.change }),
@@ -857,4 +1007,11 @@ export function createHarnessTracer(
       return deps.exporter.flush();
     },
   };
+}
+
+function mcpSpanAttributes(metadata: unknown): Record<string, string> {
+  if (!isRecord(metadata)) return {};
+  const { server, tool, auth } = metadata;
+  if (typeof server !== "string" || typeof tool !== "string" || (auth !== "none" && auth !== "agent" && auth !== "user")) return {};
+  return { "mcp.server": server, "mcp.tool": tool, "mcp.auth": auth };
 }

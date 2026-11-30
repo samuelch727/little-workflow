@@ -1,0 +1,102 @@
+---
+title: Try it in LittleDB
+description: Chat with any branch of an agent as a test user, a visitor, or one of your users, then copy the request.
+---
+
+You will have a reply from the branch you chose, its trace, and the same request as a curl command.
+
+**Try it** calls an agent's URL the way your website does.
+It sends the same `x-little-user` header, context, and page tools, and streams the same reply.
+Use it before you [connect a website](/docs/littledb/managed-agents/website), or to check a branch before you [promote it](/docs/littledb/managed-agents/versions#3-promote-the-version-you-tried).
+
+## 1. Choose the branch
+
+Open **Managed agents**, then **support**, then **Try it**.
+**Try it** on the **Production** card and **Try** beside each branch open the same tab on that branch.
+The branch menu at the top of the chat switches between them.
+
+| Entry | What it calls |
+| --- | --- |
+| `main · v4 · production` | The production URL: that version's code with the prompt LittleDB serves, as your website gets it |
+| `dev · v5` | The branch's own URL: its code with its own prompt |
+
+Here `main`, `dev`, and the version numbers are invented examples.
+LittleDB's improved prompts reach production only, so a branch always runs the prompt in its code.
+
+## 2. Choose who is chatting
+
+The button beside the branch shows who is chatting. Select it to choose another user:
+
+| User | When to use it |
+| --- | --- |
+| **A test user** | The default. LittleDB signs a 10-minute token for a test user of yours. It works on agents that [take signed users only](/docs/littledb/managed-agents/users#1-choose-anonymous-or-signed-users). |
+| **An anonymous visitor** | A new `anon:` ID, like a visitor who is not signed in. A signed-only agent refuses it. |
+| **A token from your backend** | Paste a `lut1.` token that [your backend signed](/docs/littledb/managed-agents/users#2-sign-the-user-on-your-backend). The agent sees that user, chats and files included. |
+
+A test user needs member access to the project; viewers chat as a visitor or with a pasted token.
+Each member has their own test user, separate from every real user.
+A pasted token stays in that browser tab. LittleDB does not store it.
+Changing the branch or the user starts a new chat. **New chat** starts one with the same choices.
+
+## 3. Set the context and page tools
+
+The **Request** card beside the chat (below it on narrower screens) holds what your website sends with every message.
+
+- **Context** is the JSON object your page passes as `context`. The agent reads it as `extraBody`.
+  Start from `{}` and add what your agent expects, such as `{ "locale": "en" }`.
+- **Page tools** lists the agent's client tools. With a tool on, a call to it pauses the turn.
+  The chat shows the input the agent sent. Write the result as JSON and select **Send result**,
+  or select **Send an error**. With a tool off, the model is not offered it, as on a page without it.
+
+## 4. Send a message and read the reply
+
+Write a message and send it. The reply streams in, with tool calls shown as they happen.
+Select **Stop** to end a turn early.
+Under each reply, a line records what answered, as in this invented example:
+
+```text
+code v4 · prompt v5 · example-model · 3.2 s · 2,008 tokens · $0.0012 · Trace
+```
+
+| Part | Meaning |
+| --- | --- |
+| `code v4` | The [version](/docs/littledb/managed-agents/versions) that ran |
+| `prompt v5` | The managed prompt LittleDB served, on production only |
+| Model, time, and tokens | What the turn used. The cost appears when it is known |
+| **Trace** | That turn's trace, with every step and tool call |
+
+An error names its cause. A refused user, for example, shows the agent's own message.
+
+## 5. Copy the request
+
+Select **Copy as curl** to run the same request from a terminal. This excerpt uses an invented URL:
+
+```bash
+curl -N https://agents.your-littledb.example/c/lc_example_dev/chat \
+  -H 'content-type: application/json' \
+  -H "x-little-user: $LITTLE_USER_TOKEN" \
+  -d '{"chatId":"try-1","message":{"id":"m1","role":"user","parts":[{"type":"text","text":"Hello"}]},"context":{}}'
+```
+
+After your first message as a test user, the copy holds that user's token for its 10 minutes.
+A pasted token is never copied: set `LITTLE_USER_TOKEN` in your shell instead.
+A visitor's copy holds its `anon:` ID.
+
+## Test chats
+
+Chats as a test user are traced and marked as tests.
+They stay out of the agent's **Users** list, live scores, judging, and LittleDB's improvements.
+They still spend credits or your own key, and count toward rate limits, like any chat.
+Select **See test traces** to open **Traces** with **Test chats only** set.
+
+## Limits
+
+- The tab needs a deployed branch, and the **Production** card's **Try it** needs a production version.
+- A chat with a pasted token or as a visitor is a real user's chat. It appears under **Users**.
+- Test users never see a real user's chats or files.
+
+## Next
+
+- [Connect a website](/docs/littledb/managed-agents/website)
+- [Users](/docs/littledb/managed-agents/users)
+- [Versions and branches](/docs/littledb/managed-agents/versions)

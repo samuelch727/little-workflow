@@ -4,7 +4,7 @@ description: Preview — let LittleDB manage a harness's prompt and model, send 
 ---
 
 <Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 </Callout>
 
 LittleDB is an optional service that stores traces and their scores, holds the **versions** of an
@@ -25,7 +25,7 @@ Everything goes through one client, made from one URL and one project API key. `
 serves LittleDB (API and web UI) on `http://127.0.0.1:7340` and prints a key for local apps.
 
 ```ts
-// Alpha.4 client; requires LittleDB service access.
+// Requires LittleDB service access.
 import { createLittleDB } from "@little-stack/littledb";
 
 const db = createLittleDB({ url: process.env.LITTLEDB_URL!, apiKey: process.env.LITTLEDB_API_KEY! });
@@ -39,7 +39,7 @@ the queue is sent.
 ## Trace a harness
 
 ```ts
-// Alpha.4 client; requires LittleDB service access.
+// Requires LittleDB service access.
 import { createHarness, generateHarness, localHost } from "@little-stack/harness";
 
 const tracer = db.harnessTracer({ harness: "support-desk" });
@@ -65,6 +65,12 @@ raise `trace.content.previewBytes` to send whole prompts and outputs. The turn's
 the turn started, from the `trigger` option of
 [`generateHarness`](/docs/v0.1.0-alpha/reference/generate-harness#trigger) and `streamHarness`.
 
+The tracer queues a running span when a standalone turn
+starts and adds the user's input when available. Model and tool spans also start
+as running, with any captured input. The tracer queues the terminal status and
+result when the step finishes. Refused model tool calls produce one error span.
+Updates within the same ingest batch can reach LittleDB as a single completed span.
+
 | Option | Meaning |
 | --- | --- |
 | `harness` | The harness's slug in LittleDB. Required. |
@@ -86,7 +92,7 @@ Each turn then runs the version its session runs, traced with that version, on e
 runs a turn (`generateHarness`, `streamHarness`, connectors, schedules, `little-harness start`):
 
 ```ts
-// Alpha.4 client; requires LittleDB service access.
+// Requires LittleDB service access.
 import { littleDBFromEnv } from "@little-stack/littledb";
 import { z } from "zod";
 
@@ -132,7 +138,7 @@ export default createHarness({ host, model: models.fast, tools, turnOptions: sup
   `connect()` gives another client of the same LittleDB with nothing cached, as a restarted
   process has.
 
-In UNRELEASED source, LittleDB can also supply the model through
+LittleDB can also supply the model through
 `managedHarness({ resolveModel })`, using `createModelResolver` from
 `@little-stack/littledb/models`. A version names a `provider/model` id; the resolution supplies
 that descriptor and whether calls use your provider key or LittleDB credits. In that setup
@@ -148,7 +154,7 @@ and its resolution to `db.harnessTracer({ harness, resolution })`.
 ## Scores
 
 ```ts
-// Alpha.4 client; requires LittleDB service access.
+// Requires LittleDB service access.
 db.score({ traceId: tracer.traceIdFor(sessionId)!, name: "task_success", value: 1, source: "code" });
 ```
 
@@ -169,45 +175,11 @@ trials and rollback weigh it next to the judges. There are three ways in:
 
 ## Managed memory
 
-`db.memory.org()` and `db.memory.user()` keep a harness's [memory](/docs/v0.1.0-alpha/build-agents/memory)
-in LittleDB. Each returns an ordinary `memory()` option, so the agent still reads and edits files:
-
-```ts
-// Alpha.4 client; requires LittleDB service access.
-createHarness<typeof tools, DeskUser>({
-  // ...
-  turnOptions: desk.turnOptions,
-  memory: [
-    db.memory.org<DeskUser>({
-      space: "lending-rules",
-      org: ({ extraBody }) => extraBody?.bankId, // leave out for one company per project
-      description: "The bank's shared lending knowledge. Only underwriters may change it.",
-      canWrite: ({ extraBody }) => extraBody?.role === "underwriter",
-      by: ({ extraBody }) => extraBody && { id: extraBody.userId, label: extraBody.name, role: extraBody.role },
-      seed: new URL("./memory/lending-rules", import.meta.url),
-    }),
-    db.memory.user<DeskUser>({
-      user: ({ extraBody }) => extraBody && { id: extraBody.userId, label: extraBody.name },
-    }),
-  ],
-});
-```
-
-- **Org memory** is one copy per org and space. Conversations may change it only where `canWrite`
-  allows (nobody by default), and a change waits for a person in LittleDB's Memory tab unless the
-  space's `review` is `after` or `none`. `seed` is version 1; a later edit to the folder arrives as
-  one "Changed in code" change to review.
-- **A person's memory** is one copy per person. It saves at once, only their conversations see it,
-  and admins open it only through an audited action.
-- **History and traces.** Each file keeps its revisions and where each came from: the
-  conversation, what the person said, who approved it. Each turn's trace records exactly which
-  revisions it loaded, and the Memory tab's map shows what a turn carried.
-- **People's control.** `db.memory.handler({ authorize })` lets a signed-in person list and forget
-  their own memory from your backend; `db.memory.forgetUser({ user, org })` forgets everything when
-  an account is deleted.
-- **Offline and tests.** `littleDBFromEnv()` without `LITTLEDB_URL` keeps the same memories in
-  folders under `.littledb/memory`. `testLittleDB().memory` holds them in memory, with `waiting()`,
-  `approve()` and `files()` for checking what a turn changed.
+Use `memory: db.memory.layers({ subject, keys })` on `createHarness` to
+load authorized LittleDB attachments whenever a new turn starts. Configure
+the layers in LittleDB and take key values from verified backend context.
+Without `LITTLEDB_URL`, use `memory: { sourceDir }` for local folders.
+See [Managed memory](https://little-stack.dev/docs/littledb/memory).
 
 ## Agent-made workflows behind review
 
@@ -216,7 +188,7 @@ recurring work into a workflow with `define_workflow`. LittleDB's registry makes
 **draft version** in LittleDB with a **proposal** a person approves:
 
 ```ts
-// Alpha.4 client; requires LittleDB service access.
+// Requires LittleDB service access.
 import { dynamicWorkflows, localWorld } from "@little-stack/workflow";
 
 createHarness({
@@ -246,7 +218,7 @@ LittleDB plans experiments (a candidate version against a dataset); your app run
 owns the tools and the model keys:
 
 ```ts
-// Alpha.4 client; requires LittleDB service access.
+// Requires LittleDB service access.
 const worker = support.evalWorker({
   run: async (run) => {
     // Inside a run, the managed harness runs the run's candidate and traces into the run's trace.

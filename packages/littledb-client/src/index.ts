@@ -1,6 +1,9 @@
 // `@little-stack/littledb`: connect Little Harness and Little Workflow apps to LittleDB.
-export { createLittleDB, littleDBFromEnv, scoreId, type LittleDB, type LittleDBOptions, type ScoreOptions } from "./client.js";
+export { createLittleDB, littleDBFromEnv, scoreId, type LittleDB, type LittleDBOptions, type ConnectionCheckOptions, type ConnectionCheckResult, type ScoreOptions } from "./client.js";
+export type { NetworkProblem } from "./network-diagnostics.js";
 export { LittleDBError, apiBase } from "./http.js";
+export { littleChat, type LittleChatContext, type LittleChatFunction, type LittleChatOptions } from "./chats/route.js";
+export type { BeginChatOptions, ChatPage, ChatReceipt, ChatSummary, ChatTurn, LittleDBChats, StoredChat } from "./chats/client.js";
 export type { LittleDBErrorHandler, ExporterStats } from "./exporter.js";
 export type { CodeChange, Content, ContentSchema, Resolution, ResolveInput } from "./resolve.js";
 export type {
@@ -17,16 +20,21 @@ export type {
 } from "./managed.js";
 export { currentEvalContext, type EvalContext } from "./eval-context.js";
 export {
-  isManagedMemory,
+  type AttachedMemoryLayer,
+  type AttachedMemoryOption,
+  type AttachedMemoryOptions,
+  type AttachedMemoryResult,
+  type SnapshotAttachedMemoryOptions,
+  type LayersMemory,
+  type LayersMemoryOptions,
   type LoadedMemory,
   type ManagedMemory,
-  type ManagedMemoryOption,
+  type ManagedMemoryIdentity,
   type MemoryHandlerOptions,
-  type MemoryPerson,
+  type MemoryStoreFile,
+  type MemoryStoreReceipt,
   type MemoryReview,
-  type OrgMemoryOptions,
   type PersonMemory,
-  type UserMemoryOptions,
   type WorkflowMemory,
 } from "./memory.js";
 export {
@@ -73,7 +81,9 @@ export type {
   Caller,
   ClaimedPin,
   CodeState,
+  CompleteRun,
   Environment,
+  FeedbackRequest,
   IngestBatch,
   ResolveMode,
   ScoreInput,
@@ -85,3 +95,5 @@ export type {
   Usage,
   WorkflowOrigin,
 } from "./contract.js";
+
+export { redactStrings, RedactionError, type Redact, type RedactItem, type RedactStringContext, type RedactionReason } from "./redact.js";

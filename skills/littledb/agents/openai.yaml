@@ -1,0 +1,4 @@
+interface:
+  display_name: "LittleDB"
+  short_description: "Connect an agent to LittleDB and run it there"
+  default_prompt: "Use $littledb to connect this agent to LittleDB, deploy it as a managed agent, or read its experiments."

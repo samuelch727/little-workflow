@@ -1,0 +1,130 @@
+---
+title: Schedules and webhooks
+description: Run production prompts on a schedule and accept authenticated webhook requests.
+---
+
+You will have a production prompt schedule and a webhook destination for messages from another system.
+
+## 1. Define a prompt schedule
+
+Create `agents/support/schedules/daily.ts`:
+
+```ts
+import { defineSchedule } from "@little-stack/harness";
+
+export default defineSchedule({
+  cron: "0 9 * * 1-5",
+  timezone: "Etc/UTC",
+  prompt: "Prepare a short briefing and save it in the workspace.",
+  session: "support",
+  catchUp: true,
+});
+```
+
+This example runs on weekdays at 09:00 UTC and continues one conversation within the schedule.
+Use `session: "new"` for a fresh conversation each time.
+With `catchUp: true`, missed times after an outage become one run.
+
+See [Harness agent folders](/docs/harness/v0.1.0-alpha/build-agents/agent-folders) for schedule files and options.
+Managed agents accept prompt schedules; they do not accept `type` and `input` schedules.
+
+## 2. Deploy and activate production
+
+Try the code on a development branch before choosing to promote it:
+
+```bash
+npx @little-stack/littledb@alpha deploy agents/support --branch dev
+npx @little-stack/littledb@alpha chat support --branch dev
+```
+
+When you are ready for the schedule to run, promote that deployment:
+
+```bash
+npx @little-stack/littledb@alpha promote support dev
+npx @little-stack/littledb@alpha schedules support
+```
+
+Only production runs automatic schedules. The list shows timing, session, state, and recent results.
+Promoting or rolling back selects that deployment's schedule definitions.
+Paused state stays with schedule IDs that remain.
+
+## 3. Run, pause, or resume
+
+Choose the action you need; these commands make separate changes:
+
+```bash
+npx @little-stack/littledb@alpha schedules run support daily
+npx @little-stack/littledb@alpha schedules pause support daily
+npx @little-stack/littledb@alpha schedules resume support daily
+```
+
+A pause confirmation uses the schedule's ID, for example:
+
+```text
+Paused daily.
+```
+
+Manual runs leave the next scheduled time unchanged.
+Resume selects the next time from now, without catching up paused runs.
+Open **Managed agents → support → Schedules** to inspect timing and run results in the app.
+
+## 4. Configure an HTTP webhook
+
+Your other system signs messages with a secret shared only with the agent.
+This stores an invented example value through standard input:
+
+```bash
+printf '%s' 'synthetic-webhook-value' | npx @little-stack/littledb@alpha secrets set support WEBHOOK_SECRET
+npx @little-stack/littledb@alpha webhooks support
+```
+
+The second command prints the production webhook URL and whether its secret is configured.
+An example excerpt uses an invented connection URL:
+
+```text
+HTTP webhook: https://agents.your-littledb.example/c/lc_example_prod/webhooks/http
+WEBHOOK_SECRET: set
+Callback hosts: none
+```
+
+Send JSON with `id`, `user`, and `text`; `chatId`, `context`, and `replyTo` are optional.
+Keep the same delivery ID when retrying.
+
+| Header | Value |
+| --- | --- |
+| `x-littledb-timestamp` | Current Unix time in seconds |
+| `x-littledb-signature` | `sha256=` followed by the hexadecimal HMAC-SHA256 signature |
+
+Sign the timestamp, a dot, and the exact request body bytes with `WEBHOOK_SECRET`.
+A valid delivery returns HTTP 202 and a queued result. A repeated ID does not start another turn.
+
+## 5. Choose callback destinations
+
+Replies remain in the chat unless you allow a callback destination.
+This example permits `hooks.example.com`; use your receiver's actual host:
+
+```bash
+npx @little-stack/littledb@alpha webhooks support --callback-hosts hooks.example.com
+```
+
+`replyTo` must use HTTPS and match an allowed host exactly.
+Host rules have no scheme, path, or wildcard. Redirects are not followed.
+To remove all callback destinations instead:
+
+```bash
+npx @little-stack/littledb@alpha webhooks support --no-callbacks
+```
+
+## Limits
+
+- `schedules` rejects `--branch`; all schedule actions target production.
+- Webhook bodies are limited to 1 MiB; text is limited to 100,000 characters.
+- Webhook timestamps must be within five minutes of the service clock.
+- Webhook turns share user and connection limits with other turns.
+- Inbound email is not available yet.
+
+## Next
+
+- [Versions and branches](/docs/littledb/managed-agents/versions)
+- [Secrets and settings](/docs/littledb/managed-agents/secrets)
+- [Users](/docs/littledb/managed-agents/users)

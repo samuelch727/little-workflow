@@ -1,3 +1,4 @@
+import { admitRedacted, RedactionError, type Redact } from "./redact.js";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { ClaimResponseSchema, type ClaimedPin, type ClaimedRun, type CompleteRun, type SubjectKind } from "./contract.js";
@@ -95,7 +96,7 @@ function subjectRef(subject: EvalSubject): string {
  */
 export function createEvalWorker(
   options: EvalWorkerOptions,
-  deps: { readonly transport: Transport; readonly exporter: Exporter; readonly onError: LittleDBErrorHandler },
+  deps: { readonly transport: Transport; readonly exporter: Exporter; readonly onError: LittleDBErrorHandler; readonly redact?: Redact | undefined },
 ): EvalWorker {
   if (options.subjects.length === 0) throw new TypeError("evalWorker needs at least one subject.");
   const concurrency = Math.max(1, Math.floor(options.concurrency ?? 1));
@@ -117,19 +118,39 @@ export function createEvalWorker(
     }
   }
 
-  /** Report a run. Resolves `false` when LittleDB handed the run to another worker, so this report was dropped. */
-  async function complete(runId: string, body: CompleteRun): Promise<boolean> {
+  /** Admit once, then retain the body across every completion attempt. */
+  async function complete(runId: string, build: () => CompleteRun, identity: CompleteRun): Promise<"reported" | "withheld" | "lease_lost"> {
+    let withheld = false;
+    let body: CompleteRun;
+    if (deps.redact === undefined) body = build();
+    else {
+      try { body = build(); }
+      catch {
+        withheld = true;
+        deps.onError(new RedactionError("run", "not_json"), { operation: "redact" });
+        body = identity;
+      }
+    }
+    if (deps.redact !== undefined && !withheld) {
+      try { body = admitRedacted("run", body, deps.redact); }
+      catch (error) {
+        withheld = true;
+        deps.onError(error, { operation: "redact" });
+      }
+    }
+    // The identity is captured from the original claim, independently of caller/hook data.
+    if (withheld) body = { ...identity, error: "LittleDB withheld this run because redaction failed." };
     for (let attempt = 1; ; attempt += 1) {
       try {
         await deps.transport.request("POST", `/worker/runs/${encodeURIComponent(runId)}/complete`, body);
-        return true;
+        return withheld ? "withheld" : "reported";
       } catch (error) {
-        if (isLeaseLost(error)) return false;
+        if (isLeaseLost(error)) return "lease_lost";
         const retryable = !(error instanceof LittleDBError) || error.retryable;
         if (!retryable || attempt >= 4) {
           // The lease lapses and LittleDB hands the run out again.
           deps.onError(error, { operation: "worker.complete" });
-          return true;
+          return withheld ? "withheld" : "reported";
         }
         await sleep(500 * 2 ** (attempt - 1));
       }
@@ -215,20 +236,22 @@ export function createEvalWorker(
       if (leaseLost) return false;
       // The trace must be in LittleDB before the run is marked done.
       await deps.exporter.flush();
+      const identity = { ...claim, traceId: claimed.traceId };
       if (failure !== undefined) {
-        const message = failure instanceof Error ? failure.message || failure.name : String(failure);
-        if (!(await complete(claimed.runId, { ...claim, traceId: claimed.traceId, error: message.slice(0, 10_000) }))) loseLease();
+        const reported = await complete(claimed.runId, () => {
+          const message = failure instanceof Error ? failure.message || failure.name : String(failure);
+          return { ...identity, error: message.slice(0, 10_000) };
+        }, identity);
+        if (reported === "lease_lost") loseLease();
         return false;
       }
-      const reported = await complete(claimed.runId, {
-        ...claim,
-        traceId: claimed.traceId,
+      const reported = await complete(claimed.runId, () => ({
+        ...identity,
         ...(result?.output === undefined ? {} : { output: result.output }),
         ...(result?.scores === undefined ? {} : { scores: result.scores }),
-      });
-      // LittleDB dropped the result: the run is another worker's.
-      if (!reported) loseLease();
-      return reported;
+      }), identity);
+      if (reported === "lease_lost") loseLease();
+      return reported === "reported";
     } finally {
       clearInterval(heartbeat);
       inFlight.delete(claimed.runId);

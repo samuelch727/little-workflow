@@ -6,7 +6,7 @@ Local-first TypeScript workflows that an AI planner designs for itself. You desc
 
 > **Alpha.** Breaking changes to the LWIR wire format, public APIs, and persistence formats are expected between alpha releases.
 
-> `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases). Little Compute remains unpublished.
+> `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases). Little Compute remains unpublished.
 
 In the Little stack, Workflow and Harness are the SDK and LittleDB is the product. A workflow's planner, worker and fixer roles run in a harness, so a run lives in the same workspace as the agent that started it (managed by LittleDB's hosted service, account required, or self-hosted with Little Compute; not included in this public source snapshot), and LittleDB (account required; server not open source; client in [LittleDB client guide](https://little-stack.dev/docs/littledb)) records each run as a trace and improves the workflow's step prompts and models the same way it improves an agent. Workflow runs fully without either.
 

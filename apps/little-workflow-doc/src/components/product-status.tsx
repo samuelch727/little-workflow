@@ -11,12 +11,12 @@ type ProductStatusEntry = {
 const PRODUCT_STATUS: Record<string, ProductStatusEntry> = {
   harness: {
     product: 'Little Harness',
-    status: 'On npm as @little-stack/harness 0.2.0-alpha.4 (alpha).',
+    status: 'On npm as @little-stack/harness 0.2.0-alpha.5 (alpha).',
     available: true,
   },
   workflow: {
     product: 'Little Workflow',
-    status: 'On npm as @little-stack/workflow 0.2.0-alpha.4 (alpha).',
+    status: 'On npm as @little-stack/workflow 0.2.0-alpha.5 (alpha).',
     available: true,
   },
   compute: {
@@ -26,7 +26,7 @@ const PRODUCT_STATUS: Record<string, ProductStatusEntry> = {
   },
   littledb: {
     product: 'LittleDB',
-    status: 'Client 0.2.0-alpha.4 is published on npm and needs a LittleDB account. The server is not open source.',
+    status: 'Client 0.2.0-alpha.5 is published on npm and needs a LittleDB account. The server is not open source.',
     available: false,
   },
 };

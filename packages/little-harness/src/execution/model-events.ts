@@ -6,6 +6,7 @@ import { captureTraceContent } from "../trace/content.js";
 import { createTraceErrorEnvelope } from "../trace/error.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
 import type { FileWriter, JsonObject } from "../types.js";
+import type { ReasoningStepMetadata } from "./turn-reasoning.js";
 
 export type ModelRequestedMetadataOptions = {
   stepNumber: number;
@@ -37,6 +38,7 @@ export type ModelRespondedMetadataOptions = {
   model: LanguageModel | { provider?: string; modelId?: string };
   result: unknown;
   text: string;
+  reasoning?: ReasoningStepMetadata | undefined;
   files: FileWriter;
   traceOptions: ResolvedHarnessTraceOptions;
 };
@@ -47,6 +49,7 @@ export type ModelFailedEventDataOptions = {
   model: LanguageModel | { provider?: string; modelId?: string };
   durationMs: number;
   error: unknown;
+  reasoning?: ReasoningStepMetadata | undefined;
   attempt?: number;
   willRetry?: boolean;
 };
@@ -80,10 +83,12 @@ export async function modelRespondedEventData(options: ModelRespondedMetadataOpt
   }
   if (Array.isArray(result.toolCalls)) {
     // AI SDK 7 attaches a non-enumerable symbol holding the pre-validation
-    // input to tool calls. Persist their JSON fields rather than that internal
-    // object; nested input still passes through the strict durable validator.
+    // input to tool calls and a live Error on invalid calls. Keep the plain
+    // replay fields here and put the error envelope only in trace metadata.
     response.toolCalls = result.toolCalls.filter(isJsonLike).map((call) =>
-      isObject(call) ? Object.fromEntries(Object.entries(call)) : call
+      isObject(call)
+        ? Object.fromEntries(Object.entries(call).filter(([key]) => key !== "error" || call.invalid !== true))
+        : call
     );
   }
   if (result.usage !== undefined && isJsonLike(result.usage)) {
@@ -121,6 +126,7 @@ export function modelFailedEventData(options: ModelFailedEventDataOptions): {
       model: modelMetadata(options.model),
       durationMs: options.durationMs,
       error,
+      ...options.reasoning,
     },
   };
 }
@@ -176,6 +182,7 @@ export async function modelRespondedMetadata(options: ModelRespondedMetadataOpti
   const out: JsonObject = {
     stepNumber: options.stepNumber,
     model: modelMetadata(options.model),
+    ...options.reasoning,
     text: await captureModelMessageContent({
       value: options.text,
       label: `model-response/text/step-${options.stepNumber}`,
@@ -402,6 +409,17 @@ async function modelToolCallMetadata(
           traceOptions: options.traceOptions,
         })
       : { captured: false };
+  }
+  if (value.invalid === true) {
+    out.invalid = true;
+    const error = createTraceErrorEnvelope(value.error);
+    const input = isObject(out.input) ? out.input : {};
+    // Validation errors can quote the input, including fields the trace redacted.
+    out.error =
+      error.name !== "AI_NoSuchToolError" &&
+      (input.captured !== true || input.redacted === true || input.previewTruncated === true)
+        ? { name: error.name, message: "Tool input failed validation." }
+        : error;
   }
   return out;
 }

@@ -1,0 +1,344 @@
+---
+title: Inside a private network
+description: Run an agent next to a database that only your internal network can reach, send its traces to a LittleDB hosted elsewhere, and approve every change before the agent runs it. LittleDB account required.
+---
+
+<Callout title="LittleDB account required" type="info">
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+</Callout>
+
+Some agents must run where their data is: next to a database that only the
+company network can reach. Such an agent can still use a LittleDB hosted
+outside that network, because every call between the two starts inside the
+network. LittleDB never connects in, so the agent needs no public address and
+the firewall needs no inbound rule.
+
+Run the agent as an ordinary Node service inside the network. Its tools reach
+the database with the driver you already use. The LittleDB client sends traces
+out and asks which version to run.
+
+This is one of three ways to run an agent with LittleDB. If the agent's tools
+need only public services, a managed agent is less to run: see
+[Where your agent runs](/docs/littledb#where-your-agent-runs).
+
+## What crosses the boundary
+
+Everything is HTTPS to one host, the LittleDB URL, and your service starts every
+call. These are the calls a managed, traced agent makes:
+
+| Call | When | What it carries |
+| --- | --- | --- |
+| `POST /v1/ingest` | In the background, about once a second while there is something to send | Traces, spans and scores |
+| `POST /v1/resolve` | When a session starts, then at most every 30 seconds per session | The harness slug, the session id and the prompt in your code out; the version to run back |
+| `POST /v1/worker/claim` and `/v1/worker/runs/...` | Only if you run an [eval worker](/docs/littledb/experiments#run-experiments-with-the-eval-worker) | A request for test runs out; the test input back; your result out |
+
+Allow outbound HTTPS from the service to that one host. Nothing else is needed.
+The optional features under [What leaves the network](#what-leaves-the-network)
+use other paths on the same host.
+
+## Set it up
+
+**1. Create a key with `ingest` and `read`.** In LittleDB, open Settings, then
+API keys. The "For an app" preset holds `ingest` only, which is enough to send
+traces but not to ask which version to run: `resolve` needs `read`. Select both.
+Without `read`, the agent keeps running the prompt in your code and the client
+warns `HTTP 403: This needs the "read" permission.`
+
+**2. Let a person approve every change.** In Settings, set the project (or this
+one harness) to `review`, or send `PATCH /v1/settings` with
+`policy.autonomy.mode: "review"`. Nothing then goes live until someone approves
+it in LittleDB. See [Guardrails and autonomy](/docs/littledb/guardrails).
+
+**3. Connect the agent.**
+
+```ts
+// Alpha.5 client; requires LittleDB service access.
+import { readFileSync } from "node:fs";
+import { createHarness, localHost } from "@little-stack/harness";
+import { littleDBFromEnv } from "@little-stack/littledb";
+import { z } from "zod";
+
+// `model` is your AI SDK model, and `lookup_employee` is your own tool.
+const db = littleDBFromEnv({
+  // Keeps the last approved version on disk, for a restart while LittleDB is unreachable.
+  lastKnownFile: ".little-harness/littledb.json",
+});
+
+const hr = db.managedHarness({
+  slug: "hr-desk",
+  bootstrap: { system: readFileSync("agents/hr/instructions.md", "utf8"), model: "main" },
+  schema: z.object({ system: z.string().min(1), model: z.enum(["main"]) }),
+  models: { main: model },
+});
+
+export default createHarness({
+  host: localHost({ dataDir: ".little-harness" }),
+  model,
+  tools: { lookup_employee }, // reaches the internal database
+  turnOptions: hr.turnOptions,
+  trace: { redaction: { metadataKeys: ["nationalId", "salary", "email"] } }, // see below
+});
+```
+
+Set `LITTLEDB_URL` and `LITTLEDB_API_KEY` in the service's environment. Call
+`await db.shutdown()` before the process exits, so the queue is sent.
+
+### How an approved change arrives
+
+There is no deploy step. Once a person approves a change in LittleDB, it is the
+live version, and the agent receives it the next time it asks:
+
+- A **new session** runs it within about 30 seconds (the resolve cache).
+- A **session already open** keeps the version it started on for up to an hour,
+  so a conversation never switches prompts halfway.
+- A **rollback** reaches open sessions too, at their next turn.
+
+LittleDB changes the prompt and the model slot, never your tool code or the
+database access. See [What stays in your code](/docs/littledb/harness#what-stays-in-your-code).
+
+## Behind a company proxy
+
+Node's built-in `fetch`, which the client uses, ignores `HTTPS_PROXY` unless
+Node is told to read it. Start the service with these:
+
+```sh
+NODE_USE_ENV_PROXY=1
+HTTPS_PROXY=http://user:password@proxy.example:8080
+NO_PROXY=db.internal.example,.corp.example
+NODE_EXTRA_CA_CERTS=/etc/ssl/company-ca.pem
+```
+
+| Variable | What it does |
+| --- | --- |
+| `NODE_USE_ENV_PROXY` | Makes Node send `fetch` through the proxy. Needs Node 22.21 or later on the 22 line, or Node 24.5 or later. |
+| `HTTPS_PROXY` | The proxy. Percent-encode `@`, `:`, `/` and spaces in the user and password: `p@ss` is written `p%40ss`. |
+| `NO_PROXY` | The internal hosts, comma-separated, so calls to them stay off the proxy. |
+| `NODE_EXTRA_CA_CERTS` | The company CA file (PEM). Needed when the proxy inspects HTTPS and re-signs it. `NODE_OPTIONS=--use-system-ca` reads the system store instead. |
+
+Node reads these variables once, when it starts. Set them in the service's
+environment, not in a `.env` file that the app loads itself.
+
+On Node 22, the proxy support prints one `EnvHttpProxyAgent is experimental`
+warning at startup. On an older Node, pass your own proxy-aware `fetch` to
+`createLittleDB({ fetch })`.
+
+### Check the connection
+
+Run this with the same environment variables as the agent:
+
+```js
+// check-littledb.mjs
+try {
+  const res = await fetch(new URL("/readyz", process.env.LITTLEDB_URL));
+  console.log(`Reached LittleDB (HTTP ${res.status}).`);
+} catch (error) {
+  // Node keeps the reason in `cause`. Print the chain, without any proxy password.
+  for (let e = error; e; e = e.cause) {
+    console.error(e.code || e.name, String(e.message).replace(/\/\/[^@/\s]*@/g, "//***@"));
+  }
+  process.exit(1);
+}
+```
+
+Any HTTP status means the network path works. Otherwise:
+
+| It prints | What is wrong | Fix |
+| --- | --- | --- |
+| `ENOTFOUND`, `ECONNREFUSED` or a timeout for the LittleDB host | Node is not using the proxy | Set `NODE_USE_ENV_PROXY=1` |
+| `Proxy response (407) !== 200 when HTTP Tunneling` | The proxy refused the sign-in | Check the user and password in `HTTPS_PROXY`, and their percent-encoding |
+| `ECONNREFUSED` for the proxy's own address | The proxy address or port is wrong | Fix `HTTPS_PROXY` |
+| `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `SELF_SIGNED_CERT_IN_CHAIN` or `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` | The proxy re-signs HTTPS with a CA that Node does not trust | Set `NODE_EXTRA_CA_CERTS` |
+
+Once the path works, the client's own messages are clear: `HTTP 401` means the
+key is wrong, and `HTTP 403` names the permission the key lacks.
+
+In the running service, `db.stats()` returns `{ queued, sent, dropped }`. A
+`dropped` count that grows means traces are not arriving. `onError` on the
+client hears each problem, so you can send it to your own logs.
+
+### Clearer errors and `db.check()`
+
+Call `db.check()` when the service starts to verify connectivity and permissions.
+Connection errors identify common proxy, TLS and reachability problems.
+
+```ts
+const db = littleDBFromEnv({
+  lastKnownFile: ".little-harness/littledb.json",
+});
+
+try {
+  await db.check({ timeoutMs: 5_000 });
+} catch (error) {
+  // The message says what to change. It holds no password and no key.
+  console.error(error.message);
+}
+```
+
+`check()` sends an empty `POST /v1/ingest`, then `GET /v1/subjects`, so it
+proves that the key can both send (`ingest`) and read (`read`). It creates and
+changes nothing in the project; LittleDB may record that the key was used. It
+does not retry, and the timeout applies to each of the two requests. With no
+`LITTLEDB_URL` it answers `ok` with `offline: true`, without a request.
+
+The agent works without LittleDB (see
+[When LittleDB is unreachable](#when-littledb-is-unreachable)), so logging a
+failed check is usually enough. Stop the service only if it must not run
+untraced.
+
+A connection failure is a `LittleDBError` with `status: 0` and a `problem`. The
+message ends with what to change:
+
+| `problem` | The message says |
+| --- | --- |
+| `proxy_unused` | A proxy variable is set but this process is not using it: start it with `NODE_USE_ENV_PROXY=1`. |
+| `proxy_unused`, with `NODE_USE_ENV_PROXY=1` already set | The proxy variables are set, but this process connected directly. Node reads them only when it starts. |
+| `proxy_auth` | The proxy refused the sign-in: check the user and password in `HTTPS_PROXY`, and percent-encode `@`, `:`, `/` and spaces in them. |
+| `proxy_refused` | The proxy refused the connection to the LittleDB host with an HTTP status; the host may need to be allowed. |
+| `proxy_unreachable` | Cannot reach the proxy at its address; check its host, port and network access. |
+| `tls` | The network may inspect HTTPS: trust the company CA with `NODE_EXTRA_CA_CERTS` or `NODE_OPTIONS=--use-system-ca`. An expired certificate and a wrong host name each get their own line. |
+| `unreachable` | Cannot reach the LittleDB URL. |
+
+`check()` has three more answers of its own:
+
+| It rejects with | Meaning |
+| --- | --- |
+| `code: "unexpected_response"`: "answered HTTP 200, but not as LittleDB does" | Something on the network answered in LittleDB's place, such as a proxy's sign-in or block page. Check the URL, and ask for the LittleDB host to be allowed. |
+| `HTTP 401` | The key is wrong. |
+| `LittleDB check needs the "read" permission` (or `"ingest"`) | The key lacks that permission. Create a key with both. |
+
+The background warning uses the same wording and says what was lost, for
+example `[littledb] ingest: dropped 37 items after 5 attempts: ...`. It is
+printed at most once a minute for each problem, so a new problem shows at once.
+The error keeps Node's own error in `cause`. Log `message`, not `cause`.
+
+## What leaves the network
+
+By default a trace carries what the agent read and said: the user's message,
+the reply, each model call's messages, and each tool call's input and output,
+which is where rows from your database appear. Decide what may leave before
+you connect real data.
+
+| Setting | Effect on what is sent |
+| --- | --- |
+| `trace.redaction.metadataKeys: ["nationalId", "salary"]` on `createHarness` | A field with one of these names, at any depth of a tool input or output, becomes `[redacted]`. The same field inside the model's messages is masked too. Names match in any letter case. |
+| `trace.redaction.values: [...]` | Each listed string becomes `[redacted]` wherever it appears, free text included. For values you know in advance. |
+| `"triggerFrom"` and `"triggerLabel"` in `metadataKeys` | Masks who sent the message that started the turn (an email address, a phone number) and its label (an email's subject). |
+| `trace.content.captureToolInputs: false`, `captureToolOutputs: false` | Tool spans carry no input or output. The model's messages still contain the tool results, so use this together with the next row. |
+| `trace.content.captureModelMessages: false`, `captureReasoning: false` | No prompts, replies or reasoning. |
+| `captureContent: false` on the tracer (`managedHarness({ trace: { captureContent: false } })`) | Sends structure and numbers only: which tools ran, timings, token counts, costs and errors. |
+
+Key masking works on field names, so it cannot see a name or an ID number
+written inside free text: the user's message, the model's reply, a `notes`
+column. For free text, use the client's [pattern masking](#mask-by-pattern)
+hook or turn content capture off.
+
+Also sent as given: the session id and the `userId` you pass to the tracer, so
+pass internal ids, not names or email addresses. If you use them, these send
+content of their own: [user feedback](/docs/littledb/feedback) comments,
+[managed memory](/docs/littledb/memory) files, the definitions of
+[agent-made workflows](/docs/littledb/harness#agent-made-workflows-behind-review),
+and the `output` an eval worker's `run` returns.
+
+<Callout title="Less content, less to improve from" type="info">
+  LittleDB's reviewer and judges read the traces with the models set in the
+  project, and replay them as test cases. A trace without content still shows
+  cost, speed, errors and which tools ran, but the reviewer cannot see why an
+  answer was wrong, and a masked input replays as the masked text.
+</Callout>
+
+### Mask by pattern
+
+The client’s `redact` hook runs after the Harness settings above, on every
+trace, span, score, feedback request and eval worker result, before the item
+is queued.
+
+```ts
+import { littleDBFromEnv, redactStrings } from "@little-stack/littledb";
+
+const db = littleDBFromEnv({
+  lastKnownFile: ".little-harness/littledb.json",
+  // Called for each string in the content.
+  // Here: mask anything shaped like a national ID.
+  redact: redactStrings((text) => text.replace(/[A-Z][12]\d{8}/g, "[id]")),
+});
+```
+
+`redactStrings` calls your function for every string inside the content, at any
+depth, object keys included. These fields are content:
+
+| Item | Content fields |
+| --- | --- |
+| Trace | `input`, `output`, `metadata`, `trigger.from`, `trigger.label` |
+| Span | `input`, `output`, `attributes`, `error.message` |
+| Score | `comment`, `metadata` |
+| Feedback | `comment`, `expected`, `metadata`, `answers[].text`, `selection.quote`, `selection.prefix`, `selection.suffix` |
+| Eval worker result | `output`, `error`, `scores[].comment` |
+
+Everything else is structure and is sent as given: ids, the session id and
+`userId`, names, statuses, timestamps, token counts and costs. A number is not a
+string, so a numeric salary passes through. Mask such a field by name with
+`metadataKeys`.
+
+**It fails closed.** If the hook throws, returns a promise, or changes anything
+that is not content, the item is not sent:
+
+- A queued trace, span or score counts in `db.stats().dropped` and reaches
+  `onError` with `operation: "redact"`.
+- `db.feedback()` rejects with a `RedactionError`.
+- An eval worker reports the run as failed, with a fixed message in place of
+  your output.
+
+The error names the kind of item and one reason (`threw`, `async`, `not_json`,
+`invalid`, `changed` or `key_collision`). It never holds the content or your
+hook's own error, so catch inside the hook to debug it.
+
+The hook is synchronous and runs on the agent's path, so keep it small. In our
+test, one regular expression took 0.15 ms on a 2 KB span and about 6 ms on a
+68 KB span.
+
+**What it does not cover.** `resolve` sends the prompt in your code and the
+session id. Managed memory, agent-made workflow definitions and workflow plans
+are sent as given, and so is anything you send with `db.request`.
+
+**With feedback on part of a reply.** LittleDB finds the
+[selected text](/docs/littledb/feedback) in the stored reply, so mask both the
+same way. A selection that cuts through a masked value may not be found. If
+masking renames an object key that `selection.path` names, the selection is not
+found either.
+
+**Test it** with the in-memory client and invented data:
+
+```ts
+import { redactStrings } from "@little-stack/littledb";
+import { testLittleDB } from "@little-stack/littledb/testing";
+
+const t = testLittleDB({
+  redact: redactStrings((text) => text.replace(/[A-Z][12]\d{8}/g, "[id]")),
+});
+t.db.ingest({
+  traces: [{ id: "test-turn", startTime: Date.now(), input: "ID A123456789" }],
+});
+await t.db.shutdown();
+
+if (JSON.stringify(t.requests).includes("A123456789")) {
+  throw new Error("An unmasked ID was sent");
+}
+```
+
+## Experiments
+
+An experiment tests a candidate version before a person is asked to approve it.
+The [eval worker](/docs/littledb/experiments#run-experiments-with-the-eval-worker)
+runs inside your service, so the candidate is tested with your real tools,
+inside the network. The worker asks LittleDB for runs; LittleDB never calls it.
+
+The worker asks every 2 seconds while it is running. Behind a proxy, raise
+`pollIntervalMs`, or call `worker.runOnce()` from a scheduled job.
+
+## When LittleDB is unreachable
+
+The agent keeps answering. Tracing never blocks a turn, and a failed `resolve`
+answers with the last approved version (from `lastKnownFile` after a restart),
+then with the prompt in your code. Traces queue in memory, up to 10,000 items,
+and a batch that fails five times is dropped. See
+[Rollbacks and outages](/docs/littledb/harness#rollbacks-and-outages).

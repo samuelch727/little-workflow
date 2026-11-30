@@ -1,0 +1,230 @@
+---
+title: HTTP API
+description: Send telemetry, read runs, and work with versions, experiments and issues from your app with a LittleDB project API key.
+---
+
+You’ll be able to call LittleDB from your own app or agent with a project API key and the scope each request needs.
+
+## 1. Authenticate from your backend
+
+Choose your project in LittleDB. Open **Settings**, then **API keys**, and select **Create key**. Grant the scopes your integration needs.
+
+Set `LITTLEDB_URL` to your LittleDB origin, such as `https://your-littledb.example`. Load `LITTLEDB_API_KEY` from a secret in your backend. Send it as `Authorization: Bearer <project-key>` or `x-api-key: <project-key>`.
+
+The key selects the project. For example, a key created in `my-project` can make the calls below for that project. Keep keys out of browser code.
+
+| Scope | Use it for |
+| --- | --- |
+| `ingest` | Send traces, spans and application scores. This scope also grants `feedback`. |
+| `feedback` | Send or withdraw end-user feedback. |
+| `read` | Read project data and resolve a version. |
+| `write` | Change project data, such as a dataset or issue. |
+| `admin` | Grants the other project scopes. |
+
+Try a read with a key that has `read`. The response is a JSON object with a `traces` array, which may be empty, and a `nextCursor` field. `nextCursor` is `null` when there’s no next page.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  "$LITTLEDB_URL/v1/traces?limit=1"
+```
+
+## 2. Send traces
+
+| Route | Scope | What you send or get |
+| --- | --- | --- |
+| `POST /v1/ingest` | `ingest` | Send `traces`, `spans` and/or `scores` in one JSON object. You get accepted counts. |
+| `POST /v1/otlp/v1/traces` | `ingest` | Send an OTLP/HTTP trace export as JSON or protobuf. You get an OTLP response in that format. |
+
+A trace needs `id` and `startTime`. A span needs `id`, `traceId`, `name` and `startTime`. Use ISO 8601 timestamps with an offset or Unix milliseconds. Keep IDs stable when retrying a batch.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"traces":[{"id":"support-turn-001","harness":"support","name":"Support reply","sessionId":"support-session-001","startTime":"2026-01-15T09:00:00Z"}]}' \
+  "$LITTLEDB_URL/v1/ingest"
+```
+
+This example sends one trace. Use the time your own trace started in `startTime`.
+
+If your app already exports OpenTelemetry traces, set the exporter endpoint to `$LITTLEDB_URL/v1/otlp/v1/traces` and pass the same authorization header. To send an existing OTLP/HTTP JSON export from a file, use this command.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data-binary @otlp-traces.json \
+  "$LITTLEDB_URL/v1/otlp/v1/traces"
+```
+
+## 3. Resolve which version to run
+
+| Route | Scope | What you send or get |
+| --- | --- | --- |
+| `POST /v1/resolve` | `read`. Add `ingest` to send `bootstrap` or `schema`. | Send a subject’s `kind` and `slug`. The result includes the selected version and its `content`. |
+| `POST /v1/resolve/batch` | `read`. Add `ingest` if any item sends `bootstrap` or `schema`. | Send `{"items":[...]}` with 1–100 resolve requests. You get a result per item in request order. |
+
+Use `harness` or `workflow` for `kind`. Pass a stable `stickyKey`, such as your session ID, to keep a conversation on the same side of a trial. See [Resolve: which version to run](/docs/littledb#resolve-which-version-to-run) for bootstrap behavior.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"kind":"harness","slug":"support","stickyKey":"support-session-001"}' \
+  "$LITTLEDB_URL/v1/resolve"
+```
+
+Use an existing subject to get a version. The response’s `mode` tells you how the version was selected. A result with `mode: "none"` has no version to run.
+
+## 4. Record scores and feedback
+
+| Route | Scope | What you send or get |
+| --- | --- | --- |
+| `POST /v1/scores` | `ingest` | Send `{"scores":[...]}`. Each score needs a `traceId`, `name` and a numeric `value` or text `label`. |
+| `DELETE /v1/scores/:id` | `write` | Remove a score by its ID. |
+| `POST /v1/feedback` | `feedback` | Send a user’s answer for a trace or for the latest trace in a session. You get the trace ID and scores. |
+| `DELETE /v1/feedback/:id` | `feedback` | Withdraw a feedback report. You get a removed count. |
+| `GET /v1/feedback` | `read` | List feedback. Filter by trace, session, sentiment or tag. |
+| `GET /v1/feedback/summary` | `read` | Read totals and score summaries. |
+
+Send your app’s numeric outcome as a score. Send a user’s thumbs, rating, comment or survey answers as feedback. Reuse the feedback `id` when the answer changes. If you use `revision`, increase it on each change and withdrawal.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"scores":[{"id":"support-turn-001-resolved","traceId":"support-turn-001","name":"resolved","value":1,"source":"app"}]}' \
+  "$LITTLEDB_URL/v1/scores"
+
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"id":"support-feedback-001","traceId":"support-turn-001","revision":1,"thumbs":"up"}' \
+  "$LITTLEDB_URL/v1/feedback"
+```
+
+With the example trace, the feedback response contains a thumbs score. See [User feedback](/docs/littledb/feedback) for browser forwarding and feedback on selected text.
+
+## 5. Read traces and sessions
+
+| Route | Scope | What you get |
+| --- | --- | --- |
+| `GET /v1/traces` | `read` | Trace summaries. Filter by subject, session, environment or time range. |
+| `GET /v1/traces/:id` | `read` | One trace, its spans and scores. |
+| `GET /v1/sessions` | `read` | Session summaries. Filter by subject, user, how the run started or run status. |
+| `GET /v1/sessions/:id` | `read` | Runs in one session. Add `?include=spans` to include their spans. |
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  "$LITTLEDB_URL/v1/traces/support-turn-001"
+```
+
+You’ll get the trace from step 2 with any scores written since then. On list routes that return a cursor, pass it back to the same route for the next page.
+
+## 6. Build a dataset and compare versions
+
+Use a subject such as `harness:support` that already exists. Use the dataset ID returned when you create one. Experiments compare a candidate version with a baseline on dataset items.
+
+| Route | Scope | What you send or get |
+| --- | --- | --- |
+| `GET /v1/datasets` | `read` | List datasets. |
+| `POST /v1/datasets` | `write` | Create a dataset with `name` and optional `subject` and `description`. |
+| `GET /v1/datasets/:id` | `read` | Read a dataset and its items. |
+| `POST /v1/datasets/:id/items` | `write` | Add `items` with `input` and optional `expected`, `split` and `metadata`. |
+| `POST /v1/datasets/:id/from-traces` | `write` | Add items from `traceIds`. Use `expected: "output"` to copy the output or `"none"` to leave it empty. |
+| `PATCH /v1/datasets/:id/items/:itemId` | `write` | Edit an item’s input, expected value, split, archive state or metadata. |
+| `GET /v1/experiments` | `read` | List experiments by subject, proposal or status. |
+| `POST /v1/experiments` | `write` | Start an experiment with `subject`, `datasetId` and `candidateVersionId`. You can specify a `baselineVersionId`, `split`, `repetitions` or `evaluatorIds`. |
+| `GET /v1/experiments/:id` | `read` | Read the experiment summary and item results. |
+| `POST /v1/experiments/:id/cancel` | `write` | Cancel an experiment. |
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"name":"support-scenarios","subject":"harness:support"}' \
+  "$LITTLEDB_URL/v1/datasets"
+```
+
+You’ll get a `dataset` with an ID. Use the returned ID when adding items. Set each item’s `split` to `dev` for development or `holdout` for checks you keep out of the reviewer’s examples.
+
+Use a key with `read` to check the results for your subject.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  "$LITTLEDB_URL/v1/experiments?subject=harness%3Asupport"
+```
+
+See [Experiments and the eval worker](/docs/littledb/experiments) to add items and run the comparison in your app.
+
+## 7. Propose a change or report a problem
+
+| Route | Scope | What you send or get |
+| --- | --- | --- |
+| `GET /v1/proposals` | `read` | List proposals. Filter by subject, status or tab. |
+| `GET /v1/proposals/:id` | `read` | Read a proposal and the issues it addresses. |
+| `POST /v1/proposals` | `write` | Send `subject`, `title` and either full `candidate` content or top-level `changes`. You can associate evidence and issues. |
+| `GET /v1/issues` | `read` | List issues by subject, severity or state. |
+| `GET /v1/issues/:ref` | `read` | Read an issue by ID or number, with its runs and fixes. |
+| `POST /v1/issues` | `write` | Send `subject` and `title`. You can add a `summary`, `severity` and `traceIds` from the same subject. |
+| `PATCH /v1/issues/:ref` | `write` | Edit issue details, such as its title, summary or severity. |
+
+Create an issue for an existing harness. You’ll get `201` and the issue object.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"subject":"harness:support","title":"Reply left out the delivery date","severity":"low"}' \
+  "$LITTLEDB_URL/v1/issues"
+```
+
+When proposing a fix, set `baseVersionId` to the version you started from. In `changes`, each supplied field replaces the corresponding top-level value, and `null` removes that field. Project policy determines when a proposal gets evaluated or goes live.
+
+To follow those changes, list proposals for the subject with a key that has `read`.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  "$LITTLEDB_URL/v1/proposals?subject=harness%3Asupport"
+```
+
+## 8. Inspect a managed agent
+
+Use the same LittleDB origin and project key to inspect the managed agents in your project.
+
+| Route | Scope | What you get |
+| --- | --- | --- |
+| `GET /v1/agents` | `read` | Project agents with production and branch details. |
+| `GET /v1/agents/:agent` | `read` | One agent, its branches and versions. |
+| `GET /v1/agents/:agent/history` | `read` | Branch and version changes. |
+| `GET /v1/agents/:agent/schedules` | `read` | Schedule metadata for production. |
+| `GET /v1/agents/:agent/settings` | `read` | User mode, allowed origins, limits and secret names or scopes. |
+| `GET /v1/agents/:agent/users` | `read` | User summaries for production or a branch. |
+| `PATCH /v1/agents/:agent/settings` | `write` | Change `users`, `allowedOrigins` or supported `limits`. |
+| `POST /v1/agents/:agent/promote` | `write` | Promote a version using `from` and optional `to`. |
+| `POST /v1/agents/:agent/rollback` | `write` | Roll back with optional `branch` and `to`. |
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  "$LITTLEDB_URL/v1/agents/support"
+```
+
+You’ll see the agent’s versions and branches when managed agents are configured. See [Connect a website](/docs/littledb/managed-agents/website) to send a chat message using the agent’s connection URL.
+
+## Limits
+
+- Check the HTTP status and the JSON `error.code` and `error.message` on failure. For `401`, check your key. For `403`, check its scopes. For `404`, check the origin and resource ID.
+- If `GET /v1/agents` or `GET /v1/agents/:agent` returns `403` and asks you to check the project link, verify that the managed agents service is linked to your LittleDB project.
+- For `409`, read the conflict details before retrying. Split an oversized batch if you get `413`. Honor a retry delay on `429`.
+- Keep the whole response cursor for each list. Use the same filters when you request the next page.
+
+## Next
+
+- [LittleDB with Little Harness](/docs/littledb/harness) to resolve and trace turns from your code.
+- [Experiments and the eval worker](/docs/littledb/experiments) to run dataset checks from your app.
+- [CLI](/docs/littledb/cli) to manage deployed agents from your terminal.

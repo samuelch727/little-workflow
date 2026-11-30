@@ -13,8 +13,14 @@ permissions:
 
 jobs:
   verify:
-    name: Build, lint, typecheck, test
-    runs-on: ubuntu-latest
+    name: Build, lint, typecheck, test (${{ matrix.runner }})
+    # x64 and arm64: GitHub's hosted runners are free for public repositories,
+    # and the private repository's CI runs on x64 only (27 Nov 2026).
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
 
     env:
       CI: true

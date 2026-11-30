@@ -1,7 +1,14 @@
 {
   "title": "LittleDB",
-  "description": "Traces, versions and experiments · private source",
+  "description": "Managed agents, traces, versions and experiments",
   "icon": "Database",
-  "pages": ["index", "harness", "workflow", "memory", "feedback", "experiments", "guardrails"],
+  "pages": [
+    "index", "quickstart",
+    "---Managed agents---", "...managed-agents",
+    "---Your own service---", "harness", "workflow", "private-network",
+    "---Improve---", "memory", "feedback", "experiments", "evals", "guardrails",
+    "---Account---", "account",
+    "---Reference---", "cli", "api"
+  ],
   "root": true
 }

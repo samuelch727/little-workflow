@@ -227,6 +227,7 @@ export type AgentManifest = {
   readonly format: 1;
   /** The agent's tools, as the model sees them. `client` tools run in the website. */
   readonly tools: readonly ManifestTool[];
+  readonly mcp?: readonly ManifestMcpServer[] | undefined;
   readonly skills: readonly string[];
   /** Older deployments list ids only; they remain readable but cannot run until redeployed. */
   readonly schedules: readonly (string | ScheduleSpec)[];
@@ -235,13 +236,117 @@ export type AgentManifest = {
   readonly instructions: boolean;
   /** True when `agent.ts` exports `managed`: settings LittleDB versions and improves. */
   readonly managed?: boolean | undefined;
+  /** Resolve-only managed content includes a version-bound, read-only knowledge mount. */
+  readonly managedKnowledge?: true | undefined;
   /** `agent.ts`'s `sandbox` export: commands just-bash cannot run go to a container this size. */
   readonly sandbox?: SandboxSpec | undefined;
   /** The SDK versions the folder was built against. */
   readonly sdk: { readonly harness?: string | undefined; readonly ai?: string | undefined };
   /** Every source file and its hash, so a version says exactly what went in. */
   readonly files: Readonly<Record<string, string>>;
+  /** Full hashes for the retained folder, when the deploy captured it. */
+  readonly source?: readonly import("./source.js").SourceFile[] | undefined;
 };
+
+export type ManifestMcpServer = {
+  readonly id: string;
+  readonly description: string;
+  readonly transport: "http" | "sse";
+  /** Origin and path only. */
+  readonly url: string;
+  readonly auth:
+    | { readonly mode: "none" }
+    | { readonly mode: "agent"; readonly header: string; readonly scheme?: "bearer"; readonly secret: string }
+    | { readonly mode: "user"; readonly scopes?: readonly string[] };
+};
+
+/** A validation error from the MCP manifest parser. */
+export class ManifestMcpError extends Error {
+  override readonly name = "ManifestMcpError";
+}
+
+const manifestMcpEntryReasons = {
+  server: "must be a server object.",
+  id: "must have a valid, unique server id.",
+  description: "needs a description.",
+  transport: "transport must be http or sse.",
+  url: "URL must be an absolute HTTP or HTTPS URL.",
+  userinfo: "URL cannot contain userinfo.",
+  auth: "needs an auth object.",
+  header: "agent auth needs a safe HTTP header.",
+  secret: "agent auth must name a secret in UPPER_SNAKE_CASE.",
+  bearer: "bearer auth requires the authorization header.",
+  scopes: "user auth scopes must be strings.",
+  mode: "has an unknown MCP auth mode.",
+} as const;
+
+const manifestMcpDiagnostics = new WeakMap<object, string>();
+
+/** Read the parser's original diagnostic by identity, independently of Error.message. */
+export function manifestMcpDiagnostic(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null ? manifestMcpDiagnostics.get(error) : undefined;
+}
+
+function manifestMcpError(reason: "list" | keyof typeof manifestMcpEntryReasons, index?: number): ManifestMcpError {
+  const isEntryIndex = typeof index === "number" && Number.isInteger(index) && index >= 0 && index < 0xffff_ffff;
+  const diagnostic = reason !== "list" && isEntryIndex
+    ? `mcp[${index}] ${manifestMcpEntryReasons[reason]}`
+    : "mcp must be a list of HTTP or SSE servers.";
+  const error = new ManifestMcpError(diagnostic);
+  manifestMcpDiagnostics.set(error, diagnostic);
+  return error;
+}
+
+/** A missing MCP field in an older deployment describes an empty list. */
+export function parseManifestMcp(value: unknown): readonly ManifestMcpServer[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw manifestMcpError("list");
+  const ids = new Set<string>();
+  return value.map((entry: unknown, index) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw manifestMcpError("server", index);
+    const { id, description, transport, url, auth } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id) || ids.has(id)) throw manifestMcpError("id", index);
+    ids.add(id);
+    if (typeof description !== "string" || description.trim() === "") throw manifestMcpError("description", index);
+    if (transport !== "http" && transport !== "sse") throw manifestMcpError("transport", index);
+    const endpoint = manifestMcpUrl(url, index);
+    return { id, description, transport, url: endpoint, auth: parseManifestMcpAuth(auth, index) };
+  });
+}
+
+function manifestMcpUrl(value: unknown, index: number): string {
+  if (typeof value !== "string") throw manifestMcpError("url", index);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw manifestMcpError("url", index);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw manifestMcpError("url", index);
+  if (url.username !== "" || url.password !== "" || /^[a-z]+:[/\\]*[^/?#\\]*@/i.test(value.trim())) throw manifestMcpError("userinfo", index);
+  return `${url.origin}${url.pathname}`;
+}
+
+function parseManifestMcpAuth(value: unknown, index: number): ManifestMcpServer["auth"] {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw manifestMcpError("auth", index);
+  const { mode, header, scheme, secret, scopes } = value as Record<string, unknown>;
+  switch (mode) {
+    case "none": return { mode };
+    case "agent": {
+      if (typeof header !== "string" || !HEADER_NAME.test(header) || ["host", "cookie", "content-length", "content-type"].includes(header.toLowerCase())) {
+        throw manifestMcpError("header", index);
+      }
+      if (typeof secret !== "string" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(secret)) throw manifestMcpError("secret", index);
+      if (scheme !== undefined && (scheme !== "bearer" || header.toLowerCase() !== "authorization")) throw manifestMcpError("bearer", index);
+      return { mode, header: header.toLowerCase(), secret, ...(scheme === undefined ? {} : { scheme }) };
+    }
+    case "user": {
+      if (scopes !== undefined && (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string"))) throw manifestMcpError("scopes", index);
+      return { mode, ...(scopes === undefined ? {} : { scopes: [...scopes] }) };
+    }
+    default: throw manifestMcpError("mode", index);
+  }
+}
 
 /** Timer metadata is public to the service; the prompt and input stay in the agent's bundle. */
 export type ScheduleSpec = {

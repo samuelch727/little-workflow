@@ -1,0 +1,4 @@
+{
+  "title": "Managed agents",
+  "pages": ["index", "try", "versions", "website", "secrets", "schedules", "users"]
+}

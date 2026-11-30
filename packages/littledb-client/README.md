@@ -2,7 +2,7 @@
 
 The LittleDB client for Little Harness and Little Workflow apps: one URL and one API key.
 
-> `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+> `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 
 LittleDB is the product of the Little stack: tracing and self-improvement for agents. Little
 Harness and Little Workflow are the SDK that feeds it, and this client is the connection: it
@@ -39,6 +39,75 @@ npx @little-stack/littledb@alpha deploy agents --all --branch dev --dry-run
 
 The client needs a LittleDB account; the server is not open source.
 Installing this client does not install or deploy the server.
+
+### Behind a proxy
+
+The `littledb` CLI automatically uses `HTTPS_PROXY` / `HTTP_PROXY` (or
+`https_proxy` / `http_proxy`), including URL credentials, and honors `NO_PROXY` /
+`no_proxy` for internal hosts. This requires Node.js **22.21.0+ or 24.5.0+**.
+An explicit `NODE_USE_ENV_PROXY` value is preserved; otherwise the CLI restarts
+once with it enabled, preserving piped chat input. Percent-encode reserved
+`@`, `:` and `/` characters in proxy usernames and passwords. `--verbose` prints
+the safe request cause chain.
+
+For company HTTPS inspection, trust your company CA with
+`NODE_EXTRA_CA_CERTS=/path/company-ca.pem`, or use
+`NODE_OPTIONS=--use-system-ca` on a Node version that supports system CAs.
+See Node's [enterprise network configuration](https://nodejs.org/learn/http/enterprise-network-configuration).
+This automatic startup applies to the CLI; apps using `createLittleDB` configure
+their own transport or Node proxy environment.
+
+### Behind a proxy in an app
+
+Set these variables **before starting Node** when the app uses the built-in `fetch`:
+
+```sh
+export NODE_USE_ENV_PROXY=1
+export HTTPS_PROXY=http://synthetic-user:password@proxy.example:8080
+export NO_PROXY=localhost,.internal.example
+export NODE_EXTRA_CA_CERTS=/path/company-ca.pem
+node app.mjs
+```
+
+Environment-proxy support requires **Node 22.21.0+ on the 22 line, or 24.5.0+**.
+Percent-encode `@`, `:`, `/` and spaces in proxy credentials. `NO_PROXY` deliberately
+bypasses the proxy for listed hosts. `NODE_EXTRA_CA_CERTS` adds the company CA when
+HTTPS is inspected; `NODE_OPTIONS=--use-system-ca` uses the system trust store on
+supported Node versions. Expired or mismatched certificates need their dates or
+names corrected. On older Node, pass a proxy-aware `fetch` to `createLittleDB({ fetch })`.
+The app controls its transport; the library does not restart it or replace its dispatcher.
+
+Check the connection at startup when you want an explicit failure:
+
+```ts
+const result = await db.check({ timeoutMs: 5_000 }); // optional AbortSignal: signal
+console.log(result.url); // API base ending in /v1
+```
+
+`check()` sends `POST /v1/ingest` with `{}`, then `GET /v1/subjects` without filters.
+It proves that the key can both send (`ingest`) and read (`read`) from a JSON object
+for ingest and a JSON object with a `subjects` array for read. An intercepted page or
+an unexpected response shape rejects with `code: "unexpected_response"`, preserving
+the HTTP status and giving URL/proxy/filter guidance without printing the body.
+A wrong key rejects with HTTP 401; LittleDB's `forbidden` error names the missing permission. Without `read`, resolve
+fails and the app runs its bootstrap. It creates or changes no project data;
+authentication can update the key's usage records and last-used time.
+The timeout applies to each request. Checks never retry, flush queued items or affect
+the resolve breaker. The offline client returns `{ ok: true, offline: true, url }`
+without a request.
+
+Connection failures keep `LittleDBError.status === 0`, `code` (`network` or `timeout`),
+and the original `cause`. The new readonly `problem` and `hint` give safe diagnostics:
+`proxy_unused`, `proxy_auth` (407), `proxy_refused` (other CONNECT status),
+`proxy_unreachable`, `tls`, `unreachable` or `unknown`. Messages include the deepest
+bounded cause and an actionable hint when known; timeouts include the duration.
+A custom `fetch` or an intentional `NO_PROXY` bypass is never called `proxy_unused`.
+If proxy opt-in is set but DNS still fails for the LittleDB hostname itself, the
+hint explains that Node reads proxy variables only at startup. Set them before
+starting Node, rather than in an application-loaded `.env` file or a runtime assignment;
+use Node 22.21+ on the 22 line, or 24.5+.
+Messages and hints strip URL credentials and the API key. The original `cause` is
+retained for inspection; use the safe message/hint for logging.
 
 ## Resolve: which version to run
 
@@ -118,6 +187,12 @@ what the sandbox said it cost, from the harness's `harness.runtime.usage` event;
 measures the Tier 0 share and the infrastructure cost per turn from it. Pass `traceId` to put
 every turn of a session in one trace instead, each turn a child of a root span; an eval worker
 does this. `captureContent: false` sends only structure and numbers.
+
+The tracer queues a running root span as a standalone turn
+starts and updates it once the user's input is known. Model and tool spans are
+queued as running with any captured input, then updated with their result,
+usage or error. Refused model tool calls produce one error span. Steps that
+finish within the same ingest batch can appear already complete.
 
 ### A session, start to finish
 
@@ -317,6 +392,98 @@ and selection; the handler scopes them to the authorized user.
 Selected quotes, context and expected text are stored content, like comments; treat them as
 untrusted user data and avoid putting personal information in them.
 
+## Mask what is sent
+
+After Harness `trace.redaction` and content switches run, the client’s optional
+synchronous `redact` hook sees each trace, span, score, feedback request and
+eval completion before queueing or sending. It also works
+with `littleDBFromEnv({ redact })` and `testLittleDB({ redact })`. Offline never calls it.
+
+```ts
+import { littleDBFromEnv, redactStrings } from "@little-stack/littledb";
+
+const db = littleDBFromEnv({
+  redact: redactStrings((text) => text.replace(/[A-Z][12]\d{8}/g, "[id]")),
+});
+```
+
+The hook receives `{ kind, value }`, may edit its owned `value` or return a new value,
+and must return that value synchronously, even after an in-place edit. Returning nothing
+withholds the item (`redaction not_json`). Keep it fast: it runs on the app’s path. With redaction
+enabled, the client projects known contract fields, materializes incoming JSON once
+(as normal serialization does, including `Date`/`toJSON`), and copies before and after
+the hook. The hook sees the resulting text. A separate comparison snapshot stays
+untouched. Only independently owned admitted JSON is queued, merged, sent and retried;
+later caller or hook mutations cannot change it. Without `redact`, existing copy and
+serialization behavior is unchanged.
+
+Only the following fields are content and may change:
+
+| Kind | Content fields |
+| --- | --- |
+| Trace | `input`, `output`, `metadata`, `trigger.from`, `trigger.label` |
+| Span | `input`, `output`, `attributes`, `error.message` |
+| Score | `comment`, `metadata` |
+| Feedback | `comment`, `expected`, `metadata`, `answers[].text`, `selection.quote`, `selection.prefix`, `selection.suffix` |
+| Eval completion | `output`, `error`, `scores[].comment` |
+
+Every other field is structure and must retain its presence and value. This includes
+ids and parent links, `sessionId`, `userId`, slugs, names, kinds, types, statuses,
+sources, labels, tags, roles, `survey`, model/provider, timestamps, usage/cost/compute,
+the other trigger fields, `error.type`, ratings, answer `question`/`value`/`scale`/`choice`,
+selection `start`/`end`/`path`/`ref`, and completion worker/attempt/trace identities and
+score names/values/labels. Answer and score entry counts and order stay fixed.
+
+`redactStrings(fn)` visits every string value **and object key** inside content, at any
+depth. Its context is `{ kind, path, key }`; `path` is an array of the original property
+names and array indexes, and `key` is true for an object key. For example, to leave keys
+alone, use `redactStrings((text, { key }) => key ? text : mask(text))`. If you mask keys,
+keep replacements distinct, such as `redactStrings(text => text.replaceAll("A123456789",
+"[person-1]").replaceAll("B223456789", "[person-2]"))`. Colliding keys withhold the item.
+
+Numbers and booleans are not strings, so the helper leaves them as given. Use Harness
+`trace.redaction.metadataKeys` to remove entire fields such as numeric salaries. Structure
+is not masked: use pseudonymous ids and avoid putting personal data in structural fields.
+Unknown contract fields are not sent with redaction enabled. Returned data must be plain
+JSON: no getters, functions, serializers, class instances, cycles or non-finite numbers.
+An object property with `undefined` is omitted.
+
+Caller input is validated before the hook: invalid traces, spans and scores keep their
+existing `Error` and `operation: "ingest"`; invalid feedback keeps its `TypeError` and
+validation message. The hook is not called for these items.
+
+A throwing/async hook, invalid returned JSON/schema, key collision or structural change
+withholds the item. Replacements must still meet field limits: an empty `comment` or a
+`selection.prefix` longer than 64 characters withholds the item (`redaction invalid`). Queued items increment `stats().dropped` and report `onError` with
+`operation: "redact"`; other batch items can still send. Feedback rejects before any flush
+or request. A worker reports only its original claim identities and the fixed error
+“LittleDB withheld this run because redaction failed.” and counts the run as failed.
+Errors identify the kind and the item’s structural `id` when present, with fixed diagnostics (`threw`, `async`, `not_json`, `invalid`, `changed`,
+`key_collision`) and known structural field names, with no content payload, hook message or cause.
+Catch inside your hook to debug its own exception. Promises/thenables are never awaited;
+rejections from native promises returned by an async hook are suppressed.
+
+Mask both output and selection text consistently. A selection that cuts through a masked
+value may not anchor. If masking renames a content key named by `selection.path`, the
+selection reports not found: the path is structural and is not rewritten. Offsets are
+also unchanged. A masked input replays as the masked text in experiments.
+
+This boundary does not cover `resolve` (bootstrap, schema and session id/sticky key),
+workflow plan uploads, agent-made workflow definitions, managed memory, or `db.request`.
+`sessionId` and `userId` are sent as given,
+and numbers and other structural fields are outside string masking.
+
+```ts
+import { testLittleDB } from "@little-stack/littledb/testing";
+
+const t = testLittleDB({
+  redact: redactStrings(text => text.replaceAll("A123456789", "[id]")),
+});
+t.db.ingest({ traces: [{ id: "test-turn", startTime: Date.now(), input: "A123456789" }] });
+await t.db.shutdown();
+if (JSON.stringify(t.requests).includes("A123456789")) throw new Error("Unmasked test ID");
+```
+
 ## Trace a workflow
 
 ```ts
@@ -438,7 +605,12 @@ not graded.
 proposals) and throws `LittleDBError` (`status`, `code`, `retryable`). `db.ingest(batch)` queues
 raw traces, spans and scores; `db.flush()` sends the queue now; `db.stats()` counts what was
 queued, sent and dropped. `onError` hears about problems off the app's path (by default a
-`console.warn`, once a minute per kind).
+`console.warn`, once a minute per operation and problem; a changed machine-readable cause
+code is shown immediately). HTTP failures are grouped by operation, status and code,
+so different run IDs or paths do not multiply warnings. Items withheld by `redact` are grouped
+by redaction reason, so a new reason is shown immediately. For a failed ingest batch the context also includes `dropped` and `attempts`,
+and the default warning says, for example, `dropped 37 items after 5 attempts`.
+Non-retryable rejections report the actual attempt count.
 
 Prefer OpenTelemetry? LittleDB also takes OTLP/HTTP traces (JSON or protobuf) at `POST /v1/otlp/v1/traces` with the
 same API key.
@@ -477,7 +649,8 @@ echo "Say hello in one sentence." | npx @little-stack/littledb@alpha chat suppor
 
 Commands retain the agent tool's arguments:
 
-- `build [folder] [--out file]`, `deploy [folder] [--all --branch name] [--dry-run]`.
+- `build [folder] [--out file]`, `deploy [folder] [--all --branch name] [--dry-run] [--no-source]`.
+- `pull <agent> [dir] [--force]` writes the production deployment's retained source to the named directory, which defaults to the agent name. With a LittleDB management key with read and deploy scopes, pull also writes the published version’s instructions and original knowledge files. Agents created with the New agent form include an `agent.ts` that keeps using the managed instructions, model, and knowledge when you add a tool and redeploy to the same agent.
 - `agents`, `status <agent>`, `versions <agent> [--branch name]`, `history <agent>`.
 - `promote <agent> <branch|vN> [--to branch]`, `rollback <agent> [--branch name] [--to vN]`, `production <agent> <branch>`, `branch delete <agent> <branch>`, `url <agent> [--branch name]`.
 - `chat <agent|url> [--branch name]` reads a piped message or opens an interactive terminal.
@@ -490,8 +663,20 @@ Commands retain the agent tool's arguments:
 
 Deployment output names the reporting organization/project and next chat/promote commands. `deploy --rotate-tracing-key` explicitly replaces the project's tracing key and invalidates its previous copy, potentially affecting another service. No rotation happens automatically. Demo-model starters warn that replies are canned.
 
+Deploy retains source by default. It skips environment files, common credential files, generated directories, symbolic links and the top-level `knowledge/` directory. Use `--no-source` to skip retaining the folder. Pull uses a deploy-capable key and includes live instructions for a managed agent when signed in with a LittleDB management key. Review the listed changes before using `--force` to overwrite edited files. Pull leaves unrelated local files in place.
+
 The browser client and protocol are available as `@little-stack/littledb/agents/client` and `/agents/protocol`; Node bundling is `/agents/bundle`. The package root does not load esbuild or TypeScript. Operator commands `dev`, `admin`, `init` and `link` remain in the private `littledb-agents` executable.
 
-The extra subpaths `/agents/cli`, `/agents/cli/git`, `/agents/bundle/plugins`,
+The extra subpaths `/agents/cli`, `/agents/cli/git`, `/agents/bundle/compiler`, `/agents/bundle/plugins`,
 `/agents/bundle/provenance` and `/agents/bundle/workspace` are internal integration
 points for LittleDB’s own tool and may change without notice.
+
+### Make a REST request
+
+Use `littledb api` with the saved terminal login to make one `/v1` request manually.
+
+```sh
+littledb api GET '/v1/traces?limit=1' --project demo-project
+```
+
+The path is relative to the signed-in LittleDB origin. You can pass a JSON request body with `--data '<json>'` or read it from a file with `--data @file`. Project selection uses `--project`, then `LITTLEDB_PROJECT`, then the saved project. LittleDB enforces the saved key's scopes. The command prints successful JSON to stdout and reports redirects and HTTP errors by status.

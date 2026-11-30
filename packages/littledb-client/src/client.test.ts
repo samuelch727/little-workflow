@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createLittleDB, scoreId } from "./client.js";
+import { UsageSchema } from "./contract.js";
 import { createExporter } from "./exporter.js";
 import { LittleDBError, apiBase, createTransport } from "./http.js";
 import { createResolver } from "./resolve.js";
@@ -101,21 +102,28 @@ describe("exporter", () => {
     const fake = fakeLittleDB();
     const transport = createTransport({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch });
     const exporter = createExporter({ transport, onError: () => {}, flushIntervalMs: 60_000 });
+    const endTime = "2026-10-01T00:00:01.000Z";
     exporter.enqueue({
       traces: [{ id: "t1", startTime: at, tags: ["a"], metadata: { x: 1 } }],
-      spans: [{ traceId: "t1", id: "s1", name: "turn", status: "running", startTime: at, attributes: { a: 1 } }],
+      spans: [{ traceId: "t1", id: "s1", name: "model", type: "llm", status: "running", startTime: at,
+        model: "fixture-model", provider: "fixture", input: { messages: ["Question"] }, attributes: { step: 1 } }],
       scores: [{ id: "sc1", traceId: "t1", name: "ok", value: 0 }],
     });
     exporter.enqueue({
       traces: [{ id: "t1", startTime: at, userId: "u", tags: ["b"], metadata: { y: 2 } }],
-      spans: [{ traceId: "t1", id: "s1", name: "turn", status: "ok", startTime: at, endTime: at, output: "done", attributes: { b: 2 } }],
+      spans: [{ traceId: "t1", id: "s1", name: "model", type: "llm", status: "ok", startTime: at, endTime,
+        output: { text: "Answer", reasoning: "Synthetic reasoning" }, usage: { inputTokens: 10, outputTokens: 5, reasoningTokens: 2 },
+        attributes: { finishReason: "stop" } }],
       scores: [{ id: "sc1", traceId: "t1", name: "ok", value: 1 }],
     });
     await exporter.flush();
     expect(fake.ingestBatches).toEqual([
       {
         traces: [{ id: "t1", startTime: at, userId: "u", tags: ["a", "b"], metadata: { x: 1, y: 2 } }],
-        spans: [{ traceId: "t1", id: "s1", name: "turn", status: "ok", startTime: at, endTime: at, output: "done", attributes: { a: 1, b: 2 } }],
+        spans: [{ traceId: "t1", id: "s1", name: "model", type: "llm", status: "ok", startTime: at, endTime,
+          model: "fixture-model", provider: "fixture", input: { messages: ["Question"] },
+          output: { text: "Answer", reasoning: "Synthetic reasoning" }, usage: { inputTokens: 10, outputTokens: 5, reasoningTokens: 2 },
+          attributes: { step: 1, finishReason: "stop" } }],
         scores: [{ id: "sc1", traceId: "t1", name: "ok", value: 1 }],
       },
     ]);
@@ -229,6 +237,25 @@ describe("score", () => {
 });
 
 describe("usage", () => {
+  it.each([
+    [{ outputTokens: 50, outputTokenDetails: { reasoningTokens: 8 }, reasoningTokens: 3 }, { outputTokens: 50, reasoningTokens: 8 }],
+    [{ outputTokens: 50, reasoningTokens: 3 }, { outputTokens: 50, reasoningTokens: 3 }],
+    [{ outputTokens: 50, outputTokenDetails: { reasoningTokens: 0 }, reasoningTokens: 3 }, { outputTokens: 50 }],
+    [{ outputTokens: 50 }, { outputTokens: 50 }],
+    [{ outputTokens: 2, outputTokenDetails: { reasoningTokens: 8 } }, { outputTokens: 2, reasoningTokens: 2 }],
+    [{ outputTokens: 0, reasoningTokens: 8 }, { outputTokens: 0 }],
+    [{ reasoningTokens: 3 }, { reasoningTokens: 3 }],
+  ])("maps reasoning usage %j", (usage, expected) => {
+    expect(toLittleDBUsage(usage)).toEqual(expected);
+  });
+
+  it("accepts optional, nonnegative integer reasoning usage", () => {
+    expect(UsageSchema.parse({ reasoningTokens: 0 })).toEqual({ reasoningTokens: 0 });
+    expect(UsageSchema.parse({ outputTokens: 5 })).toEqual({ outputTokens: 5 });
+    expect(UsageSchema.safeParse({ reasoningTokens: -1 }).success).toBe(false);
+    expect(UsageSchema.safeParse({ reasoningTokens: 1.5 }).success).toBe(false);
+  });
+
   it("takes cache reads and writes out of the AI SDK's input total", () => {
     expect(
       toLittleDBUsage({ inputTokens: 1000, outputTokens: 50, inputTokenDetails: { noCacheTokens: 100, cacheReadTokens: 800, cacheWriteTokens: 100 } }),

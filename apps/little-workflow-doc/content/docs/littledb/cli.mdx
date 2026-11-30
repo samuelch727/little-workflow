@@ -1,0 +1,311 @@
+---
+title: CLI
+description: Sign in, deploy, run and inspect agents with the published LittleDB command.
+---
+
+You’ll be able to sign in to your LittleDB, deploy and try an agent, and look up the command for each follow-up task.
+
+## Setup
+
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers the `alpha` tag at `0.2.0-alpha.5`.
+
+```bash
+npx @little-stack/littledb@alpha --help
+```
+
+You’ll see the command list. Use `help` or `--help` to print it again.
+
+**2. Sign in and check your project.** Replace the example origin and project slug with yours.
+
+```bash
+npx @little-stack/littledb@alpha login --url https://your-littledb.example --project my-project
+npx @little-stack/littledb@alpha whoami
+```
+
+`login [--url <origin>] [--project <slug>] [--key <management-key>]` prints a browser link and a code. Open the link and ask an owner or admin to approve. Here’s an excerpt with example values.
+
+```text
+Open https://your-littledb.example/cli/ABCD-EFGH
+Code: ABCD-EFGH
+Signed in to my-project / my-project.
+```
+
+`whoami [--url <origin>] [--project <slug>] [--key <management-key>]` prints the origin, organization, project and scopes. A browser sign-in saves `read` and `deploy` scopes. With an explicit key, `login` checks a management key and requires `--project` or `LITTLEDB_PROJECT`.
+
+The CLI checks these sources in order.
+
+| Input | Selection order |
+| --- | --- |
+| LittleDB origin | `--url`, `LITTLEDB_URL`, saved sign-in |
+| Key for managed-agent commands | `--key`, `LITTLEDB_MANAGEMENT_KEY`, `LITTLEDB_AGENTS_KEY`, saved sign-in, older saved agent credentials |
+| Project | `--project`, `LITTLEDB_PROJECT`, saved sign-in, older saved agent configuration |
+| Managed-agent destination | `LITTLEDB_AGENTS_URL`, destination saved for or discovered from your LittleDB, older saved destination when usable |
+
+Use an origin without a path. The CLI saves sign-in in `~/.config/littledb/config.json`. A saved key is tied to its destination. Management keys need a project, which the CLI sends as `x-littledb-project`. When `whoami` uses an explicit management key, it checks your selected project remotely. Otherwise it can display saved sign-in details.
+
+**3. Clear local sign-in when you’re done.**
+
+```bash
+npx @little-stack/littledb@alpha logout
+```
+
+`logout` removes local sign-in files and prints a confirmation. Revoke the key in LittleDB if you also need to end its access.
+
+## Make a REST request
+
+Use `littledb api` for a single manual request to the LittleDB HTTP API with your saved terminal login.
+
+```bash
+littledb api GET '/v1/traces?limit=1' --project demo-project
+littledb api POST /v1/resolve --data '{"kind":"harness","slug":"demo-harness"}'
+```
+
+To read the same JSON from a file, use `--data @demo-request.json`. The command accepts a canonical `/v1/<route>` path with an optional query string. It uses the saved terminal login at its original LittleDB origin and selects the project from `--project`, `LITTLEDB_PROJECT` or the saved project, in that order. LittleDB checks the saved key's scopes for each request.
+
+Successful JSON goes to stdout. HTTP errors report the status and include short guidance for recognized errors. The command exits unsuccessfully on HTTP errors and stops at redirects. See [HTTP API](/docs/littledb/api) for route and scope requirements.
+
+## Deploy and run
+
+**4. Build, preview and deploy.** Run these from the folder that contains `agents/`. See [Deploy an agent](/docs/littledb/managed-agents) for the folder layout.
+
+```bash
+npx @little-stack/littledb@alpha build agents/support --out support.js
+npx @little-stack/littledb@alpha deploy agents --all --branch dev --dry-run
+npx @little-stack/littledb@alpha deploy agents/support --branch dev -m "Update support instructions"
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `build [folder] [--name <agent>] [--out <file>]` | A local build of one folder, with its size, tools and skills. Use `--out` to save the result. |
+| `deploy [folder] [--branch <branch>] [--name <agent>] [-m <message>] [--dry-run] [--rotate-tracing-key]` | A version for one agent. With `--dry-run`, you get a local preview. Use `--rotate-tracing-key` when the CLI asks you to repair reporting. Rotation invalidates the old key. |
+| `deploy [folder] --all --branch <branch> [-m <message>] [--dry-run] [--rotate-tracing-key]` | A deployment per agent in the folder. Choose the branch explicitly. The agent names come from their folders. |
+
+A single-folder command defaults to the current folder. A workspace deployment defaults to `agents`. A single deploy uses the Git branch name, normalized for LittleDB, or `main` if there’s no named branch.
+
+A successful upload prints the version and connection URLs. Here’s an excerpt with invented values.
+
+```text
+Deployed support v2 to dev.
+  dev URL:      https://agents.your-littledb.example/c/lc_example_dev
+  production URL: https://agents.your-littledb.example/c/lc_example_prod  (serves main v1)
+```
+
+**5. Ask the agent a question.** `chat <agent> [--branch <branch>] [--chat <id>] [--context <json>]` looks up the connection and uses production by default. With a connection URL, use `chat <url> [--chat <id>] [--context <json>]`.
+
+```bash
+npx @little-stack/littledb@alpha chat support --branch dev
+printf '%s\n' 'How do I reset my password?' | npx @little-stack/littledb@alpha chat support --branch dev --chat support-demo
+```
+
+The terminal starts with a line like `support on dev v2. Empty line to quit.` It prints replies after each turn. Type an empty line to leave interactive chat. Piped input sends one turn per nonempty line.
+
+**6. Manage scheduled or incoming work.** Use your production schedule ID in place of `daily`.
+
+```bash
+npx @little-stack/littledb@alpha schedules support
+npx @little-stack/littledb@alpha schedules run support daily
+npx @little-stack/littledb@alpha schedules pause support daily
+npx @little-stack/littledb@alpha schedules resume support daily
+npx @little-stack/littledb@alpha webhooks support --callback-hosts hooks.example.com
+npx @little-stack/littledb@alpha email support
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `schedules <agent>` | Lists production schedules with state and next run. |
+| `schedules run <agent> <id>` | Requests a run and reports whether it was queued. |
+| `schedules pause <agent> <id>` | Pauses the schedule. |
+| `schedules resume <agent> <id>` | Resumes the schedule and prints its next run. |
+| `webhooks <agent> [--callback-hosts <host,...>]` or `webhooks <agent> [--no-callbacks]` | Prints the production webhook URL, whether its secret is set and the allowed callback hosts. The flags replace or clear the callback list. |
+| `email <agent> [--enable or --disable] [--allow <domain-or-address,...>]` | Reads or updates the enabled setting and exact sender rules. The example reads the settings. |
+
+See [Schedules and webhooks](/docs/littledb/managed-agents/schedules) for setup.
+
+**7. Configure access and secrets.** Use your site’s origin in place of the example one. Load `SUPPORT_TOKEN` before using a pipe, or run the set command directly for a hidden prompt.
+
+```bash
+npx @little-stack/littledb@alpha origins support https://app.example.com
+printf '%s' "$SUPPORT_TOKEN" | npx @little-stack/littledb@alpha secrets set support SUPPORT_TOKEN --branch dev
+npx @little-stack/littledb@alpha secrets list support
+npx @little-stack/littledb@alpha secrets rm support SUPPORT_TOKEN --branch dev
+printf '%s' "$SUPPORT_TOKEN" | npx @little-stack/littledb@alpha secrets set SUPPORT_TOKEN --all-agents
+npx @little-stack/littledb@alpha secrets list --all-agents
+npx @little-stack/littledb@alpha secrets rm SUPPORT_TOKEN --all-agents
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `origins <agent> <origin,...>` or `origins <agent> '*'` | Replaces the list of browser origins. Use a quoted `'*'` to allow any origin. |
+| `secrets set <agent> <NAME> [--branch <branch>]` | Sets a value for the agent or one branch. |
+| `secrets list <agent>` | Lists names and scopes for the agent. |
+| `secrets rm <agent> <NAME> [--branch <branch>]` | Removes the agent or branch value. |
+| `secrets set <NAME> --all-agents` | Sets a fallback value for all agents in the project. |
+| `secrets list --all-agents` | Lists project secret names. |
+| `secrets rm <NAME> --all-agents` | Removes the project value. |
+
+The next message loads the new value. A branch value wins over an agent value, and an agent value wins over a project value.
+
+**8. Manage users and retention.** Use the ID from `users list` for export and deletion.
+
+```bash
+npx @little-stack/littledb@alpha users support signed
+npx @little-stack/littledb@alpha users list support --branch dev
+npx @little-stack/littledb@alpha users export support example-user --branch dev --files 0 --out user.json
+npx @little-stack/littledb@alpha retention support
+```
+
+Use a private terminal to retrieve the secret that your backend uses to sign user tokens.
+
+```bash
+npx @little-stack/littledb@alpha user-secret support
+```
+
+Once you’ve checked the branch and user ID, you can request deletion for that user.
+
+```bash
+npx @little-stack/littledb@alpha users delete support example-user --branch dev --yes
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `users <agent> anonymous` or `users <agent> signed` | Chooses how users identify themselves to the agent. |
+| `user-secret <agent> [--rotate]` | Prints the backend signing secret. Use `--rotate` to replace it. |
+| `users list <agent> [--branch <branch>]` | Lists users in production or the selected branch. |
+| `users export <agent> <user> [--branch <branch>] [--files 0 or 1] [--out <file>]` | Exports one user’s data as JSON. Use `--files 0` for chats only and `--out` to write to a file. |
+| `users delete <agent> <user> [--branch <branch>] --yes` | Requests deletion and reports whether it completed. |
+| `retention <agent> [--idle-days <days>]` or `retention <agent> --off` | Reads or updates when idle users are deleted. Use at least seven days when setting a rule. |
+
+[Users](/docs/littledb/managed-agents/users) explains how to issue signed tokens.
+
+## Observe
+
+**9. Inspect what’s deployed.**
+
+```bash
+npx @little-stack/littledb@alpha agents
+npx @little-stack/littledb@alpha status support
+npx @little-stack/littledb@alpha versions support --branch dev
+npx @little-stack/littledb@alpha history support
+npx @little-stack/littledb@alpha url support --branch dev
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `agents` | Lists agents in your project with their production branches and URLs. |
+| `status <agent>` | Shows production, user mode, origins, schedules, branches and recent versions. |
+| `versions <agent> [--branch <branch>]` | Lists deployments and the branches serving them. |
+| `history <agent>` | Lists branch and release history. |
+| `url <agent> [--branch <branch>]` | Prints the production URL or the selected branch URL. |
+
+Here’s an example excerpt from `status support`.
+
+```text
+support
+  production: main v1  https://agents.your-littledb.example/c/lc_example_prod
+```
+
+## Improve
+
+**10. Move a tested version into service.** See [Versions and branches](/docs/littledb/managed-agents/versions) to choose which pointer to move.
+
+```bash
+npx @little-stack/littledb@alpha promote support dev
+npx @little-stack/littledb@alpha rollback support --to v1
+npx @little-stack/littledb@alpha production support dev
+```
+
+Choose one of the commands above for your release. Once a branch is unused, you can delete it.
+
+```bash
+npx @little-stack/littledb@alpha branch delete support dev
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `promote <agent> <branch-or-vN> [--to <branch>]` | Points the destination branch at a tested version. The destination defaults to production. |
+| `rollback <agent> [--branch <branch>] [--to vN]` | Rolls back production or the selected branch. Omit `--to` to use the previous version. |
+| `production <agent> <branch>` | Makes the stable production URL follow the chosen branch. |
+| `branch delete <agent> <branch>` | Removes a branch and its URL. Its versions stay available. |
+
+**11. Choose a model.** Set `MODEL_ID` to a model in the `provider/model` format. The list marks the default with `*` and shows where each agent’s model comes from.
+
+To add a new model with `--own-key`, first set up a provider connection with a project or organization key under **Settings** → **Model providers**. LittleDB also needs a price for the model. If it has none, add one under **Settings** → **Model prices**. If either prerequisite is missing, the command exits with status `1` and reports what to add.
+
+```bash
+npx @little-stack/littledb@alpha models list
+npx @little-stack/littledb@alpha models add "$MODEL_ID" --own-key
+npx @little-stack/littledb@alpha models use "$MODEL_ID" --agent support -m "Try a model on support"
+npx @little-stack/littledb@alpha models use "$MODEL_ID" --agent support --branch dev
+npx @little-stack/littledb@alpha models rm "$MODEL_ID"
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `models [list]` | Lists models and current agent choices. |
+| `models add <provider/model> [--credits or --own-key] [--default]` | Adds or updates a model choice. |
+| `models rm <provider/model>` | Removes a choice. Keep at least one model on the list. |
+| `models use <provider/model> --agent <agent> [--harness <slug>] [-m <reason>] [--now]` | Proposes a production switch for a live agent. `--now` requests an immediate switch. With nothing live, this sets the model choice for the agent. |
+| `models use <provider/model-or-default> --agent <agent> --branch <branch>` | Sets a branch override that uses your key. Use `default` to clear the override. |
+
+For model list, add, remove and production switch, the CLI uses `--littledb-url` first, then the LittleDB origin in the Setup table, then discovery. It looks for an explicit management key, `LITTLEDB_API_KEY` or a saved management key, in that order. A project API key selects its own project. Branch switches use managed-agent credentials.
+
+With a project API key, use `read` to list models, `admin` to add or remove model choices, and `write` to switch production. The add and remove commands update project settings.
+
+**12. Read or adjust credits and limits.** Use the following commands to inspect settings or adjust a specific cap or limit.
+
+```bash
+npx @little-stack/littledb@alpha credits
+npx @little-stack/littledb@alpha credits compute
+npx @little-stack/littledb@alpha limits support --max-steps 10
+```
+
+To remove the per-user daily cap, use `npx @little-stack/littledb@alpha credits caps --user-day off`. The command prints the updated caps.
+
+To open checkout, set `TOP_UP_USD` to the amount you choose.
+
+```bash
+npx @little-stack/littledb@alpha credits buy "$TOP_UP_USD"
+```
+
+To set up automatic top-up, choose a threshold in `TOP_UP_BELOW_USD` and an amount in `TOP_UP_USD`.
+
+```bash
+npx @little-stack/littledb@alpha credits auto --below "$TOP_UP_BELOW_USD" --amount "$TOP_UP_USD"
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `credits` | Shows the balance, caps, auto top-up setting and recent activity. |
+| `credits caps` with any of `--user-day <usd-or-off>`, `--project-month <usd-or-off>`, `--agent-minute <calls-or-off>` | Changes the selected caps and prints the updated settings. |
+| `credits auto --below <usd> --amount <usd>` or `credits auto off` | Sets or disables auto top-up. It needs a saved card when enabled. |
+| `credits buy <usd>` | Prints a checkout link when payment is available. |
+| `credits compute [off or record]` | Reads or sets the compute recording mode. |
+| `limits <agent> [flag <number> ...]` | Reads limits or changes the limits you name. |
+
+Limit flags are `--turns-per-user-per-minute`, `--turns-per-user-per-day`, `--new-users-per-address-per-hour`, `--turns-per-connection-per-minute`, `--max-turn-seconds`, `--max-steps` and `--compute-seconds-per-user-per-day`.
+
+## Exits and common failures
+
+Successful commands exit with status `0`. A command that throws prints an error to standard error and exits with `1`. Canceling a hidden secret prompt with Ctrl+C exits with `130`.
+
+| What you see | What to do |
+| --- | --- |
+| Sign-in denied or expired | Start sign-in again. If it was interrupted, rerun the same command to resume. |
+| HTTP 401 or sign-in points to another origin | Check your LittleDB URL and sign in again there. |
+| HTTP 403 with a scope error | Check the account and project, and ask an owner or admin to approve the needed scope. |
+| No agent destination or the requested branch is missing | Check that managed agents are available for your LittleDB. Use `status` to confirm the agent and branch. |
+| Workspace deployment incomplete | Check the result for every agent. Retry the workspace command. It reuses unchanged versions, and successful uploads stay deployed. |
+| User deletion incomplete | Read the retained-data details in the result and retry the same deletion. |
+| Chat reports an error | Check the connection, user mode and model. An interactive chat prints errors in the session. Piped chat exits on a failed turn. |
+
+## Limits
+
+- Build and deploy previews load your agent code locally. Use a folder you trust.
+- Schedules run on production. The CLI rejects a branch flag for schedules.
+- The `email` command manages settings. Inbound email is currently unavailable on hosted LittleDB.
+
+## Next
+
+- [Quickstart](/docs/littledb/quickstart) to deploy a starter and find its first trace.
+- [Inside a private network](/docs/littledb/private-network) for outbound access, proxies and certificates.
+- [HTTP API](/docs/littledb/api) for requests from your own app or agent.

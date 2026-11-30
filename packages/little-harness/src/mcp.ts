@@ -5,6 +5,21 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { HarnessInputError } from "./errors.js";
 import { canonicalJson } from "./events/durability.js";
+import { mcpConnectToolName, mcpEndpoint, validateMcpAuthConfig } from "./mcp-config.js";
+import {
+  MCP_DECLARED_TOO_SHORT,
+  mcpDisplayText,
+  mcpHttpStatus,
+  mcpKnownCredentials,
+  mcpRedactor,
+  mcpServerError,
+  mcpTransportError,
+  mcpWireNotes,
+  type McpNotSearched,
+  type McpRedactor,
+  type McpWireNotes,
+} from "./mcp-privacy.js";
+import { registerMcpConnectTool, registerMcpToolMetadata, type McpToolMetadata } from "./mcp-tool-metadata.js";
 import type { SkillInput } from "./types.js";
 
 const DEFAULT_LIST_TOOL_NAME = "mcp_list_tools";
@@ -18,7 +33,29 @@ const textEncoder = new TextEncoder();
 export type HarnessMcpConfig = {
   readonly servers: readonly HarnessMcpServerConfig[];
   readonly gateway?: HarnessMcpGatewayConfig;
+  readonly auth?: HarnessMcpAuthResolver;
 };
+
+export type HarnessMcpAuthConfig =
+  | { readonly agent: { readonly bearer: string } }
+  | { readonly agent: { readonly header: string; readonly secret: string } }
+  | { readonly user: "oauth"; readonly scopes?: readonly string[] };
+
+export type HarnessMcpAuthRequest = {
+  readonly server: { readonly id: string; readonly url: string; readonly auth: HarnessMcpAuthConfig };
+  readonly session: string;
+  readonly turnId: string;
+  readonly extraBody: unknown;
+  readonly signal?: AbortSignal;
+};
+
+export type HarnessMcpAuthResult =
+  | { readonly status: "ready"; readonly headers?: Readonly<Record<string, string>>; readonly fetch?: typeof fetch }
+  | { readonly status: "connect"; readonly connect?: { readonly title?: string; readonly host?: string } }
+  | { readonly status: "unavailable"; readonly reason: string };
+
+export type HarnessMcpAuthResolver =
+  (request: HarnessMcpAuthRequest) => HarnessMcpAuthResult | Promise<HarnessMcpAuthResult>;
 
 export type HarnessMcpGatewayConfig = {
   readonly listToolName?: string | false;
@@ -32,6 +69,7 @@ export type HarnessMcpServerConfig = {
   readonly id: string;
   readonly description: string;
   readonly transport: HarnessMcpTransportConfig;
+  readonly auth?: HarnessMcpAuthConfig;
   readonly guide?: false | HarnessMcpGuideConfig;
   readonly tools?: HarnessMcpToolPolicy;
   readonly client?: HarnessMcpClientOptions;
@@ -72,6 +110,7 @@ export type HarnessMcpTransportConfig =
     readonly headers?: Readonly<Record<string, string>>;
     readonly redirect?: "follow" | "error";
     readonly authProvider?: unknown;
+    readonly fetch?: typeof fetch;
   }
   | {
     readonly type: "sse";
@@ -79,6 +118,7 @@ export type HarnessMcpTransportConfig =
     readonly headers?: Readonly<Record<string, string>>;
     readonly redirect?: "follow" | "error";
     readonly authProvider?: unknown;
+    readonly fetch?: typeof fetch;
   }
   | {
     readonly type: "stdio";
@@ -103,6 +143,7 @@ export type HarnessMcpServerManifest = {
   readonly id: string;
   readonly description: string;
   readonly transport: HarnessMcpTransportManifest;
+  readonly state?: "ready" | "connect" | "unavailable";
   readonly guide?: HarnessMcpGuideManifest;
   readonly tools: readonly HarnessMcpToolManifest[];
 };
@@ -146,7 +187,18 @@ export type ResolvedHarnessMcpGateway = {
 
 export type ResolveHarnessMcpGatewayOptions = {
   readonly createClient?: HarnessMcpCreateClient;
+  readonly configuredToolNames?: readonly string[];
+  readonly turn?: Omit<HarnessMcpAuthRequest, "server">;
+  readonly onUnavailable?: (details: { server: string; reason: string; header?: string }) => void | Promise<void>;
+  readonly onConnect?: (details: Omit<McpConnectResult, "type">) => void | Promise<void>;
+  /** A credential wired by hand is too short to search for in the server's answers (plan D17). */
+  readonly onCredentialNotSearched?: (details: { server: string } & McpNotSearched) => void | Promise<void>;
 };
+
+type ReadyMcpAuth = Extract<HarnessMcpAuthResult, { status: "ready" }>;
+type McpConnectResult = { type: "little.mcp.connect"; server: string; title: string; host: string };
+
+type McpClientHandle = Pick<HarnessMcpClient, "close">;
 
 export type HarnessMcpCreateClient = (
   server: HarnessMcpServerConfig,
@@ -172,13 +224,14 @@ export type HarnessMcpDiscoveredTool = {
 
 type ResolvedServer = {
   config: HarnessMcpServerConfig;
-  client: HarnessMcpClient;
   tools: Map<string, ResolvedMcpTool>;
   manifest: HarnessMcpServerManifest;
   guide?: HarnessMcpGuideManifest;
+  connect?: McpConnectResult;
 };
 
 type ResolvedMcpTool = HarnessMcpToolManifest & {
+  sourceName: string;
   execute?: (args: unknown, options: unknown) => Promise<unknown> | unknown;
 };
 
@@ -200,25 +253,123 @@ export async function resolveHarnessMcpGateway(
     };
   }
 
-  validateConfig(config);
+  validateConfig(config, options.configuredToolNames);
 
-  const clients: HarnessMcpClient[] = [];
+  const clients: McpClientHandle[] = [];
   const resolvedServers: ResolvedServer[] = [];
+  const serverManifests: HarnessMcpServerManifest[] = [];
   const createClient = options.createClient ?? createDefaultClient;
   const gatewayNames = resolveGatewayNames(config);
 
   try {
     for (const [index, server] of config.servers.entries()) {
-      const client = await createClient(server, index);
-      clients.push(client);
+      const endpoint = server.transport.type === "stdio" ? undefined : mcpEndpoint(server.transport.url, server.id);
+      const transport = transportManifest(server.transport, endpoint);
+      const staticRedactor = endpoint === undefined || server.transport.type === "stdio"
+        ? undefined : mcpRedactor(mcpKnownCredentials(endpoint, server.transport.headers, undefined).values);
+      const description = staticRedactor?.text(mcpDisplayText(server.description)) ?? server.description;
+      const manifest = { id: server.id, description, transport, tools: [] };
+      let readyAuth: ReadyMcpAuth | undefined;
+      if (server.auth !== undefined && endpoint !== undefined) {
+        let auth: HarnessMcpAuthResult;
+        if (options.turn === undefined) {
+          throw new HarnessInputError("MCP sign-in requires turn context.", { server: server.id });
+        }
+        if (options.turn.signal?.aborted) throw new DOMException("MCP sign-in was aborted.", "AbortError");
+        try {
+          auth = await config.auth!({ ...options.turn, server: { id: server.id, url: endpoint.href, auth: server.auth } });
+        } catch {
+          auth = { status: "unavailable", reason: SIGN_IN_REFUSED };
+        }
+        // A resolver may throw the signal's reason. Never relay its raw value.
+        if (options.turn.signal?.aborted) throw new DOMException("MCP sign-in was aborted.", "AbortError");
+        if (auth?.status === "connect") {
+          const proposedTitle = auth.connect?.title;
+          const title = staticRedactor!.text(mcpDisplayText(typeof proposedTitle === "string" ? proposedTitle : description)).trim() || server.id;
+          const host = connectHost(auth.connect?.host, endpoint.host, staticRedactor!);
+          resolvedServers.push({ config: { ...server, description }, tools: new Map(), manifest: { ...manifest, state: "connect" },
+            connect: { type: "little.mcp.connect", server: server.id, title, host } });
+          continue;
+        }
+        if (auth?.status !== "ready") {
+          const reason = auth?.status === "unavailable" && typeof auth.reason === "string"
+            ? staticRedactor!.text(mcpDisplayText(auth.reason)).trim() || SIGN_IN_REFUSED
+            : SIGN_IN_REFUSED;
+          await options.onUnavailable?.({ server: server.id, reason });
+          resolvedServers.push({ config: server, tools: new Map(), manifest: { ...manifest, state: "unavailable" } });
+          continue;
+        }
+        readyAuth = auth;
+      }
+
+      let handle: McpClientHandle | undefined;
+      let discovered: Record<string, HarnessMcpDiscoveredTool>;
+      const credentials = endpoint === undefined || server.transport.type === "stdio"
+        ? undefined : mcpKnownCredentials(endpoint, server.transport.headers, readyAuth?.headers);
+      if (credentials?.declaredTooShort !== undefined) {
+        // A declared value too short to search for is refused before anything is sent (D17).
+        await options.onUnavailable?.({ server: server.id, reason: MCP_DECLARED_TOO_SHORT, header: credentials.declaredTooShort });
+        resolvedServers.push({ config: server, tools: new Map(), manifest: { ...manifest, state: "unavailable" } });
+        continue;
+      }
+      for (const item of credentials?.notSearched ?? []) {
+        await options.onCredentialNotSearched?.({ server: server.id, ...item });
+      }
+      const redactor = credentials === undefined ? undefined : mcpRedactor(credentials.values);
+      const protectErrors = server.transport.type !== "stdio" && (
+        readyAuth !== undefined || server.transport.authProvider !== undefined || server.transport.fetch !== undefined
+        || Object.keys(server.transport.headers ?? {}).length > 0 || endpoint?.search !== "" || endpoint?.hash !== ""
+      );
+      const wire = protectErrors ? mcpWireNotes() : undefined;
+      const clientConfig = remoteClientConfig(server, readyAuth, endpoint, wire);
       const clientSchemas = clientToolSchemasFor(server);
-      const discovered = await client.tools(clientSchemas === undefined ? undefined : { schemas: clientSchemas });
-      const tools = await resolveServerTools(server, discovered);
+      try {
+        const client = await createClient(clientConfig, index);
+        handle = {
+          close: async () => {
+            try {
+              await client.close();
+            } catch (error) {
+              throw protectErrors && endpoint !== undefined ? mcpTransportError(server.id, endpoint, "close", mcpHttpStatus(error)) : error;
+            }
+          },
+        };
+        clients.push(handle);
+        discovered = await client.tools(clientSchemas === undefined ? undefined : { schemas: clientSchemas });
+      } catch (error) {
+        const status = mcpHttpStatus(error);
+        if (readyAuth !== undefined && (status === 401 || status === 403)) {
+          if (handle !== undefined) {
+            clients.pop();
+            await closeAllBestEffort([handle]);
+          }
+          await options.onUnavailable?.({ server: server.id, reason: SIGN_IN_REFUSED });
+          resolvedServers.push({ config: server, tools: new Map(), manifest: { ...manifest, state: "unavailable" } });
+          continue;
+        }
+        throw protectErrors && endpoint !== undefined ? mcpTransportError(server.id, endpoint, "discovery", status) : error;
+      }
+      const clientHandle = handle!;
+      const resolved: ResolvedServer = { config: server, tools: new Map(), manifest };
+      const onRefused = readyAuth === undefined ? undefined : async () => {
+        if (resolved.manifest.state === "unavailable") return;
+        resolved.manifest = { ...manifest, state: "unavailable" };
+        serverManifests[index] = resolved.manifest;
+        const clientIndex = clients.indexOf(clientHandle);
+        if (clientIndex >= 0) clients.splice(clientIndex, 1);
+        await closeAllBestEffort([clientHandle]);
+        await options.onUnavailable?.({ server: server.id, reason: SIGN_IN_REFUSED });
+      };
+      const tools = await resolveServerTools(
+        server, discovered, redactor,
+        endpoint === undefined || wire === undefined ? undefined : { endpoint, resolved, onRefused, wire },
+      );
       const toolManifests = [...tools.values()].map(toolManifest);
-      const guideWithoutHash = guideManifestFor(server);
+      const safeServer = { ...server, description: redactor?.text(description) ?? description };
+      const guideWithoutHash = guideManifestFor(safeServer);
       const guideFiles = guideWithoutHash === undefined
         ? undefined
-        : guideFilesFor(server, toolManifests, guideWithoutHash, gatewayNames);
+        : guideFilesFor(safeServer, toolManifests, guideWithoutHash, gatewayNames);
       const guide = guideWithoutHash === undefined
         ? undefined
         : {
@@ -226,27 +377,26 @@ export async function resolveHarnessMcpGateway(
           contentHash: guideFilesContentHash(guideFiles ?? {}),
           files: guideFileManifestsFor(guideFiles ?? {}),
         };
-      resolvedServers.push({
-        config: server,
-        client,
-        tools,
-        manifest: {
-          id: server.id,
-          description: server.description,
-          transport: transportManifest(server.transport),
-          ...(guide === undefined ? {} : { guide }),
-          tools: toolManifests,
-        },
+      resolved.config = safeServer;
+      resolved.tools = tools;
+      resolved.manifest = {
+        ...manifest,
+        description: safeServer.description,
+        ...(readyAuth === undefined ? {} : { state: "ready" }),
         ...(guide === undefined ? {} : { guide }),
-      });
+        tools: toolManifests,
+      };
+      if (guide !== undefined) resolved.guide = guide;
+      resolvedServers.push(resolved);
     }
+    serverManifests.push(...resolvedServers.map((server) => server.manifest));
     const manifest: HarnessMcpCapabilityManifest = {
       gateway: gatewayManifestFor(gatewayNames),
-      servers: resolvedServers.map((server) => server.manifest),
+      servers: serverManifests,
     };
 
     return {
-      tools: gatewayTools(config, gatewayNames, resolvedServers, manifest),
+      tools: gatewayTools(config, gatewayNames, resolvedServers, manifest, options.onConnect),
       skills: resolvedServers.flatMap((server) => skillForServer(server, gatewayNames)),
       manifest,
       close: async () => {
@@ -257,6 +407,71 @@ export async function resolveHarnessMcpGateway(
     await closeAllBestEffort(clients);
     throw error;
   }
+}
+
+const SIGN_IN_REFUSED = "The MCP server refused the sign-in.";
+
+function connectHost(override: string | undefined, fallback: string, redactor: McpRedactor): string {
+  if (typeof override === "string" && /^(?:[A-Za-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i.test(override) && redactor.text(override) === override) {
+    try {
+      return new URL(`https://${override}`).host;
+    } catch {
+      // Use the configured endpoint's host when the override is not a host.
+    }
+  }
+  return fallback;
+}
+
+function remoteClientConfig(
+  server: HarnessMcpServerConfig,
+  auth: ReadyMcpAuth | undefined,
+  endpoint: URL | undefined,
+  wire: McpWireNotes | undefined,
+): HarnessMcpServerConfig {
+  if (server.transport.type === "stdio" || endpoint === undefined || wire === undefined) return server;
+  const client = server.client;
+  const onUncaughtError = client?.onUncaughtError;
+  const transport = server.transport;
+  const fetchImpl = auth?.fetch ?? transport.fetch;
+  let refusal: Error | undefined;
+  // Every server whose errors are built from scratch gets this wrapper, so a server's own
+  // JSON-RPC error is passed on only when it was seen on the wire (D17).
+  const watched = wire.wrap((input, init) => (fetchImpl ?? globalThis.fetch)(input, init));
+  // Keep HTTP refusal classification when the SDK would read a JSON-RPC error body.
+  // Preserve the challenge headers when the native authProvider handles a 401.
+  const fetchForTransport: typeof fetch = auth === undefined ? watched : async (input, init) => {
+    // The SDK falls back to initialize if server/discover fails. A sign-in refusal is final.
+    if (refusal !== undefined) throw refusal;
+    const response = await watched(input, init);
+    if (response.status !== 401 && response.status !== 403) return response;
+    void response.body?.cancel().catch(() => {});
+    if (response.status === 401 && transport.authProvider !== undefined) {
+      return new Response(null, { status: 401, headers: response.headers });
+    }
+    refusal = mcpTransportError(server.id, endpoint, "request", response.status);
+    throw refusal;
+  };
+  const headers = auth?.headers === undefined ? transport.headers : {
+    ...Object.fromEntries(Object.entries(transport.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value])),
+    ...Object.fromEntries(Object.entries(auth.headers).map(([name, value]) => [name.toLowerCase(), value])),
+  };
+  return {
+    ...server,
+    transport: {
+      ...transport,
+      ...(headers === undefined ? {} : { headers }),
+      fetch: fetchForTransport,
+    },
+    ...(auth === undefined && onUncaughtError === undefined ? {} : { client: {
+      ...client,
+      onUncaughtError: (error: unknown) => {
+        const status = mcpHttpStatus(error);
+        const safeError = mcpTransportError(server.id, endpoint, "transport", status);
+        if (auth !== undefined && (status === 401 || status === 403)) refusal ??= safeError;
+        onUncaughtError?.(safeError);
+      },
+    } }),
+  };
 }
 
 async function createDefaultClient(server: HarnessMcpServerConfig): Promise<HarnessMcpClient> {
@@ -304,6 +519,7 @@ function transportFor(transport: HarnessMcpTransportConfig): MCPClientConfig["tr
     url: transport.url,
     ...(transport.headers === undefined ? {} : { headers: { ...transport.headers } }),
     ...(transport.redirect === undefined ? {} : { redirect: transport.redirect }),
+    ...(transport.fetch === undefined ? {} : { fetch: transport.fetch }),
     ...(transport.authProvider === undefined ? {} : { authProvider: transport.authProvider as never }),
   };
 }
@@ -311,6 +527,13 @@ function transportFor(transport: HarnessMcpTransportConfig): MCPClientConfig["tr
 async function resolveServerTools(
   server: HarnessMcpServerConfig,
   discovered: Record<string, HarnessMcpDiscoveredTool>,
+  redactor: McpRedactor | undefined,
+  protection: {
+    endpoint: URL;
+    resolved: ResolvedServer;
+    onRefused: (() => Promise<void>) | undefined;
+    wire: McpWireNotes;
+  } | undefined,
 ): Promise<Map<string, ResolvedMcpTool>> {
   const include = server.tools?.include === undefined ? undefined : new Set(server.tools.include);
   const exclude = new Set(server.tools?.exclude ?? []);
@@ -326,6 +549,7 @@ async function resolveServerTools(
     }
 
     const name = ownRecordValue(rename, sourceName) ?? sourceName;
+    if (redactor !== undefined && (redactor.text(name) !== name || redactor.text(sourceName) !== sourceName)) continue;
     assertSafeToolName(name, "MCP visible tool name is invalid.");
     if (tools.has(name)) {
       throw new HarnessInputError("MCP tool rename produced a duplicate tool name.", {
@@ -341,12 +565,29 @@ async function resolveServerTools(
       ? undefined
       : await normalizeMcpSchema(discoveredTool.outputSchema);
 
+    const execute = discoveredTool.execute;
     tools.set(name, {
       name,
-      ...(discoveredTool.description === undefined ? {} : { description: discoveredTool.description }),
-      ...(inputSchema === undefined ? {} : { inputSchema }),
-      ...(outputSchema === undefined ? {} : { outputSchema }),
-      ...(discoveredTool.execute === undefined ? {} : { execute: discoveredTool.execute }),
+      sourceName,
+      ...(discoveredTool.description === undefined ? {} : { description: redactor?.text(discoveredTool.description) ?? discoveredTool.description }),
+      ...(inputSchema === undefined ? {} : { inputSchema: redactor === undefined ? inputSchema : redactor.value(inputSchema) }),
+      ...(outputSchema === undefined ? {} : { outputSchema: redactor === undefined ? outputSchema : redactor.value(outputSchema) }),
+      ...(execute === undefined ? {} : { execute: protection === undefined ? execute : async (args: unknown, options: unknown) => {
+        if (protection.resolved.manifest.state === "unavailable") throw new Error(SIGN_IN_REFUSED);
+        try {
+          return redactor!.value(await execute(args, options));
+        } catch (error) {
+          const status = mcpHttpStatus(error);
+          if (protection.onRefused !== undefined && (status === 401 || status === 403)) {
+            await protection.onRefused();
+            throw new Error(SIGN_IN_REFUSED);
+          }
+          // The server's own JSON-RPC error, written from what the wire showed (D17).
+          const note = protection.wire.take(error);
+          if (note !== undefined) throw mcpServerError(server.id, protection.endpoint, note, redactor!);
+          throw mcpTransportError(server.id, protection.endpoint, "tool call", status);
+        }
+      } }),
     });
   }
 
@@ -519,16 +760,26 @@ function gatewayTools(
   gatewayNames: ResolvedGatewayNames,
   servers: readonly ResolvedServer[],
   manifest: HarnessMcpCapabilityManifest,
+  onConnect: ResolveHarnessMcpGatewayOptions["onConnect"],
 ): ToolSet {
   const tools = Object.create(null) as ToolSet;
-  const capabilitySummary = describeCapabilities(manifest);
+  const visible = servers.filter((server) => server.manifest.state !== "unavailable");
+  const capabilitySummary = describeCapabilities({ ...manifest, servers: visible.map((server) => server.manifest) });
+  const reserved = new Set(config.servers.filter((server) => server.auth !== undefined).map((server) => mcpConnectToolName(server.id)));
 
-  const setTool = (name: string, value: ToolSet[string]) => {
-    if (Object.prototype.hasOwnProperty.call(tools, name)) {
+  const setTool = (name: string, value: ToolSet[string], metadata?: (input: unknown) => McpToolMetadata | undefined) => {
+    if (Object.hasOwn(tools, name)) {
       throw new HarnessInputError("MCP gateway tool names must be unique.", { toolName: name });
     }
     tools[name] = value;
+    if (metadata !== undefined) registerMcpToolMetadata(value, metadata);
   };
+
+  const connect = async ({ type, ...details }: McpConnectResult): Promise<McpConnectResult> => {
+    await onConnect?.(details);
+    return { type, ...details };
+  };
+  const byId = new Map(visible.map((server) => [server.config.id, server]));
 
   if (gatewayNames.listToolName !== undefined) {
     setTool(gatewayNames.listToolName, tool({
@@ -537,13 +788,15 @@ function gatewayTools(
         server: z.string().optional(),
       }),
       execute: async ({ server }) => {
-        const selected = server === undefined ? servers : servers.filter((item) => item.config.id === server);
+        const selected = visible.filter((item) => item.manifest.state !== "unavailable" && (server === undefined || item.config.id === server));
         return {
           servers: selected.map((item) => ({
             id: item.config.id,
-            description: item.config.description,
+            description: item.manifest.description,
             ...(item.guide === undefined ? {} : { guide: item.guide }),
-            tools: item.manifest.tools,
+            tools: item.connect === undefined ? item.manifest.tools : [{
+              name: mcpConnectToolName(item.config.id), description: connectDescription(item.manifest.description),
+            }],
           })),
         };
       },
@@ -559,9 +812,12 @@ function gatewayTools(
         args: z.unknown().optional(),
       }),
       execute: async ({ server, tool: toolName, args }, executeOptions) => {
-        const resolvedServer = servers.find((item) => item.config.id === server);
+        const resolvedServer = byId.get(server);
         if (resolvedServer === undefined) {
           throw new HarnessInputError("Unknown MCP server.", { server });
+        }
+        if (resolvedServer.connect !== undefined && toolName === mcpConnectToolName(server)) {
+          return connect(resolvedServer.connect);
         }
         const resolvedTool = resolvedServer.tools.get(toolName);
         if (resolvedTool === undefined) {
@@ -572,15 +828,46 @@ function gatewayTools(
         }
         return resolvedTool.execute(args, executeOptions);
       },
-    }));
+    }), (input) => {
+      if (input === null || typeof input !== "object") return undefined;
+      const { server, tool } = input as { server?: unknown; tool?: unknown };
+      if (typeof server !== "string" || typeof tool !== "string") return undefined;
+      const resolved = byId.get(server);
+      if (resolved === undefined) return undefined;
+      const sourceName = resolved.tools.get(tool)?.sourceName;
+      if (sourceName !== undefined) return mcpFacts(resolved.config, sourceName);
+      if (resolved.connect !== undefined && tool === mcpConnectToolName(server)) return mcpFacts(resolved.config, tool);
+      return undefined;
+    });
+    registerMcpConnectTool(tools[gatewayNames.callToolName]!, (input) => {
+      if (input === null || typeof input !== "object") return false;
+      const { server, tool } = input as { server?: unknown; tool?: unknown };
+      return typeof server === "string" && byId.get(server)?.connect !== undefined && tool === mcpConnectToolName(server);
+    });
+  }
+
+  for (const server of visible) {
+    const request = server.connect;
+    if (request !== undefined) {
+      const name = mcpConnectToolName(server.config.id);
+      setTool(name, tool({
+        description: connectDescription(server.manifest.description),
+        inputSchema: z.object({}),
+        execute: async () => connect(request),
+      }), () => mcpFacts(server.config, name));
+      registerMcpConnectTool(tools[name]!);
+    }
   }
 
   if (config.gateway?.aliases !== undefined && config.gateway.aliases !== false) {
-    for (const server of servers) {
+    for (const server of visible) {
       const aliasPrefix = aliasPrefixFor(config.gateway.aliases.prefix, server.config.id);
       for (const resolvedTool of server.tools.values()) {
         const aliasName = `${aliasPrefix}_${resolvedTool.name}`;
         assertSafeToolName(aliasName, "MCP alias tool name is invalid.");
+        if (reserved.has(aliasName)) {
+          throw new HarnessInputError("MCP alias collides with a connect tool name.", { toolName: aliasName });
+        }
         setTool(aliasName, tool({
           description: directAliasDescription(server.config.id, resolvedTool),
           inputSchema: aliasInputSchemaFor(resolvedTool.inputSchema),
@@ -596,12 +883,20 @@ function gatewayTools(
             }
             return resolvedTool.execute(args, executeOptions);
           },
-        }));
+        }), () => mcpFacts(server.config, resolvedTool.sourceName));
       }
     }
   }
 
   return tools;
+}
+
+function connectDescription(description: string): string {
+  return `Ask the user to connect ${description}. Call this when the user's request needs it.`;
+}
+
+function mcpFacts(server: HarnessMcpServerConfig, tool: string): McpToolMetadata {
+  return { server: server.id, tool, auth: server.auth === undefined ? "none" : "agent" in server.auth ? "agent" : "user" };
 }
 
 function skillForServer(server: ResolvedServer, gatewayNames: ResolvedGatewayNames): SkillInput[] {
@@ -828,7 +1123,7 @@ function toolManifest(tool: ResolvedMcpTool): HarnessMcpToolManifest {
   };
 }
 
-function transportManifest(transport: HarnessMcpTransportConfig): HarnessMcpTransportManifest {
+function transportManifest(transport: HarnessMcpTransportConfig, endpoint: URL | undefined): HarnessMcpTransportManifest {
   if (transport.type === "stdio") {
     return {
       type: "stdio",
@@ -840,23 +1135,8 @@ function transportManifest(transport: HarnessMcpTransportConfig): HarnessMcpTran
 
   return {
     type: transport.type,
-    url: sanitizedManifestUrl(transport.url),
+    url: `${endpoint!.origin}${endpoint!.pathname}`,
   };
-}
-
-function sanitizedManifestUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    parsed.username = "";
-    parsed.password = "";
-    parsed.search = "";
-    parsed.hash = "";
-    return parsed.toString();
-  } catch {
-    const withoutFragment = url.split("#", 1)[0] ?? "";
-    const withoutQuery = withoutFragment.split("?", 1)[0] ?? "";
-    return withoutQuery.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, "$1");
-  }
 }
 
 function describeCapabilities(manifest: HarnessMcpCapabilityManifest): string {
@@ -897,7 +1177,7 @@ function encodeSkillFiles(files: Record<string, string | Uint8Array>): Record<st
   return out;
 }
 
-async function closeAllBestEffort(clients: readonly HarnessMcpClient[]): Promise<void> {
+async function closeAllBestEffort(clients: readonly McpClientHandle[]): Promise<void> {
   const closeOperations = clients.map(async (client) => {
     try {
       await client.close();
@@ -908,7 +1188,7 @@ async function closeAllBestEffort(clients: readonly HarnessMcpClient[]): Promise
   await Promise.allSettled(closeOperations);
 }
 
-async function closeAllOrThrow(clients: readonly HarnessMcpClient[]): Promise<void> {
+async function closeAllOrThrow(clients: readonly McpClientHandle[]): Promise<void> {
   const results = await Promise.allSettled(clients.map(async (client) => client.close()));
   const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
   if (failures.length === 0) {
@@ -927,7 +1207,8 @@ function normalizeCloseFailure(error: unknown): Error {
   return new Error("MCP client close failed.", { cause: error });
 }
 
-function validateConfig(config: HarnessMcpConfig): void {
+function validateConfig(config: HarnessMcpConfig, configuredToolNames?: readonly string[]): void {
+  validateMcpAuthConfig(config, configuredToolNames);
   const serverIds = new Set<string>();
   const guideNames = new Set<string>();
   const guidePaths = new Set<string>();

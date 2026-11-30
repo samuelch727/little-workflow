@@ -67,3 +67,4 @@ packages/little-workflow/session_*/
 # Generated from root skills during package prepack.
 /packages/little-harness/skills/
 /packages/little-workflow/skills/
+/packages/littledb-client/skills/

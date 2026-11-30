@@ -27,7 +27,21 @@ describe("declared trace storage limits", () => {
     await event("harness.model.responded", { text: { captured: true, preview: "Prior known reply" } }, "prior");
     await event("harness.session.completed", {}, "prior");
     await event("harness.model.called", { request: { messages: [{ role: "user", content: omitted }] } });
+    const runningModel = spans.at(-1);
+    expect(runningModel).toMatchObject({
+      type: "llm", status: "running", input: { messages: [{ role: "user" }] },
+      attributes: { truncated: true, contentUnavailable: { input: missing } },
+    });
+    expect(JSON.stringify(runningModel)).not.toContain("looks");
+    if (traceId === undefined) {
+      expect(spans.at(-2)).toMatchObject({
+        id: "turn", status: "running", input: missing,
+        attributes: { truncated: true, contentUnavailable: { input: missing }, contentPreview: { input: omitted.preview } },
+      });
+    }
     await event("harness.model.responded", { text: omitted });
+    expect(spans.at(-1)).toMatchObject({ type: "llm", status: "ok", output: missing });
+    expect(spans.at(-1)).not.toHaveProperty("input");
     // A later known segment cannot make an omitted part of this turn complete.
     await event("harness.model.responded", { text: { captured: true, preview: "Known final segment" } }, "current", "step2");
     await event("harness.session.completed");

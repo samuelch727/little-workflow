@@ -3,6 +3,7 @@ import { tool, zodSchema, type ToolSet } from "ai";
 import { z } from "zod";
 import { HarnessInputError } from "../errors.js";
 import type { FileWriter, HarnessSession, ResolvedHarnessMemoryConfig } from "../types.js";
+import { SEARCH_FILES_TOOL_NAME, searchMemoryFiles, type SearchEntry } from "./search.js";
 
 /** The file tools a harness with memory adds when bash is off. */
 export const MEMORY_FILE_TOOL_NAMES = ["list_files", "read_file", "write_file", "delete_file"] as const;
@@ -16,16 +17,47 @@ type FileToolExecutionOptions = {
 };
 
 /**
- * Plain file tools for an agent without bash, limited to its memory folders. They are not memory
- * tools: they list, read, write and delete files, and the memory skill says how to use them. A
- * folder that is read-only this turn refuses writes here as it does in bash.
+ * Plain file tools scoped to the turn's memory folders. With bash enabled only the ranked
+ * search tool is needed. A folder mounted read-only refuses writes here as it does in bash.
  */
-export function createMemoryFileTools(configs: readonly ResolvedHarnessMemoryConfig[]): ToolSet {
+export function createMemoryFileTools(
+  configs: readonly ResolvedHarnessMemoryConfig[],
+  searchOnly = false,
+  readOnly = false,
+): ToolSet {
   const dirs = configs.map((config) => config.harnessDir);
   const where = dirs.join(", ");
   const pathSchema = z.string().min(1).max(512).describe(`An absolute path inside ${where}.`);
 
-  return {
+  const search = {
+    [SEARCH_FILES_TOOL_NAME]: tool({
+      description: `Search the files in your memory folders (${where}) by topic or keywords, including files left out of the memory note.`,
+      inputSchema: zodSchema(z.object({
+        query: z.string().min(1).max(200),
+        path: pathSchema.optional(),
+        limit: z.number().int().min(1).max(20).optional(),
+      })),
+      execute: async ({ query, path: rawPath, limit }, options) => {
+        const files = requireFiles(options);
+        const target = rawPath === undefined ? undefined : resolveMemoryPath(rawPath, dirs);
+        // Walk from the mounted root so a supplied subfolder cannot follow a symlink.
+        const entries: SearchEntry[] = [];
+        for (const root of target === undefined ? dirs : [target.dir]) {
+          options.abortSignal?.throwIfAborted();
+          const prefix = `${target?.path ?? root}/`;
+          for (const entry of await listOrEmpty(files, root)) {
+            if (entry.kind === "file" && entry.path.startsWith(prefix)) {
+              entries.push({ ...entry, relativePath: entry.path.slice(root.length + 1) });
+            }
+          }
+        }
+        return await searchMemoryFiles(files, entries, query, limit ?? 8, options.abortSignal);
+      },
+    }),
+  };
+  if (searchOnly) return search;
+  const reads = {
+    ...search,
     list_files: tool({
       description: `List the files in your memory folders (${where}), or in one folder inside them.`,
       inputSchema: zodSchema(z.object({ path: pathSchema.optional() })),
@@ -63,6 +95,10 @@ export function createMemoryFileTools(configs: readonly ResolvedHarnessMemoryCon
         return { path: target, content: data.text() };
       },
     }),
+  };
+  if (readOnly) return reads;
+  return {
+    ...reads,
     write_file: tool({
       description:
         `Create or replace a text file in your memory folders (${where}). ` +

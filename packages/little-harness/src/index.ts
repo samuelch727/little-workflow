@@ -27,6 +27,15 @@ export {
   type HarnessToolCallContext,
 } from "./connectors/tool-context.js";
 export { createHarness } from "./create-harness.js";
+export { CodeFlowError, runPinnedCodeFlow } from "./code-flow/run.js";
+export { createInlineCodeFlowChildRunner, type CodeFlowResultStore } from "./code-flow/child.js";
+export type {
+  CodeFlowCaller, CodeFlowChildBinding, CodeFlowFallback, CodeFlowGrant, CodeFlowModelRequest, CodeFlowPolicy,
+  CodeFlowResultAuthority, CodeFlowScope, CodeFlowTrace, CodeFlowTurn, CodeFlowUse, CodeFlowValue,
+  PinnedCodeFlow, QualifiedCodeFlowChildRunner,
+} from "./code-flow/types.js";
+
+export { CustomReasoningUnsupportedError, withCustomReasoning, type HarnessReasoning } from "./reasoning.js";
 export type {
   AgentWorkflowBindings,
   AgentWorkflowBuildRecord,
@@ -100,6 +109,10 @@ export {
 } from "./local-host/local-dir.js";
 export { memory } from "./memory/memory.js";
 export type {
+  HarnessMcpAuthConfig,
+  HarnessMcpAuthRequest,
+  HarnessMcpAuthResolver,
+  HarnessMcpAuthResult,
   HarnessMcpClient,
   HarnessMcpClientOptions,
   HarnessMcpConfig,
@@ -186,6 +199,7 @@ export type {
   HarnessInputType,
   HarnessMemoryBackend,
   HarnessMemoryOptions,
+  HarnessTurnMemory,
   HarnessMemorySource,
   HarnessNetworkPolicy,
   HarnessNetworkTransform,
@@ -270,6 +284,49 @@ export {
   type WorkspaceAgent,
 } from "./workspace/load-harness.js";
 export { createHarnessSnapshotRegistry } from "./execution-snapshot.js";
+export type { CodeToolFailure, CodeToolInstallation, CodeToolScope, CodeToolSnapshot } from "./execution-snapshot.js";
+export type {
+  CodeBundle,
+  CodeEntryPoint,
+  CodeFallbackDecision,
+  CodeIO,
+  CodeModuleExport,
+  CodeRunFailure,
+  CodeRunLimits,
+  CodeRunner,
+  CodeRunnerResult,
+  CodeSchema,
+  CodeSnapshotPins,
+  CodeToolCallResult,
+  CodeToolDefinition,
+  HarnessCodeExecutionSnapshot,
+  HarnessCodeVersionContent,
+  HarnessCodeVersionRequest,
+} from "./reviewer-code-contract.js";
 export type { HarnessExecutionSnapshot, HarnessSnapshotRegistry, SnapshotContent, SnapshotContext, SnapshotDigest, SnapshotEvent, SnapshotHookDefinition, SnapshotToolDefinition } from "./execution-snapshot.js";
 
 export type { ContextPolicy, ContextInputUsage, ContextModel, ContextCheckpoint, ContextAttempt, ContextCheckpointStore, ContextSummaryRequest, ContextCompactionRuntime, ContextCompactionHost } from "./context-policy/types.js";
+
+export type {
+  SnapshotCapabilityContext,
+  SnapshotCapabilityUse,
+  SnapshotHumanInputInstallation,
+  SnapshotManagedCapabilities,
+  SnapshotMcpInstallation,
+  SnapshotMcpOperation,
+  SnapshotMemoryInstallation,
+  SnapshotMemoryLayer,
+  SnapshotMemoryView,
+} from "./snapshot-capabilities.js";
+
+export { createHarnessCodeHooks, HarnessCodeHookError } from "./reviewer-code-hooks.js";
+export type { CodeToolResultPolicy, HarnessCodeHooks, HarnessCodeHooksOptions } from "./reviewer-code-hooks.js";
+export type {
+  CodeHookInputs,
+  CodeOutputFiller,
+  CodeOutputSelection,
+  CodeResultShaper,
+  DeclaredOutput,
+  DeclaredOutputKind,
+  FilledCodeOutput,
+} from "./reviewer-code-contract.js";

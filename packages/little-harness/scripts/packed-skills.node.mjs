@@ -5,10 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { preparePackageSkill } from '../../littledb-client/scripts/prepare-package-skill.mjs';
+import { preparePackageSkill, skillPackages } from '../../littledb-client/scripts/prepare-package-skill.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
-const names = ['little-harness', 'little-workflow'];
 
 function files(directory, prefix = '') {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
@@ -57,9 +56,9 @@ function assertPackedSkill(directory, source, name) {
   }
 }
 
-for (const name of names) {
+for (const [name, packageDirectory] of Object.entries(skillPackages)) {
   test(`${name}: real npm pack list includes byte-identical, version-matched skill`, () => {
-    const directory = join(repo, 'packages', name);
+    const directory = join(repo, 'packages', packageDirectory);
     execFileSync(process.execPath, [join(repo, 'packages/littledb-client/scripts/prepare-package-skill.mjs'), name]);
     assertPackedSkill(directory, join(repo, 'skills', name), name);
   });
@@ -69,7 +68,7 @@ for (const name of names) {
       const directory = mkdtempSync(join(tmpdir(), 'packed-skill-proof-'));
       try {
         const source = join(repo, 'skills', name);
-        const manifest = JSON.parse(readFileSync(join(repo, 'packages', name, 'package.json'), 'utf8'));
+        const manifest = JSON.parse(readFileSync(join(repo, 'packages', packageDirectory, 'package.json'), 'utf8'));
         writeFileSync(join(directory, 'package.json'), JSON.stringify(manifest));
         mkdirSync(join(directory, 'skills'), { recursive: true });
         cpSync(source, join(directory, 'skills', name), { recursive: true });

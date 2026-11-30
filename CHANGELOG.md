@@ -115,6 +115,139 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.5] - 2026-11-30
+
+### Little Harness
+
+- `createHarness({ memory })` accepts `HarnessTurnMemory` to select backend
+  memories for each turn invocation. The mounts, file tools and built-in guidance
+  follow the invocation, and writable mounts store after the turn.
+- `virtualHost({ fs })` given one filesystem for every session runs those
+  sessions' turns one at a time because they share a workspace. Pass a function
+  that returns a filesystem for each session to keep their turns concurrent.
+- **Breaking:** an MCP server URL with userinfo (`https://user:pass@host/...`) or a
+  scheme other than HTTP or HTTPS is now refused for every `http` and `sse` server,
+  including servers with no `auth`.
+  **Migration:** use an HTTP(S) URL without userinfo and put credentials in
+  `transport.headers` or declare `auth`.
+- An MCP server on the `http` or `sse` transport can declare how it signs in:
+  `auth: { agent: { bearer: "SECRET_NAME" } }` or `auth: { agent: { header, secret } }`
+  for the agent's own account, and `auth: { user: "oauth", scopes }` for each user's
+  account. A server with no `auth` connects as before. The new guide is "Connect MCP
+  servers".
+- `mcp.auth` is a resolver that Little Harness calls once per turn for each server that
+  declares `auth`. It answers `ready` with headers or a `fetch`, `connect`, or
+  `unavailable`. On `connect` the model gets a `connect_<server id>` tool in place of
+  the server's tools. Calling it returns
+  `{ type: "little.mcp.connect", server, title, host }`, emits
+  `harness.mcp.connect_requested` and stops the turn after the current step.
+  `unavailable` leaves the server out, with an `mcp_server_unavailable` warning and a
+  `harness.mcp.server_unavailable` event. New types: `HarnessMcpAuthConfig`,
+  `HarnessMcpAuthRequest`, `HarnessMcpAuthResolver` and `HarnessMcpAuthResult`.
+- Credentials that Little Harness knows are removed from what an MCP server sends back:
+  tool results, tool lists with their descriptions and schemas, and the server's own
+  error message. An exact copy becomes `[redacted]`, and a number equal to one becomes
+  `0`. Known are every header a resolver returns, and a `transport.headers` or URL
+  query value whose name holds a credential word such as `authorization`, `token`,
+  `key` or `secret`, or that starts with `Bearer ` or `Basic `. This applies to a
+  server with no `auth` too. A value needs 12 characters to be searched for. A shorter
+  one from a resolver makes the server unavailable for the turn. A shorter one wired
+  by hand is not searched for, and the turn gets one `mcp_credential_not_searched`
+  warning for each such header or query parameter.
+- MCP failures no longer carry the MCP client's own error text for an `http` or `sse`
+  server that has `auth`, headers, a query string, a custom `fetch` or an
+  `authProvider`. A server's own JSON-RPC error reads
+  `MCP tool call failed for <server> (<origin and path>): <code> <message>`, with the
+  message cut at 500 characters. Any other failure names the server, its origin and
+  path, and the HTTP status when there is one. A server with none of those keeps the
+  MCP client's errors.
+- The metadata of a tool event for an MCP call carries `mcp: { server, tool, auth }`:
+  the server id, the server's own tool name and the account mode (`none`, `agent` or
+  `user`).
+
+- Harness turns accept `reasoningLevel` as a per-turn override. The selected
+  provider adapter applies it only where the model supports it.
+- Harness added the reviewer code runner, pinned code tools, result shapers and
+  declared outputs. Pinned application code flows run inline through `codeFlow`
+  on generate and stream turns with host-supplied execution and authorization.
+- A host can install managed MCP, memory and human-input bindings for format 1
+  and format 2 execution snapshots. Each dispatch requires the installed
+  capability and current authorization.
+
+### Little Workflow
+
+- `createPinnedCodeFlowPlan` and `runPinnedCodeWorkflow` let a pinned Harness code
+  flow run a Workflow child inline and return its projected result. The host
+  supplies the pinned runner and result authority.
+
+### LittleDB client
+
+- **Breaking:** Removed `db.memory.org()` and `db.memory.user()`.
+  **Migration:** Declare `db.memory.layers({ subject, keys })` once on
+  `createHarness`. Move `user` to `keys.person`, `org` to `keys.org` and each
+  `space` to a layer attached in LittleDB. Move `canWrite` and `review` to the
+  layer's rules. Add files in LittleDB or keep shared instructions in a skill
+  in place of `seed`, which has no SDK replacement. Move `localMemoryDir` or
+  `LITTLEDB_MEMORY_DIR` configuration to Harness `memory: { sourceDir }`.
+  The client removes `ManagedMemoryOption`, `MemoryPerson`, `OrgMemoryOptions`,
+  `UserMemoryOptions` and `isManagedMemory`. Type layer declarations with
+  `LayersMemoryOptions` and `LayersMemory`. Harness exports `HarnessTurnMemory`.
+- Managed workflows can read the layers attached in LittleDB with
+  `run.memory.note()`.
+- `littledb api <METHOD> <path> [--data <json> | --data @file] [--project <slug>]`
+  sends one manual request to a `/v1` route at the saved terminal login's
+  origin. LittleDB enforces that key's existing scopes. The command prints
+  successful JSON, stops at redirects and reports HTTP errors with status
+  and a short error code and message when available.
+- `littledb deploy` records an agent's `http` and `sse` MCP servers in the deploy
+  manifest as `manifest.mcp`: id, description, transport, the URL's origin and path,
+  and the sign-in mode with the names of the secrets it needs, never their values.
+  `stdio` servers are left out with a warning, because they do not run in a managed
+  agent. `ManifestMcpServer` and `parseManifestMcp` are exported from
+  `@little-stack/littledb/agents/protocol`. The hosted service stores the list and
+  does not use it yet.
+- The Harness tracer adds `mcp.server`, `mcp.tool` and `mcp.auth` to the span of an
+  MCP tool call.
+- The package ships the `littledb` coding-agent skill from the repository's root
+  `skills/littledb/`, as Harness and Workflow ship theirs: connecting and tracing,
+  the `littledb` command, managed agents, experiments and the eval worker, models
+  and provider keys, and private networks. Read it at
+  `node_modules/@little-stack/littledb/skills/littledb/SKILL.md`.
+- The Harness tracer exports running turn, model and tool spans as work starts.
+  It adds turn input when available and records refused model tool calls as a
+  single error span.
+- Library connection failures retain their cause and report safe proxy, TLS and
+  reachability problems with actionable hints and timeout durations. Ingest errors
+  include lost-item and actual-attempt counts. `db.check()` proves ingest/read
+  access without changing project data; authentication may record key usage.
+  Checks reject intercepted pages and wrong JSON shapes without logging response
+  bodies, and only LittleDB's `forbidden` code implies a missing permission.
+  Warning limits group HTTP failures by operation/status/code rather than run IDs;
+  direct target DNS failures with proxy opt-in explain Node's startup-only settings.
+- The CLI honors proxy environment variables automatically on supported Node.js,
+  preserves piped chat input, and reports safe nested connection causes with
+  proxy and company-CA hints (`--verbose` includes the full cause chain).
+- The client accepts optional synchronous `redact` admission for traces, spans, scores, feedback and
+  eval completions, including `littleDBFromEnv` and `testLittleDB`. Owned JSON snapshots
+  protect content-only masking across queueing and retries; failures withhold content.
+  `redactStrings` visits content strings and object keys, preserving structural fields.
+  Caller validation keeps its existing errors before the hook runs. The package exports `FeedbackRequest`
+  and `CompleteRun` from the package root for typed redaction helpers. Default warnings for
+  withheld items are limited per redaction reason, without ids.
+
+- `db.memory.attached()` loads configured layers for one turn and can report
+  store receipts and correlate memory with traces. The server-side
+  `signUserToken` helper accepts memory keys and a display name.
+- The client added `littleChat` and stored-chat APIs for resuming conversations,
+  paging and updating chats. The CLI can pull retained managed-agent source.
+
+### Documentation
+
+- New LittleDB page, "Inside a private network": an agent that runs next to an internal
+  database and sends its traces to a LittleDB hosted elsewhere. It covers the key
+  permissions (`ingest` and `read`), approving every change, the proxy and certificate
+  settings for Node, and what a trace carries.
+
 ## [0.2.0-alpha.4] - 2026-11-16
 
 ### LittleDB client and setup

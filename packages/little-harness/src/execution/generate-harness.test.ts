@@ -3,11 +3,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { MockLanguageModelV3 } from "ai/test";
-import { tool } from "ai";
+import { InvalidToolInputError, NoSuchToolError, TypeValidationError, tool } from "ai";
 import { z } from "zod";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHarness } from "../create-harness.js";
 import { HarnessInputError } from "../errors.js";
+import { findModelReplay } from "../events/durability.js";
 import type {
   DurableHarnessEventInput,
   HarnessPriorEventQuery,
@@ -18,6 +19,7 @@ import { inputType } from "../input-types/input-type.js";
 import { localHost } from "../local-host/index.js";
 import { skill } from "../skills/skill.js";
 import { withTempDir } from "../test/temp.js";
+import type { HarnessEvent } from "../types.js";
 import { generateHarness } from "./generate-harness.js";
 
 const mcpResolverMock = vi.hoisted(() => ({
@@ -55,6 +57,44 @@ function textModel(text: string, warnings: Array<{ type: "other"; message: strin
     },
   });
 }
+
+it.each(["completed", "failed", "cancelled"] as const)("disposes a prepared host when the turn is %s", async (outcome) => {
+  await withTempDir(async (dir) => {
+    const local = localHost({ dataDir: dir });
+    const abort = new AbortController();
+    const lifecycle: string[] = [];
+    const harness = createHarness({
+      model: textModel("done"),
+      host: {
+        ...local,
+        async prepareTurn(options) {
+          const prepared = await local.prepareTurn(options);
+          if (outcome === "cancelled") abort.abort(new Error("Synthetic cancellation"));
+          return {
+            ...prepared,
+            async loadPersistentDirs(loadOptions) {
+              if (outcome === "failed") throw new Error("Synthetic load failure");
+              await prepared.loadPersistentDirs(loadOptions);
+            },
+            async commitPersistentDirs(commitOptions) {
+              lifecycle.push("commit");
+              return prepared.commitPersistentDirs(commitOptions);
+            },
+            dispose() { lifecycle.push("dispose"); },
+          };
+        },
+      },
+    });
+    const result = generateHarness({ harness, prompt: "Start", abortSignal: abort.signal });
+    if (outcome === "completed") {
+      expect((await result).status).toBe("completed");
+      expect(lifecycle).toEqual(["commit", "dispose"]);
+    } else {
+      await expect(result).rejects.toThrow("Synthetic");
+      expect(lifecycle).toEqual(["dispose"]);
+    }
+  });
+});
 
 function replayDurability(seed: readonly PersistedDurableHarnessEvent[] = []) {
   const events = [...seed];
@@ -817,7 +857,8 @@ describe("generateHarness", () => {
       assertCompletedTurn(result);
       expect(result.text).toBe("mcp done");
       expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledTimes(1);
-      expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledWith(mcpConfig);
+      // A harness without `auth` passes only the D17 warning hook for short hand-wired credentials.
+      expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledWith(mcpConfig, { onCredentialNotSearched: expect.any(Function) });
       expect(seenToolNames).toEqual(expect.arrayContaining(["mcp_call_tool", "mcp_list_tools"]));
       expect(seenPrompt).toContain("Configured body.");
       expect(seenPrompt).toContain("MCP guide body.");
@@ -1055,6 +1096,63 @@ describe("generateHarness", () => {
       expect(result.text).toBe("final after tool");
       expect(model.doGenerateCalls).toHaveLength(2);
       expect((await result.session.files.read("/artifacts/tool/out.txt")).text()).toBe("hello");
+    });
+  });
+
+  it.each(["lookup_patient", "lookup_order"])("records an invalid %s call and completes a generated turn", async (toolName) => {
+    await withTempDir(async (dir) => {
+      const input = { query: 123 };
+      const schema = z.object({ query: z.string() });
+      const validation = schema.safeParse(input);
+      if (validation.success) throw new Error("Fixture input must fail validation");
+      const expectedError = toolName === "lookup_patient"
+        ? new NoSuchToolError({ toolName, availableTools: ["lookup_order"] })
+        : new InvalidToolInputError({
+            toolName,
+            toolInput: JSON.stringify(input),
+            cause: new TypeValidationError({ value: input, cause: validation.error }),
+          });
+      const model = new MockLanguageModelV3({
+        provider: "test",
+        modelId: "invalid-tool",
+        doGenerate: [{
+          content: [{ type: "tool-call", toolCallId: "invalid_1", toolName, input: JSON.stringify(input) }],
+          finishReason: { unified: "tool-calls", raw: "tool-calls" },
+          usage,
+          warnings: [],
+        }, {
+          content: [{ type: "text", text: "Finished after the tool error." }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage,
+          warnings: [],
+        }],
+      });
+      const execute = vi.fn(async () => "unexpected execution");
+      const events: HarnessEvent[] = [];
+      const durability = replayDurability();
+      const harness = createHarness({
+        host: localHost({ dataDir: dir }),
+        model,
+        runtime: { bash: false },
+        tools: { lookup_order: tool({ inputSchema: schema, execute }) },
+        sessionLog: durability.sink,
+        onEvent: (event) => { events.push(event); },
+      });
+
+      const result = await generateHarness({ harness, session: "invalid-call", prompt: "Look up a record." });
+
+      assertCompletedTurn(result);
+      expect(result.text).toBe("Finished after the tool error.");
+      expect(model.doGenerateCalls).toHaveLength(2);
+      expect(execute).not.toHaveBeenCalled();
+      expect(events.filter((event) => event.type.startsWith("harness.tool_call."))).toEqual([]);
+      expect(events.find((event) => event.type === "harness.model.responded")).toMatchObject({
+        metadata: { stepNumber: 1, toolCalls: [{
+          toolCallId: "invalid_1", toolName, invalid: true,
+          input: { captured: true, preview: JSON.stringify(input, null, 2) },
+          error: { name: expectedError.name, message: expectedError.message },
+        }] },
+      });
     });
   });
 
@@ -2636,6 +2734,67 @@ describe("generateHarness", () => {
       assertCompletedTurn(second);
       expect(second.text).toBe("final with tool");
       expect(toolCalls).toBe(1);
+    });
+  });
+
+  it("records a replayable model step and reuses the completed search result in the same run", async () => {
+    await withTempDir(async (dataDir) => {
+      const durability = replayDurability();
+      const query = "syntheticlookup";
+      const original = `${query} original result`;
+      let body = original;
+      const results: string[] = [];
+      const model = new MockLanguageModelV3({
+        doGenerate: async ({ prompt }) => {
+          const promptText = JSON.stringify(prompt);
+          if (promptText.includes("tool-result")) {
+            results.push(promptText);
+            return { content: [{ type: "text", text: "found it" }], finishReason: { unified: "stop", raw: "stop" }, usage, warnings: [] };
+          }
+          return {
+            content: [{ type: "tool-call", toolCallId: "search_call", toolName: "search_files", input: JSON.stringify({ query }) }],
+            finishReason: { unified: "tool-calls", raw: "tool-calls" }, usage, warnings: [],
+          };
+        },
+      });
+      const harness = createHarness({
+        host: localHost({ dataDir }), model, sessionLog: durability.sink, runtime: { bash: false },
+        memory: {
+          commit: "read-only",
+          maxIndexBytes: 35,
+          backend: { load: () => ({ "synthetic.md": `---\ndescription: Synthetic example\n---\n${body}` }) },
+        },
+      });
+      const run = () => generateHarness({ harness, prompt: "Find the example.", session: "search-replay", runId: "run_search_replay" });
+      const first = await run();
+      assertCompletedTurn(first);
+      expect(first.text).toBe("found it");
+      expect(model.doGenerateCalls).toHaveLength(2);
+
+      const inlineEvents = durability.events.flatMap((event) =>
+        event.payload === undefined ? [] : [{ ...event, payload: event.payload }],
+      );
+      const request = inlineEvents.find((event) => event.type === "harness.model.called")!.payload.request;
+      expect(findModelReplay(inlineEvents, request as Parameters<typeof findModelReplay>[1])).toMatchObject({
+        kind: "completed",
+        response: { toolCalls: [{ toolName: "search_files", input: { query } }] },
+      });
+      expect(model.doGenerateCalls).toHaveLength(2);
+
+      // A re-executed search would read this changed body. Ordinary tool-loop replay uses the
+      // recorded tool result even when the Harness asks the model to reissue the tool call.
+      body = `${query} updated result`;
+      const second = await run();
+      assertCompletedTurn(second);
+      expect(second.text).toBe(first.text);
+      expect(results).toHaveLength(2);
+      for (const prompt of results) {
+        expect(prompt).toContain(original);
+        expect(prompt).not.toContain(body);
+      }
+      expect(durability.events.filter((event) =>
+        event.type === "harness.tool_call.succeeded" && event.payload?.toolName === "search_files",
+      )).toHaveLength(1);
     });
   });
 

@@ -26,6 +26,8 @@ const DEFAULT_DESCRIPTION =
   "the taskId: it returns the answer if there is one, and otherwise pauses this conversation until " +
   "the person replies, then continues it. Offer options when the answer is a choice.";
 
+type AuthorizeHumanInput = (phase: "request" | "deliver" | "answer", question: HumanInputQuestion) => Promise<void>;
+
 const askInput = z.object({
   question: z.string().min(1).describe("The question, with what the person needs to answer it."),
   options: z
@@ -49,7 +51,9 @@ async function askPerson(input: {
   readonly requestId: string;
   readonly question: HumanInputQuestion;
   readonly deliver?: HumanInputOptions["deliver"];
+  readonly authorize?: AuthorizeHumanInput | undefined;
 }): Promise<{ readonly request: HumanInputRequest; readonly deliveryError?: string }> {
+  await input.authorize?.("request", input.question);
   const { request, created } = await createInputRequest({
     services: input.services,
     sessionId: input.session.id,
@@ -58,6 +62,7 @@ async function askPerson(input: {
     question: input.question,
   });
   if (!created || input.deliver === undefined) return { request };
+  await input.authorize?.("deliver", request);
   try {
     await input.deliver(request, { session: input.session });
     return { request };
@@ -85,6 +90,7 @@ export function createHumanInputTurn(config: {
   readonly session: HarnessSession;
   readonly sessionDataDir: string;
   readonly turnId: string;
+  readonly authorize?: AuthorizeHumanInput | undefined;
 }): HumanInputTurn {
   const ask = (requestId: string, question: HumanInputQuestion) =>
     askPerson({
@@ -93,6 +99,7 @@ export function createHumanInputTurn(config: {
       sessionDataDir: config.sessionDataDir,
       requestId,
       question,
+      authorize: config.authorize,
       ...(config.options.deliver === undefined ? {} : { deliver: config.options.deliver }),
     });
   const tools: ToolSet = config.options.tool === false
@@ -121,6 +128,9 @@ export function createHumanInputTurn(config: {
       };
   // A tool asking again in a later turn, after the answer came, gets the same question back.
   const askFor = (call: AskCall | undefined): HumanInputAsk => async (question, options = {}) => {
+    if (config.authorize !== undefined && call === undefined) {
+      throw new HarnessInputError("Snapshot human input requires an installed model tool call.");
+    }
     if (options.key !== undefined && (typeof options.key !== "string" || options.key.length === 0)) {
       throw new HarnessInputError("ask() key must be non-empty text.");
     }
@@ -133,6 +143,7 @@ export function createHumanInputTurn(config: {
       ...(options.key === undefined ? { question } : { key: options.key }),
     });
     // A call that runs again after its answer finds that question answered; it can't wait anew.
+    if (wait && call?.modelStepId === RERUN_STEP_ID) await config.authorize?.("answer", question);
     if (wait && call?.modelStepId === RERUN_STEP_ID
       && await readInputRequest(config.services, config.session.id, requestId) === undefined) {
       throw new HarnessInputError(
@@ -140,8 +151,10 @@ export function createHumanInputTurn(config: {
       );
     }
     const { request, deliveryError } = await ask(requestId, question);
+    await config.authorize?.("answer", request);
     const task = await config.services.tasks.getTask({ sessionId: config.session.id, taskId: request.taskId });
     const state = task === undefined ? { status: "waiting" as const } : await inputTaskState(config.services, task);
+    await config.authorize?.("answer", request);
     const asked = {
       requestId: request.requestId,
       taskId: request.taskId,

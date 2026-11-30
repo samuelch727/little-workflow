@@ -65,3 +65,54 @@ it("published Workflow docs contain every site page by relative name", async () 
   for (const page of pages) if (!await access(join(published, page)).then(() => true, () => false)) missing.push(page);
   expect(missing, "Copy missing site pages into the package docs; no current exceptions").toEqual([]);
 });
+
+it("documents the installed flow APIs and ships the synthetic example", async () => {
+  const harness = join(repo, "packages/little-harness/docs");
+  const workflow = join(repo, "packages/little-workflow/docs/reference/api-reference.mdx");
+  const [harnessDocs, workflowDocs] = await Promise.all([
+    readFile(join(harness, "code-flow.md"), "utf8"),
+    readFile(workflow, "utf8"),
+  ]);
+  expect(harnessDocs).toContain("runPinnedCodeFlow");
+  expect(harnessDocs).toContain("CodeFlowError");
+  expect(harnessDocs).toContain("createInlineCodeFlowChildRunner");
+  expect(workflowDocs).toContain("runPinnedCodeWorkflow");
+  expect(workflowDocs).toContain("createPinnedCodeFlowPlan");
+  await expect(access(join(harness, "code-flow.example.mts"))).resolves.toBeUndefined();
+});
+
+it("runs the documented local CodeRunner example against the package export", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const root = join(repo, "packages", "little-harness");
+  const documentation = await readFile(join(root, "docs", "code-runner.md"), "utf8");
+  expect(documentation).toContain("createInProcessCodeRunnerForTests");
+  expect(documentation).toContain("runtime.executionLimits");
+  expect(documentation).toContain("maxTotalBytes");
+  const example = documentation.match(/```js\n([\s\S]+?)\n```/)?.[1];
+  expect(example).toBeDefined();
+  const output = execFileSync(process.execPath, ["--input-type=module", "--eval", example!], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  expect(JSON.parse(output)).toEqual({ status: "ok", value: { doubled: 42 } });
+});
+
+it("documents and runs the packaged synthetic format 2 code tool example", async () => {
+  const root = join(repo, "packages/little-harness/docs");
+  const docs = await readFile(join(root, "execution-snapshots.md"), "utf8");
+  for (const name of ["admitCode", "codeSnapshot", "CodeToolInstallation", "CodeRunner", "@little-stack/harness/code-types"]) {
+    expect(docs).toContain(name);
+  }
+  const { execFileSync } = await import("node:child_process");
+  const result = execFileSync(process.execPath, [join(root, "examples/code-tool.mjs")], { encoding: "utf8" });
+  expect(result.trim()).toBe("There are 3 sample items.");
+});
+
+it("documents the pinned hooks, output delivery and synthetic runner in the package", async () => {
+  const page = await readFile(join(repo, "packages/little-harness/docs/reviewer-code-hooks.md"), "utf8");
+  for (const name of [
+    "createHarnessCodeHooks", "CodeRunner", "HarnessCodeHookError", "CodeFallbackDecision",
+    "HarnessCodeExecutionSnapshot", "afterToolResult", "beforeReply", "declaredOutput",
+    "data-declared-output", "MockLanguageModelV3",
+  ]) expect(page).toContain(name);
+});

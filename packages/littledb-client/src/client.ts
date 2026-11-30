@@ -1,3 +1,7 @@
+import { errorCauses, safeMessage } from "./network-diagnostics.js";
+import { createChatsApi, type LittleDBChats } from "./chats/client.js";
+import { createMemoryChatFetch } from "./chats/memory.js";
+import { RedactionError, type Redact } from "./redact.js";
 import { createPlanUploads } from "./workflow/plans.js";
 import type { IngestBatch, ScoreSource } from "./contract.js";
 import { createExporter, type ExporterStats, type LittleDBErrorHandler } from "./exporter.js";
@@ -22,7 +26,7 @@ import {
   type AgentWorkflowRegistryOptions,
   type LittleDBAgentWorkflowRegistry,
 } from "./harness/registry.js";
-import { createTransport } from "./http.js";
+import { LittleDBError, createTransport, type RequestOptions } from "./http.js";
 import {
   createManagedHarness,
   createManagedWorkflow,
@@ -46,6 +50,10 @@ import {
 import { createTracingWorld, type TracingWorldOptions, type WorldLike } from "./workflow/tracing-world.js";
 
 export type LittleDBOptions = {
+  /** Set to false to omit input and output from stored-chat traces. */
+  readonly captureContent?: boolean | undefined;
+  /** Synchronous content masking before queueing or sending. Offline never calls it. */
+  readonly redact?: Redact | undefined;
   /** The LittleDB server, e.g. `http://localhost:7340` (`/v1` is added when missing). */
   readonly url: string;
   /** A project API key (`ldb_...`). Sent only as a bearer token; never logged. */
@@ -85,11 +93,6 @@ export type LittleDBOptions = {
    * `console.warn`, at most once a minute per kind of problem.
    */
   readonly onError?: LittleDBErrorHandler | undefined;
-  /**
-   * Keep managed memory (`db.memory.org`, `db.memory.user`) in local folders under this directory
-   * instead of LittleDB: what `littleDBFromEnv` does offline, with `.littledb/memory`.
-   */
-  readonly localMemoryDir?: string | undefined;
 };
 
 export type ScoreOptions = {
@@ -107,7 +110,15 @@ export type ScoreOptions = {
   readonly id?: string | undefined;
 };
 
+export type ConnectionCheckOptions = RequestOptions;
+export type ConnectionCheckResult = { readonly ok: true; readonly url: string; readonly offline?: true };
+
 export type LittleDB = {
+  readonly captureContent?: boolean | undefined;
+  /** Server-side stored chats, using a project key with the chats scope. */
+  readonly chats: LittleDBChats;
+  /** Prove ingest/read access without changing project data. Authentication records key usage. */
+  check(options?: ConnectionCheckOptions): Promise<ConnectionCheckResult>;
   /**
    * The version to run for a harness or workflow: the live one, or a candidate when this sticky
    * key is in a trial. Cached; falls back to the last answer, then to your bootstrap, so the app
@@ -123,11 +134,8 @@ export type LittleDB = {
     options: ManagedHarnessOptions<C, M, O, TExtraBody>,
   ): ManagedHarness<C, O>;
   /** A workflow whose step prompts and models LittleDB manages: `prepare` a run, build from `content`, run in `world`. */
-  managedWorkflow<C extends Content>(options: ManagedWorkflowOptions<C>): ManagedWorkflow<C>;
-  /**
-   * Memory LittleDB keeps: `org({ space })` for what an org shares, `user({ user })` for each
-   * person. Each returns a Harness `memory()` option; changes to org memory wait in the Memory tab.
-   */
+  managedWorkflow<C extends Content, TExtraBody = unknown>(options: ManagedWorkflowOptions<C, TExtraBody>): ManagedWorkflow<C, TExtraBody>;
+  /** LittleDB layers attached to agents, with their write and review rules. */
   readonly memory: ManagedMemory;
   /** A harness `onEvent` hook that sends each turn as a trace. */
   harnessTracer(options: HarnessTracerOptions): HarnessTracer;
@@ -178,15 +186,26 @@ export type LittleDB = {
   stats(): ExporterStats;
 };
 
-/** The default error handler: one warning a minute per operation, with no request body or key. */
-function rateLimitedWarn(): LittleDBErrorHandler {
+/** One warning per operation/problem, HTTP status/code or redaction reason per minute, without ids in the key. */
+function rateLimitedWarn(apiKey: string): LittleDBErrorHandler {
   const last = new Map<string, number>();
-  return (error, { operation }) => {
+  return (error, { operation, dropped, attempts }) => {
     const now = Date.now();
-    if ((last.get(operation) ?? 0) > now - 60_000) return;
-    last.set(operation, now);
-    const message = error instanceof Error ? error.message : String(error);
-    console.warn(`[littledb] ${operation}: ${message}`);
+    const message = safeMessage(error instanceof Error ? error.message : String(error), [apiKey]).replace(/\s+/g, " ").trim();
+    const problem = error instanceof LittleDBError
+      ? error.status === 0
+        ? `${error.problem ?? error.code}\0${errorCauses(error.cause).map((cause) => cause.code).filter(Boolean).join("\0")}`
+        : `http\0${error.status}\0${error.code}`
+      : error instanceof RedactionError
+        ? `redaction\0${error.reason}`
+        : "unknown";
+    const key = `${operation}\0${problem}`;
+    const previous = last.get(key);
+    if (previous !== undefined && previous > now - 60_000) return;
+    if (last.size >= 128) last.delete(last.keys().next().value!);
+    last.set(key, now);
+    const loss = dropped === undefined ? "" : `dropped ${dropped} item${dropped === 1 ? "" : "s"}${attempts === undefined ? "" : ` after ${attempts} attempt${attempts === 1 ? "" : "s"}`}: `;
+    console.warn(`[littledb] ${operation}: ${loss}${message}`);
   };
 }
 
@@ -200,10 +219,14 @@ export function scoreId(traceId: string, spanId: string | undefined, name: strin
  * resolve is cached with fallbacks, so nothing here puts LittleDB on your app's critical path.
  */
 export function createLittleDB(options: LittleDBOptions): LittleDB {
+  return createLittleDBClient(options, false);
+}
+
+function createLittleDBClient(options: LittleDBOptions, offline: boolean): LittleDB {
   if (typeof options.apiKey !== "string" || options.apiKey.length === 0) {
     throw new TypeError("createLittleDB needs an apiKey.");
   }
-  const onError = options.onError ?? rateLimitedWarn();
+  const onError = options.onError ?? rateLimitedWarn(options.apiKey);
   const transport = createTransport({
     url: options.url,
     apiKey: options.apiKey,
@@ -213,12 +236,13 @@ export function createLittleDB(options: LittleDBOptions): LittleDB {
   const exporter = createExporter({
     transport,
     onError,
+    redact: options.redact,
     ...(options.flushIntervalMs === undefined ? {} : { flushIntervalMs: options.flushIntervalMs }),
     ...(options.maxBatch === undefined ? {} : { maxBatch: options.maxBatch }),
     ...(options.maxQueue === undefined ? {} : { maxQueue: options.maxQueue }),
   });
   const plans = createPlanUploads(transport, onError);
-  const feedbackApi = createFeedbackApi({ transport, exporter });
+  const feedbackApi = createFeedbackApi({ transport, exporter, redact: options.redact });
   const resolver = createResolver({
     transport,
     onError,
@@ -233,11 +257,11 @@ export function createLittleDB(options: LittleDBOptions): LittleDB {
   const turnTraceIds = createTurnTraceIds();
   // Which memory revisions each turn loaded, and which message and trace saved a memory.
   const memoryLinks = createMemoryLinks();
-  const memory = createManagedMemory({ transport, onError, links: memoryLinks, ...(options.localMemoryDir === undefined ? {} : { localDir: options.localMemoryDir }) });
+  const memory = createManagedMemory({ transport, onError, links: memoryLinks, offline });
   const harnessTracer = (tracerOptions: HarnessTracerOptions) => createHarnessTracer(tracerOptions, { exporter, onError, turnTraceIds, memoryLinks });
   const tracingWorld = <W extends WorldLike>(inner: W, worldOptions: TracingWorldOptions) =>
     createTracingWorld(inner, worldOptions, { exporter, onError, turnTraceIds, plans });
-  const evalWorker = (workerOptions: EvalWorkerOptions) => createEvalWorker(workerOptions, { transport, exporter, onError });
+  const evalWorker = (workerOptions: EvalWorkerOptions) => createEvalWorker(workerOptions, { transport, exporter, onError, redact: options.redact });
   const agentWorkflowRegistry = (registryOptions: AgentWorkflowRegistryOptions) =>
     createAgentWorkflowRegistry(registryOptions, { transport, onError, tracingWorld });
   const workflowEvalWorker = <W extends WorldLike>(workerOptions: WorkflowEvalWorkerOptions<W>) =>
@@ -253,6 +277,34 @@ export function createLittleDB(options: LittleDBOptions): LittleDB {
   };
 
   return {
+    captureContent: options.captureContent,
+    chats: createChatsApi(transport),
+    async check(checkOptions = {}) {
+      for (const [method, path, scope] of [["POST", "/ingest", "ingest"], ["GET", "/subjects", "read"]] as const) {
+        try {
+          await transport.request(method, path, method === "POST" ? {} : undefined, checkOptions, (status, body) => {
+            const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+            if (status >= 200 && status < 300) {
+              if (object(body) && (scope === "ingest" || Array.isArray(body.subjects))) return;
+            } else if (object(body) && object(body.error) && typeof body.error.code === "string" && typeof body.error.message === "string") {
+              return; // Preserve LittleDB's real error envelope, including its details.
+            }
+            let origin = "LittleDB", host = "the LittleDB host";
+            try { const target = new URL(transport.baseUrl); origin = target.origin; host = target.host; } catch { /* Never echo an invalid URL. */ }
+            throw new LittleDBError(safeMessage(`LittleDB check: ${origin} answered HTTP ${status}, but not as LittleDB does. Something on the network may be answering for it: check the URL, and ask for ${host} to be allowed through the proxy or filter.`, [options.apiKey]), status, "unexpected_response");
+          });
+        } catch (error) {
+          if (error instanceof LittleDBError && error.code === "forbidden") {
+            const consequence = scope === "read"
+              ? "Without read, resolve fails and the app runs its bootstrap."
+              : "Without ingest, traces, spans and scores cannot be sent.";
+            throw new LittleDBError(`LittleDB check needs the "${scope}" permission. ${consequence} Create a project key with both ingest and read.`, error.status, error.code, error.details);
+          }
+          throw error;
+        }
+      }
+      return { ok: true, url: safeMessage(transport.baseUrl, [options.apiKey]) };
+    },
     resolve: (input) => resolver.resolve(input),
     managedHarness: (managedOptions) => createManagedHarness(managedOptions, managedDeps),
     managedWorkflow: (managedOptions) => createManagedWorkflow(managedOptions, managedDeps),
@@ -285,7 +337,7 @@ export function createLittleDB(options: LittleDBOptions): LittleDB {
             ...(score.label === undefined ? {} : { label: score.label }),
             ...(score.comment === undefined ? {} : { comment: score.comment }),
             source,
-            ...(score.metadata === undefined ? {} : { metadata: { ...score.metadata } }),
+            ...(score.metadata === undefined ? {} : { metadata: options.redact === undefined ? { ...score.metadata } : score.metadata }),
           },
         ],
       });
@@ -302,6 +354,8 @@ export function createLittleDB(options: LittleDBOptions): LittleDB {
     stats: () => exporter.stats(),
   };
 }
+
+let warnedAboutLocalChats = false;
 
 /** Answers for a client with no LittleDB: your bootstrap runs, nothing is sent anywhere. */
 const offlineFetch: typeof fetch = async (input, init) => {
@@ -335,17 +389,25 @@ const offlineFetch: typeof fetch = async (input, init) => {
 /**
  * The client for `LITTLEDB_URL` and `LITTLEDB_API_KEY`. With no `LITTLEDB_URL` it is offline:
  * every resolve answers your bootstrap, traces, scores and feedback are dropped, and managed
- * memory is local folders under `LITTLEDB_MEMORY_DIR` (default `.littledb/memory`), so the same
- * code runs with and without LittleDB.
+ * memory mounts no layers.
  */
 export function littleDBFromEnv(
   options: Omit<LittleDBOptions, "url" | "apiKey"> = {},
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = (globalThis as { process?: { env?: Readonly<Record<string, string | undefined>> } }).process?.env ?? {},
 ): LittleDB & { readonly offline: boolean } {
   const url = env.LITTLEDB_URL;
   if (url === undefined || url.length === 0) {
-    const localMemoryDir = options.localMemoryDir ?? env.LITTLEDB_MEMORY_DIR ?? ".littledb/memory";
-    return { ...createLittleDB({ ...options, localMemoryDir, url: "http://littledb.offline", apiKey: "offline", fetch: offlineFetch }), offline: true };
+    const url = "http://littledb.offline";
+    const apiKey = "offline";
+    const db = createLittleDBClient({ ...options, redact: undefined, url, apiKey, fetch: offlineFetch }, true);
+    const chats = createChatsApi(createTransport({ url, apiKey, fetch: createMemoryChatFetch() }), () => {
+      if (env.NODE_ENV === "production") throw new Error("Stored chats require LITTLEDB_URL in production.");
+      if (!warnedAboutLocalChats) {
+        warnedAboutLocalChats = true;
+        console.warn("[littledb] LITTLEDB_URL is missing. Stored chats are kept in this process only.");
+      }
+    });
+    return { ...db, chats, check: async () => ({ ok: true, url: "http://littledb.offline/v1", offline: true }), offline: true };
   }
   const apiKey = env.LITTLEDB_API_KEY;
   if (apiKey === undefined || apiKey.length === 0) {

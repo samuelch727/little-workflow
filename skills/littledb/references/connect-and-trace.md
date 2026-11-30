@@ -1,0 +1,309 @@
+# Connect and trace
+
+Connect an app where its tools already run. LittleDB receives traces and
+selects versioned content; the app still owns execution, tools and data access.
+
+## Start a project
+
+```sh
+npx @little-stack/workflow@alpha setup my-app --template node --littledb --yes --install --verify
+cd my-app
+npx @little-stack/littledb@alpha login --url "$LITTLEDB_URL" --project <slug>
+```
+
+Here `LITTLEDB_URL` is your LittleDB URL. Setup adds the client and a managed
+starter whose `agent.ts` names no model. The verification smoke injects a
+keyless demo model; passing it proves local wiring, not service/model access.
+A Node starter uses `agents/support`; a Next project with `src/app` can use
+`src/agents/support`. Read generated `LITTLE.md` and `little-harness.json`.
+Choose an available model and payer in the project before hosted use.
+
+For an existing project:
+
+```sh
+pnpm add @little-stack/littledb@alpha
+```
+
+Add `@little-stack/harness@alpha ai@^7` for Harness execution/bundling and
+`@little-stack/workflow@alpha` for Workflow. These are optional client peers;
+plain tracing does not require them. Install the provider SDK your app uses.
+
+## Create and close the client
+
+```ts
+import { littleDBFromEnv } from "@little-stack/littledb";
+
+const db = littleDBFromEnv({
+  lastKnownFile: ".little-harness/littledb.json",
+  onError(error, context) {
+    console.warn(context.operation, error instanceof Error ? error.message : "LittleDB error");
+  },
+});
+try {
+  const resolution = await db.resolve({
+    kind: "harness", slug: "support", stickyKey: "synthetic-session",
+    bootstrap: { system: "Answer clearly." },
+  });
+  console.log(resolution.mode, resolution.fallback);
+} finally {
+  await db.shutdown();
+}
+```
+
+Set `LITTLEDB_URL` and `LITTLEDB_API_KEY` in the app's environment. With no URL,
+`littleDBFromEnv()` is offline: resolve returns bootstrap, traces/scores/feedback
+are not sent, and the SDK mounts no managed memory. For local folders use
+Harness's `memory: { sourceDir }`. A URL with no API key throws.
+`db.offline` distinguishes these cases.
+
+For explicit configuration, import `createLittleDB` from the package root and
+pass `{ url, apiKey }`; optional `fetch` selects your app's transport. Keep the
+API key on the backend. `ingest` permits traces/scores; `read` is also needed
+for resolution. The app preset with only `ingest` cannot resolve versions.
+
+For Harness memory, pass `db.memory.layers({ subject, keys })` to
+`createHarness`. Resolve keys from authorized backend context and attach layers
+in LittleDB. Pass every verified key your application knows so new layers can
+load on the next new turn. For a custom host, call
+`db.memory.attached({ subject, session, keys })` and mount the returned memory
+for one turn. The built-in memory skill carries each
+layer's guide. A mounted layer's optional `copy` is an opaque reference for
+equality comparisons. Cached files complete a delta only when the fresh
+authorized response confirms the snapshot and matches the reference. For
+older servers without `copy`, the SDK scopes snapshots to all supplied keys
+and still requires fresh confirmation. The SDK requests a full load if it
+cannot safely complete a delta. An outage yields no mounts.
+For a managed execution snapshot, install `db.memory.snapshotAttached()` in the
+owner's snapshot registry with exact layer identities, configured mount paths
+and a host callback that resolves current attachment keys. It accepts online,
+read-only views only. The runtime rechecks grants and matches the original
+memory revision receipt on continuation. These keys and receipts stay outside
+the execution pins.
+Failed attached loads and stores report a `LittleDBError` through `onError` with
+the HTTP `status` when available and a bounded `code`.
+LittleDB sends newest-change-first note order when supported. `maxIndexBytes`
+defaults to 8,000. The agent can use `search_files` over its mounted files in
+either bash mode. Compatible servers let the client reuse text for revisions
+it already holds. Loads without a listing use path order.
+
+Set `onStore` on `layers()` or `attached()` to receive a `MemoryStoreReceipt` for each
+writable store. Status is `saved`, `waiting`, `unchanged`, or `not_saved`.
+Files carry relative paths, `put` or `delete` operations, and revision IDs
+when known. Waiting and unsaved changes report null revisions.
+Unchanged stores have no files. Callback errors go to `onError`.
+
+Traces and scores enter an in-memory, batched, retried, bounded queue. Delivery
+errors go to `onError`, not the turn; invalid caller input can still throw.
+`flush()` sends queued work; `shutdown()` flushes and stops the exporter and
+plan uploads. It is a best effort, not proof every item arrived: inspect
+`stats()` (`queued`, `sent`, `dropped`) and errors. Always await shutdown in
+scripts and after stopping workers on service termination.
+
+### Check the connection
+
+```ts
+import { littleDBFromEnv, LittleDBError } from "@little-stack/littledb";
+
+const db = littleDBFromEnv();
+try {
+  const result = await db.check({ timeoutMs: 5_000 });
+  console.log(result.ok, result.url, result.offline === true);
+} catch (error) {
+  if (error instanceof LittleDBError) console.error(error.code, error.message);
+  else throw error;
+} finally {
+  await db.shutdown();
+}
+```
+
+`check()` sends empty `POST /v1/ingest`, then `GET /v1/subjects`, proving
+`ingest` and `read`. It validates the response shapes, does not retry or flush,
+and creates no project data; authentication may record key usage. Timeout is
+per request. Offline returns `ok` with `offline: true`, proving no connection.
+A `401` means wrong credential; a `403` names missing permission;
+`unexpected_response` means something answered unlike LittleDB (possibly a
+proxy/filter page). Network errors retain status `0`, code and a safe hint.
+See [private-network.md](private-network.md) for connection diagnostics.
+
+## Trace a Harness turn without a service
+
+This complete synthetic example uses a mock model and the in-memory client.
+It writes only a temporary Harness directory and removes it afterward.
+
+```ts
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MockLanguageModelV3 } from "ai/test";
+import { createHarness, generateHarness, localHost } from "@little-stack/harness";
+import { testLittleDB } from "@little-stack/littledb/testing";
+
+const t = testLittleDB();
+const dataDir = await mkdtemp(join(tmpdir(), "trace-example-"));
+const usage = {
+  inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 0, text: 0, reasoning: 0 },
+};
+const model = new MockLanguageModelV3({
+  doGenerate: async () => ({
+    content: [{ type: "text", text: "Synthetic answer." }],
+    finishReason: { unified: "stop", raw: "stop" }, usage, warnings: [],
+  }),
+});
+try {
+  const resolution = await t.db.resolve({
+    kind: "harness", slug: "support", bootstrap: { system: "Answer clearly." },
+  });
+  const tracer = t.db.harnessTracer({ harness: "support", resolution, userId: "test-user" });
+  const harness = createHarness({
+    model, system: "Answer clearly.", host: localHost({ dataDir }), onEvent: tracer.onEvent,
+  });
+  await generateHarness({ harness, session: "test-session", prompt: "Say hello." });
+  const traceId = tracer.traceIdFor("test-session");
+  assert.ok(traceId);
+  t.db.score({ traceId, name: "task_success", value: 1, source: "code" });
+  await t.db.flush();
+  assert.ok(t.traces.has(traceId));
+} finally {
+  await t.db.shutdown();
+  await rm(dataDir, { recursive: true, force: true });
+}
+```
+
+Each turn is a trace with root `turn`, `llm` spans for model calls and `tool`
+spans for tool calls, plus timings and usage. Runtime usage events can add
+`compute` (tier, provider, execution time and reported infrastructure usage).
+A fixed `traceId` groups multiple turns beneath one root, as eval workers do.
+`traceIdFor(sessionId)` names the latest turn; `traceIdForTurn(sessionId,
+turnId)` names a specific one. Keep the id with each displayed reply for scores
+and feedback. A trigger records how it began (`kind`, `source`, optional
+`from`/`label`); avoid personal data in these fields.
+
+## Managed prompt and model
+
+Use `db.managedHarness({ slug, bootstrap, schema, models, resolveModel })` and
+pass its `turnOptions` to `createHarness`. It resolves, applies the content,
+traces the turn and supplies version metadata. Tools and data access stay in
+code. A Zod `schema` bounds accepted content; incompatible content falls back
+to bootstrap and reports an error. Bootstrap edits become proposals once a
+version is live.
+
+```ts
+import { createHarness, localHost } from "@little-stack/harness";
+import { testLittleDB } from "@little-stack/littledb/testing";
+import { createModelResolver } from "@little-stack/littledb/models";
+import { MockLanguageModelV3 } from "ai/test";
+import { z } from "zod";
+
+const t = testLittleDB();
+const resolveModel = createModelResolver({
+  providers: { deepseek: () => () => new MockLanguageModelV3() },
+  keys: { DEEPSEEK_API_KEY: "invented-test-placeholder" },
+});
+const managed = t.db.managedHarness({
+  slug: "support", bootstrap: { system: "Answer clearly." },
+  schema: z.object({ system: z.string().min(1) }), resolveModel,
+});
+const harness = createHarness({ host: localHost(), turnOptions: managed.turnOptions });
+// No model call here; the resolver uses only the mock factory above.
+await managed.turnOptions({ sessionId: "test-session" });
+await t.db.shutdown();
+```
+
+In an app, replace the mock factory with an installed provider factory, such as
+`createDeepSeek` from `@ai-sdk/deepseek`. `models` maps named code slots and wins
+when content selects a slot. `resolveModel` handles a returned `provider/model`
+and payer; see [models-and-provider-keys.md](models-and-provider-keys.md).
+
+Default resolution caches a non-sticky answer for about 30 seconds and keeps a
+sticky session's version up to an hour. Open sessions revalidate about every
+30 seconds on a turn: promotions preserve the conversation; a withdrawn trial
+or rollback can move it at that check. “Next turn” is subject to revalidation,
+not an unconditional immediate push. Parked turns keep their recorded decision.
+
+## Trace and resolve a Workflow
+
+Wrap the app's World using `db.tracingWorld(localWorld({ dataDir }), {
+workflow: slug, versionId })`, then pass it to `runWorkflow`. `resolution` can
+replace `versionId` so version and trial/holdout tags stay aligned. The inner
+World remains the authority for storage, recovery and replay.
+
+For a keyless fixture, `virtualWorld` can use `InMemoryFs` from `just-bash`
+(a test dependency). This example resolves content, runs a fixed tool-only
+plan and verifies the trace without a database or native storage binding:
+
+```ts
+import assert from "node:assert/strict";
+import { InMemoryFs } from "just-bash";
+import { tool } from "ai";
+import { z } from "zod";
+import { defineWorkflow, runWorkflow, virtualWorld } from "@little-stack/workflow";
+import { runTraceId } from "@little-stack/littledb";
+import { testLittleDB } from "@little-stack/littledb/testing";
+
+const t = testLittleDB();
+const managed = t.db.managedWorkflow({
+  slug: "test.echo", bootstrap: { prefix: "Checked: " },
+  schema: z.object({ prefix: z.string() }),
+});
+try {
+  const run = await managed.prepare({ stickyKey: "test-session" });
+  const workflow = defineWorkflow({
+    id: "test.echo", input: z.object({ value: z.string() }),
+    tools: { echo: tool({
+      description: "Return synthetic text.", inputSchema: z.object({ text: z.string() }),
+      execute: async ({ text }) => ({ text }),
+    }) },
+    plan: { steps: [{ id: "echo", uses: "tool.call",
+      with: { tool: "echo", args: { text: `${run.content.prefix}{{ input.value }}` } },
+      output: { mode: "json", schema: true },
+    }] },
+  });
+  const world = run.world(virtualWorld({ fs: new InMemoryFs() }));
+  const result = await runWorkflow(workflow, { value: "example" }, {
+    world, trigger: { kind: "api", source: "synthetic-test" },
+  });
+  await t.db.flush();
+  assert.ok(t.traces.has(runTraceId(result.runId)));
+} finally {
+  await t.db.shutdown();
+}
+```
+
+A run has a root span, child step-attempt spans and model/tool spans under the
+step. Plans upload in the background by workflow slug and hash; `flush()` and
+`shutdown()` wait for them too. A custom World lacking `readWorkflowVersion`
+cannot recover a stored plan for upload when its draft event is unavailable.
+`runWorkflow(..., { world, trigger: { kind: "api", source: "synthetic-test" } })`
+records the entry point. Reuse one client for Harness and World wrappers to
+retain parent trace/tool links for nested runs.
+
+For versioned content, call `db.managedWorkflow({ slug, bootstrap, schema })`,
+then `prepare({ stickyKey })`; build the workflow from `run.content` and execute
+with `run.world(innerWorld)`. For a workflow exposed as a Harness tool, import
+`versionedHarnessWorkflow` from `@little-stack/workflow` and pass the managed
+source and content-to-workflow builder. It builds per version, persists the
+run's content/version pin and resumes that version. A missing required pin
+fails instead of substituting today's live version.
+
+## Capture and masking
+
+Harness `trace.redaction.metadataKeys` masks matching fields; content switches
+can omit tool inputs/outputs, model messages and reasoning. `captureContent:
+false` on a tracer, managed trace option or tracing World sends structure and
+numbers. It is not anonymization: ids, errors and existing Workflow step paths
+can still identify data. Choose pseudonymous ids and nonsensitive item keys.
+Storage-limited Harness copies are marked unavailable, not complete evidence.
+
+`createLittleDB({ redact })` and `redactStrings` provide synchronous
+content masking after Harness redaction, before queueing/sending. It withholds
+an item on failure; it cannot alter structural ids, usage or score values.
+It does not cover resolve, plan uploads, workflow definitions, managed memory
+or `db.request`. See [private-network.md](private-network.md) for boundaries.
+
+Test version changes, trials and outages with `testLittleDB()` using `setLive`,
+`startTrial`, `rollback`, `setDown` and a fresh `connect()` client. Inspect its
+`requests`, `traces`, `spansOf` and `scores`; it does not certify a hosted service.
+See the live [Harness](https://little-stack.dev/docs/littledb/harness) and
+[Workflow](https://little-stack.dev/docs/littledb/workflow) guides.

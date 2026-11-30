@@ -1,10 +1,10 @@
 ---
 title: LittleDB with Little Harness
-description: Resolve the version a session runs, send each turn as a trace, record scores, and put agent-made workflows behind review. Alpha.4 client; LittleDB account required.
+description: Resolve the version a session runs, send each turn as a trace, record scores, and put agent-made workflows behind review. LittleDB account required.
 ---
 
 <Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` is published from `0.2.0-alpha.4`; it needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
 </Callout>
 
 A Harness agent connects to LittleDB in up to four places, each optional:
@@ -22,7 +22,6 @@ All of it goes through one client: `createLittleDB({ url, apiKey })`. See
 ## Trace a harness
 
 ```ts
-// Private, UNRELEASED.
 import { createHarness, generateHarness, localHost } from "@little-stack/harness";
 import { createLittleDB } from "@little-stack/littledb";
 
@@ -46,7 +45,7 @@ Each turn becomes one trace, filed under the harness and the session:
 
 - a root span for the turn, with the user's message and the answer;
 - an `llm` span for each model call, with the prompt, the response and the token
-  usage, cache reads and cache writes split out, so LittleDB can price it;
+  usage, including cache reads and writes and the reasoning tokens already counted in `outputTokens`;
 - a `tool` span for each tool call, with its input and output;
 - on the trace itself, `compute`: which execution tier the turn reached (`tier-0`,
   the emulated shell over the session folder, or `next-tier`, a real execution
@@ -58,6 +57,12 @@ The tracer reads Harness events as they are emitted and never waits on the
 network, so `onEvent` costs the turn nothing. What a span carries is what the
 event carried: raise `trace.content.previewBytes` on the harness to send whole
 prompts and outputs instead of previews.
+
+The tracer queues a standalone turn's root span as running when
+the turn starts and receives its captured input when available. Model and tool
+spans carry captured input on their running update and receive a terminal update
+when they finish. Refused model tool calls produce one error span. The exporter
+can combine both updates when a step finishes in the same ingest batch.
 
 ### A session, start to finish
 
@@ -81,7 +86,6 @@ and runs stay separate traces, so each keeps its own scores.
   [How a run started](/docs/littledb/workflow#how-a-run-started).
 
 ```ts
-// Private, UNRELEASED.
 await generateHarness({
   harness,
   session: sessionId,
@@ -122,7 +126,6 @@ first version of the prompt. Pass its `turnOptions` to `createHarness`, and each
 turn runs the version LittleDB says its session runs, traced with that version:
 
 ```ts
-// Private, UNRELEASED.
 import { readFileSync } from "node:fs";
 import { anthropic } from "@ai-sdk/anthropic";
 import { createHarness, localHost } from "@little-stack/harness";
@@ -202,9 +205,7 @@ ships, the live version keeps running, and the client logs one line naming the
 proposal (`onCodeChange` on the client replaces it). Rolling deploys are safe:
 an older bootstrap still running on some machines is ignored, not proposed.
 
-To take LittleDB's live text back into your code, run
-`littledb pull harness:support-desk --field system > agents/support/instructions.md`.
-Your code then matches the live version and nothing is proposed. Set
+Set
 `queue.codeEdits: false` in the subject's policy to have LittleDB ignore code
 edits.
 
@@ -237,7 +238,6 @@ when `apply` throws, for example on a model slot `models` does not have.
 same API, so your harness runs as it does against a server:
 
 ```ts
-// Private, UNRELEASED.
 import { testLittleDB } from "@little-stack/littledb/testing";
 
 const littledb = testLittleDB();
@@ -257,7 +257,6 @@ test or on a laptop without LittleDB.
 once per session and pass the version's prompt and model to each run:
 
 ```ts
-// Private, UNRELEASED.
 const resolution = await db.resolve({
   kind: "harness",
   slug: "support-desk",
@@ -287,7 +286,6 @@ the last live answer or your bootstrap. See
 Put a score on the trace of the turn it grades:
 
 ```ts
-// Private, UNRELEASED.
 db.score({ traceId: tracer.traceIdFor(sessionId)!, name: "task_success", value: 1, source: "code" });
 ```
 
@@ -295,7 +293,6 @@ A person's reactions, and the outcomes your code reports, go to LittleDB as
 user feedback through the outcome sink:
 
 ```ts
-// Private, UNRELEASED.
 const feedback = db.outcomeSink({ tracer });
 
 // chatSdkConnector({ ..., reactions: { sinks: [feedback] } })
@@ -319,7 +316,6 @@ of a workflow in LittleDB, under the harness, with a **proposal** a person
 approves:
 
 ```ts
-// Private, UNRELEASED.
 import { dynamicWorkflows, localWorld } from "@little-stack/workflow";
 
 const registry = db.agentWorkflowRegistry({ harness: "support-desk" }); // or support.registry
@@ -379,7 +375,6 @@ it takes: inside `run`, a turn of the harness runs the candidate and traces into
 the run's trace, so `run` only calls `generateHarness`:
 
 ```ts
-// Private, UNRELEASED.
 const worker = support.evalWorker({
   run: async (run) => {
     const result = await generateHarness({ harness, prompt: String(run.item?.input), session: `eval-${run.runId}` });
@@ -392,7 +387,7 @@ void worker.start();
 LittleDB shows a warning on an experiment whose runs no worker is asking for.
 See [Experiments](/docs/littledb/experiments).
 
-## Format-1 execution snapshots (private draft)
+## Format-1 execution snapshots
 
 An opted-in managed harness can map admitted `harnessFormat:1` versions onto the
 neutral SDK snapshot. Install the same owner registry on `createHarness` and
@@ -426,9 +421,9 @@ strict validation: a bootstrap, missing pin, invalid selector or fallback cannot
 produce candidate evidence. Format-1 content without this explicit adapter fails
 before execution. Existing legacy/custom adapters remain usable without opting in.
 
-This source-only slice qualifies inline files, registered tools/hooks and
+This adapter supports inline files, registered tools/hooks and
 `bash:false`, including code-only durable person questions. It refuses shell,
 MCP, workflow/agent/checkpoint tools, external skills, mutable memory and typed
-input. It does not enable backend admission or merge/promotion/evaluation-evidence
-policy; those remain the control-plane follow-up. See the snapshot section in the
+input. The adapter reports snapshots; LittleDB's policy decides whether a candidate
+is admitted or promoted. See the snapshot section in the
 [Harness reference](/docs/harness/v0.1.0-alpha/reference/create-harness).

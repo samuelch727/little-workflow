@@ -1,4 +1,4 @@
 {
   "title": "Reference",
-  "pages": ["api-reference", "cli", "setup-recovery", "lwir-reference", "glossary", "changelog"]
+  "pages": ["api-reference", "cli", "lwir-reference", "glossary", "changelog"]
 }

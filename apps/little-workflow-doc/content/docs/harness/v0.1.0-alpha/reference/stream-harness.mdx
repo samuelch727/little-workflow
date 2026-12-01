@@ -580,22 +580,33 @@ A completed turn has `status: "completed"` and these fields:
 ### Chat Route
 
 ```ts
+import type { UIMessage } from "ai";
+import { currentSession } from "@/lib/auth"; // Your site's session check.
+
 export async function POST(req: Request) {
-  const body = await req.json();
+  const session = await currentSession(req);
+  if (!session) return new Response("Sign in", { status: 401 });
+
+  // useChat sends its chat ID as `id`, and the messages.
+  const { id, messages }: { id: string; messages: UIMessage[] } = await req.json();
 
   const result = streamHarness({
     harness,
-    messages: body.messages,
-    session: body.chatId,
+    messages,
+    session: `${session.user.id}:${id}`,
+    // From your own sign-in, never from the request body.
     extraBody: {
-      userId: body.userId,
-      teamId: body.teamId,
+      userId: session.user.id,
+      teamId: session.teamId,
     },
   });
 
   return result.toUIMessageStreamResponse();
 }
 ```
+
+The browser sends the chat ID and the messages. Your server says who is asking:
+tools and memory read `extraBody` to decide whose data a turn may use.
 
 ### Stream A Custom Input
 

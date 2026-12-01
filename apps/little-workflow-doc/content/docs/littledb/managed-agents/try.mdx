@@ -31,18 +31,21 @@ The button beside the branch shows who is chatting. Select it to choose another 
 | --- | --- |
 | **A test user** | The default. LittleDB signs a 10-minute token for a test user of yours. It works on agents that [take signed users only](/docs/littledb/managed-agents/users#1-choose-anonymous-or-signed-users). |
 | **An anonymous visitor** | A new `anon:` ID, like a visitor who is not signed in. A signed-only agent refuses it. |
-| **A token from your backend** | Paste a `lut1.` token that [your backend signed](/docs/littledb/managed-agents/users#2-sign-the-user-on-your-backend). The agent sees that user, chats and files included. |
+| **A token from your backend** | Paste a `lut3.` token that [your backend made with `signUserToken`](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server). The agent sees that user, chats and files included. |
 
 A test user needs member access to the project; viewers chat as a visitor or with a pasted token.
 Each member has their own test user, separate from every real user.
 A pasted token stays in that browser tab. LittleDB does not store it.
+A token names one connection, so sign it for the branch you chose.
 Changing the branch or the user starts a new chat. **New chat** starts one with the same choices.
 
 ## 3. Set the context and page tools
 
 The **Request** card beside the chat (below it on narrower screens) holds what your website sends with every message.
 
-- **Context** is the JSON object your page passes as `context`. The agent reads it as `extraBody`.
+- **Context** is the JSON object your page passes as `context`. The agent reads it in `extraBody`,
+  next to the `userId` that LittleDB sets: see
+  [Read the person in the agent](/docs/littledb/managed-agents/website#4-read-the-person-in-the-agent).
   Start from `{}` and add what your agent expects, such as `{ "locale": "en" }`.
 - **Page tools** lists the agent's client tools. With a tool on, a call to it pauses the turn.
   The chat shows the input the agent sent. Write the result as JSON and select **Send result**,

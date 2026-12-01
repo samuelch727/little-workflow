@@ -1,0 +1,61 @@
+{
+  "name": "@little-stack/create",
+  "version": "0.2.0-alpha.7",
+  "description": "Create a Little Harness agent project for Node.js or Next.js, with optional Little Workflow.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/samuelch727/little-workflow.git",
+    "directory": "packages/create"
+  },
+  "type": "module",
+  "bin": {
+    "create-little-stack": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "pnpm --filter @little-stack/harness build && pnpm run build",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@little-stack/harness": "workspace:^",
+    "jsonc-parser": "^3.3.1",
+    "semver": "^7.7.3"
+  },
+  "devDependencies": {
+    "@types/node": "^25.8.0",
+    "@types/semver": "^7.7.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.6"
+  },
+  "homepage": "https://github.com/samuelch727/little-workflow/tree/main/packages/create#readme",
+  "bugs": {
+    "url": "https://github.com/samuelch727/little-workflow/issues"
+  },
+  "keywords": [
+    "ai-sdk",
+    "agents",
+    "harness",
+    "workflow",
+    "scaffolding"
+  ]
+}

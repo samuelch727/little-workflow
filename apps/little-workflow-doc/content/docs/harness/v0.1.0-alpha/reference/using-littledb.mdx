@@ -8,9 +8,10 @@ runs, tracing each turn, scores, and agent-made workflows behind review, all
 through the `createLittleDB()` client) is documented in one place:
 [LittleDB with Little Harness](/docs/littledb/harness).
 
-Use `db.memory.layers({ subject, keys })` on `createHarness` to load layers
-attached to an agent when a new turn starts. Take key values from verified
-backend context. See [Managed memory](/docs/littledb/memory).
+Use `db.memory.layers({ keys })` on `createHarness` with the
+`db.managedHarness` turn hook to load an agent's attached layers each turn.
+Supply `subject` for a harness without that hook. Take key values from
+verified backend context. See [Managed memory](/docs/littledb/memory).
 
 The LittleDB client needs a LittleDB account. The LittleDB server is not open source. Little Harness works without it,
 including [Outcome Capture](/docs/harness/v0.1.0-alpha/build-agents/outcomes) to

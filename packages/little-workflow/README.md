@@ -1,6 +1,6 @@
 # little-workflow
 
-For a guided Next.js or standalone setup, including additive existing Next.js integration, use `npx @little-stack/workflow@alpha setup`. See [unified setup](docs/setup.md).
+Create a Node.js or Next.js project with `npm create @little-stack@alpha`. See the [Create guide](https://little-stack.dev/docs/get-started/setup).
 
 Local-first TypeScript workflows that an AI planner designs for itself. You describe the goal, schemas, a model, and tools. The planner compiles a bounded workflow graph (LWIR), and Little Workflow validates it, runs it durably in a local event store, and lets you replay and inspect every step.
 
@@ -23,8 +23,6 @@ pnpm add @little-stack/workflow@0.2.0-alpha.6 ai@^7 zod @ai-sdk/anthropic   # or
   ```json
   { "pnpm": { "onlyBuiltDependencies": ["better-sqlite3"] } }
   ```
-
-Or scaffold a project with pinned versions and this setting already in place: `npx @little-stack/workflow@alpha init my-app`.
 
 **Using a coding agent?** The package ships the skill for this exact version at `node_modules/@little-stack/workflow/skills/little-workflow/SKILL.md`. Point the agent at that file so its guidance matches the version you installed.
 
@@ -109,7 +107,6 @@ To give workflows to an agent as typed tools, adapt them with `asHarnessWorkflow
 | `@little-stack/workflow` | Defining, running and replaying workflows, and handing them to Little Harness: `defineWorkflow`, `runWorkflow`, `localWorld`, `asHarnessWorkflow`, `loadWorkflow`, `isRunFailedError`, and their types. |
 | `@little-stack/workflow/lwir` | Validating and versioning LWIR plan documents: `validateLwir`, `assertValidLwir`, `registerWorkflowVersion`. |
 | `@little-stack/workflow/eval` | Eval sets: validate, content-address and store eval items in a World. |
-| `@little-stack/workflow/scaffold` | The project generators behind `little setup` and `little init`. |
 | `@little-stack/workflow/internals` | Unstable building blocks for the CLI, Little Harness, LittleDB and tests (the lower-level `createLittleWorkflow`, the runtime, world storage functions, pricing). No semver guarantees. |
 
 ## Storage Note

@@ -75,11 +75,13 @@ The same steps are in the HTTP API: `POST /v1/memory/keys`,
 ```ts
 type DeskContext = { userId: string; projectId?: string; customerId?: string; name?: string };
 
+const desk = db.managedHarness({ slug: "finance-desk", bootstrap, schema, models });
+
 const harness = createHarness({
-  host,
+  host: localHost<DeskContext>({ dataDir: ".little-harness" }),
   model,
+  turnOptions: desk.turnOptions,
   memory: db.memory.layers<DeskContext>({
-    subject: "finance-desk",
     keys: ({ extraBody }) => ({
       person: extraBody?.userId,
       project: extraBody?.projectId,
@@ -89,6 +91,21 @@ const harness = createHarness({
   }),
 });
 ```
+
+The code names no layer. LittleDB loads the layers attached to this harness on
+its Memory tab and gives each one the keys it needs from the ones you pass. The
+harness's name comes from `db.managedHarness`. A harness without one passes its
+name in LittleDB as `subject`: `db.memory.layers({ subject: "finance-desk", keys })`.
+A `subject` you pass wins over the name from `db.managedHarness`. `subject` is
+optional from `0.2.0-alpha.7`. Earlier alphas need it.
+
+Give the host the same context type as the declaration, here `DeskContext`.
+TypeScript rejects the harness when the host has none.
+
+`name` is optional. It is the display name of the person in this turn, such as
+"Sam Okafor". LittleDB shows it on the Memory tab and to the agent as the person
+who taught a memory. When omitted, LittleDB displays the raw `person` value.
+Each layer uses its configured name, and the agent is identified by its slug.
 
 Pass every key your backend has verified the caller may use, including keys no
 layer uses yet. LittleDB ignores keys that the project has yet to define. When
@@ -107,6 +124,39 @@ A continued turn resolves its mounts again. The server timer supplies no
 no keys. Use `startAgentServer({ resume: "caller" })` to send freshly verified
 context with a resume request. Authorize access to the saved conversation as
 well as to the layer keys.
+
+### Where the person comes from
+
+The person is whoever your backend says is signed in. The browser never names
+the person, because whoever sets `person` reads that person's memory.
+
+In your own backend, the chat route reads your session and fills `extraBody`.
+The browser sends the chat ID and the messages only.
+
+```ts
+import { streamHarness } from "@little-stack/harness";
+
+export async function POST(request: Request) {
+  const session = await currentSession(request); // Your site's session check.
+  if (!session) return new Response("Sign in", { status: 401 });
+  const { messages, chatId } = await request.json();
+
+  return streamHarness({
+    harness,
+    messages,
+    session: chatId,
+    extraBody: {
+      userId: session.user.id,
+      projectId: session.projectId,
+      name: session.user.displayName,
+    },
+  }).toUIMessageStreamResponse();
+}
+```
+
+With a managed agent, your backend signs the person into a short-lived token
+and the browser passes that token on. See
+[Managed website chats](#managed-website-chats).
 
 ### Load attached layers in a custom host
 
@@ -136,10 +186,40 @@ Hosts using a standalone tracer can pass the same `createMemoryLinks()` result t
 Attach layers to the managed agent in LittleDB. On your authenticated backend,
 sign the keys the caller is authorized to use with `signUserToken` from
 `@little-stack/littledb/agents/server`. The token's holder can read the keys
-and optional `name`, so sign only values that person may see. The service
-assigns its own `person`, `agent` and `scope` keys. A managed chat keeps the
+and optional `name`, so sign only values that person may see.
+
+```ts
+import { signUserToken } from "@little-stack/littledb/agents/server";
+
+export async function GET(request: Request) {
+  const session = await currentSession(request); // Your site's session check.
+  if (!session) return new Response("Sign in", { status: 401 });
+
+  const token = await signUserToken(process.env.LITTLEDB_USER_SECRET!, {
+    user: session.user.id, // Becomes the `person` key.
+    connection: "lc_example_dev", // The last part of the agent's connection URL.
+    keys: { project: session.projectId },
+    name: session.user.displayName,
+  });
+  return Response.json({ token }, { headers: { "cache-control": "no-store" } });
+}
+```
+
+The browser passes the token as the `user` option of `littleAgent`:
+
+```ts
+const agent = littleAgent("https://agents.your-littledb.example/c/lc_example_dev", {
+  user: async () => (await (await fetch("/api/agent-token")).json()).token,
+});
+```
+
+The service takes `person` from the token's `user` and assigns its own `agent`
+and `scope` keys. The `context` a page sends reaches the agent's code as
+`extraBody`. It is never used as a memory key. A visitor with no token is
+anonymous, with a random ID kept in that browser. A managed chat keeps the
 copy of each layer it started with. Start a new conversation after a key's value
-changes to use the new copy.
+changes to use the new copy. [Users](/docs/littledb/managed-agents/users) has
+the signing secret and the anonymous and signed modes.
 
 ## Migrate from the alpha memory helpers
 
@@ -336,6 +416,7 @@ down. A flag clears itself once its cause is gone.
 
 A managed workflow reads the same attached layers. Give
 `db.managedWorkflow()` a declaration for the agent that owns the attachments.
+A workflow always names the agent whose layers it reads.
 `prepare` loads them read-only for the run's authorized keys and records the
 revisions on the run's trace.
 
@@ -361,6 +442,9 @@ const system = [run.content.steps.decide.prompt, run.memory.note()].join("\n\n")
 If LittleDB cannot authorize or load the layers, the turn continues with its
 fixed memories. A failed load or store reaches `onError`. A failed writable
 store also reports `not_saved` through `onStore`.
+
+A turn without a subject continues without managed layers and reports the
+configuration error once through `onError`.
 
 Without `LITTLEDB_URL`, the SDK mounts no managed layers. To keep memory
 locally, configure Harness with `memory: { sourceDir: "memory/desk" }`.

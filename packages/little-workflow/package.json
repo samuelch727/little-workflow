@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/workflow",
-  "version": "0.2.0-alpha.6",
+  "version": "0.2.0-alpha.7",
   "description": "Local-first TypeScript workflow orchestration with validated LWIR, durable Local World execution, replay, and an alpha CLI.",
   "license": "Apache-2.0",
   "repository": {
@@ -42,11 +42,7 @@
       "types": "./dist/entries/internals.d.ts",
       "default": "./dist/entries/internals.js"
     },
-    "./package.json": "./package.json",
-    "./scaffold": {
-      "types": "./dist/scaffold.d.ts",
-      "default": "./dist/scaffold.js"
-    }
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
@@ -72,8 +68,7 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^25.8.0",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.6",
-    "@types/semver": "^7.7.1"
+    "vitest": "^4.1.6"
   },
   "dependencies": {
     "@cfworker/json-schema": "4.1.1",
@@ -83,9 +78,7 @@
     "just-bash": "^3.0.3",
     "jiti": "^2.7.0",
     "@little-stack/harness": "workspace:^",
-    "zod": "^4.4.3",
-    "jsonc-parser": "^3.3.1",
-    "semver": "^7.7.3"
+    "zod": "^4.4.3"
   },
   "peerDependencies": {
     "ai": "^7.0.0"

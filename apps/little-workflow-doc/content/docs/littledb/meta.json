@@ -3,9 +3,9 @@
   "description": "Managed agents, traces, versions and experiments",
   "icon": "Database",
   "pages": [
-    "index", "quickstart",
+    "index", "quickstart", "connect",
     "---Managed agents---", "...managed-agents",
-    "---Your own service---", "harness", "workflow", "private-network",
+    "---Your own service---", "own-backend", "harness", "workflow", "private-network",
     "---Improve---", "memory", "feedback", "experiments", "evals", "guardrails",
     "---Account---", "account",
     "---Reference---", "cli", "api"

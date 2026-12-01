@@ -2,7 +2,6 @@
 export { createLittleDB, littleDBFromEnv, scoreId, type LittleDB, type LittleDBOptions, type ConnectionCheckOptions, type ConnectionCheckResult, type ScoreOptions } from "./client.js";
 export type { NetworkProblem } from "./network-diagnostics.js";
 export { LittleDBError, apiBase } from "./http.js";
-export { littleChat, type LittleChatContext, type LittleChatFunction, type LittleChatOptions } from "./chats/route.js";
 export type { BeginChatOptions, ChatPage, ChatReceipt, ChatSummary, ChatTurn, LittleDBChats, StoredChat } from "./chats/client.js";
 export type { LittleDBErrorHandler, ExporterStats } from "./exporter.js";
 export type { CodeChange, Content, ContentSchema, Resolution, ResolveInput } from "./resolve.js";

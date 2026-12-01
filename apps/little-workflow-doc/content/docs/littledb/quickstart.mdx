@@ -21,12 +21,16 @@ If the model needs an agent secret, follow [Secrets and settings](/docs/littledb
 
 ## 2. Create the starter agent
 
-Follow [Existing projects and LittleDB](/docs/get-started/setup#existing-projects-and-littledb).
-Choose its new Node project form with `--littledb`, then enter the generated project directory.
-That starter creates `agents/support/` and checks it without calling a model.
+Create a Node.js agent whose deployed model is set by your LittleDB project:
 
-For an existing application, the same Setup section has additive Next.js and Node forms.
-Keep the generated `LITTLE.md`; it records your agent folder and local commands.
+```bash
+npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify
+cd my-app
+```
+
+The starter creates `agents/support/` and checks it with a keyless model.
+For an existing app, see the [additive templates](/docs/get-started/setup#existing-projects-and-littledb).
+Keep `LITTLE.md` for the agent path and local commands.
 
 ## 3. Approve your terminal
 
@@ -100,6 +104,7 @@ See the [CLI reference](/docs/littledb/cli) for more commands and sign-in failur
 
 ## Next
 
+- [How your app connects](/docs/littledb/connect): the browser, your server and LittleDB, and what you write in each.
+- [Connect a website](/docs/littledb/managed-agents/website): put this agent's chat on your site.
 - [Deploy an agent](/docs/littledb/managed-agents)
-- [Connect a website](/docs/littledb/managed-agents/website)
 - [Versions and branches](/docs/littledb/managed-agents/versions)

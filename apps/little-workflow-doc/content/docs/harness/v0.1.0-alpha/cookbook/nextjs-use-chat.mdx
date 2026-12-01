@@ -7,6 +7,9 @@ This recipe uses a normal AI SDK chat client and a Next.js App Router route.
 Little Harness owns the session workspace, artifacts, trace, tool context, and
 AI SDK-compatible stream response.
 
+The browser sends the chat ID and the messages. The route says who is asking,
+from your own sign-in.
+
 ## Client
 
 ```tsx
@@ -15,19 +18,11 @@ AI SDK-compatible stream response.
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 
-export function AssistantChat({
-  chatId,
-  userId,
-}: {
-  chatId: string;
-  userId: string;
-}) {
-  const { messages, sendMessage, status } = useChat({
-    transport: new DefaultChatTransport({
-      api: "/api/chat",
-      body: { chatId, userId },
-    }),
-  });
+const transport = new DefaultChatTransport({ api: "/api/chat" });
+
+export function AssistantChat({ chatId }: { chatId: string }) {
+  // useChat sends `id` and `messages` to the route. It sends nothing about who is asking.
+  const { messages, sendMessage, status } = useChat({ id: chatId, transport });
 
   return (
     <form
@@ -41,9 +36,12 @@ export function AssistantChat({
       }}
     >
       {messages.map((message) => (
-        <div key={message.id}>{message.role}</div>
+        <p key={message.id}>
+          <strong>{message.role === "user" ? "You" : "Assistant"}:</strong>{" "}
+          {message.parts.map((part) => (part.type === "text" ? part.text : "")).join("")}
+        </p>
       ))}
-      <input name="message" disabled={status !== "ready"} />
+      <input name="message" aria-label="Message" disabled={status !== "ready"} />
       <button type="submit">Send</button>
     </form>
   );
@@ -56,6 +54,7 @@ export function AssistantChat({
 import type { UIMessage } from "ai";
 import { createHarness, localHost, streamHarness } from "@little-stack/harness";
 import { queryAccounts } from "@/lib/agent-tools";
+import { currentSession } from "@/lib/auth"; // Your site's session check.
 import { modelForRequest, systemForRequest } from "@/lib/remote-agent-config";
 
 export const runtime = "nodejs";
@@ -72,27 +71,31 @@ const harness = createHarness({
 });
 
 export async function POST(req: Request) {
-  const body = await req.json() as {
-    messages: UIMessage[];
-    chatId: string;
-    userId: string;
-  };
+  const session = await currentSession(req);
+  if (!session) return new Response("Sign in", { status: 401 });
+
+  const { id, messages }: { id: string; messages: UIMessage[] } = await req.json();
+  const userId = session.user.id;
 
   const result = streamHarness({
     harness,
-    messages: body.messages,
-    session: body.chatId,
-    extraBody: {
-      userId: body.userId,
-    },
-    model: modelForRequest(body.userId),
-    system: systemForRequest(body.userId),
+    messages,
+    // The user ID in front keeps one person out of another person's chat.
+    session: `${userId}:${id}`,
+    // From your own sign-in, never from the request body.
+    extraBody: { userId },
+    model: modelForRequest(userId),
+    system: systemForRequest(userId),
     temperature: 0.2,
   });
 
   return result.toUIMessageStreamResponse();
 }
 ```
+
+Replace `currentSession` with your site's own session lookup. Tools read
+`extraBody` to decide whose data a turn may use, so a user ID taken from the
+request body would let a browser act as anyone.
 
 Use `runtime = "nodejs"` for Local Host and the default just-bash runtime. Edge
 routes are a separate hosting target.

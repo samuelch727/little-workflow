@@ -120,6 +120,21 @@ const handler = db.feedbackHandler({
 export { handler as POST, handler as DELETE };
 ```
 
+In the page, a thumbs down on a chat's latest reply is one request:
+
+```ts
+await fetch("/api/feedback", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ sessionId: chatId, thumbs: "down", comment: "It did not say when the refund arrives." }),
+});
+```
+
+The browser sends no user ID and no key. `authorize` takes the person from your
+own sign-in, and the handler holds the key on your server.
+[Chat on your own backend](/docs/littledb/own-backend#6-take-feedback-from-the-page)
+has this route next to the chat route it belongs to.
+
 The browser posts the same fields as `db.feedback()`, plus `messageId`, as JSON
 to that route, and sends `DELETE ?id=<id>` to take an answer back. The handler is
 a plain Fetch handler (`Request` in, `Response` out). It stores the `userId` that

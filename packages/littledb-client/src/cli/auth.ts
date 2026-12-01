@@ -98,8 +98,7 @@ export function assertSavedDestination(savedUrl: string, targetUrl: string) {
     );
 }
 
-/** Resolve the saved terminal login locally for a direct LittleDB REST request. */
-export async function savedApiConnection(projectFlag: string | undefined) {
+async function savedApiLogin() {
   const saved = await savedLogin();
   if (typeof saved?.url !== "string" || typeof saved.key !== "string" || !saved.key.startsWith("ldbm_")) {
     throw new CliError("Run littledb login to sign in before using the API.");
@@ -108,11 +107,22 @@ export async function savedApiConnection(projectFlag: string | undefined) {
   if (process.env.LITTLEDB_URL && origin(process.env.LITTLEDB_URL) !== url) {
     throw new CliError("The saved sign-in is for a different LittleDB origin. Run littledb login for the configured origin.");
   }
+  return { ...saved, url };
+}
+
+/** Resolve the saved terminal login locally for a direct LittleDB REST request. */
+export async function savedApiConnection(projectFlag: string | undefined) {
+  const saved = await savedApiLogin();
   const project = projectFlag ?? (process.env.LITTLEDB_PROJECT || saved.project?.slug);
   if (typeof project !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(project)) {
     throw new CliError("Choose a valid project slug with --project <slug>.");
   }
-  return { url, key: saved.key, project };
+  return { url: saved.url, key: saved.key, project };
+}
+
+export async function savedOrgApiConnection() {
+  const saved = await savedApiLogin();
+  return { url: saved.url, key: saved.key, organization: saved.organization?.slug };
 }
 
 function assertSavedAgentsDestination(savedUrl: string, targetUrl: string) {

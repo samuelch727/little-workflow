@@ -1,12 +1,11 @@
 import { spawn } from "node:child_process";
-import { realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { planSetup, SETUP_DEFAULTS, type ResolvedSetupOptions, type SetupOptions } from "./setup-plan.js";
+import { invokingPackageManager, planSetup, SETUP_DEFAULTS, type ResolvedSetupOptions, type SetupOptions } from "./setup-plan.js";
 import { applySetupPlan, readText, recoverSetup } from "./setup-transaction.js";
 
 type Io = { cwd?: string; stdout?: (text: string) => void | Promise<void>; stderr?: (text: string) => void | Promise<void>; isTTY?: boolean };
-export const setupUsage = `Usage: little setup [directory] [options]
+export const setupUsage = `Usage: npm create @little-stack@alpha [directory] -- [options]
 
 Target: a directory, or --here for the current directory.
   --here                    Use the current directory as the target
@@ -16,7 +15,7 @@ Target: a directory, or --here for the current directory.
   --workflow                Wire a durable, keyless Workflow example into Harness
   --provider <id>           Harness catalog provider for the live model (default: openai)
   --model <id>              Provider model (defaults to its catalog choice)
-  --package-manager <name>  npm, pnpm, or Yarn Classic (detect existing lockfile)
+  --package-manager <name>  npm, pnpm, or Yarn Classic (default: invoking package manager)
   --route <path>            Chat route (default: api/little/chat)
   --page <path>             Chat page (default: little)
   --plan                    Preview files, dependencies, warnings and conflicts; no writes
@@ -26,27 +25,26 @@ Target: a directory, or --here for the current directory.
   --allow-native-build      Permit only better-sqlite3's build after --install
   --verify                  Run generated typecheck and deterministic keyless smoke
   --rollback                Recover an interrupted transaction in --here/directory
-  --compute                 Explain unavailable Compute support; makes no changes
   --help                    Show this help
 
 Node >=22 and AI SDK 7. No major upgrades, keys, paid provisioning or deployment.
 Existing Next: TypeScript App Router with explicit moduleResolution "bundler".
 New templates: one repo, agent definitions shared by the CLI and web entrypoint.
-Use --littledb for a LittleDB-managed starter; a LittleDB account is required. Compute is unqualified.
+Use --littledb for a LittleDB-managed starter; a LittleDB account is required.
 Examples:
-  npx @little-stack/workflow@alpha setup my-app --template next --workflow --yes --install --allow-native-build --verify
-  npx @little-stack/workflow@alpha setup agents --template node --yes --install --verify
-  npx @little-stack/workflow@alpha setup --here --template existing-next --plan
+  npm create @little-stack@alpha my-app -- --template next --workflow --yes --install --allow-native-build --verify
+  pnpm create @little-stack@alpha agents --template node --yes --install --verify
+  npm create @little-stack@alpha -- --here --template existing-next --plan
 `;
 
-type Parsed = { dir?: string; options: Omit<ResolvedSetupOptions, "model" | "packageManager"> & Pick<SetupOptions, "model" | "packageManager">; plan: boolean; yes: boolean; install: boolean; verify: boolean; native: boolean; here: boolean; rollback: boolean; help: boolean; compute: boolean; explicitTemplate: boolean; noInstall: boolean };
+type Parsed = { dir?: string; options: Omit<ResolvedSetupOptions, "model" | "packageManager"> & Pick<SetupOptions, "model" | "packageManager">; plan: boolean; yes: boolean; install: boolean; verify: boolean; native: boolean; here: boolean; rollback: boolean; help: boolean; explicitTemplate: boolean; noInstall: boolean };
 function parseArgs(args: readonly string[]): Parsed {
-  const result: Parsed = { options: { ...SETUP_DEFAULTS }, plan: false, yes: false, install: false, verify: false, native: false, here: false, rollback: false, help: false, compute: false, explicitTemplate: false, noInstall: false };
+  const result: Parsed = { options: { ...SETUP_DEFAULTS }, plan: false, yes: false, install: false, verify: false, native: false, here: false, rollback: false, help: false, explicitTemplate: false, noInstall: false };
   const fields: Record<string, keyof SetupOptions> = { "--template": "template", "--provider": "provider", "--model": "model", "--package-manager": "packageManager", "--route": "route", "--page": "page" };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const [flag, inline] = arg.split(/=(.*)/s);
-    if (fields[flag!]) {
+    if (Object.hasOwn(fields, flag!)) {
       const value = inline ?? args[++i];
       if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
       (result.options as unknown as Record<string, unknown>)[fields[flag!]!] = value;
@@ -62,8 +60,7 @@ function parseArgs(args: readonly string[]): Parsed {
     else if (arg === "--allow-native-build") result.native = true;
     else if (arg === "--rollback") result.rollback = true;
     else if (arg === "--help" || arg === "-h") result.help = true;
-    else if (arg === "--compute") result.compute = true;
-    else if (arg.startsWith("-")) throw new Error(`Unknown setup option: ${arg}`);
+    else if (arg.startsWith("-")) throw new Error(`Unknown create option: ${arg}`);
     else if (result.dir) throw new Error("Provide one target directory.");
     else result.dir = arg;
   }
@@ -79,11 +76,10 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
   try {
     const parsed = parseArgs(args);
     if (parsed.help) { await out(setupUsage); return 0; }
-    if (parsed.compute) { await out("Compute is unavailable in setup: its public package/backend is not qualified. No packages were installed or provisioned.\n"); return 0; }
     const tty = io.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
     let interactiveInstall = false;
     if (tty && !parsed.yes && !parsed.plan && !parsed.rollback) {
-      await out("Little Harness is included. Workflow is optional. Use --littledb for a managed-model starter. Compute is unavailable: its public backend/package is not qualified.\n");
+      await out("Little Harness is included. Workflow is optional. Use --littledb for a managed-model starter.\n");
       const readline = createInterface({ input: process.stdin, output: process.stdout });
       try {
         if (!parsed.here && !parsed.dir) parsed.dir = (await readline.question("Project directory [little-app]: ")).trim() || "little-app";
@@ -96,15 +92,16 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
         parsed.options.provider = (await readline.question(`Live provider (any Harness catalog id) [${parsed.options.provider}]: `)).trim() || parsed.options.provider;
         parsed.options.model = (await readline.question(`Live model [${parsed.options.model ?? "catalog default"}]: `)).trim() || parsed.options.model;
         if (!parsed.options.template.startsWith("existing-") && !parsed.options.packageManager) {
-          const manager = (await readline.question("Package manager [npm/pnpm/yarn; npm]: ")).trim() || "npm";
-          if (!["npm", "pnpm", "yarn"].includes(manager)) throw new Error("Package manager must be npm, pnpm, or yarn.");
-          parsed.options.packageManager = manager as SetupOptions["packageManager"];
+          const defaultManager = invokingPackageManager();
+          const manager = (await readline.question(`Package manager [npm/pnpm/yarn; ${defaultManager}]: `)).trim();
+          if (manager && !["npm", "pnpm", "yarn"].includes(manager)) throw new Error("Package manager must be npm, pnpm, or yarn.");
+          if (manager) parsed.options.packageManager = manager as SetupOptions["packageManager"];
         }
         interactiveInstall = true;
       } finally { readline.close(); }
     }
     const root = resolve(io.cwd ?? process.cwd(), parsed.here ? "." : parsed.dir ?? ".");
-    if (!parsed.dir && !parsed.here) throw new Error("Provide a project directory or --here. Use --help for examples.");
+    if (!parsed.dir && !parsed.here) throw new Error("Provide a project directory or --here. Run npm create @little-stack@alpha -- --help for examples.");
     if (parsed.rollback) {
       const recovery = await recoverSetup(root);
       if (recovery.retained.length) throw new Error(`Rollback preserved edited files: ${recovery.retained.join(", ")}. Recover the remaining journal manually.`);
@@ -122,7 +119,7 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
     if (parsed.plan) return plan.conflicts.length ? 1 : 0;
     if (plan.conflicts.length) throw new Error("No files changed. Resolve the previewed conflicts, then rerun.");
     if (!parsed.yes) {
-      if (!tty) throw new Error("No files changed. Noninteractive setup requires --yes to apply or --plan to preview.");
+      if (!tty) throw new Error("No files changed. Noninteractive creation requires --yes to apply or --plan to preview.");
       const readline = createInterface({ input: process.stdin, output: process.stdout });
       try {
         if ((await readline.question("Apply these changes? [y/N]: ")).toLowerCase() !== "y") { await out("Cancelled; no files changed.\n"); return 0; }
@@ -147,7 +144,7 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
         await run(process.execPath, [join(root, "node_modules/tsx/dist/cli.mjs"), "scripts/little-smoke.mts"], root, { LITTLE_DEMO: "1" });
       }
     } });
-    await out(`${plan.files.length ? "Little setup complete" : "Already configured (no file changes)"}. ${parsed.install ? "Dependencies installed. " : "Install dependencies before running. "}${parsed.verify ? "Typecheck and keyless smoke passed. " : ""}See LITTLE.md.\n`);
+    await out(`${plan.files.length ? "Little project ready" : "Already configured (no file changes)"}. ${parsed.install ? "Dependencies installed. " : "Install dependencies before running. "}${parsed.verify ? "Typecheck and keyless smoke passed. " : ""}See LITTLE.md.\n`);
     return 0;
   } catch (error) { await err(`${error instanceof Error ? error.message : String(error)}\n`); return 1; }
 }
@@ -158,7 +155,7 @@ async function checkInstallBoundary(root: string, manager: string): Promise<void
     const pkgText = await readText(dir, "package.json");
     if (pkgText && JSON.parse(pkgText).workspaces) throw new Error("Automatic install inside a workspace is not supported in this alpha. Use --no-install and install at your workspace root after reviewing the plan.");
     if (await readText(dir, "pnpm-workspace.yaml") !== null) throw new Error("Automatic install inside a pnpm workspace is not supported. Use --no-install, then install at the workspace root.");
-    const parent = await realpath(resolve(dir, ".."));
+    const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }

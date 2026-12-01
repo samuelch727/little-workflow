@@ -76,6 +76,12 @@ request with their saved terminal login. For methods that take a JSON body,
 scopes. Successful JSON goes to stdout. Redirects and HTTP failures report
 the status. Leave this command for the person to invoke.
 
+Organization skill commands require a current admin's browser-approved terminal
+sign-in. Use `littledb skills list` to find a name or ID and see its latest
+version, archive status and agent count. `littledb skills show <skill> [--version <n>]`
+includes the selected version's files. `littledb skills archive <skill>` reports
+the effect on existing pins. Pass `--yes` to archive while keeping those pins.
+
 | Command syntax | Effect |
 | --- | --- |
 | `npx @little-stack/littledb@alpha help` | Print summary; `--help` also works. |
@@ -86,6 +92,7 @@ the status. Leave this command for the person to invoke.
 | `npx @little-stack/littledb@alpha deploy [folder] [--branch <branch>] [--name <name>] [-m <message>] [--dry-run] [--rotate-tracing-key]` | Bundle/upload one agent; default `.`. |
 | `npx @little-stack/littledb@alpha deploy [folder] --all --branch <branch> [-m <message>] [--dry-run] [--rotate-tracing-key]` | Bundle/upload workspace; default `agents`; forbids `--name`. |
 | `npx @little-stack/littledb@alpha agents` | List agents and production pointers. |
+| `littledb agents code-editing <agent> [--project <slug>]` | Read reviewer code-editing settings as JSON using the LittleDB control API with project read access. |
 | `npx @little-stack/littledb@alpha status <agent>` | Inspect production, branches, versions and schedules. |
 | `npx @little-stack/littledb@alpha versions <agent> [--branch <branch>]` | List versions, optionally by deployment branch. |
 | `npx @little-stack/littledb@alpha history <agent>` | Inspect pointer/deployment history. |
@@ -100,6 +107,9 @@ the status. Leave this command for the person to invoke.
 | `npx @little-stack/littledb@alpha secrets set <NAME> --all-agents` | Read a project-wide value from stdin/hidden input. |
 | `npx @little-stack/littledb@alpha secrets list --all-agents` | List project-wide names. |
 | `npx @little-stack/littledb@alpha secrets rm <NAME> --all-agents` | Remove project-wide value. |
+| `npx @little-stack/littledb@alpha settings show <agent> [--branch <branch>]` | Print JSON with `memoryKeys` for production or the selected branch. |
+| `npx @little-stack/littledb@alpha settings set <agent> --memory-keys '<json>' [--branch <branch>]` | Replace fixed memory keys for production or the selected branch. Use `'{}'` to clear them. A fixed value takes precedence over the same signed token key. |
+| `npx @little-stack/littledb@alpha test-user <agent> [--branch <branch>] [--keys '<json>'] [--name <name>]` | Print a ten-minute tester token as JSON for production or the selected branch. The token is a chat credential. |
 | `npx @little-stack/littledb@alpha users <agent> anonymous\|signed` | Choose visitor authentication mode. |
 | `npx @little-stack/littledb@alpha users list <agent> [--branch <branch>]` | Page through production or branch end users. |
 | `npx @little-stack/littledb@alpha users export <agent> <user> [--branch <branch>] [--out <file>] [--files 0\|1]` | Export user data; no `--out` means stdout. |

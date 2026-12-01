@@ -1,0 +1,190 @@
+---
+title: How your app connects
+description: The three parts of an app that uses LittleDB, what you write in each one, and how they reach each other, for a managed agent and for an agent on your own backend.
+---
+
+An app that uses LittleDB has three parts: the page in a person's browser, your
+server, and LittleDB. This page shows what you write in each part and how the
+parts reach each other. Two walk-throughs then build each shape file by file.
+
+## Two shapes
+
+Both shapes use a `createHarness` agent and the AI SDK's `useChat` on the page.
+They differ in who runs the agent.
+
+| | Managed agent | Your own backend |
+| --- | --- | --- |
+| The agent runs | In LittleDB | On your server |
+| The browser talks to | The agent's URL in LittleDB | A route on your server |
+| Your server | Signs a short token that says who is signed in | Runs the agent and sends its traces to LittleDB |
+| Your server holds | The agent's signing secret | A project API key |
+| Choose it when | The agent's tools reach only public services | The agent is part of an app you run, or it needs data inside your network |
+| Walk-through | [Connect a website](/docs/littledb/managed-agents/website) | [Chat on your own backend](/docs/littledb/own-backend) |
+
+### Managed agent
+
+<Mermaid chart={`%%{init: {"sequence": {"diagramMarginX": 8, "actorMargin": 24, "width": 140, "mirrorActors": false}}}%%
+sequenceDiagram
+  participant Page as Browser page<br/>littleAgent
+  participant Server as Your server<br/>signUserToken
+  participant Agent as LittleDB<br/>your agent
+  Page->>Server: 1. gets a token
+  Server-->>Page: 2. signed token
+  Page->>Agent: 3. message + token
+  Agent-->>Page: 4. reply stream
+`} />
+
+1. The page asks your server for a token.
+2. Your server checks its own sign-in and signs the person's ID with the agent's signing secret.
+3. The page sends each message straight to the agent's URL, with the token.
+4. LittleDB checks the token, runs your agent folder, and streams the reply to the page.
+
+The traces, saved chats and memory stay in your LittleDB project. Your server
+never calls LittleDB.
+
+### Your own backend
+
+<Mermaid chart={`%%{init: {"sequence": {"diagramMarginX": 8, "actorMargin": 24, "width": 140, "mirrorActors": false}}}%%
+sequenceDiagram
+  participant Page as Browser page<br/>useChat
+  participant Server as Your server<br/>createHarness
+  participant LittleDB
+  Page->>Server: 1. message
+  Server->>LittleDB: 2. which version,<br/>memory
+  Server-->>Page: 3. reply stream
+  Server-)LittleDB: 4. trace
+`} />
+
+1. The page sends each message to your route.
+2. Your route checks its own sign-in and runs the agent. The LittleDB client in your server asks which prompt version this chat runs and loads its memory.
+3. The reply streams to the page.
+4. The client sends the turn's trace to LittleDB in the background.
+
+The page never calls LittleDB. Your server starts every call, and LittleDB never
+connects in.
+
+## What you write
+
+### Managed agent
+
+| Where | You write | With |
+| --- | --- | --- |
+| Agent folder, uploaded to LittleDB | `agent.ts`, `instructions.md`, `tools/`, `skills/` | `createHarness` from `@little-stack/harness`, uploaded with the `deploy` command |
+| Your server | One route that checks your sign-in and returns a token | `signUserToken` from `@little-stack/littledb/agents/server` |
+| Browser | The chat | `littleAgent(url, { user })` from `@little-stack/littledb/agents/client`, and `agent.transport()` for `useChat` |
+
+### Your own backend
+
+| Where | You write | With |
+| --- | --- | --- |
+| Your server, once | The LittleDB client | `littleDBFromEnv()` from `@little-stack/littledb` |
+| Your server, once | The agent | `createHarness` with `db.managedHarness()` and `db.memory.layers()` |
+| Your server, for each message | A route that checks your sign-in, fills `extraBody` and streams the reply | `streamHarness` |
+| Browser | The chat | `useChat` with the AI SDK's `DefaultChatTransport` |
+
+## Where the person comes from
+
+The rule is the same in both shapes: **your server says who is asking, from its
+own sign-in. The browser never does.** Whoever names the person reads that
+person's chats and memory, so a value from the browser would let anyone act as
+anyone.
+
+| | Your server does | The agent's code reads |
+| --- | --- | --- |
+| Managed agent | Signs the person's ID into a token: `signUserToken(secret, { user, connection })` | `extraBody.userId`, set by LittleDB after it checks the token |
+| Your own backend | Passes the person with the turn: `streamHarness({ extraBody: { userId } })` | `extraBody.userId`, as your route set it |
+
+The page can still send its own values, such as the current page or a locale.
+A managed agent receives them in `extraBody` next to `userId`. They are not
+verified, so treat them like any form input.
+
+A managed agent can also take visitors who have no account. LittleDB then sets
+`userId` to `anon:<random id>`, and a signed person's ID starts with `u:`.
+
+Each walk-through has the code:
+[Sign the person on your server](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server)
+for a managed agent, and
+[Add the chat route](/docs/littledb/own-backend#3-add-the-chat-route) for your
+own backend.
+
+Memory follows the same rule. See
+[Where the person comes from](/docs/littledb/memory#where-the-person-comes-from)
+on the Managed memory page.
+
+## Keys and environment variables
+
+| Variable | Shape | Lives on | What it is | Where you get it |
+| --- | --- | --- | --- | --- |
+| `LITTLEDB_URL` | Your own backend | Your server | Your LittleDB address, such as `https://your-littledb.example` | The address you sign in at |
+| `LITTLEDB_API_KEY` | Your own backend | Your server | A project API key | **Settings → API keys → Create key** |
+| `LITTLEDB_USER_SECRET` | Managed agent | Your server | The agent's signing secret | `npx @little-stack/littledb@alpha user-secret support` |
+| `NEXT_PUBLIC_AGENT_URL` | Managed agent | Browser | The agent's URL for one branch. It is public. | `npx @little-stack/littledb@alpha url support --branch dev` |
+
+The first three are secrets. Keep them out of browser code and out of any
+variable your framework sends to the browser.
+
+A managed agent needs no key from you to report to your project. Its first
+deploy creates the project secrets `LITTLEDB_URL` and `LITTLEDB_API_KEY` for it.
+See [Secrets and settings](/docs/littledb/managed-agents/secrets#3-list-or-remove-a-value).
+
+### What the API key needs
+
+A project API key carries scopes. Pick them when you create the key.
+
+| Your server uses | The key needs |
+| --- | --- |
+| `db.harnessTracer()`, `db.score()` | `ingest` |
+| `db.managedHarness()`, `db.resolve()` | `ingest` and `read` |
+| `db.memory.layers()`, `db.memory.attached()` | `ingest` |
+| `db.evalWorker()` | `ingest` |
+| `db.feedbackHandler()`, `db.feedback()` | `feedback`, which `ingest` includes |
+
+The **For an app** preset holds `ingest` only. Add `read` when LittleDB manages
+the prompt. Without it the agent keeps running the prompt in your code, and the
+client warns `HTTP 403: This needs the "read" permission.` The
+[HTTP API](/docs/littledb/api#1-authenticate-from-your-backend) lists every scope.
+
+## Install
+
+```bash
+# Your own backend
+pnpm add @little-stack/harness@alpha @little-stack/littledb@alpha ai@^7 zod @ai-sdk/react
+
+# A website for a managed agent
+pnpm add @little-stack/littledb@alpha ai@^7 @ai-sdk/react
+```
+
+Add an AI SDK 7 provider package, such as `@ai-sdk/anthropic`, when your server
+runs the model. Install from the `alpha` tag: the examples on this site need it.
+
+## Check the connection
+
+For your own backend, `db.check()` proves that the URL and the key work, with
+`ingest` and `read`, without changing project data:
+
+```ts
+import { littleDBFromEnv } from "@little-stack/littledb";
+
+const db = littleDBFromEnv();
+const result = await db.check();
+console.log(result.offline ? "LITTLEDB_URL is not set: running offline." : `Connected to ${result.url}.`);
+```
+
+It throws a `LittleDBError` that names the missing scope, or the network
+problem, when the check fails.
+
+For a managed agent, [Try it in LittleDB](/docs/littledb/managed-agents/try)
+sends the same request your website sends, before you write any page.
+
+## Without LittleDB
+
+Your own backend runs without LittleDB. With no `LITTLEDB_URL`,
+`littleDBFromEnv()` is offline: the agent runs the prompt in your code, loads no
+managed memory and sends nothing. The same code runs on a laptop, in a test and
+in production.
+
+## Next
+
+- [Connect a website](/docs/littledb/managed-agents/website): the managed agent shape, file by file.
+- [Chat on your own backend](/docs/littledb/own-backend): the own backend shape, file by file.
+- [Where your agent runs](/docs/littledb#where-your-agent-runs): how to choose between them.

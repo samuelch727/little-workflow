@@ -94,21 +94,60 @@ One session never runs more than one turn at the same time. Local Host queues sa
 
 ## Continue A Session
 
-Pass a stable session key to continue the same private workspace and trace. In chat apps, this is usually your app's chat, thread, or conversation id.
+Pass a stable session key to continue the same private workspace and trace. In a
+chat app, use the chat ID that `useChat` sends as `id`. Put the signed-in user's
+ID in front of it, so one person cannot continue another person's chat.
 
 ```ts
-const result = streamHarness({
-  harness,
-  messages,
-  session: chatId,
-});
+import { currentSession } from "@/lib/auth"; // Your site's session check.
+
+export async function POST(req: Request) {
+  const session = await currentSession(req);
+  if (!session) return new Response("Sign in", { status: 401 });
+
+  // useChat sends its chat ID and the messages. It sends nothing about who is asking.
+  const { id, messages }: { id: string; messages: UIMessage[] } = await req.json();
+
+  const result = streamHarness({
+    harness,
+    messages,
+    session: `${session.user.id}:${id}`,
+    // What your tools read. From your own sign-in, never from the request body.
+    extraBody: { userId: session.user.id },
+  });
+
+  return result.toUIMessageStreamResponse();
+}
 ```
 
 Continuing a session preserves the agent's working files and lets the host app show a single evolving thread. Starting a new session gives the agent a fresh workspace.
 
 > **Note:** A continued session preserves the agent's files, artifacts, and trace — **not** the chat transcript. Pass the full `messages[]` history on every turn (standard AI SDK client-carries-history); `session` does not re-feed prior messages to the model.
 
-On the client, keep using ordinary AI SDK chat primitives (`useChat` from `@ai-sdk/react` with a `DefaultChatTransport` pointed at your route).
+Your server says who is asking. A tool reads `extraBody` with
+`harnessToolContext(options)`, so a user ID taken from the request body would let
+a browser act as anyone. See [Extra Body Context](/docs/harness/v0.1.0-alpha/foundations/sessions#extra-body-context).
+
+On the client, keep using ordinary AI SDK chat primitives: `useChat` with a
+`DefaultChatTransport` pointed at your route.
+
+```tsx
+"use client";
+
+import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport } from "ai";
+
+const transport = new DefaultChatTransport({ api: "/api/chat" });
+
+export function Chat({ chatId }: { chatId: string }) {
+  const { messages, sendMessage, status } = useChat({ id: chatId, transport });
+  // Render `messages`, and call sendMessage({ text }) from your form.
+}
+```
+
+[Chat on your own backend](/docs/littledb/own-backend) builds the route, the
+agent and the whole chat page file by file, with LittleDB keeping the prompt's
+versions, the traces and the memory.
 
 ## Configuring the Agent
 

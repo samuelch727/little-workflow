@@ -15,25 +15,16 @@ to build, iterate, and test. (You can still embed Little Harness in your own app
 
 ## 1. Create a workspace
 
-You need Node.js 22 or newer. While Little Harness is in alpha, run the CLI from the `alpha` dist-tag:
+Use Node.js 22 or newer. Create a workspace with the Node template:
 
 ```bash
-npx @little-stack/harness@alpha init
+npm create @little-stack@alpha my-agents -- --template node --yes --install --verify
+cd my-agents
 ```
 
-`little-harness init` creates a standalone agent workspace. To create a Node or
-Next.js app with an agent, or add one to an existing Next.js app, use
-[`little setup`](/docs/get-started/setup) instead.
-
-The guided wizard asks for a project name, lets you search AI SDK language providers and model ids,
-accepts a custom provider model id if your model is not listed, and asks before installing
-dependencies. It currently offers 24 provider choices: the official AI SDK language-model providers
-plus a custom OpenAI-compatible API scaffold. It then scaffolds a workspace with a starter `support`
-agent:
-
-After it finishes, `cd` into the generated project folder before running the remaining commands.
-The generated `package.json` pins `@little-stack/harness` to the CLI's version, `ai` to `^7.0.0` (AI SDK 7),
-and the provider package to a compatible range, so a later `latest` release cannot break the project.
+The starter includes a `support` agent, a keyless demo model and a smoke test.
+Use `--provider` and `--model` to select your live model. See
+[Create a project](/docs/get-started/setup) for Next.js and existing-app templates.
 
 <Files>
   <File name="little-harness.json" />
@@ -51,38 +42,17 @@ and the provider package to a compatible range, so a later `latest` release cann
   </Folder>
 </Files>
 
-## 2. Review the selected model
+## 2. Review the model configuration
 
-Open `agents/support/agent.ts`. It default-exports a plain `createHarness(...)`; the provider import
-and model call match the provider and model you selected in the wizard:
-
-```ts
-import { createHarness, localHost } from "@little-stack/harness";
-import { openai } from "@ai-sdk/openai";
-
-export default createHarness({
-  model: openai("gpt-5.2"),
-  system: "You are a helpful agent.",
-  host: localHost(),
-});
-```
-
-The scaffold defaults to the `openai` provider (`gpt-5.2`); if you selected a different
-provider in the wizard, the import and model call match your choice instead. Then
-set the selected provider's required environment variables — for the default:
-
-```bash
-export OPENAI_API_KEY=sk-...
-```
-
-Provider packages and model ids come from AI SDK providers. For providers such as OpenAI-compatible
-APIs or Open Responses, the generated `agent.ts` also includes the required URL environment variable.
-If the wizard does not list the exact model you want, type the provider's model id directly.
+`agents/support/agent.ts` loads the included demo model by default.
+For live calls, set the variables listed in `.env.little.example` in your
+environment, then set `LITTLE_DEMO=0`. The selected model is configured in
+`agents/support/live-model.ts`.
 
 ## 3. Chat with it
 
 ```bash
-pnpm little-harness test support
+npm run little:agent
 ```
 
 This loads the agent and opens an interactive REPL — type a message and the agent streams its reply.
@@ -129,8 +99,8 @@ See [Agent Folders](/docs/harness/v0.1.0-alpha/build-agents/agent-folders) for t
 ## 5. Add more agents
 
 ```bash
-pnpm little-harness new triage
-pnpm little-harness test triage
+npx little-harness new triage
+npx little-harness test triage
 ```
 
 `little-harness new <name>` adds another agent to an existing workspace. Each agent is its own folder

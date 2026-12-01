@@ -2,6 +2,7 @@ import { commandHint, littledbPackageVersion } from "./messages.js";
 import { cliFetch as fetch, formatCliError } from "./network.js";
 import { withEnvironmentProxy } from "./proxy.js";
 import { apiUsage, runApi } from "./api.js";
+import { runSkills, skillUsage } from "./skills.js";
 export { CliError } from "./auth.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 /**
@@ -38,14 +39,17 @@ import {
 
 const help = (legacy: boolean) => `littledb: sign in, deploy agents and send runs to LittleDB${legacy ? "" : "\n  --version"}
   login --url <LittleDB> [--project <slug>] [--key <management-key>]
-  logout | whoami${legacy ? "" : `\n  ${apiUsage}`}
+  logout | whoami${legacy ? "" : `\n  ${apiUsage}\n  ${skillUsage.join("\n  ")}`}
   deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key]
   pull <agent> [dir] [--force]
   build [folder] [--out <file>]
-  agents | status <agent> | versions <agent> | history <agent>
+  agents | status <agent> | versions <agent> | history <agent>${legacy ? "" : "\n  agents code-editing <agent> [--project <slug>]"}
   promote <agent> <branch|vN> | rollback <agent> | production <agent> <branch>
   branch delete <agent> <branch> | url <agent> [--branch <b>]
   secrets set|list|rm (values from stdin) | users | origins | models
+  settings show <agent> [--branch <b>]
+  settings set <agent> --memory-keys <json> [--branch <b>]
+  test-user <agent> [--branch <b>] [--keys <json>] [--name <name>]
   chat <agent|url> [--branch <b>]
   schedules <agent> | schedules run|pause|resume <agent> <id>
   credits | limits <agent> | retention <agent> | webhooks <agent>
@@ -86,10 +90,9 @@ export function parseArgs(argv: string[]): {
     if (arg === "-m") {
       flags.message = argv[++i] ?? "";
     } else if (arg.startsWith("--")) {
-      const [key, value] = arg.slice(2).split("=", 2) as [
-        string,
-        string | undefined,
-      ];
+      const equals = arg.indexOf("=");
+      const key = equals === -1 ? arg.slice(2) : arg.slice(2, equals);
+      const value = equals === -1 ? undefined : arg.slice(equals + 1);
       if (value !== undefined) flags[key] = value;
       else if (BOOLEAN_FLAGS.has(key)) flags[key] = "true";
       else if (argv[i + 1] !== undefined && !argv[i + 1]!.startsWith("--"))
@@ -373,12 +376,39 @@ function branchName(raw: string): string {
 
 const compatible = (line: string) =>
   line.replace(
-    /\blittledb(?= (?:deploy|pull|build|agents|status|versions|history|promote|rollback|production|branch|url|secrets|users|origins|models|chat|schedules|credits|webhooks|email|retention|limits|user-secret|help|login))/g,
+    /\blittledb(?= (?:deploy|pull|build|agents|status|versions|history|promote|rollback|production|branch|url|secrets|settings|users|test-user|origins|models|chat|schedules|credits|webhooks|email|retention|limits|user-secret|help|login))/g,
     () => commandHint("", legacyMode.getStore() === true).trimEnd(),
   );
 const out = (line = ""): void => {
   process.stdout.write(`${safeMessage(compatible(line))}\n`);
 };
+
+function writeJson(value: unknown): void {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+}
+
+function connectionBranch(flags: Flags, command: string, options: string[]): string | undefined {
+  const allowed = ["url", "key", "project", "branch", ...options];
+  for (const flag of Object.keys(flags)) {
+    if (!allowed.includes(flag)) throw new CliError(`Unknown ${command} flag --${flag}.`);
+  }
+  if (flags.branch !== undefined && !NAME_PATTERN.test(flags.branch)) throw new CliError("--branch must name a branch.");
+  return flags.branch;
+}
+
+function memoryKeyObject(value: unknown, error: string): Record<string, string> {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || Object.values(value).some((entry) => typeof entry !== "string"))
+    throw new CliError(error);
+  return value as Record<string, string>;
+}
+
+function readMemoryKeyFlag(value: string | undefined, flag: string): Record<string, string> {
+  const error = `--${flag} needs a JSON object with string values.`;
+  let parsed: unknown;
+  try { parsed = JSON.parse(value ?? ""); }
+  catch { throw new CliError(error); }
+  return memoryKeyObject(parsed, error);
+}
 
 type CliDependencies = {
   git: typeof git;
@@ -412,6 +442,11 @@ async function runMain(
       process.stdout.write(`${line}\n`);
     });
   }
+  if (!legacy && argv[0] === "skills") {
+    return runSkills(argv.slice(1), (line) => {
+      process.stdout.write(`${line}\n`);
+    });
+  }
   const { positional, flags } = parseArgs(argv);
   // Global diagnostic flag: individual commands need not accept it themselves.
   const verbose = flags.verbose !== undefined;
@@ -439,7 +474,9 @@ async function runMain(
       "branch",
       "url",
       "secrets",
+      "settings",
       "users",
+      "test-user",
       "origins",
       "models",
       "chat",
@@ -663,6 +700,17 @@ async function runMain(
     }
 
     case "agents": {
+      if (!legacy && args[0] === "code-editing") {
+        const agent = args[1];
+        if (args.length !== 2 || !agent || Object.keys(flags).some((flag) =>
+          !["url", "key", "project", "littledb-url"].includes(flag))) {
+          throw new CliError("Usage: littledb agents code-editing <agent> [--project <slug>]");
+        }
+        if (!NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
+        const ref = encodeURIComponent(`harness:${agent}`);
+        const state = await littledbApi<unknown>(flags, "GET", `/subjects/${ref}/code-editing`);
+        return out(JSON.stringify(state, null, 2));
+      }
       const { agents } = await api<{ agents: any[] }>(flags, "GET", "/agents");
       if (agents.length === 0)
         return out("No agents yet. Deploy one: littledb deploy <folder>");
@@ -944,6 +992,44 @@ async function runMain(
         );
       }
       return;
+    }
+
+    case "settings": {
+      const [action, agent] = args;
+      if (args.length !== 2 || !agent || (action !== "show" && action !== "set"))
+        throw new CliError("Usage: littledb settings show <agent> | settings set <agent> --memory-keys <json> [--branch <b>]");
+      const branch = connectionBranch(flags, "settings", action === "set" ? ["memory-keys"] : []);
+      const path = `/agents/${encodeURIComponent(agent)}/settings${branch === undefined ? "" : `?${new URLSearchParams({ branch })}`}`;
+      if (action === "show") {
+        const reply = await api<{ memoryKeys?: unknown }>(flags, "GET", path);
+        return writeJson({ memoryKeys: memoryKeyObject(reply.memoryKeys, "The service returned invalid connection memory keys.") });
+      }
+      const memoryKeys = readMemoryKeyFlag(flags["memory-keys"], "memory-keys");
+      const reply = await api<{ memoryKeys?: unknown }>(flags, "PATCH", path, { memoryKeys });
+      memoryKeyObject(reply.memoryKeys, "The service did not confirm the connection memory keys.");
+      return out("Connection memory keys saved.");
+    }
+
+    case "test-user": {
+      const usage = "test-user <agent> [--branch <b>] [--keys <json>] [--name <name>]";
+      const agent = need(args[0], usage);
+      if (args.length !== 1) throw new CliError(`Usage: littledb ${usage}`);
+      const branch = connectionBranch(flags, "test-user", ["keys", "name"]);
+      const keys = flags.keys === undefined ? undefined : readMemoryKeyFlag(flags.keys, "keys");
+      if (argv.some((arg, index) => arg === "--name" && (argv[index + 1] ?? "--").startsWith("--")))
+        throw new CliError("--name needs a display name.");
+      const path = `/agents/${encodeURIComponent(agent)}`;
+      let connection: string | undefined;
+      if (branch !== undefined) {
+        const { agent: detail } = await api<{ agent: { branches: { name: string; connection: string }[] } }>(flags, "GET", path);
+        connection = detail.branches.find(({ name }) => name === branch)?.connection;
+        if (!connection) throw new CliError("No matching branch.");
+      }
+      return writeJson(await api(flags, "POST", `${path}/test-user`, {
+        ...(connection === undefined ? {} : { connection }),
+        ...(keys === undefined ? {} : { keys }),
+        ...(flags.name === undefined ? {} : { name: flags.name }),
+      }));
     }
 
     case "users": {

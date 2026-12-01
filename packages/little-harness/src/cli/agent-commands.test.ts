@@ -4,7 +4,6 @@ import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
   connectorsCommand,
-  initCommand,
   newCommand,
   resolveConnectorReplTools,
   testCommand,
@@ -32,160 +31,6 @@ const has = async (p: string) => {
   }
 };
 
-it("init prompts for project setup answers and creates a project directory", async () => {
-  const cwd = await tmp();
-  let out = "";
-  const code = await initCommand([], {
-    cwd,
-    stdout: (t) => { out += t; },
-    prompts: {
-      projectName: "support-agents",
-      provider: "openai",
-      model: "gpt-5.2",
-      install: false,
-    },
-  });
-  expect(code).toBe(0);
-  expect(await has(join(cwd, "support-agents", "package.json"))).toBe(true);
-  expect(await has(join(cwd, "support-agents", "agents", "support", "agent.ts"))).toBe(true);
-  expect(out).toContain("cd support-agents");
-  expect(out).toContain("OPENAI_API_KEY");
-  expect(out).toContain("pnpm little-harness test support");
-});
-
-it("init creates a project from non-interactive flags", async () => {
-  const cwd = await tmp();
-  const code = await initCommand([
-    "support-agents",
-    "--provider",
-    "openai",
-    "--model",
-    "gpt-5.2",
-    "--yes",
-    "--no-install",
-  ], { cwd, stdout: () => {} });
-  expect(code).toBe(0);
-  const agentTs = await readFile(join(cwd, "support-agents", "agents", "support", "agent.ts"), "utf8");
-  expect(agentTs).toContain('import { openai } from "@ai-sdk/openai";');
-  expect(agentTs).toContain('model: openai("gpt-5.2")');
-});
-
-it("init reports every required env var for OpenAI-compatible providers", async () => {
-  const cwd = await tmp();
-  let out = "";
-  const code = await initCommand([
-    "custom-agents",
-    "--provider",
-    "openai-compatible",
-    "--model",
-    "local-model",
-    "--yes",
-    "--no-install",
-  ], { cwd, stdout: (t) => { out += t; } });
-
-  expect(code).toBe(0);
-  expect(out).toContain("OPENAI_COMPATIBLE_BASE_URL");
-  expect(out).toContain("OPENAI_COMPATIBLE_API_KEY");
-});
-
-it("init --here initializes the current directory without a cd hint", async () => {
-  const cwd = await tmp();
-  let out = "";
-  const code = await initCommand([
-    "--here",
-    "--provider",
-    "anthropic",
-    "--model",
-    "claude-sonnet-4-6",
-    "--yes",
-    "--no-install",
-  ], { cwd, stdout: (t) => { out += t; } });
-  expect(code).toBe(0);
-  expect(await has(join(cwd, "package.json"))).toBe(true);
-  const agentTs = await readFile(join(cwd, "agents", "support", "agent.ts"), "utf8");
-  expect(agentTs).toContain('model: anthropic("claude-sonnet-4-6")');
-  expect(out).not.toContain("cd ");
-  expect(out).toContain("ANTHROPIC_API_KEY");
-});
-
-it("init returns a usage error instead of prompting without a TTY or project name", async () => {
-  const cwd = await tmp();
-  let err = "";
-  let installed = false;
-  const code = await initCommand(["--provider", "openai", "--model", "gpt-5.2", "--yes"], {
-    cwd,
-    stderr: (t) => { err += t; },
-    isTTY: false,
-    install: async () => {
-      installed = true;
-    },
-  });
-  expect(code).toBe(1);
-  expect(err).toMatch(/usage/i);
-  expect(installed).toBe(false);
-  expect(await has(join(cwd, "package.json"))).toBe(false);
-  expect(await has(join(cwd, "support-agents", "package.json"))).toBe(false);
-});
-
-it("init rejects an empty prompted project name before scaffolding", async () => {
-  const cwd = await tmp();
-  let err = "";
-  const code = await initCommand([], {
-    cwd,
-    stderr: (t) => { err += t; },
-    prompts: {
-      projectName: "  ",
-      provider: "openai",
-      model: "gpt-5.2",
-      install: false,
-    },
-  });
-  expect(code).toBe(1);
-  expect(err).toMatch(/project name/i);
-  expect(await has(join(cwd, "package.json"))).toBe(false);
-});
-
-it("init rejects invalid providers", async () => {
-  const cwd = await tmp();
-  let err = "";
-  const code = await initCommand(["support-agents", "--provider", "nope", "--yes", "--no-install"], {
-    cwd,
-    stderr: (t) => { err += t; },
-  });
-  expect(code).toBe(1);
-  expect(err).toMatch(/unknown provider/i);
-});
-
-it("init --no-install skips package installation", async () => {
-  const cwd = await tmp();
-  let installed = false;
-  let out = "";
-  const code = await initCommand(["support-agents", "--provider", "gateway", "--yes", "--no-install"], {
-    cwd,
-    stdout: (t) => { out += t; },
-    install: async () => {
-      installed = true;
-    },
-  });
-  expect(code).toBe(0);
-  expect(installed).toBe(false);
-  expect(out).toContain("pnpm install");
-  expect(out.indexOf("pnpm install")).toBeLessThan(out.indexOf("pnpm little-harness test support"));
-});
-
-it("init returns a usage error in non-interactive mode without provider or yes", async () => {
-  const cwd = await tmp();
-  let err = "";
-  const code = await initCommand(["support-agents"], {
-    cwd,
-    stderr: (t) => { err += t; },
-    isTTY: false,
-  });
-  expect(code).toBe(1);
-  expect(err).toMatch(/--provider|--yes/);
-  expect(await has(join(cwd, "support-agents", "package.json"))).toBe(false);
-});
-
 it("new scaffolds an agent under agents/", async () => {
   const cwd = await tmp();
   const code = await newCommand(["billing"], { cwd, stdout: () => {} });
@@ -206,13 +51,8 @@ it("new scaffolds an agent with the selected provider and model", async () => {
 });
 
 it("new adds the selected provider package to the workspace package.json", async () => {
-  const cwd = await tmp();
-  expect(await initCommand(["support-agents", "--provider", "gateway", "--yes", "--no-install"], {
-    cwd,
-    stdout: () => {},
-  })).toBe(0);
-
-  const projectRoot = join(cwd, "support-agents");
+  const projectRoot = await tmp();
+  await writeFile(join(projectRoot, "package.json"), JSON.stringify({ name: "support-agents" }));
   expect(await newCommand(["billing", "--provider", "openai", "--model", "gpt-5.2"], {
     cwd: projectRoot,
     stdout: () => {},
@@ -233,57 +73,24 @@ it("new without a name returns a usage error", async () => {
   expect(err).toMatch(/usage/i);
 });
 
-it("init --yes and new default to the openai provider, like little setup", async () => {
+it("new defaults to OpenAI and prints help without writing files", async () => {
   const cwd = await tmp();
-  expect(await initCommand(["support-agents", "--yes", "--no-install"], { cwd, stdout: () => {} })).toBe(0);
-  const projectRoot = join(cwd, "support-agents");
-  const initAgent = await readFile(join(projectRoot, "agents", "support", "agent.ts"), "utf8");
-  expect(initAgent).toContain('import { openai } from "@ai-sdk/openai";');
-
-  expect(await newCommand(["billing"], { cwd: projectRoot, stdout: () => {} })).toBe(0);
-  const newAgent = await readFile(join(projectRoot, "agents", "billing", "agent.ts"), "utf8");
-  expect(newAgent).toContain('import { openai } from "@ai-sdk/openai";');
+  let output = "";
+  expect(await newCommand(["--help"], { cwd, stdout: text => { output += text; } })).toBe(0);
+  expect(output).toContain("Usage: little-harness new");
+  expect(await has(join(cwd, "agents"))).toBe(false);
+  expect(await newCommand(["support"], { cwd })).toBe(0);
+  expect(await readFile(join(cwd, "agents/support/agent.ts"), "utf8")).toContain('from "@ai-sdk/openai"');
 });
 
-it("init and new reject options they do not support instead of ignoring them", async () => {
-  for (const flag of ["--instal", "--template", "--here=yes"]) {
-    const cwd = await tmp();
-    let err = "";
-    const code = await initCommand(["support-agents", "--provider", "openai", "--no-install", flag], {
-      cwd,
-      stderr: (t) => { err += t; },
-    });
-    expect(code).toBe(1);
-    expect(err).toContain(`Unknown option: ${flag}`);
-    expect(await has(join(cwd, "support-agents"))).toBe(false);
+it("new rejects unsupported options before scaffolding", async () => {
+  const cwd = await tmp();
+  for (const flag of ["--yes", "--no-install", "--here", "--bogus"]) {
+    let error = "";
+    expect(await newCommand(["support", flag], { cwd, stderr: text => { error += text; } })).toBe(1);
+    expect(error).toContain(`Unknown option: ${flag}`);
   }
-  const cwd = await tmp();
-  let err = "";
-  expect(await newCommand(["billing", "--yes"], { cwd, stderr: (t) => { err += t; } })).toBe(1);
-  expect(err).toContain("Unknown option: --yes");
-  expect(await has(join(cwd, "agents", "billing"))).toBe(false);
-});
-
-it("init --help and new --help print usage without scaffolding", async () => {
-  const cwd = await tmp();
-  let out = "";
-  expect(await initCommand(["--help"], { cwd, stdout: (t) => { out += t; } })).toBe(0);
-  expect(await newCommand(["-h"], { cwd, stdout: (t) => { out += t; } })).toBe(0);
-  expect(out).toContain("Usage: little-harness init");
-  expect(out).toContain("Usage: little-harness new");
-  expect(await has(join(cwd, "package.json"))).toBe(false);
-});
-
-it("init points --workflow at little setup instead of scaffolding a Harness-only project", async () => {
-  const cwd = await tmp();
-  let err = "";
-  const code = await initCommand(["support-agents", "--yes", "--no-install", "--workflow"], {
-    cwd,
-    stderr: (t) => { err += t; },
-  });
-  expect(code).toBe(1);
-  expect(err).toContain("setup <dir> --workflow");
-  expect(await has(join(cwd, "support-agents"))).toBe(false);
+  expect(await has(join(cwd, "agents"))).toBe(false);
 });
 
 it("test fails clearly for an unknown agent", async () => {
@@ -400,24 +207,6 @@ it("new preserves an existing harness marker", async () => {
   await writeFile(join(cwd, "little-harness.json"), marker);
   expect(await newCommand(["billing", "--provider", "gateway"], { cwd })).toBe(0);
   expect(await readFile(join(cwd, "little-harness.json"), "utf8")).toBe(marker);
-});
-
-it.each([
-  { target: "--here", next: false, expected: "--here --template existing-node" },
-  { target: "my-app", next: false, expected: "my-app --template existing-node" },
-  { target: "next-app", next: true, expected: "next-app --template existing-next" },
-])("init explains existing package.json for $target (Next=$next)", async ({ target, next, expected }) => {
-  const cwd = await tmp();
-  const root = target === "--here" ? cwd : join(cwd, target);
-  await mkdir(root, { recursive: true });
-  const original = JSON.stringify({ name: "existing", ...(next ? { dependencies: { next: "^16.0.0" } } : {}) });
-  await writeFile(join(root, "package.json"), original);
-  let error = "";
-  expect(await initCommand([target, "--yes", "--no-install"], { cwd, stderr: (t) => { error += t; } })).toBe(1);
-  expect(error).toContain("Folder already has a package.json:");
-  expect(error).toContain(`setup ${expected}`);
-  expect(error).not.toContain("Project already initialized");
-  expect(await readFile(join(root, "package.json"), "utf8")).toBe(original);
 });
 
 it.each([false, true])("new omits install advice when package unchanged (package exists=%s)", async (packageExists) => {

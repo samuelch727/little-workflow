@@ -79,19 +79,59 @@ Two sessions do not see each other's files by accident. Shared state only appear
 
 This keeps the developer from debugging strange cases where one user's agent changed another user's working files.
 
+A session ID is a key, not a permission: whoever sends it continues that
+session. When the ID comes from a browser, check on your server that the
+signed-in person may use it, or build it from their user ID:
+
+```ts
+session: `${session.user.id}:${chatId}`,
+```
+
 ## Extra Body Context
 
 `extraBody` is app-defined. Little Harness treats it as host metadata passed to tools, Persistent Dir callbacks, events, and traces, not as a built-in identity system.
 
+Your server fills it for each turn, from its own sign-in:
+
 ```ts
-extraBody: {
-  userId: "user_123",
-  teamId: "team_456",
-  role: "account_manager",
-}
+const session = await currentSession(request); // Your site's session check.
+
+const result = streamHarness({
+  harness,
+  messages,
+  session: `${session.user.id}:${chatId}`,
+  extraBody: {
+    userId: session.user.id,
+    teamId: session.teamId,
+    role: session.role,
+  },
+});
+```
+
+A tool reads the same object:
+
+```ts
+import { harnessToolContext } from "@little-stack/harness";
+import { tool } from "ai";
+import { z } from "zod";
+
+type AppContext = { userId: string; teamId: string; role: string };
+
+export const listMyTickets = tool({
+  description: "List the signed-in person's open tickets.",
+  inputSchema: z.object({}),
+  execute: async (_input, options) => {
+    const { extraBody } = harnessToolContext<AppContext>(options);
+    if (!extraBody?.userId) return { error: "Nobody is signed in." };
+    return ticketsOf(extraBody.userId); // Your own data access.
+  },
+});
 ```
 
 The developer decides which fields matter for storage, tools, policy, and audit.
+Whatever decides whose data a turn may use must come from your server. A user ID
+taken from the request body would let a browser act as anyone.
+[Chat on your own backend](/docs/littledb/own-backend) has the whole route.
 
 ## Experimental Context Policy
 

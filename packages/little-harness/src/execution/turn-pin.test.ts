@@ -7,7 +7,7 @@ import { createHarness } from "../create-harness.js";
 import { answerInputRequest, listInputRequests } from "../human-input/answers.js";
 import { localHost } from "../local-host/index.js";
 import { withTempDir } from "../test/temp.js";
-import type { Harness, HarnessTurnContext, HarnessTurnStart } from "../types.js";
+import type { Harness, HarnessTurnContext, HarnessTurnMetadata, HarnessTurnStart } from "../types.js";
 import { generateHarness } from "./generate-harness.js";
 import { resumeParked } from "./resume-parked.js";
 import { streamHarness } from "./stream-harness.js";
@@ -73,12 +73,14 @@ describe("a parked turn's turnOptions decision", () => {
       await withTempDir(async (dir) => {
         const live = { version: "v1" };
         const told: Array<HarnessTurnContext["resumed"]> = [];
+        const memoryMetadata: Array<HarnessTurnMetadata | undefined> = [];
         const harness = createHarness({
           host: localHost({ dataDir: dir, sandbox: "in-process" }),
           model: marginModel(),
           tools: { change },
           humanInput: { tool: false },
           runtime: { bash: false },
+          memory: { forTurn: ({ metadata }) => { memoryMetadata.push(metadata); return []; } },
           turnOptions: (turn) => {
             told.push(turn.resumed);
             const version = (turn.resumed?.pin as { version?: string } | undefined)?.version ?? live.version;
@@ -104,18 +106,21 @@ describe("a parked turn's turnOptions decision", () => {
           { sessionId: "s", turnId: expect.any(String), metadata: { version: "v1" } },
         ]);
         expect(starts[1]!.turnId).not.toBe(starts[0]!.turnId);
+        expect(memoryMetadata).toEqual([{ version: "v1" }, { version: "v1" }]);
       });
     }
   });
 
   it("keeps the parked turn's metadata for a continued turn whose hook returns none", async () => {
     await withTempDir(async (dir) => {
+      const memoryMetadata: Array<HarnessTurnMetadata | undefined> = [];
       const harness = createHarness({
         host: localHost({ dataDir: dir, sandbox: "in-process" }),
         model: marginModel(),
         tools: { change },
         humanInput: { tool: false },
         runtime: { bash: false },
+        memory: { forTurn: ({ metadata }) => { memoryMetadata.push(metadata); return []; } },
         turnOptions: (turn) => (turn.resumed === undefined ? { metadata: { version: "v1" } } : {}),
       });
       const starts: HarnessTurnStart[] = [];
@@ -123,6 +128,7 @@ describe("a parked turn's turnOptions decision", () => {
       await approve(harness, "s");
       await resumeParked({ harness, onTurnStart: (start) => void starts.push(start) });
       expect(starts.map((start) => start.metadata)).toEqual([{ version: "v1" }, { version: "v1" }]);
+      expect(memoryMetadata).toEqual([{ version: "v1" }, { version: "v1" }]);
     });
   });
 });

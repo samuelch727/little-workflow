@@ -4,6 +4,7 @@
  * Self-contained on purpose: Node runs this file directly (type stripping) from the build script.
  */
 import { builtinModules } from "node:module";
+import { dirname, join } from "node:path";
 import type { BuildOptions, Plugin } from "esbuild";
 
 const NODE_BUILTINS = new Set(builtinModules.filter((name) => !name.startsWith("_")));
@@ -44,6 +45,48 @@ export function workerdStubs(): Plugin {
       build.onResolve({ filter: /^jiti$/ }, () => ({ path: "jiti", namespace: "workerd-stub" }));
       build.onLoad({ filter: /.*/, namespace: "workerd-stub" }, () => ({
         contents: `export function createJiti() { throw new Error("Loading TypeScript at runtime is not available in a deployment; littledb-agents deploy builds the folder ahead."); } export default createJiti;`,
+        loader: "js",
+      }));
+    },
+  };
+}
+
+/** Resolve just-bash's portable build while retaining Node resolution for other packages. */
+export function workerdJustBash(): Plugin {
+  return {
+    name: "workerd-just-bash",
+    setup(build) {
+      build.onResolve({ filter: /^just-bash$/ }, (args) => build.resolve("just-bash/browser", {
+        importer: args.importer,
+        namespace: args.namespace,
+        resolveDir: args.resolveDir,
+        kind: "import-statement",
+      }));
+    },
+  };
+}
+
+/** Workflow uses host-provided virtual storage in workerd. Its disk adapter is Node-only. */
+export function workerdWorkflowStorage(): Plugin {
+  return {
+    name: "workerd-workflow-storage",
+    setup(build) {
+      build.onResolve({ filter: /^\.\/event-storage-sqlite\.js$/ }, async (args) => {
+        // Match the published Workflow package, including pnpm's symlinked installs.
+        const manifest = await build.resolve("@little-stack/workflow/package.json", {
+          resolveDir: args.resolveDir,
+          kind: "import-statement",
+        });
+        if (manifest.errors.length || args.importer !== join(dirname(manifest.path), "dist", "world.js")) {
+          return undefined;
+        }
+        return { path: "sqlite", namespace: "workerd-workflow-storage" };
+      });
+      build.onLoad({ filter: /^sqlite$/, namespace: "workerd-workflow-storage" }, () => ({
+        contents: `export function sqliteEventStorage() {
+          throw new Error("Workflow Local World SQLite requires Node.js. Use the harness host's filesystem or virtualWorld() in workerd.");
+        }
+        export function closeSQLiteEventStoresForTest() {}`,
         loader: "js",
       }));
     },

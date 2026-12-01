@@ -10,14 +10,15 @@ import { fileURLToPath } from "node:url";
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = process.argv.slice(2);
 const value = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
-const tarball = resolve(value("--tarball") || join(tmpdir(), "little-setup-packs/little-stack-workflow-0.2.0-alpha.6.tgz"));
+const version = JSON.parse(await readFile(join(repo, "packages/create/package.json"), "utf8")).version;
+const candidateTarball = (flag, name) => resolve(value(flag) ?? join(tmpdir(), "little-setup-packs", `little-stack-${name}-${version}.tgz`));
+const tarball = candidateTarball("--tarball", "create");
+const workflowTarball = candidateTarball("--workflow-tarball", "workflow");
+const harnessTarball = candidateTarball("--harness-tarball", "harness");
 const managers = args.includes("--existing-only") ? [] : args.includes("--managers") ? value("--managers").split(",") : ["npm", "pnpm"];
 const templates = args.includes("--templates") ? value("--templates").split(",") : ["node", "next"];
-// An unpublished Harness candidate: generated fixtures and the CLI consumer resolve it from this tarball.
-const harnessTarball = value("--harness-tarball") && resolve(value("--harness-tarball"));
 const littledbTarball = value("--littledb-tarball") && resolve(value("--littledb-tarball"));
 function overrideHarness(pkg, manager) {
-  if (!harnessTarball) return;
   pkg.dependencies["@little-stack/harness"] = `file:${harnessTarball}`;
   if (manager === "pnpm") pkg.pnpm = { ...pkg.pnpm, overrides: { ...pkg.pnpm?.overrides, "@little-stack/harness": `file:${harnessTarball}` } };
   // npm only accepts an override of a direct dependency as a reference to that dependency's spec.
@@ -27,17 +28,33 @@ const evidenceBase = process.env.LITTLE_SETUP_EVIDENCE_DIR || tmpdir();
 await mkdir(evidenceBase, { recursive: true });
 const root = await mkdtemp(join(evidenceBase, "little-install-matrix-"));
 console.log(`Qualification fixtures and logs: ${root}`);
-function run(command, argv, cwd, name) {
+function run(command, argv, cwd, name, expectedStatus = 0) {
   const result = spawnSync(command, argv, { cwd, encoding: "utf8", env: { ...process.env, LITTLE_DEMO: "1", NEXT_TELEMETRY_DISABLED: "1" }, maxBuffer: 10 * 1024 * 1024 });
   if (name) writeFileSync(join(root, `${name}.log`), `${result.stdout ?? ""}${result.stderr ?? ""}`);
-  if (result.status !== 0) throw new Error(`${command} ${argv.join(" ")} failed (${result.status}):\n${result.stdout}\n${result.stderr}`);
-  return result.stdout;
+  if (result.status !== expectedStatus) throw new Error(`${command} ${argv.join(" ")} failed (${result.status}):\n${result.stdout}\n${result.stderr}`);
+  return expectedStatus === 0 ? result.stdout : result.stderr;
 }
-const packed = JSON.parse(run("tar", ["-xOf", tarball, "package/package.json"], root));
-assert.equal(packed.name, "@little-stack/workflow");
+const packedManifest = archive => JSON.parse(run("tar", ["-xOf", archive, "package/package.json"], root));
+const packed = packedManifest(tarball);
+assert.equal(packed.name, "@little-stack/create");
 assert.equal(packed.publishConfig.tag, "alpha");
+assert.deepEqual(packed.bin, { "create-little-stack": "./dist/cli.js" });
+assert(packed.exports["."]);
+assert.equal(packed.dependencies["@little-stack/workflow"], undefined);
 assert(!JSON.stringify(packed).match(/workspace:|littledb|little-compute|@little-stack\/compute/));
-assert(packed.exports["./scaffold"]);
+const createFiles = run("tar", ["-tzf", tarball], root).trim().split("\n");
+for (const file of ["dist/cli.js", "dist/index.d.ts", "README.md", "LICENSE"]) {
+  assert(createFiles.includes(`package/${file}`), file);
+}
+assert(!createFiles.some(file => /(?:^|\/)(?:src|tests?|__snapshots__)\/|\.(?:test|spec)\./.test(file)));
+const workflowPacked = packedManifest(workflowTarball);
+const harnessPacked = packedManifest(harnessTarball);
+assert.equal(workflowPacked.name, "@little-stack/workflow");
+assert.equal(harnessPacked.name, "@little-stack/harness");
+assert.equal(workflowPacked.version, packed.version);
+assert.equal(harnessPacked.version, packed.version);
+assert.equal(workflowPacked.exports["./scaffold"], undefined);
+assert.equal(packed.dependencies["@little-stack/harness"], `^${packed.version}`);
 function assertPackedSkill(archive, name, manifest) {
   const path = `package/skills/${name}/SKILL.md`;
   const listing = run("tar", ["-tzf", archive], root).split("\n");
@@ -46,24 +63,52 @@ function assertPackedSkill(archive, name, manifest) {
   assert.deepEqual([...skill.matchAll(/^This release: `([^`]+)`/gm)].map(match => match[1]),
     [`${manifest.name}@${manifest.version}`], `Packed ${name} skill release must match package version`);
 }
-assertPackedSkill(tarball, "little-workflow", packed);
-if (harnessTarball) {
-  const harnessPacked = JSON.parse(run("tar", ["-xOf", harnessTarball, "package/package.json"], root));
-  assert.equal(harnessPacked.name, "@little-stack/harness");
-  assertPackedSkill(harnessTarball, "little-harness", harnessPacked);
-}
+assertPackedSkill(workflowTarball, "little-workflow", workflowPacked);
+assertPackedSkill(harnessTarball, "little-harness", harnessPacked);
 const consumer = join(root, "cli-consumer");
 await mkdir(consumer);
-if (harnessTarball) {
-  const pkg = { private: true, dependencies: {} };
-  overrideHarness(pkg, "npm");
-  await writeFile(join(consumer, "package.json"), JSON.stringify(pkg));
-}
-run("npm", ["install", "--ignore-scripts", "--prefix", consumer, tarball, ...(littledbTarball ? [littledbTarball] : []), "ai@^7"], root, "cli-install");
+const consumerPackage = { private: true, dependencies: {} };
+overrideHarness(consumerPackage, "npm");
+await writeFile(join(consumer, "package.json"), JSON.stringify(consumerPackage));
+run("npm", ["install", "--ignore-scripts", tarball, workflowTarball, ...(littledbTarball ? [littledbTarball] : []), "ai@^7"], consumer, "cli-install");
 await readFile(join(consumer, "node_modules/@little-stack/workflow/skills/little-workflow/SKILL.md"));
-if (harnessTarball) await readFile(join(consumer, "node_modules/@little-stack/harness/skills/little-harness/SKILL.md"));
-const cli = join(consumer, "node_modules/@little-stack/workflow/dist/cli.js");
-assert.match(run(process.execPath, [cli, "setup", "--help"], consumer), /--rollback/);
+await readFile(join(consumer, "node_modules/@little-stack/harness/skills/little-harness/SKILL.md"));
+const cli = join(consumer, "node_modules/.bin/create-little-stack");
+const workflowCli = join(consumer, "node_modules/.bin/little");
+const harnessCli = join(consumer, "node_modules/.bin/little-harness");
+assert.equal(run(harnessCli, ["--version"], consumer).trim(), packed.version);
+assert.equal(run(workflowCli, ["--version"], consumer).trim(), packed.version);
+assert.match(run(cli, ["--help"], consumer), /npm create @little-stack@alpha[\s\S]*--rollback/);
+run(process.execPath, ["--input-type=module", "-e", `
+  import assert from "node:assert/strict";
+  import * as create from "@little-stack/create";
+  assert.deepEqual(Object.keys(create).sort(), ["applySetupPlan", "planSetup", "recoverSetup"]);
+`], consumer, "create-exports");
+const retired = join(root, "retired-commands");
+await mkdir(retired);
+for (const [command, name, label] of [
+  [workflowCli, "setup", "little-setup"],
+  [workflowCli, "init", "little-init"],
+  [harnessCli, "init", "little-harness-init"],
+]) {
+  assert.equal(run(command, [name, "my-app"], retired, label, 1).trim(), `Unknown command: ${name}`);
+}
+await assert.rejects(stat(join(retired, "my-app")), { code: "ENOENT" });
+
+async function verifyAddCommands(dir, workflow, name) {
+  run(workflowCli, ["add", "workflow", "verification"], dir, `${name}-add-workflow`);
+  run(workflowCli, ["add", "harness", "--agent", "verification-agent", "--workflow-name", "verification"], dir, `${name}-add-harness`);
+  const manifest = JSON.parse(await readFile(join(dir, "little-workflow.json"), "utf8"));
+  assert.equal(manifest.workflows.verification, "./workflows/verification");
+  assert.equal(Boolean(manifest.workflows.starter_echo), workflow);
+  assert((await stat(join(dir, "workflows/verification/workflow.ts"))).isFile());
+  const { agents } = JSON.parse(await readFile(join(dir, "little-harness.json"), "utf8"));
+  assert((await stat(join(dir, agents, "verification-agent/workflows/verification.ts"))).isFile());
+  const packageJson = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
+  assert.equal(packageJson.dependencies["@little-stack/harness"], packed.version);
+  if (workflow) assert.equal(packageJson.dependencies["@little-stack/workflow"], packed.version);
+}
+
 if (littledbTarball) {
   const client = JSON.parse(run("tar", ["-xOf", littledbTarball, "package/package.json"], root));
   assert.equal(client.name, "@little-stack/littledb");
@@ -80,12 +125,13 @@ if (littledbTarball) {
   assert(!listing.some(file => /(?:^|\/)(?:vendor|src|test|tests|node_modules)\/|\.(?:test|spec)\.[^/]+$/.test(file)), "client pack must exclude source, tests and vendor folders");
   assert.match(run("tar", ["-xOf", littledbTarball, "package/dist/cli.js"], root), /^#!\/usr\/bin\/env node\n/);
   const installedClient = join(consumer, "node_modules/.bin/littledb");
+  assert.equal(run(installedClient, ["--version"], consumer).trim(), packed.version);
   assert.match(run(installedClient, ["--help"], consumer, "littledb-help-with-peers"), /login --url/);
   for (const command of ["login", "deploy", "chat", "secrets"]) {
     assert.match(run(installedClient, [command, "--help"], consumer), /littledb/);
   }
   const empty = join(root, "littledb-plan");
-  const plan = JSON.parse(run(process.execPath, [cli, "setup", empty, "--plan", "--littledb"], root, "littledb-setup-plan"));
+  const plan = JSON.parse(run(cli, [empty, "--plan", "--littledb"], root, "littledb-setup-plan"));
   assert(plan.files.length > 0);
   assert(!JSON.stringify(plan).includes("LittleDB is unpublished"));
   await assert.rejects(stat(empty), { code: "ENOENT" });
@@ -106,39 +152,38 @@ if (littledbTarball) {
   `], standalone, "littledb-selection-import");
   console.log("Passed LittleDB packed metadata, bin, CLI help with/without peers, root and selection imports, and managed setup plan");
 }
-run("npm", ["pack", "--ignore-scripts", "--pack-destination", root], join(consumer, "node_modules/@little-stack/workflow"), "npm-pack-outside");
+run("npm", ["pack", "--ignore-scripts", "--pack-destination", root], join(consumer, "node_modules/@little-stack/create"), "npm-pack-outside");
 const evidence = [];
 for (const manager of managers) {
   assert(["npm", "pnpm", "yarn"].includes(manager));
   for (const template of templates) for (const workflow of [false, true]) {
     const name = `${manager}-${template}-${workflow ? "workflow" : "harness"}`;
     const dir = join(root, name);
-    const flags = ["setup", dir, "--template", template, "--package-manager", manager, "--yes", "--no-install", ...(workflow ? ["--workflow"] : [])];
-    run(process.execPath, [cli, ...flags], root, `${name}-generate`);
+    const flags = [dir, "--template", template, "--package-manager", manager, "--yes", "--no-install", ...(workflow ? ["--workflow"] : [])];
+    run(cli, flags, root, `${name}-generate`);
     const manifest = await readFile(join(dir, "package.json"), "utf8");
     const pkg = JSON.parse(manifest);
     assert(!JSON.stringify(pkg).match(/workspace:|latest|littledb|little-compute|@little-stack\/compute/));
-    if (workflow || harnessTarball) {
-      // The candidate version is not on npm yet. Replace only this disposable fixture's
-      // Workflow (and optional Harness) dependency with its packed artifact; restore its intended manifest below.
-      if (workflow) pkg.dependencies["@little-stack/workflow"] = `file:${tarball}`;
-      overrideHarness(pkg, manager);
-      await writeFile(join(dir, "package.json"), JSON.stringify(pkg, null, 2));
-    }
+    assert.equal(pkg.dependencies["@little-stack/harness"], packed.version);
+    assert.equal(pkg.dependencies["@little-stack/workflow"], workflow ? packed.version : undefined);
+    // Install the packed candidates, then restore the intended version pins.
+    if (workflow) pkg.dependencies["@little-stack/workflow"] = `file:${workflowTarball}`;
+    overrideHarness(pkg, manager);
+    await writeFile(join(dir, "package.json"), JSON.stringify(pkg, null, 2));
     run(manager, ["install", "--ignore-scripts", ...(manager === "pnpm" ? ["--no-frozen-lockfile"] : [])], dir, `${name}-install`);
     if (workflow) run("npm", ["rebuild", "better-sqlite3", "--ignore-scripts=false"], dir, `${name}-native`);
     await writeFile(join(dir, "package.json"), manifest);
-    run(process.execPath, [cli, ...flags, "--verify"], root, `${name}-verify`);
-    const rerun = JSON.parse(run(process.execPath, [cli, ...flags, "--plan"], root));
+    run(cli, [...flags, "--verify"], root, `${name}-verify`);
+    const rerun = JSON.parse(run(cli, [...flags, "--plan"], root));
     assert.deepEqual(rerun.files, []);
     if (template === "next") {
       run(process.execPath, [join(dir, "node_modules/next/dist/bin/next"), "build"], dir, `${name}-build`);
-      assert.deepEqual(JSON.parse(run(process.execPath, [cli, ...flags, "--plan"], root)).files, []);
+      assert.deepEqual(JSON.parse(run(cli, [...flags, "--plan"], root)).files, []);
       // Below Linux's ephemeral range (32768-60999): the installs above can leave an
       // outgoing connection or TIME_WAIT on a port in that range, and listen() then fails.
       const port = 23000 + evidence.length;
       const url = `http://localhost:${port}`;
-      await withNextServer({ command: process.execPath, args: [join(dir, "node_modules/next/dist/bin/next"), "start", "--port", String(port)], cwd: dir, url, logPath: join(root, `${name}-server.log`), env: { ...process.env, LITTLE_DEMO: "1", NEXT_TELEMETRY_DISABLED: "1" } }, async () => {
+      await withNextServer({ command: process.execPath, args: [join(dir, "node_modules/next/dist/bin/next"), "start", "--hostname", "localhost", "--port", String(port)], cwd: dir, url, logPath: join(root, `${name}-server.log`), env: { ...process.env, LITTLE_DEMO: "1", NEXT_TELEMETRY_DISABLED: "1" } }, async () => {
         const request = { messages: [{ id: "test", role: "user", parts: [{ type: "text", text: "hello" }] }], userId: "not-auth", id: "not-a-server-session" };
         const response = await fetch(`${url}/api/little/chat`, { method: "POST", headers: { "content-type": "application/json", origin: url }, body: JSON.stringify(request) });
         assert.equal(response.status, 200);
@@ -149,6 +194,7 @@ for (const manager of managers) {
         assert.equal((await fetch(`${url}/api/little/chat`, { method: "POST", headers: { origin: "https://untrusted.example" }, body: JSON.stringify(request) })).status, 403);
       });
     }
+    await verifyAddCommands(dir, workflow, name);
     evidence.push({ manager, template, workflow, install: "passed", typecheck: "passed", keyless: "passed", build: template === "next" ? "passed" : "n/a", rerun: "no-op" });
     console.log(`Passed ${name}`);
   }
@@ -168,24 +214,24 @@ for (const src of templates.includes("next") ? [false, true] : []) {
   };
   for (const [path, text] of Object.entries(preserved)) await writeFile(join(dir, path), text);
   run("git", ["init", "-q"], dir);
-  const flags = [cli, "setup", "--here", "--template", "existing-next", "--workflow", "--yes", "--no-install"];
-  run(process.execPath, flags, dir, `${name}-generate`);
+  const flags = ["--here", "--template", "existing-next", "--workflow", "--yes", "--no-install"];
+  run(cli, flags, dir, `${name}-generate`);
   for (const [path, text] of Object.entries(preserved)) if (path !== "package.json") assert.equal(await readFile(join(dir, path), "utf8"), text);
   const manifest = await readFile(join(dir, "package.json"), "utf8");
   const pkg = JSON.parse(manifest);
   assert.equal(pkg.scripts.dev, "custom-dev"); assert.equal(pkg.scripts.build, "custom-build");
-  pkg.dependencies["@little-stack/workflow"] = `file:${tarball}`;
+  pkg.dependencies["@little-stack/workflow"] = `file:${workflowTarball}`;
   overrideHarness(pkg, "npm");
   await writeFile(join(dir, "package.json"), JSON.stringify(pkg));
   run("npm", ["install", "--ignore-scripts"], dir, `${name}-install`);
   run("npm", ["rebuild", "better-sqlite3", "--ignore-scripts=false"], dir, `${name}-native`);
   await writeFile(join(dir, "package.json"), manifest);
-  run(process.execPath, [...flags, "--verify"], dir, `${name}-verify`);
+  run(cli, [...flags, "--verify"], dir, `${name}-verify`);
   run(process.execPath, [join(dir, "node_modules/next/dist/bin/next"), "build"], dir, `${name}-build`);
-  assert.deepEqual(JSON.parse(run(process.execPath, [...flags, "--plan"], dir)).files, []);
+  assert.deepEqual(JSON.parse(run(cli, [...flags, "--plan"], dir)).files, []);
   const port = src ? 23902 : 23901; // below the ephemeral range, as above
   const url = `http://localhost:${port}`;
-  await withNextServer({ command: process.execPath, args: [join(dir, "node_modules/next/dist/bin/next"), "start", "--port", String(port)], cwd: dir, url, logPath: join(root, `${name}-server.log`), env: { ...process.env, LITTLE_DEMO: "1", NEXT_TELEMETRY_DISABLED: "1" } }, async () => {
+  await withNextServer({ command: process.execPath, args: [join(dir, "node_modules/next/dist/bin/next"), "start", "--hostname", "localhost", "--port", String(port)], cwd: dir, url, logPath: join(root, `${name}-server.log`), env: { ...process.env, LITTLE_DEMO: "1", NEXT_TELEMETRY_DISABLED: "1" } }, async () => {
     const response = await fetch(`${url}/api/little/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages: [{ id: "test", role: "user", parts: [{ type: "text", text: "hello" }] }] }) });
     assert.equal(response.status, 200);
     const stream = await response.text();
@@ -193,6 +239,7 @@ for (const src of templates.includes("next") ? [false, true] : []) {
   });
 
   evidence.push({ template: name, manager: "npm", workflow: true, install: "passed", typecheck: "passed", keyless: "passed", build: "passed", customScripts: "preserved", existingChat: "preserved", rerun: "no-op" });
+  await verifyAddCommands(dir, true, name);
   console.log(`Passed ${name}`);
 }
 await writeFile(join(root, "evidence.json"), JSON.stringify({ version: packed.version, tarball, evidence }, null, 2));

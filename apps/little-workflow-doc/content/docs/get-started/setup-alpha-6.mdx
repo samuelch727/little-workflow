@@ -1,0 +1,30 @@
+---
+title: Project setup in alpha.6
+description: Version-pinned project scaffolding and recovery commands for SDK 0.2.0-alpha.6.
+---
+
+These commands apply to SDK `0.2.0-alpha.6`. For alpha.7 and later, see
+[Create a project](/docs/get-started/setup).
+
+```bash
+# New project with a starter agent and durable workflow
+npx @little-stack/workflow@0.2.0-alpha.6 setup my-app --template next --workflow --yes --install --allow-native-build --verify
+
+# Add an agent to an existing project
+npx @little-stack/workflow@0.2.0-alpha.6 setup --here --template existing-next --plan
+npx @little-stack/workflow@0.2.0-alpha.6 setup --here --template existing-node --plan
+
+# Create a workflow-first project or a standalone agent workspace
+npx @little-stack/workflow@0.2.0-alpha.6 init workflows-app
+npx @little-stack/harness@0.2.0-alpha.6 init support-agents --yes --no-install
+```
+
+For the LittleDB model-selection starter, use `setup --littledb` with any template.
+Before recovering an interrupted setup, stop the installer and inspect
+`.little/setup-transaction.json`. From inside the target directory, run:
+
+```bash
+npx @little-stack/workflow@0.2.0-alpha.6 setup --here --rollback
+```
+
+The matching library API is `recoverSetup()` from `@little-stack/workflow/scaffold`.

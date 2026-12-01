@@ -272,30 +272,38 @@ memory({
 ## Resolve memory for each turn
 
 Pass a `HarnessTurnMemory` on its own or beside fixed memories. Its
-`forTurn({ session, turnId, extraBody, abortSignal })` runs before each invocation
+`forTurn({ session, turnId, extraBody, abortSignal, metadata })` runs before each invocation
 prepares its workspace. Return backend memories with distinct mount folders.
 They appear after fixed memories and are removed when the invocation ends.
 Use automatic storage or a read-only mount. A resolver failure leaves the
 fixed memories in place. A continued turn resolves memory again using
-the context available to that invocation.
+the context available to that invocation. The optional `metadata` comes from
+`turnOptions` or is kept from the parked turn.
 
 ## Managed by LittleDB
 
-Declare `db.memory.layers()` once and attach layers to the agent in LittleDB.
+Declare `db.memory.layers({ keys })` once and attach layers to the agent in LittleDB.
 
 ```ts
+type DeskContext = { userId: string; bankId?: string };
+
+const desk = db.managedHarness({ slug: "finance-desk", bootstrap });
+
 const harness = createHarness({
-  host,
+  host: localHost<DeskContext>({ dataDir: ".little-harness" }),
   model,
-  memory: db.memory.layers<DeskUser>({
-    subject: "finance-desk",
+  turnOptions: desk.turnOptions,
+  memory: db.memory.layers<DeskContext>({
     keys: ({ extraBody }) => ({ person: extraBody?.userId, org: extraBody?.bankId }),
   }),
 });
 ```
 
-Pass values your backend has authorized for the conversation. The next new
-turn loads new attachments whose keys are already supplied.
+Give the host the same context type as the declaration.
+
+Supply `subject` for a harness without `db.managedHarness`. Pass values your
+backend has authorized for the conversation. The next new turn loads new
+attachments whose keys are already supplied.
 
 See [Managed memory](/docs/littledb/memory) in the LittleDB docs.
 

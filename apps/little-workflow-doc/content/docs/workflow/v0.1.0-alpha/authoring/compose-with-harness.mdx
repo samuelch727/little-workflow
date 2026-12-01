@@ -143,7 +143,7 @@ Each run's token usage and cost stay in its own run record. Passing `world` in t
 
 ## Folder Workflows: `loadWorkflow`
 
-`little init` and `little add workflow` scaffold workflows as folders listed in a `little-workflow.json` manifest:
+`little add workflow` scaffolds workflows as folders listed in a `little-workflow.json` manifest:
 
 ```txt
 little-workflow.json          { "workflows": { "refund": "./workflows/refund" } }
@@ -172,4 +172,4 @@ const refund = await loadWorkflow(new URL("./workflows/refund", import.meta.url)
 | `allowUntypedInput`, `allowLossyStandardSchema` | Same as on `asHarnessWorkflow`. |
 | `sourceIdentity` | A stable source identity, such as a commit SHA. Required in durable mode when the import graph has dynamic or unresolved local imports. |
 
-`little add harness` connects a folder workflow to a Little Harness agent. It writes `agents/<agent>/workflows/<name>.ts`, which default-exports `loadWorkflow(...)` for the manifest folder, and Little Harness discovers it from the agent folder. `little test <name>` runs a folder workflow on its own. See [CLI](/docs/workflow/v0.1.0-alpha/reference/cli#init-and-add).
+`little add harness` connects a folder workflow to a Little Harness agent. It writes `agents/<agent>/workflows/<name>.ts`, which default-exports `loadWorkflow(...)` for the manifest folder, and Little Harness discovers it from the agent folder. `little test <name>` runs a folder workflow on its own. See [CLI](/docs/workflow/v0.1.0-alpha/reference/cli#add).

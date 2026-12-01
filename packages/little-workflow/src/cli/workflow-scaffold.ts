@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   providerDependency,
@@ -8,20 +8,6 @@ import {
   scaffoldAgent,
   scaffoldDependencyVersions,
 } from "@little-stack/harness/scaffold";
-
-type InitWorkflowProjectOptions = {
-  readonly projectName?: string;
-  readonly workflowName?: string;
-  readonly provider?: string;
-  readonly model?: string;
-  readonly force?: boolean;
-  readonly here?: boolean;
-  readonly withHarness?: {
-    readonly agentName?: string;
-    readonly provider?: string;
-    readonly model?: string;
-  };
-};
 
 type AddWorkflowOptions = {
   readonly workflowName: string;
@@ -44,7 +30,6 @@ type LittleWorkflowManifest = {
   workflows?: Record<string, string>;
 };
 
-const DEFAULT_WORKFLOW_NAME = "candidate-review";
 const DEFAULT_PROVIDER = "openai";
 const PNPM_VERSION = "pnpm@10.27.0";
 // The Local World event store's native binding; pnpm 10 skips dependency build scripts
@@ -57,70 +42,6 @@ export function workflowPackageVersion(): string {
     readonly version: string;
   };
   return pkg.version;
-}
-
-export async function initWorkflowProject(
-  root: string,
-  options: InitWorkflowProjectOptions = {},
-): Promise<string[]> {
-  if (!options.force && !options.here && await exists(root) && (await readdir(root)).length > 0) {
-    throw new Error(`Target directory is not empty: ${root} (use --force to overwrite)`);
-  }
-  await mkdir(root, { recursive: true });
-  const workflowName = options.workflowName ?? DEFAULT_WORKFLOW_NAME;
-  const provider = options.provider ?? options.withHarness?.provider ?? DEFAULT_PROVIDER;
-  const model = options.model ?? options.withHarness?.model;
-  await assertInitTargetsAvailable(root, workflowName, options);
-  const created: string[] = [];
-  created.push(...await writeProjectFiles(root, {
-    projectName: options.projectName ?? basename(root),
-    workflowName,
-    provider,
-    includeHarness: options.withHarness !== undefined,
-    force: options.force ?? false,
-  }));
-  created.push(...await addWorkflowToProject(root, {
-    workflowName,
-    provider,
-    ...(model === undefined ? {} : { model }),
-    force: options.force,
-  }));
-  if (options.withHarness !== undefined) {
-    created.push(...await addHarnessToWorkflowProject(root, {
-      agentName: options.withHarness.agentName ?? "support",
-      workflowName,
-      provider: options.withHarness.provider ?? options.provider ?? DEFAULT_PROVIDER,
-      ...(options.withHarness.model ?? options.model) === undefined
-        ? {}
-        : { model: options.withHarness.model ?? options.model },
-      force: options.force,
-    }));
-  }
-  return unique(created);
-}
-
-async function assertInitTargetsAvailable(
-  root: string,
-  workflowName: string,
-  options: InitWorkflowProjectOptions,
-): Promise<void> {
-  if (options.force) {
-    return;
-  }
-  const workflowRoot = resolve(root, "workflows");
-  assertWithinProject(root, workflowRoot, "Workflow directory");
-  const workflowDir = join(workflowRoot, workflowName);
-  assertWithinProject(root, workflowDir, "Workflow folder");
-  await assertWorkflowSlotAvailable(root, workflowName, workflowDir);
-  if (options.withHarness !== undefined) {
-    const agentName = options.withHarness.agentName ?? "support";
-    const agentsDir = await readHarnessAgentsDir(root);
-    const shimPath = join(agentsDir, agentName, "workflows", `${workflowName}.ts`);
-    assertWithinProject(root, shimPath, "Workflow shim");
-    if (await exists(shimPath)) {
-      throw new Error(`Workflow shim already exists: ${shimPath} (use --force to overwrite)`);
-    }
-  }
 }
 
 export async function addWorkflowToProject(
@@ -198,46 +119,11 @@ export async function addHarnessToWorkflowProject(
   const shimPath = await writeWorkflowShim(root, agentsDir, agentName, workflowName, options.force ?? false);
   created.push(shimPath);
   await updatePackageJson(root, {
-    includeHarness: true,
     provider: options.provider ?? DEFAULT_PROVIDER,
-    model: options.model,
     workflowName,
     agentName,
   });
   return unique(created);
-}
-
-async function writeProjectFiles(
-  root: string,
-  options: {
-    readonly projectName: string;
-    readonly workflowName: string;
-    readonly provider: string;
-    readonly includeHarness: boolean;
-    readonly force: boolean;
-  },
-): Promise<string[]> {
-  await mkdir(root, { recursive: true });
-  const packagePath = await updatePackageJson(root, {
-    includeHarness: options.includeHarness,
-    provider: options.provider,
-    workflowName: options.workflowName,
-    agentName: "support",
-    projectName: options.projectName,
-  });
-  const writes: ReadonlyArray<readonly [string, string]> = [
-    [join(root, "tsconfig.json"), tsconfigSource(options.includeHarness)],
-    [join(root, ".gitignore"), gitignoreSource()],
-    [join(root, "input.example.json"), `${JSON.stringify({ value: "hello" }, null, 2)}\n`],
-  ];
-  const created = [packagePath];
-  for (const [path, contents] of writes) {
-    if (options.force || !(await exists(path))) {
-      await writeFile(path, contents);
-      created.push(path);
-    }
-  }
-  return created;
 }
 
 async function assertWorkflowSlotAvailable(root: string, workflowName: string, workflowDir: string): Promise<void> {
@@ -257,12 +143,9 @@ async function assertWorkflowSlotAvailable(root: string, workflowName: string, w
 async function updatePackageJson(
   root: string,
   options: {
-    readonly includeHarness: boolean;
     readonly provider: string;
-    readonly model?: string;
     readonly workflowName: string;
     readonly agentName: string;
-    readonly projectName?: string;
   },
 ): Promise<string> {
   const packagePath = join(root, "package.json");
@@ -271,16 +154,14 @@ async function updatePackageJson(
   const versions = scaffoldDependencyVersions();
   const dependencies = {
     ...(existing.dependencies ?? {}),
-    "@little-stack/workflow": `^${workflowPackageVersion()}`,
-    ai: versions.ai,
-    zod: versions.zod,
+    "@little-stack/workflow": existing.dependencies?.["@little-stack/workflow"] ?? `^${workflowPackageVersion()}`,
+    "@little-stack/harness": existing.dependencies?.["@little-stack/harness"] ?? versions.littleHarness,
+    ai: existing.dependencies?.ai ?? versions.ai,
+    zod: existing.dependencies?.zod ?? versions.zod,
   };
-  if (options.includeHarness) {
-    dependencies["@little-stack/harness"] = versions.littleHarness;
-  }
   const providerPackage = providerDependency(provider);
   if (providerPackage !== undefined) {
-    dependencies[providerPackage[0]] = providerPackage[1];
+    dependencies[providerPackage[0]] ??= providerPackage[1];
   }
   const existingPnpm = existing.pnpm ?? {};
   const onlyBuiltDependencies = [
@@ -289,11 +170,11 @@ async function updatePackageJson(
   const scripts = {
     ...(existing.scripts ?? {}),
     "test:workflow": `little test ${options.workflowName} --input input.example.json`,
-    ...(options.includeHarness ? { "test:agent": `little-harness test ${options.agentName}` } : {}),
+    "test:agent": `little-harness test ${options.agentName}`,
     typecheck: "tsc --noEmit",
   };
   const next = {
-    name: existing.name ?? options.projectName ?? basename(root),
+    name: existing.name ?? basename(root),
     type: existing.type ?? "module",
     private: existing.private ?? true,
     ...existing,
@@ -436,31 +317,6 @@ function echoToolSource(): string {
   inputSchema: true,
   execute: async () => ({ ok: true }),
 };
-`;
-}
-
-function tsconfigSource(includeHarness: boolean): string {
-  return `${JSON.stringify({
-    compilerOptions: {
-      target: "ES2022",
-      module: "NodeNext",
-      moduleResolution: "NodeNext",
-      strict: true,
-      esModuleInterop: true,
-      skipLibCheck: true,
-      forceConsistentCasingInFileNames: true,
-      noEmit: true,
-    },
-    include: includeHarness ? ["workflows/**/*.ts", "agents/**/*.ts"] : ["workflows/**/*.ts"],
-  }, null, 2)}\n`;
-}
-
-function gitignoreSource(): string {
-  return `node_modules
-dist
-.env
-.little-workflow
-.little-harness
 `;
 }
 

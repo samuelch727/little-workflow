@@ -27,7 +27,7 @@ The paths below are repository paths. An installed package has no `src/` and no 
 | Harness integration | `packages/little-workflow/src/harness/`, `packages/little-workflow/src/runtime.ts`; default worker harness (incl. `code.run` refusal) in `packages/little-harness/src/workflow-harness/workflow-harness.ts` |
 | Harness-side workflow tools (tool naming, result compaction, `workflowBudgets` gate) | `packages/little-harness/src/workflows.ts`, `packages/little-harness/src/utils/workflow-concurrency.ts` |
 | Replay and run state | `packages/little-workflow/src/replay.ts`, `packages/little-workflow/src/run-state.ts` |
-| CLI | `packages/little-workflow/src/cli-core.ts` (dispatch, `validate`/`run`/`test`/`events`/`replay`/`report`), `packages/little-workflow/src/cli/workflow-commands.ts` + `workflow-scaffold.ts` (`init`/`add`), `packages/little-workflow/src/cli.ts` |
+| CLI | `packages/little-workflow/src/cli-core.ts` (dispatch, `validate`/`run`/`test`/`events`/`replay`/`report`), `packages/little-workflow/src/cli/workflow-commands.ts` + `workflow-scaffold.ts` (`add`), `packages/little-workflow/src/cli.ts` |
 
 Tests are often the fastest examples. Use:
 

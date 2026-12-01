@@ -1,6 +1,6 @@
 # Little Harness
 
-For a guided Next.js or standalone setup, including additive existing Next.js integration, use `npx @little-stack/workflow@alpha setup`. See [unified setup](https://little-stack.dev/docs/get-started/setup).
+Create a Node.js or Next.js project with `npm create @little-stack@alpha`. See the [Create guide](https://little-stack.dev/docs/get-started/setup).
 
 Little Harness is the agent runtime package underneath Little Workflow. It provides local sessions, file/artifact handling, model/tool loop helpers, sandboxes for the agent's `bash` tool, durability events, chat connectors, and a workflow-specific harness adapter.
 
@@ -16,7 +16,7 @@ Little Harness requires **Node.js 22+** and **AI SDK 7**. While it is in alpha, 
 To create a standalone agent workspace, run the guided wizard:
 
 ```sh
-npx @little-stack/harness@alpha init
+npm create @little-stack@alpha my-agents -- --template node --yes --install --verify
 ```
 
 The wizard asks for a project name, searchable AI SDK language-provider and model selection, optional

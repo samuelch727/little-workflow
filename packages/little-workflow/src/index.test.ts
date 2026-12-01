@@ -4,7 +4,6 @@ import * as root from "./index.js";
 import * as evalEntry from "./entries/eval.js";
 import * as internals from "./entries/internals.js";
 import * as lwirEntry from "./entries/lwir.js";
-import * as scaffold from "./scaffold.js";
 
 // The root is the app-author surface. Adding a value here is an API decision: update this list
 // on purpose, and document the new export in docs/reference/api-reference.mdx.
@@ -54,7 +53,7 @@ describe("package entry points", () => {
   });
 
   it("keeps test helpers and duplicate names off every public entry", () => {
-    for (const values of [root, evalEntry, lwirEntry, internals, scaffold]) {
+    for (const values of [root, evalEntry, lwirEntry, internals]) {
       expect(values).not.toHaveProperty("closeEventStoresForTest");
       expect(values).not.toHaveProperty("truncateEventLogForTest");
       expect(values).not.toHaveProperty("createLocalWorld");
@@ -71,7 +70,6 @@ describe("package entry points", () => {
       "./internals",
       "./lwir",
       "./package.json",
-      "./scaffold",
     ]);
     for (const [subpath, target] of Object.entries(pkg.exports)) {
       if (subpath === "./package.json") continue;

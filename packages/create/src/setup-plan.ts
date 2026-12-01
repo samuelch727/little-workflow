@@ -9,7 +9,7 @@ import { providerDependency, resolveModelChoice, resolveProvider, scaffoldAgent,
 import { agentSource, localAgentSource, nextFiles, smokeSource, STARTER_WORKFLOW } from "./setup-templates.js";
 import { digest, readText, STATE, type SetupPlan } from "./setup-transaction.js";
 
-/** What `planSetup` takes. Every field is optional; the defaults match `little setup`. */
+/** What `planSetup` takes. Every field is optional; the defaults match the create CLI. */
 export type SetupOptions = {
   /** New Node/Next project or additive existing Node/Next setup. */
   template?: "node" | "next" | "existing-next" | "existing-node";
@@ -21,7 +21,7 @@ export type SetupOptions = {
   workflow?: boolean;
   /** Omit the deployed model; local entrypoints inject their own demo model. */
   littledb?: boolean;
-  /** Default: the project's lockfile or `packageManager` field, else `npm`. */
+  /** Default: project lockfile or `packageManager` field. New projects fall back to the invoking package manager, then npm. Existing apps fall back to npm. */
   packageManager?: "npm" | "pnpm" | "yarn";
   /** Chat route for the Next templates. Default `api/little/chat`. */
   route?: string;
@@ -41,7 +41,7 @@ export const SETUP_DEFAULTS = {
 type Json = Record<string, any>;
 type SetupState = { schema: 1; options: Omit<ResolvedSetupOptions, "littledb"> & { littledb?: boolean }; hashes: Record<string, string> };
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
-const ownVersion = () => (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
+const ownVersion = () => (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 const LOCKS = { npm: "package-lock.json", pnpm: "pnpm-lock.yaml", yarn: "yarn.lock" } as const;
 
 async function readObject(root: string, path: string, jsonc = false): Promise<Json | undefined> {
@@ -61,7 +61,14 @@ async function readObject(root: string, path: string, jsonc = false): Promise<Js
 async function isDir(root: string, path: string): Promise<boolean> {
   try { return (await stat(join(root, path))).isDirectory(); } catch { return false; }
 }
-export async function detectPackageManager(root: string, pkg: Json, requested?: SetupOptions["packageManager"]): Promise<NonNullable<SetupOptions["packageManager"]>> {
+type PackageManager = NonNullable<SetupOptions["packageManager"]>;
+
+export function invokingPackageManager(): PackageManager {
+  const manager = process.env.npm_config_user_agent?.split("/")[0];
+  return manager === "pnpm" || manager === "yarn" ? manager : "npm";
+}
+
+async function detectPackageManager(root: string, pkg: Json, fallback: PackageManager, requested?: PackageManager): Promise<PackageManager> {
   const locks: string[] = [];
   for (const [manager, path] of Object.entries(LOCKS)) if (await readText(root, path) !== null) locks.push(manager);
   if (await readText(root, "npm-shrinkwrap.json") !== null && !locks.includes("npm")) locks.push("npm");
@@ -71,7 +78,7 @@ export async function detectPackageManager(root: string, pkg: Json, requested?: 
   if (locks[0] && declared && locks[0] !== declared) throw new Error("packageManager disagrees with the lockfile.");
   const detected = locks[0] ?? declared;
   if (requested && detected && requested !== detected) throw new Error(`Use ${detected}: --package-manager ${requested} conflicts with this project.`);
-  return (requested ?? detected ?? "npm") as NonNullable<SetupOptions["packageManager"]>;
+  return (requested ?? detected ?? fallback) as PackageManager;
 }
 
 export async function planSetup(rootInput: string, requested: SetupOptions = {}): Promise<SetupPlan & { options: ResolvedSetupOptions }> {
@@ -87,12 +94,12 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
     ...(requested.packageManager === undefined ? {} : { packageManager: requested.packageManager }),
   };
   if (!["node", "next", "existing-next", "existing-node"].includes(input.template)) throw new Error("Template must be node, next, existing-next, or existing-node.");
-  if (Number(process.versions.node.split(".")[0]) < 22) throw new Error("Little setup requires Node.js >=22.");
+  if (Number(process.versions.node.split(".")[0]) < 22) throw new Error("@little-stack/create requires Node.js >=22.");
   if (!/^(api\/)[a-zA-Z0-9_/-]+$/.test(input.route) || input.route.split("/").some(x => !x || x === "." || x === "..")) throw new Error("--route must be a plain App Router path such as api/little/chat.");
   if (!/^[a-zA-Z0-9_/-]+$/.test(input.page) || input.page.split("/").some(x => !x || x === "." || x === "..")) throw new Error("--page must be a plain App Router path such as little.");
   const oldState = await readObject(root, STATE) as SetupState | undefined;
   if (oldState && (oldState.schema !== 1 || !oldState.options || !oldState.hashes)) throw new Error(`Invalid ${STATE}.`);
-  if (await readText(root, ".little/setup-transaction.json") !== null) throw new Error(`Interrupted setup detected. Inspect ${root}/.little/setup-transaction.json, then run little setup '${root.replaceAll("'", "'\\''")}' --rollback.`);
+  if (await readText(root, ".little/setup-transaction.json") !== null) throw new Error(`Interrupted setup detected. Inspect ${root}/.little/setup-transaction.json, then run npm create @little-stack@alpha '${root.replaceAll("'", "'\\''")}' -- --rollback.`);
   let pkg = await readObject(root, "package.json");
   const existing = input.template.startsWith("existing-");
   const isNext = input.template === "next" || input.template === "existing-next";
@@ -103,13 +110,13 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
     // A process can exit after creating the recovery directory but before the
     // first journal write. Keep that empty directory intact and allow retry.
     if (entries.length === 1 && entries[0] === ".little" && (await readdir(join(root, ".little"))).length === 0) entries = [];
-    if (entries.length) throw new Error("New-project target must be empty. To add Little to an existing Next.js app, use --template existing-next.");
+    if (entries.length) throw new Error("New-project target must be empty. Use --template existing-node for a Node.js app or --template existing-next for a Next.js app.");
   }
   pkg ??= { name: basename(root).toLowerCase().replace(/[^a-z0-9._-]/g, "-"), private: true, type: "module", engines: { node: ">=22" } };
   for (const field of ["scripts", "dependencies", "devDependencies", "peerDependencies", "engines"]) {
     if (pkg[field] !== undefined && (!pkg[field] || typeof pkg[field] !== "object" || Array.isArray(pkg[field]))) throw new Error(`package.json ${field} must be an object.`);
   }
-  const packageManager = await detectPackageManager(root, pkg, input.packageManager);
+  const packageManager = await detectPackageManager(root, pkg, existing ? "npm" : invokingPackageManager(), input.packageManager);
   const options: ResolvedSetupOptions = { template: input.template, provider: input.provider, model: resolveModelChoice(input.provider, input.model), workflow: input.workflow, littledb: input.littledb, packageManager, route: input.route, page: input.page };
   // Pre-LittleDB setup states omit this flag. Preserve that representation for local mode.
   const savedOptions = (value: SetupState["options"]) => {
@@ -128,8 +135,9 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
   const desired: Record<string, string> = {};
   const versions = scaffoldDependencyVersions();
   const provider = resolveProvider(options.provider);
-  const dependencies: Record<string, string> = { "@little-stack/harness": versions.littleHarness, ai: versions.ai, zod: versions.zod };
-  if (options.workflow) dependencies["@little-stack/workflow"] = `^${ownVersion()}`;
+  const version = ownVersion();
+  const dependencies: Record<string, string> = { "@little-stack/harness": version, ai: versions.ai, zod: versions.zod };
+  if (options.workflow) dependencies["@little-stack/workflow"] = version;
   const providerPkg = providerDependency(provider);
   if (providerPkg) dependencies[providerPkg[0]] = providerPkg[1];
   const dev = { ...versions.devDependencies };
@@ -231,7 +239,7 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
   desired[".gitignore"] = ignore + (ignore && !ignore.endsWith("\n") ? "\n" : "") + ignores.filter(x => !ignore.split(/\r?\n/).includes(x)).map(x => `${x}\n`).join("");
   const envVars = provider.envVars ?? [provider.apiKeyEnvVar];
   desired[".env.little.example"] = `# Keyless by default. Explicit LITTLE_DEMO=0 enables real calls and charges.\nLITTLE_DEMO=1\n${envVars.map(x => `# ${x}=`).join("\n")}\n`;
-  desired["LITTLE.md"] = `# Little setup\n\nNode.js 22+, AI SDK 7. Created with little-workflow ${ownVersion()}.\n\nRun \`${packageManager} run little:smoke\` for a deterministic keyless Harness${options.workflow ? ' + durable Workflow' : ''} test. Run \`${packageManager} run little:agent\` to chat in the terminal using the same agent module.${isNext ? ` Run \`${packageManager} run dev\` and open /${options.page} for useChatUI (an app-local wrapper over AI SDK useChat).` : ''}\n\nProvider: ${options.provider}; model: ${options.model}. Copy values from .env.little.example into your environment; setup never reads or writes credentials. Set LITTLE_DEMO=0 yourself to opt into real model calls. Next reads .env.local; terminal scripts need exported environment values.\n\nAgent definitions: ${agents}/support. Shared by CLI and web; Next's server-only initializer is outside agent.ts.${options.workflow ? ` The ${STARTER_WORKFLOW} workflow (workflows/${STARTER_WORKFLOW}) is wired into the agent as the ${STARTER_WORKFLOW} tool; the keyless model calls it, and smoke also runs it directly. It runs a fixed plan, so it needs no model. Replace the plan and its tool with your own steps, or swap \`plan\` for \`model\` to let a planner draft them. Its definition identity comes from its source files, so an edit is a new definition; there is no identity to bump by hand.` : ''}\n\nLocal persistence in .little-harness/ and .little-workflow/ assumes one local process and filesystem. This is not hosted or multi-tenant storage. The sample web API has no login, ignores browser userId/session ids, and chooses a fresh session per request. It refuses production live chat until you implement server-verified authentication and authorization. LITTLE_DEMO=1 explicitly enables keyless production smoke only. Add rate limits and a suitable durable host before deployment.\n\nExisting routes, scripts, configs, aliases, and env are preserved. Relative imports avoid alias assumptions. The server-only wrapper uses native Node loading from the project root for Little packages and shared definitions, avoiding bundling filesystem/native runtime internals. Keep the definitions present on disk. Setup does not rewrite your config.\n\nCompute is unavailable in this installer: its public backend/package has not been qualified. LittleDB mode uses the client and needs a LittleDB account; the LittleDB server is not open source. Setup does not sign in, deploy, or provision a server. Channel adapters/services and monorepo templates are outside this alpha; a headless CLI does not require a separate service.\n\nRerun with identical options for a no-op. Edited generated files become conflicts. Use --plan to preview. On an interrupted generation, inspect .little/setup-transaction.json and use little setup --here --rollback; only unchanged CLI-written bytes are restored. Dependency installs can leave node_modules/cache/lockfiles, which rollback preserves.\n`;
+  desired["LITTLE.md"] = `# Little project\n\nNode.js 22+, AI SDK 7. Created with @little-stack/create ${version}.\n\nRun \`${packageManager} run little:smoke\` for a deterministic keyless Harness${options.workflow ? ' + durable Workflow' : ''} test. Run \`${packageManager} run little:agent\` to chat in the terminal using the same agent module.${isNext ? ` Run \`${packageManager} run dev\` and open /${options.page} for useChatUI (an app-local wrapper over AI SDK useChat).` : ''}\n\nProvider: ${options.provider}; model: ${options.model}. Copy values from .env.little.example into your environment; setup never reads or writes credentials. Set LITTLE_DEMO=0 yourself to opt into real model calls. Next reads .env.local; terminal scripts need exported environment values.\n\nAgent definitions: ${agents}/support. Shared by CLI and web; Next's server-only initializer is outside agent.ts.${options.workflow ? ` The ${STARTER_WORKFLOW} workflow (workflows/${STARTER_WORKFLOW}) is wired into the agent as the ${STARTER_WORKFLOW} tool; the keyless model calls it, and smoke also runs it directly. It runs a fixed plan, so it needs no model. Replace the plan and its tool with your own steps, or swap \`plan\` for \`model\` to let a planner draft them. Its definition identity comes from its source files, so an edit is a new definition; there is no identity to bump by hand.` : ''}\n\nLocal persistence in .little-harness/ and .little-workflow/ assumes one local process and filesystem. This is not hosted or multi-tenant storage. The sample web API has no login, ignores browser userId/session ids, and chooses a fresh session per request. It refuses production live chat until you implement server-verified authentication and authorization. LITTLE_DEMO=1 explicitly enables keyless production smoke only. Add rate limits and a suitable durable host before deployment.\n\nExisting routes, scripts, configs, aliases, and env are preserved. Relative imports avoid alias assumptions. The server-only wrapper uses native Node loading from the project root for Little packages and shared definitions, avoiding bundling filesystem/native runtime internals. Keep the definitions present on disk. Setup does not rewrite your config.\n\nLittleDB mode lets a deployed project select the agent model. Local chat and smoke tests use the included keyless demo model. Sign-in and deployment are separate steps.\n\nRerun with identical options for a no-op. Edited generated files become conflicts. Use --plan to preview. On an interrupted generation, inspect .little/setup-transaction.json and run \`npm create @little-stack@alpha -- --here --rollback\` from the project directory; only unchanged CLI-written bytes are restored. Dependency installs can leave node_modules/cache/lockfiles, which rollback preserves.\n`;
   desired["LITTLE.md"] += `
 ## Model mode and manual migration
 

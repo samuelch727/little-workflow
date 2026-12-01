@@ -55,6 +55,9 @@ export type HarnessTracerOptions = {
    */
   readonly environment?: Environment | undefined;
   readonly userId?: string | undefined;
+  /** Resolve an opaque ID once per identified turn. An empty result omits `userId`, even when a
+   * static `userId` was supplied. A fixed `traceId` cannot carry per-turn attribution. */
+  readonly userIdFor?: ((sessionId: string) => string | undefined) | undefined;
   /** Set by an eval worker run: the experiment and dataset item the trace belongs to. */
   readonly experimentId?: string | undefined;
   readonly datasetItemId?: string | undefined;
@@ -257,6 +260,7 @@ type Turn = {
   readonly startTime: string;
   readonly versionId: string | undefined;
   readonly environment: Environment;
+  readonly userId: string | undefined;
   input?: unknown;
   output?: string | UnavailableContent;
   inputPreview?: string | undefined;
@@ -273,6 +277,21 @@ const MAX_OPEN_TURNS = 1_000;
 const MAX_INVALID_TOOL_CALLS = 10_000;
 const MAX_SESSIONS = 10_000;
 const MAX_TRACES_PER_SESSION = 200;
+
+/** Undefined means no identifier, and null means the callback failed. */
+export function readTraceUserId(read: () => unknown, onError: LittleDBErrorHandler): string | undefined | null {
+  try {
+    const value = read();
+    return typeof value === "string" ? value.trim() || undefined : undefined;
+  } catch {
+    try {
+      onError(new Error("The trace userId callback failed."), { operation: "trace.userId" });
+    } catch {
+      // Attribution and its error reporter are optional to the turn.
+    }
+    return null;
+  }
+}
 
 export function createHarnessTracer(
   options: HarnessTracerOptions,
@@ -406,6 +425,14 @@ export function createHarnessTracer(
     return { versionId: versionId ?? undefined, environment: environmentFor(options.environment, resolution?.mode) };
   };
 
+  function userIdOf(event: HarnessEventLike): string | undefined {
+    const { userIdFor, userId } = options;
+    if (userIdFor === undefined) return userId;
+    if (!event.turnId || fixedTrace !== undefined) return undefined;
+    const value = readTraceUserId(() => userIdFor(event.sessionId), deps.onError);
+    return value == null ? undefined : clipText(value, 200);
+  }
+
   const traceRow = (turn: Turn, trigger?: Trigger): TraceInput => ({
     id: turn.traceId,
     name,
@@ -413,7 +440,7 @@ export function createHarnessTracer(
     harness: options.harness,
     ...(turn.versionId === undefined ? {} : { versionId: turn.versionId }),
     sessionId: turn.sessionId,
-    ...(options.userId === undefined ? {} : { userId: options.userId }),
+    ...(turn.userId === undefined ? {} : { userId: turn.userId }),
     environment: turn.environment,
     ...(options.experimentId === undefined ? {} : { experimentId: options.experimentId }),
     ...(options.datasetItemId === undefined ? {} : { datasetItemId: options.datasetItemId }),
@@ -468,6 +495,7 @@ export function createHarnessTracer(
       parentId: fixedTrace === undefined ? null : "root",
       startTime: event.timestamp,
       ...versionOf(event.sessionId),
+      userId: userIdOf(event),
       open: new Map(),
     };
     const own = ownTrigger(trigger);

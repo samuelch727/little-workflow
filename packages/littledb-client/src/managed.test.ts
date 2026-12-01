@@ -5,10 +5,13 @@ import { answerInputRequest, createHarness, generateHarness, harnessToolContext,
 import { defineWorkflow, localWorld, versionedHarnessWorkflow, type World } from "@little-stack/workflow";
 import { tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { littleDBFromEnv } from "./client.js";
 import type { ClaimedRun, ResolvedModel } from "./contract.js";
+import { currentEvalContext, runInEvalContext } from "./eval-context.js";
+import type { ManagedTurnLike } from "./index.js";
+import { turnTraceId, type HarnessEventLike } from "./harness/tracer.js";
 import { createModelResolver, ModelUnavailableError } from "./models.js";
 import { testLittleDB } from "./testing.js";
 
@@ -47,7 +50,13 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function setup(options: Parameters<typeof testLittleDB>[0] = {}) {
+type SupportContext = { userId: string; name?: string; projectId?: string };
+const userFromTurn = ({ extraBody }: ManagedTurnLike<SupportContext>) => extraBody?.userId;
+
+function setup(
+  options: Parameters<typeof testLittleDB>[0] = {},
+  userId?: string | ((turn: ManagedTurnLike<SupportContext>) => string | null | undefined),
+) {
   const server = testLittleDB(options);
   const fast = slotModel("fast");
   const smart = slotModel("smart");
@@ -56,6 +65,7 @@ function setup(options: Parameters<typeof testLittleDB>[0] = {}) {
     bootstrap,
     schema: Support,
     models: { fast: fast.model, smart: smart.model },
+    ...(userId === undefined ? {} : { trace: { userId } }),
   });
   const harness = createHarness({
     host: localHost({ dataDir: dir }),
@@ -85,6 +95,80 @@ describe("managedHarness", () => {
     const rows = [...server.traces.values()];
     expect(rows.find((t) => t.sessionId === "s2")).toMatchObject({ harness: "support", versionId: v2, environment: "production" });
     expect(rows.find((t) => t.sessionId === "s1")?.versionId).toBe(server.versions("harness:support")[0]?.id);
+    expect(rows.every((row) => !Object.hasOwn(row, "userId"))).toBe(true);
+  });
+
+  it("keeps overlapping turn hooks isolated across sessions and a reused session", async () => {
+    const server = testLittleDB();
+    const fast = slotModel("fast");
+    const support = server.db.managedHarness({
+      slug: "support",
+      bootstrap,
+      schema: Support,
+      models: { fast: fast.model },
+      trace: { userId: ({ extraBody }: ManagedTurnLike<SupportContext>) => extraBody?.userId },
+    });
+    const turns = [
+      { sessionId: "s_a", turnId: "t_1", userId: "  subject_a7  " },
+      { sessionId: "s_b", turnId: "t_2", userId: "subject_b8" },
+      { sessionId: "s_a", turnId: "t_3", userId: "subject_c9" },
+      { sessionId: "s_a", turnId: "t_4", userId: undefined },
+    ];
+    // Harness resolves turnOptions before taking the session lock. Resolve every hook first.
+    const hooks = await Promise.all(turns.map(({ sessionId, userId }) => support.turnOptions({
+      sessionId,
+      ...(userId === undefined ? {} : { extraBody: { userId } }),
+    })));
+    const emit = (type: string, metadata?: HarnessEventLike["metadata"]) => Promise.all(turns.map(({ sessionId, turnId }, i) =>
+      hooks[i]!.onEvent!({ sessionId, turnId, type, timestamp: "2026-12-01T04:00:00.000Z", metadata }),
+    ));
+    const check = (status: "running" | "ok") => {
+      for (const { sessionId, turnId, userId } of turns) {
+        const id = turnTraceId(sessionId, turnId);
+        const trace = server.traces.get(id);
+        expect(trace?.userId).toBe(userId?.trim());
+        expect(Object.hasOwn(trace!, "userId")).toBe(userId !== undefined);
+        expect(server.spansOf(id).find((span) => span.id === "turn")?.status).toBe(status);
+        expect(support.tracer?.traceIdsFor(sessionId)).toContain(id);
+      }
+    };
+    await emit("harness.session.started");
+    await server.db.flush();
+    check("running");
+    await emit("harness.runtime.usage", { tier: "tier-0", sandbox: { provider: "fixture", activeMs: 1 } });
+    await emit("harness.session.completed");
+    await server.db.flush();
+    check("ok");
+  });
+
+  it("omits unusable IDs and reports a callback failure once without exposing input", async () => {
+    const onError = vi.fn(() => { throw new Error("fixture reporter failure"); });
+    const lookup = vi.fn(({ extraBody }: ManagedTurnLike<SupportContext>) => {
+      if (extraBody?.userId === "subject_null") return null;
+      if (extraBody?.userId === "subject_throw") throw new Error("subject_private_8c");
+      return extraBody?.userId;
+    });
+    const { server, harness, support } = setup({ onError }, lookup);
+    const longId = "f".repeat(201);
+    for (const userId of [undefined, "subject_null", " \t ", "subject_throw", `  ${longId}  `]) {
+      const result = await generateHarness({ harness, session: "reuse", prompt: "Hello", ...(userId === undefined ? {} : { extraBody: { userId } }) });
+      expect(textOf(result)).toBe("fast");
+      await server.db.flush();
+      const trace = server.traces.get(support.tracer!.traceIdFor("reuse")!);
+      expect(trace).toBeDefined();
+      if (userId?.trim() === longId) expect(trace?.userId).toBe(`${"f".repeat(199)}…`);
+      else expect(trace).not.toHaveProperty("userId");
+    }
+    expect(lookup).toHaveBeenCalledTimes(5);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("The trace userId callback failed."), { operation: "trace.userId" });
+    expect(onError.mock.calls.flat().map(String).join(" ")).not.toContain("subject_private_8c");
+  });
+
+  it("preserves an explicit static trace user ID", async () => {
+    const { server, harness } = setup({}, "subject_svc");
+    await generateHarness({ harness, session: "s1", prompt: "Hi", extraBody: { userId: "subject_unrelated" } });
+    await server.db.flush();
+    expect([...server.traces.values()]).toMatchObject([{ userId: "subject_svc" }]);
   });
 
   it("tags a trial session's turns as trial traffic", async () => {
@@ -117,9 +201,11 @@ describe("managedHarness", () => {
     expect(server.requests.filter((r) => r.path === "/v1/resolve")).toHaveLength(1);
   });
 
-  it("runs an experiment on the candidate, traced into the run's trace", async () => {
-    const { server, smart, support, harness } = setup();
+  it.each([undefined, "subject_eval_6f"])("runs an experiment on the candidate with the run's trace user ID %s", async (runUserId) => {
+    const userId = vi.fn(userFromTurn);
+    const { server, smart, support, harness } = setup({}, userId);
     await generateHarness({ harness, prompt: "Hi", session: "warmup" });
+    userId.mockClear();
     const run: ClaimedRun = {
       runId: "run_1",
       experimentId: "exp_1",
@@ -133,7 +219,11 @@ describe("managedHarness", () => {
     server.queueRun(run);
     const worker = support.evalWorker({
       run: async (claimed) => {
-        const result = await generateHarness({ harness, prompt: String(claimed.item?.input), session: `eval-${claimed.runId}` });
+        const run = currentEvalContext()!;
+        const trace = runUserId === undefined ? run.trace : { ...run.trace, userId: runUserId };
+        const result = await runInEvalContext({ ...run, trace }, () => generateHarness({
+          harness, prompt: String(claimed.item?.input), session: `eval-${claimed.runId}`, extraBody: { userId: "subject_fixture_9e" },
+        }));
         return { output: textOf(result) };
       },
     });
@@ -141,6 +231,9 @@ describe("managedHarness", () => {
     expect(summary).toEqual({ claimed: 1, completed: 1, failed: 0 });
     expect(smart.systems.at(-1)).toContain("Candidate under test.");
     expect(server.traces.get("trc_run_1")).toMatchObject({ environment: "experiment", experimentId: "exp_1", versionId: "ver_candidate" });
+    expect(server.traces.get("trc_run_1")?.userId).toBe(runUserId);
+    if (runUserId === undefined) expect(server.traces.get("trc_run_1")).not.toHaveProperty("userId");
+    expect(userId).not.toHaveBeenCalled();
   });
 
   it("uses a pinned agent version inside a workflow's experiment run, and keeps its traces out of production", async () => {
@@ -397,7 +490,7 @@ describe("managedHarness, a parked turn", () => {
     const managed = () => {
       const client = server.connect();
       clients.push(client);
-      return client.managedHarness({ slug: "support", bootstrap, schema: Support, models: { fast: fast.model, smart: smart.model } });
+      return client.managedHarness({ slug: "support", bootstrap, schema: Support, models: { fast: fast.model, smart: smart.model }, trace: { userId: userFromTurn } });
     };
     const harnessOf = (support: ReturnType<typeof managed>) => createHarness({
       host: localHost({ dataDir: dir, sandbox: "in-process" }),
@@ -415,12 +508,28 @@ describe("managedHarness, a parked turn", () => {
 
     // Parked, then version two goes live, in the same process or across a restart. The same
     // process keeps a session on its version anyway; a restarted one has nothing cached.
-    for (const [session, restart] of [["a", false], ["b", true]] as const) {
+    const scenarios = [
+      { session: "a", restart: false, extraBody: undefined, resumedUserId: "subject_park_a3" },
+      { session: "b", restart: true, extraBody: undefined, resumedUserId: undefined },
+      { session: "c", restart: true, extraBody: { userId: "subject_park_c3" }, resumedUserId: "subject_park_c3" },
+      { session: "d", restart: false, extraBody: { userId: "  subject_approver_4f  " }, resumedUserId: "subject_approver_4f" },
+    ];
+    for (const { session, restart, extraBody, resumedUserId } of scenarios) {
       server.setLive("harness:support", { system: "Version one.", model: "fast" });
       let support = managed();
       let harness = harnessOf(support);
-      expect(await generateHarness({ harness, prompt: "Lower the margin.", session })).toMatchObject({ status: "parked" });
+      const userId = `subject_park_${session}3`;
+      const parked = await generateHarness({ harness, prompt: "Lower the margin.", session, extraBody: { userId } });
+      if (parked.status !== "parked") throw new Error("The Harness fixture did not park.");
+      const parkedTraceId = support.tracer!.traceIdFor(session)!;
+      await clients.at(-1)!.flush();
+      expect(server.traces.get(parkedTraceId)?.userId).toBe(userId);
       const parkedOn = (await support.session(session)).resolution.versionId;
+      const stored = await harness.config.host.durable!.results.getByIdempotencyKey({ sessionId: session, idempotencyKey: `parked-turn:${parked.continuationId}` });
+      expect(stored?.record.committedAt).toBeDefined();
+      expect(JSON.stringify(stored?.value)).not.toContain(userId);
+      // Another fresh turn has acquired its own context on the same session.
+      await support.turnOptions({ sessionId: session, session: parked.session, extraBody: { userId: "subject_other_5d" } });
       server.setLive("harness:support", { system: "Version two.", model: "smart" });
       if (restart) {
         support = managed();
@@ -429,17 +538,67 @@ describe("managedHarness, a parked turn", () => {
       const [request] = await listInputRequests({ harness, sessionId: session });
       await answerInputRequest({ harness, sessionId: session, requestId: request!.requestId, answer: { option: "approve" } });
       const before = resolves();
-      const { resumed } = await resumeParked({ harness, sessionId: session });
+      const { resumed } = await resumeParked({ harness, sessionId: session, ...(extraBody === undefined ? {} : { extraBody }) });
       expect(textOf(resumed[0]!.result as Awaited<ReturnType<typeof generateHarness>>)).toBe("fast");
       expect(fast.systems.at(-1)).toContain("Version one.");
       expect(resolves()).toBe(before);
       expect((await support.session(session)).resolution.versionId).toBe(parkedOn);
       for (const client of clients) await client.flush();
       const traces = [...server.traces.values()].filter((t) => t.sessionId === session);
-      expect(traces.length).toBeGreaterThan(0);
+      expect(traces).toHaveLength(2);
       for (const trace of traces) expect(trace.versionId, session).toBe(parkedOn);
+      expect(server.traces.get(parkedTraceId)?.userId).toBe(userId);
+      const resumedTraceId = support.tracer!.traceIdFor(session)!;
+      expect(resumedTraceId).not.toBe(parkedTraceId);
+      const resumedTrace = server.traces.get(resumedTraceId);
+      expect(resumedTrace?.userId).toBe(resumedUserId);
+      if (resumedUserId === undefined) expect(resumedTrace).not.toHaveProperty("userId");
     }
     expect(smart.systems).toEqual([]);
+  });
+
+  it("uses cached resume attribution only with absent context and a matching continuation and session", async () => {
+    let throwLookup = false;
+    const onError = vi.fn();
+    const { support, server } = setup({ onError }, (turn) => {
+      if (throwLookup) throw new Error("subject_fixture_error");
+      return userFromTurn(turn);
+    });
+    const session = { id: "same", dataDir: "/fixture/owner_1/same" };
+    const inSession = { sessionId: session.id, session };
+    const original = await support.turnOptions({ sessionId: session.id, session, extraBody: { userId: "subject_owner_1" } });
+    const pin = structuredClone(original.pin);
+    const wrongPin = { littledb: { ...(pin.littledb as object), traceUserToken: "token_unknown" } };
+    const continuationId = "continuation_1";
+    const resumed = { continuationId, pin };
+    const turns: { turn: ManagedTurnLike; userId?: string; throws?: boolean }[] = [
+      { turn: { ...inSession, resumed }, userId: "subject_owner_1" },
+      { turn: inSession },
+      { turn: { ...inSession, resumed: { pin } } },
+      { turn: { ...inSession, resumed: { continuationId } } },
+      { turn: { ...inSession, resumed: { ...resumed, continuationId: "continuation_2" } } },
+      { turn: { ...inSession, resumed: { ...resumed, pin: wrongPin } } },
+      { turn: { sessionId: "other", session: { ...session, id: "other" }, resumed } },
+      { turn: { ...inSession, session: { ...session, dataDir: "/fixture/owner_2/same" }, resumed } },
+      { turn: { ...inSession, resumed, extraBody: {} } },
+      { turn: { ...inSession, resumed, extraBody: { userId: " \t " } } },
+      { turn: { ...inSession, resumed }, throws: true },
+      { turn: { ...inSession, resumed, extraBody: { userId: "subject_owner_2" } }, userId: "subject_owner_2" },
+    ];
+    for (const [i, { turn, throws }] of turns.entries()) {
+      throwLookup = throws === true;
+      const hook = await support.turnOptions(turn);
+      await hook.onEvent!({ type: "harness.session.started", sessionId: turn.sessionId, turnId: `t_${i}`, timestamp: "2026-12-01T04:00:00.000Z" });
+    }
+    await server.db.flush();
+    expect(server.traces.size).toBe(turns.length);
+    for (const [i, { turn, userId }] of turns.entries()) {
+      const trace = server.traces.get(turnTraceId(turn.sessionId, `t_${i}`));
+      expect(trace).toBeDefined();
+      if (userId === undefined) expect(trace).not.toHaveProperty("userId");
+      else expect(trace?.userId).toBe(userId);
+    }
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("The trace userId callback failed."), { operation: "trace.userId" });
   });
 
   it("refuses a pin of its own it can't read, and resolves as usual without one", async () => {

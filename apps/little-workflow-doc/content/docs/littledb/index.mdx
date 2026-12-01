@@ -20,8 +20,10 @@ Harness and Workflow work fully without LittleDB.
 ## Start here
 
 - [Quickstart](/docs/littledb/quickstart): deploy a starter and find its first trace.
+- [How your app connects](/docs/littledb/connect): what you write in the browser, on your server and in LittleDB, and how the three reach each other.
+- [Connect a website](/docs/littledb/managed-agents/website): put a managed agent's chat on your site, file by file.
+- [Chat on your own backend](/docs/littledb/own-backend): run the agent on your server and connect it to LittleDB, file by file.
 - [Deploy an agent](/docs/littledb/managed-agents): build, upload, and inspect your own folder.
-- [With Little Harness](/docs/littledb/harness): connect an agent you run yourself.
 - Use the [CLI](/docs/littledb/cli) to find commands and flags for your terminal.
 
 <Callout title="LittleDB account required" type="info">
@@ -52,10 +54,10 @@ install. What you choose is who runs the agent.
 - **Managed agent.** For an agent whose tools reach only public services, when
   you would rather not run a server. Upload your folder and let LittleDB run it.
   Start with the [Quickstart](/docs/littledb/quickstart), then
-  [Deploy an agent](/docs/littledb/managed-agents).
+  [Connect a website](/docs/littledb/managed-agents/website).
 - **Your own service.** For an agent that is part of an app you already run, on
   any host that can reach the LittleDB URL. The LittleDB client goes in your
-  service. Start with [LittleDB with Little Harness](/docs/littledb/harness).
+  service. Start with [Chat on your own backend](/docs/littledb/own-backend).
 - **Your own service, inside a private network.** For an agent whose tools need
   a database or system that only your network can reach. It needs outbound
   HTTPS to one host and no inbound rule. Start with
@@ -71,6 +73,9 @@ internal database. If the agent needs one, run your own service.
 On a laptop you need none of this. With no `LITTLEDB_URL`, `littleDBFromEnv()`
 is offline and the agent runs from the config in your code.
 
+[How your app connects](/docs/littledb/connect) shows what you write in the
+browser, on your server and in LittleDB for each setup.
+
 ## The hosted service
 
 Use your LittleDB URL for the web app and the API under `/v1`.
@@ -83,20 +88,35 @@ Find route scopes and request examples in the [HTTP API](/docs/littledb/api).
 
 ## Connect
 
-Everything goes through one client, made from one URL and one API key:
+Your own service reaches LittleDB through one client. Install it from the
+`alpha` tag:
 
-```ts
-import { createLittleDB } from "@little-stack/littledb";
-
-const db = createLittleDB({
-  url: process.env.LITTLEDB_URL!, // e.g. https://your-littledb.example
-  apiKey: process.env.LITTLEDB_API_KEY!,
-});
+```bash
+pnpm add @little-stack/littledb@alpha
 ```
 
-`littleDBFromEnv()` reads `LITTLEDB_URL` and `LITTLEDB_API_KEY` instead, and gives an
-offline client when `LITTLEDB_URL` is unset: every resolve answers your bootstrap
-and nothing is sent, so the same code runs with and without LittleDB.
+Set two variables on your server, and make the client from them:
+
+| Variable | Value |
+| --- | --- |
+| `LITTLEDB_URL` | The address you sign in at, such as `https://your-littledb.example` |
+| `LITTLEDB_API_KEY` | A project API key from **Settings → API keys** |
+
+```ts
+import { littleDBFromEnv } from "@little-stack/littledb";
+
+const db = littleDBFromEnv();
+```
+
+`littleDBFromEnv()` gives an offline client when `LITTLEDB_URL` is unset: every
+resolve answers your bootstrap and nothing is sent, so the same code runs with
+and without LittleDB. `createLittleDB({ url, apiKey })` takes the two values as
+arguments instead.
+
+[How your app connects](/docs/littledb/connect#what-the-api-key-needs) lists the
+permissions each call needs, and `db.check()` proves the connection works. A
+managed agent needs none of this: LittleDB connects it to your project when you
+deploy it.
 
 LittleDB is never on your app's critical path. Traces and scores are queued and
 sent in batches in the background (retried, bounded, never thrown). `resolve`
@@ -118,7 +138,7 @@ problem. The API key is never logged.
 | `db.resolve()` | Which version of a harness or workflow to run | [Below](#resolve-which-version-to-run) |
 | `db.harnessTracer()` | A Harness `onEvent` hook that sends each turn as a trace | [Harness](/docs/littledb/harness) |
 | `db.memory.attached()` | Loads the memory layers you defined in LittleDB for one turn: one for each person, project, customer or any key of yours. | [Managed memory](/docs/littledb/memory#define-layers-in-littledb) |
-| `db.memory.layers()` | Harness memory in LittleDB layers, declared once on the harness | [Managed memory](/docs/littledb/memory#declare-memory-once-in-the-harness) |
+| `db.memory.layers({ keys })` | Loads the layers attached to a harness using `db.managedHarness`. Supply `subject` for a harness without that hook. | [Managed memory](/docs/littledb/memory#declare-memory-once-in-the-harness) |
 | `db.memory.handler()`, `db.memory.forgetUser()` | Lets a person see and forget their own memory from your backend; forgets a deleted account | [Managed memory](/docs/littledb/memory#a-persons-memory-stays-private) |
 | `db.agentWorkflowRegistry()` | Puts the workflows an agent defines behind review | [Harness](/docs/littledb/harness#agent-made-workflows-behind-review) |
 | `db.tracingWorld()` | Wraps a Workflow `World` so each run is also a trace | [Workflow](/docs/littledb/workflow) |

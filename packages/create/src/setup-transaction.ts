@@ -143,7 +143,7 @@ export type ApplySetupOptions = {
 
 /**
  * Interruption points the transaction tests use to simulate a crash or a concurrent edit. Not part
- * of the public scaffold API: `@little-stack/workflow/scaffold` exports only the hook-free calls.
+ * of the public scaffold API: `@little-stack/create` exports only the hook-free calls.
  */
 export type SetupTransactionHooks = {
   afterWrite?: (index: number) => Promise<void>;

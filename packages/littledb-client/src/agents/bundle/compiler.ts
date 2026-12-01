@@ -1,5 +1,12 @@
 import type { BuildOptions, BuildResult, Plugin } from "esbuild";
-import { sharedModules, workerdBuildOptions, workerdBuiltins, workerdStubs } from "./plugins.js";
+import {
+  sharedModules,
+  workerdBuildOptions,
+  workerdBuiltins,
+  workerdJustBash,
+  workerdStubs,
+  workerdWorkflowStorage,
+} from "./plugins.js";
 
 export type AgentEntry = {
   agent: string;
@@ -38,10 +45,20 @@ export function compileAgentBundle(
   return builder.build({
     ...workerdBuildOptions(),
     absWorkingDir: directory,
+    minify: true,
+    // Tool code can use function and class names at runtime.
+    keepNames: true,
     metafile: true,
     stdin: { contents: entry, resolveDir: directory, loader: "js", sourcefile: "little-agent-entry.js" },
     write: false,
     outfile: "agent.js",
-    plugins: [sharedModules(), workerdBuiltins(), workerdStubs(), ...plugins],
+    plugins: [
+      sharedModules(),
+      workerdBuiltins(),
+      workerdStubs(),
+      workerdJustBash(),
+      workerdWorkflowStorage(),
+      ...plugins,
+    ],
   });
 }

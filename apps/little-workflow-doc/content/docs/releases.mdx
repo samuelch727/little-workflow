@@ -1,17 +1,17 @@
 ---
 title: Releases
-description: Published package versions, release notes and migrations for alpha.5.
+description: Published package versions, release notes and migrations for alpha.6.
 ---
 
 Little Harness, Little Workflow and the LittleDB client are published as
-`0.2.0-alpha.5` on the npm `alpha` tag. All three packages share one version
+`0.2.0-alpha.6` on the npm `alpha` tag. All three packages share one version
 number. The LittleDB client needs a LittleDB account. The LittleDB server is not open source. Little Compute remains unpublished.
 
 | Product | Package | Status | Command |
 | --- | --- | --- | --- |
-| [Little Harness](/docs/harness) | `@little-stack/harness` | Published `0.2.0-alpha.5` on `alpha` | `little-harness` |
-| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | Published `0.2.0-alpha.5` on `alpha` | `little` |
-| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | Published `0.2.0-alpha.5` on `alpha` | `littledb` |
+| [Little Harness](/docs/harness) | `@little-stack/harness` | Published `0.2.0-alpha.6` on `alpha` | `little-harness` |
+| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | Published `0.2.0-alpha.6` on `alpha` | `little` |
+| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | Published `0.2.0-alpha.6` on `alpha` | `littledb` |
 | Managed workspaces | Part of the LittleDB service | LittleDB account required | No standalone npm package |
 | [Little Compute](/docs/compute) | `@little-stack/compute` | Unpublished | No public install path |
 
@@ -19,6 +19,20 @@ The SDKs require Node.js 22+ and AI SDK 7. Create a project
 with `npx @little-stack/workflow@alpha setup my-app --littledb --yes --install --verify`,
 then use `npx @little-stack/littledb@alpha login --url <LittleDB> --project <slug>`
 with a LittleDB account. See [Setup](/docs/get-started/setup).
+
+## Alpha.6 changes and migrations
+
+- Harness runs read-only code hooks on format 2 snapshots with managed
+  capabilities. Install the code-tool policy, pin with
+  `registry.capabilityPins`, deliver read-only tools and start a fresh session
+  turn. [Code hooks reference](/docs/harness/v0.1.0-alpha/reference/create-harness#codehooks).
+- **Breaking:** Replace `runOrchestration` with `asHarnessWorkflow` for each
+  workflow and pass the adapted workflows to `createHarness({ workflows })`.
+- **Breaking:** Call `agent.chats({})` for the first page. Read its `chats`
+  array and use the returned `cursor` to request the next page.
+- **Breaking:** Replace the old CLI sign-in with `littledb login` or
+  `LITTLEDB_MANAGEMENT_KEY`.
+- Harness and Compute now share the [Little Stack documentation](/docs).
 
 ## Alpha.5 changes and migration
 
@@ -60,7 +74,7 @@ uses `@little-stack/littledb` and the `littledb` command.
 ## Release notes and migrations
 
 - **Little Workflow:** [Changelog](/docs/workflow/v0.1.0-alpha/reference/changelog),
-  including alpha.5 and the historical first scoped release.
+  including alpha.6, alpha.5 and the historical first scoped release.
 - **Little Harness:** [Alpha Migrations](/docs/harness/v0.1.0-alpha/reference/alpha-migrations)
   covers the package rename and migration from `little-harness` to `@little-stack/harness`.
   See the [Workflow changelog](/docs/workflow/v0.1.0-alpha/reference/changelog) for
@@ -77,4 +91,4 @@ the client; installing the client does not install the LittleDB server.
 ## The `v0.1.0-alpha` URL segment
 
 The Harness and Workflow documentation keeps this historical URL segment so
-existing links work. The npm package version is `0.2.0-alpha.5`.
+existing links work. The npm package version is `0.2.0-alpha.6`.

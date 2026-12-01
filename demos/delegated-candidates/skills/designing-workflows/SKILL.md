@@ -1,6 +1,6 @@
 ---
 name: designing-workflows
-description: 'Judgment for designing and orchestrating little-workflow workflows — how to decompose a task into steps, when to fan out into parallel sub-runs, how to coordinate distinct work across those sub-runs so they do not overlap, right-sizing model calls, and conforming to the output contract. Read when planning a workflow''s steps (planner) or deciding how to run sub-workflows (orchestrator).'
+description: 'Judgment for designing Little Workflow workflows — how to decompose a task into steps, parallelize independent work, right-size model calls, and conform to the output contract. Read when planning a workflow.'
 ---
 
 # Designing and orchestrating workflows

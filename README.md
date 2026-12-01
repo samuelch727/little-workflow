@@ -46,6 +46,10 @@ your app or the CLI
        <- which version to run           <- LittleDB (resolve)
 ```
 
+Read the [Harness](https://little-stack.dev/docs/harness),
+[Workflow](https://little-stack.dev/docs/workflow), and
+[Compute](https://little-stack.dev/docs/compute) guides on little-stack.dev.
+
 ## Packages
 
 | Package | Description |
@@ -57,8 +61,8 @@ your app or the CLI
 Both published packages target **AI SDK 7** (`ai` is a peer dependency) and **Node.js 22+**:
 
 ```sh
-pnpm add @little-stack/harness@alpha ai@^7 zod @ai-sdk/anthropic    # the agent runtime
-pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/anthropic   # adds bounded, durable workflows
+pnpm add @little-stack/harness@0.2.0-alpha.6 ai@^7 zod @ai-sdk/anthropic    # the agent runtime
+pnpm add @little-stack/workflow@0.2.0-alpha.6 ai@^7 zod @ai-sdk/anthropic   # adds bounded, durable workflows
 ```
 
 Or scaffold a project: `npx @little-stack/harness@alpha init` writes an agent folder, and

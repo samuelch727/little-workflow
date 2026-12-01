@@ -104,11 +104,14 @@ Project head, nothing is forked and children start from the head as usual.
 
 Limits of the fork:
 
-- The parent must be running on the current Project head. A group started
-  from any other base, including a group started by a child that runs on a
-  fork, starts its children from the Project head with the reason
+- The parent must be running on a generation the Project has committed: the
+  current head, an older head another group has since moved past, or a fork
+  of either (a forked child forking again). The fork is built on the
+  repository that holds that generation and merges three-way onto the current
+  head at completion. A parent whose base the Project never committed starts
+  its children from the Project head with the reason
   `parent_not_on_project_head`; with `parent-workspace` it fails with
-  `local_parent_fork_base_not_project_head` instead.
+  `local_parent_fork_base_unknown` instead.
 - Only files present at the moment of the fork are merged with the group.
   Edits the parent makes later land with the parent's own result.
 - The export is crash-consistent: a file the parent is writing during the

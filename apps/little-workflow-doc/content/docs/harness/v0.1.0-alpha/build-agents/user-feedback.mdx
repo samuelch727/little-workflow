@@ -15,6 +15,35 @@ The LittleDB client needs a LittleDB account. The LittleDB server is not open so
 including [Outcome Capture](/docs/harness/v0.1.0-alpha/build-agents/outcomes) to
 local traces. See [LittleDB](/docs/littledb) for status.
 
+For backend submissions, `spanId` targets a specific span and `metadata` carries
+application labels. Keep those labels free of raw user identifiers and personal
+data. With a `read` key, `GET /feedback` accepts `sentiment`, `hasComment` and
+`survey` filters.
+
+Use `traceId` or `sessionId` in the browser when the handler has no
+`resolveTrace` callback. A browser posting a `messageId` needs that callback.
+For a withdrawal, the handler also accepts an `id` in the DELETE JSON body.
+The handler returns 415 for requests that require JSON and omit its content type.
+
+## Order feedback revisions
+
+When several requests can update the same feedback id, pass an increasing whole
+number as `revision`. Reuse that number for retries of the same change.
+LittleDB returns `stale: true` and the stored revision for an older change.
+An identical submission at the current revision is a repeat. Different feedback
+at that revision returns HTTP 409. Once an id has a revision, unrevisioned
+changes are stale, and updates are scoped to the key that submitted it.
+
+Pass a revision on retraction too. LittleDB retains it so an older retry cannot
+restore the feedback. A Harness outcome with a stable `reportKey` can also carry
+a `revision`. See [Outcome Capture](/docs/harness/v0.1.0-alpha/build-agents/outcomes).
+
+```ts
+const id = feedbackId(hashedUserId, messageId);
+await db.feedback({ traceId, userId: hashedUserId, id, thumbs: "down", revision: 1 });
+await db.retractFeedback(id, { revision: 2 });
+```
+
 ## Feedback on part of a reply
 
 Import the browser helper separately; it has no Node dependencies. Keep the same `selection`
@@ -76,7 +105,6 @@ reason codes of 1–50 characters, trimmed and deduplicated; `expected` is up to
 body `role` and always strips browser `metadata.role` and `metadata.correction`, even if the
 server returns no role. Other metadata is kept. The project's `feedback.expertRoles` decides
 which roles are experts; other users' `expected` remains feedback, not an automatic test item.
-Trusted direct server callers can still use LittleDB's temporary legacy metadata fallback.
 
 The result's `selection.anchor.status` is `exact` for a literal match, `loose` for a normalized
 match, `position` for an offset match, `pending` while the target is incomplete, or terminal

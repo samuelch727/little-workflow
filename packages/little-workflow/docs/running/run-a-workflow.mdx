@@ -5,7 +5,7 @@ description: How to execute a workflow definition against a world, with options,
 
 `runWorkflow()` is the alpha entry point. It provisions a one-shot runtime, executes one run, returns the result, and tears the runtime down. It suits scripts, tests, and the kill-and-resume demo. A long-lived runtime for processes that serve many runs is not part of the alpha API. To serve workflows from a long-lived agent process, hand them to Little Harness; see [Compose With Little Harness](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).
 
-`runWorkflow(workflow, input, options?)` runs one workflow. `workflow.run(input, options?)` on a `defineWorkflow` result is the same call. The deprecated orchestrator, which composes several workflows, has its own function, `runOrchestration` (see below).
+`runWorkflow(workflow, input, options?)` runs one workflow. `workflow.run(input, options?)` on a `defineWorkflow` result is the same call.
 
 ## Single Workflow
 
@@ -31,36 +31,9 @@ console.log(result.output);
 
 `runWorkflow` returns a promise that resolves when the run reaches `RunCompleted`, or rejects on `RunFailed`. Internally it starts a planner harness session to compile the workflow to LWIR (a fixed-plan workflow skips the model call), registers a locked `WorkflowVersion`, executes the steps via worker harness sessions, and persists every event and artifact into the world. Reusing the same `runId` on a terminal run replays durable state instead of calling the planner, tools, or models again.
 
-## Multiple Workflows (Orchestration, Deprecated)
+## Composing Workflows
 
-> **Deprecated (`LWF_DEP_ORCHESTRATOR`).** `runOrchestration` is being retired. To compose workflows, adapt each one with `asHarnessWorkflow` and pass them to `createHarness({ workflows })`; see [Compose With Little Harness](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness). It still works in this release and emits a one-time `DeprecationWarning`.
-
-`runOrchestration` runs an orchestrator: a harness session with tools to plan and run sub-workflows. It takes the workflows, the shared input, and the `orchestrator` config in one options object.
-
-```ts
-import { runOrchestration } from "@little-stack/workflow";
-
-const result = await runOrchestration({
-  workflows: [candidateReview, candidateScoring],
-  input: { jobDescription, candidates: [...] },
-  tools,
-  orchestrator: {
-    model: openai("gpt-5"),
-    system: "Orchestrate candidate evaluation. Plan once per job description; spawn parallel runs per candidate.",
-    skills: [skill("./skills/batch-fan-out/")],
-  },
-  maxConcurrentSubRuns: 20,
-  runId: "run_eng_123",
-});
-```
-
-The orchestrator has tools to compose sub-workflows:
-
-- `plan_workflow(workflowId, input)` — draft an LWIR for one workflow; returns a `workflowVersionId`.
-- `run_workflow(workflowVersionId, input)` — execute a previously-planned version with the given input.
-- `start_workflow(workflowId, input)` — convenience for plan + run in one call.
-
-For batched parallel work (same workflow shape, many items), the orchestrator calls `plan_workflow` once then `run_workflow` N times in parallel tool calls. Each sub-workflow run has its own `runId` reserved in `harness.tool_call.started.payload.args.subRunId` and returned as `harness.tool_call.succeeded.payload.result.runId`. See [Orchestrator](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/orchestrating-workflows) for the full composition model.
+Adapt each workflow with `asHarnessWorkflow` and pass the adapters to `createHarness({ workflows })`. See [Compose With Little Harness](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).
 
 ## Options
 
@@ -88,25 +61,6 @@ type RunWorkflowOptions = {
   maxOuterCycles?: number;
   outerLoopId?: string;
 };
-
-// DEPRECATED: runOrchestration's options
-type RunOrchestrationOptions = Omit<RunWorkflowOptions, "maxOuterCycles" | "outerLoopId"> & {
-  workflows: readonly WorkflowDefinition[];
-  input: unknown;
-  orchestrator: OrchestratorConfig;
-  maxConcurrentSubRuns?: number; // cap on simultaneous sub-workflow runs; default 10
-};
-
-type OrchestratorConfig = {      // deprecated
-  model: AiSdkModel | ModelSlot;
-  harness?: Harness;             // optional; defaults to workflowHarness
-  system?: string;
-  skills?: readonly Skill[];
-  skillMaxRisk?: SkillRiskLevel;
-  skillOidcToken?: SkillOidcToken;
-  tools?: ToolSet;               // extra tools beyond SDK-injected (plan_workflow, run_workflow, start_workflow, bash)
-  bash?: BashCapabilities;       // orchestrator-session override
-};
 ```
 
 > `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
@@ -116,7 +70,7 @@ type OrchestratorConfig = {      // deprecated
 - **`tools`** — a `ToolRegistry` created with `createToolRegistry()`. Defaults to the tools declared inline on the workflow (`defineWorkflow({ tools: { ... } })`). Required when the workflow names tools (`tools: ["name"]`) that it does not declare inline.
 - **`mcp`** — declarative MCP servers. Little Harness resolves them into gateway tools (normally `mcp_list_tools` and `mcp_call_tool`); list those names in the workflow's `tools` when steps need MCP. See [Tools → MCP Integration](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/tools-and-capabilities#mcp-integration).
 - **`permissions`** — runtime tool-call gate; see [Permissions](#permissions).
-- **`bash`** — run-level default for the SDK-injected Bash tool sandbox. Workflow-level `workflow.bash` wins for planner/worker/fixer sessions; `orchestrator.bash` wins for the orchestrator session. Defaults are network off, Python on, JavaScript on, all inside explicit mounts.
+- **`bash`** — run-level default for the SDK-injected Bash tool sandbox. Workflow-level `workflow.bash` wins for planner/worker/fixer sessions. Defaults are network off, Python on, JavaScript on, all inside explicit mounts.
 - **`runId`** — optional durable run identity. If omitted, one is generated. Reusing a terminal `runId` validates persisted state and replays the result.
 - **`timeout`** — wall-clock cap. Accepts a duration string (`'10m'`, `'2h'`) or milliseconds. The run is cancelled and marked `RunFailed` if it elapses.
 - **`signal`** — an `AbortSignal` for external cancellation. Same outcome as `timeout` but on demand.
@@ -127,7 +81,6 @@ type OrchestratorConfig = {      // deprecated
 - **`maxAttempts`** — default retry budget for step attempts unless a step declares its own retry policy.
 - **`maxOuterCycles`** — default `1` (single-cycle). Set to `> 1` to engage the outer loop, which calls `planner.supervise()` after each cycle. See [Durability](https://little-stack.dev/docs/workflow/v0.1.0-alpha/running/replay-and-durability) for the outer-loop resume model.
 - **`outerLoopId`** — resume an existing outer-loop session by ID. If omitted and `maxOuterCycles > 1`, a new `outerLoopId` is generated.
-- **`orchestrator`**, **`maxConcurrentSubRuns`** *(deprecated, `runOrchestration` only)* — the orchestrator harness config and the maximum sub-workflow runs it may have in flight (default `10`). On the Harness surface, `workflowBudgets.maxConcurrentWorkflowRuns` plays this role.
 
 ### Bash sandbox
 
@@ -156,7 +109,7 @@ The planner and models belong to the workflow definition, not to a run:
 
 ## Errors From The Call
 
-`runWorkflow` takes exactly one workflow. Passing an array throws a `TypeError` that points to `asHarnessWorkflow` + `createHarness({ workflows })` (or the deprecated `runOrchestration`). `runOrchestration` throws a `TypeError` when `workflows` is not a non-empty array.
+`runWorkflow` takes exactly one workflow. Passing an array throws a `TypeError` that points to `asHarnessWorkflow` + `createHarness({ workflows })`.
 
 ## Return Shape
 
@@ -245,7 +198,7 @@ A `"fail"` grade counts as a change to the plan that run executed. The next run 
 
 Cache hits are priced at the model's published cache-read rate when the registry has one, and at the full input rate otherwise — a deliberate over-estimate in preference to a fabricated discount.
 
-`usage` covers every harness session recorded under **this** `runId` — the planner and all worker sessions. It does **not** roll up sub-workflow runs: an orchestrator's `run_workflow` / `start_workflow` spawns a sub-run with its own `runId` and its own event stream, and its usage lives in that sub-run's own result. To total a pipeline, sum the orchestrator's usage with each sub-run's (navigate to them via `harness.tool_call.succeeded.payload.result.runId`).
+`usage` covers every harness session recorded under **this** `runId` — the planner and all worker sessions.
 
 Per-step totals are available from `MaterializedRunState.steps[stepPath].usage` and from `little report <run-id>`. Per-session token rollups are in the individual `harness.session.completed` events — those are a convenience for session consumers and are deliberately *not* re-summed into the run total, because they restate model calls that were already counted individually.
 
@@ -276,8 +229,8 @@ try {
 
 - **`input_schema_error`** — input did not match the workflow's input schema.
 - **`planner_validation_exhausted`** — the planner could not produce a valid LWIR document within its repair budget.
-- **`capability_drift`** — the computed manifest for an orchestrator, planner, or worker harness session does not match the manifest stored when the run was first started. Drift is fail-closed: no execution resumes until the environment matches the original manifest. The error includes a structured diff of what changed.
-- **`runtime_config_error`** — deterministic runtime configuration is invalid, such as `maxOuterCycles > 1` without `planner.supervise` defined, or `orchestrator` absent when `workflows` is an array.
+- **`capability_drift`** — the computed manifest for an planner, worker, or fixer harness session does not match the manifest stored when the run was first started. Drift is fail-closed: no execution resumes until the environment matches the original manifest. The error includes a structured diff of what changed.
+- **`runtime_config_error`** — deterministic runtime configuration is invalid, such as `maxOuterCycles > 1` without `planner.supervise` defined.
 - **`step_schema_error`** — a step or terminal workflow output did not match its schema.
 - **`step_failed`** — a non-runtime-owned step failure exhausted retries.
 - **`max_visits_exceeded`** — a step attempted to start its `maxVisits + 1`-th visit. `failedStepPath` identifies the step. The failed run is preserved in Local World for inspection.
@@ -302,7 +255,7 @@ setTimeout(() => controller.abort(), 5_000);
 await runWorkflow(myWorkflow, input, { signal: controller.signal });
 ```
 
-Cancellation is propagated into any in-flight harness sessions (planner, orchestrator, or worker). See [Durability](https://little-stack.dev/docs/workflow/v0.1.0-alpha/running/replay-and-durability) for the crash and cancellation recovery model.
+Cancellation is propagated into any in-flight harness sessions (planner, worker, or fixer). See [Durability](https://little-stack.dev/docs/workflow/v0.1.0-alpha/running/replay-and-durability) for the crash and cancellation recovery model.
 
 ## Permissions
 

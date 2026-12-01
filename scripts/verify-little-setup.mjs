@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = process.argv.slice(2);
 const value = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
-const tarball = resolve(value("--tarball") || join(tmpdir(), "little-setup-packs/little-stack-workflow-0.2.0-alpha.5.tgz"));
+const tarball = resolve(value("--tarball") || join(tmpdir(), "little-setup-packs/little-stack-workflow-0.2.0-alpha.6.tgz"));
 const managers = args.includes("--existing-only") ? [] : args.includes("--managers") ? value("--managers").split(",") : ["npm", "pnpm"];
 const templates = args.includes("--templates") ? value("--templates").split(",") : ["node", "next"];
 // An unpublished Harness candidate: generated fixtures and the CLI consumer resolve it from this tarball.

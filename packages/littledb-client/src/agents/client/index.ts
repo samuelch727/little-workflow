@@ -130,8 +130,6 @@ export type LittleAgent = {
   transport(options?: ChatOptions): LittleChatTransport;
   /** A chat without a framework. */
   chat(options?: ChatOptions & { id?: string; onChange?: (messages: WireUIMessage[], status: ChatStatus) => void }): LittleChat;
-  /** @deprecated The array form stays for one release. Use `chats({})` to get the first page. */
-  chats(): Promise<ChatSummary[]>;
   /** A page of the user's chats with this agent, newest first. */
   chats(options: ChatPageOptions): Promise<ChatPage>;
   /** Update the supplied title or metadata on an existing chat. */
@@ -223,16 +221,14 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     );
   };
 
-  async function chats(): Promise<ChatSummary[]>;
-  async function chats(options: ChatPageOptions): Promise<ChatPage>;
-  async function chats(options?: ChatPageOptions): Promise<ChatSummary[] | ChatPage> {
+  async function chats(options: ChatPageOptions): Promise<ChatPage> {
     const params = new URLSearchParams();
-    if (options?.cursor != null) params.set("cursor", options.cursor);
-    if (options?.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.cursor != null) params.set("cursor", options.cursor);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
     const query = params.toString();
     const response = await request(query === "" ? "/chats" : `/chats?${query}`);
     const page = (await response.json()) as { chats: ChatSummary[]; cursor?: string | null };
-    return options === undefined ? page.chats : { chats: page.chats, cursor: page.cursor ?? null };
+    return { chats: page.chats, cursor: page.cursor ?? null };
   }
 
   const agent: LittleAgent = {

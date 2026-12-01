@@ -3,9 +3,9 @@ title: Architecture
 description: The layers, module layout, and dependency graph for the alpha SDK — now built around the Harness primitive.
 ---
 
-The alpha SDK ships as a single `@little-stack/workflow` package. This milestone introduces the **Harness** as the agent-runtime primitive that unifies Planner, Orchestrator, Worker, and Fixer roles under one contract. The four architectural layers below reflect the new design.
+The alpha SDK ships as a single `@little-stack/workflow` package. This milestone introduces the **Harness** as the agent-runtime primitive that unifies Planner, Worker, and Fixer roles under one contract.
 
-## The Four Layers
+## Workflow Layers
 
 ```
 ┌─────────────────────────────────────────────────────┐
@@ -17,21 +17,14 @@ The alpha SDK ships as a single `@little-stack/workflow` package. This milestone
 ┌────────────────────▼────────────────────────────────┐
 │  Harness Layer                                       │
 │  Harness contract  workflowHarness (default)             │
-│  Roles: Planner · Orchestrator · Worker · Fixer      │
+│  Roles: Planner · Worker · Fixer      │
 │  harness.session.* / harness.model.* / harness.tool_call.* │
-└────────────────────┬────────────────────────────────┘
-                     │ spawns
-┌────────────────────▼────────────────────────────────┐
-│  Sub-Run Layer                                       │
-│  Orchestrator → plan_workflow / run_workflow          │
-│  Sub-workflows: own WorkflowVersion + event log      │
-│  Per-step LWIR scheduler (unchanged)       │
 └────────────────────┬────────────────────────────────┘
                      │
 ┌────────────────────▼────────────────────────────────┐
 │  Storage Layer                                       │
 │  LocalWorld (events/ artifacts/ locks/)              │
-│  Memory Stores (/mnt/memory/workflow|pipeline|org/)  │
+│  Memory Stores (/mnt/memory/workflow|org/)  │
 │  Run Scratch (/mnt/scratch/own|from-*/peer-steps/)   │
 └─────────────────────────────────────────────────────┘
 ```
@@ -40,14 +33,11 @@ The alpha SDK ships as a single `@little-stack/workflow` package. This milestone
 
 `defineWorkflow()` produces a `WorkflowDefinition`. A `WorkflowDefinitionHash` (new in this milestone — see [Identity + Manifests](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals/identity-manifests)) is computed once at authoring time: it is the sha256 of the definition's identity-bearing fields (planner config, models, schemas, tools, memory config). This is distinct from `WorkflowVersion`, which is the per-run LWIR hash (unchanged).
 
-Two entry points start a run:
-
-- **`runWorkflow(workflow, input, options?)`** → spawns a Planner harness session that drafts LWIR (a fixed-plan workflow's planner returns its plan without a model call), then executes steps via Worker harness sessions.
-- **`runOrchestration({ workflows: [w1, w2, ...], orchestrator, input })`** *(deprecated)* → spawns an Orchestrator harness session that composes sub-workflow runs via tool calls (`plan_workflow`, `run_workflow`, `start_workflow`).
+`runWorkflow(workflow, input, options?)` starts planning and step execution. To expose multiple workflows to an agent, see [Compose With Little Harness](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).
 
 ### Harness Layer
 
-Every agent role — Planner, Orchestrator, Worker, Fixer — lives in a **Harness** session. A harness is an agent runtime: model + bash + tools + memory/scratch mounts + skills + event recording. The SDK ships `workflowHarness` as the default; devs substitute via the same `Harness` contract.
+Every agent role — Planner, Worker, Fixer — lives in a **Harness** session. A harness is an agent runtime: model + bash + tools + memory/scratch mounts + skills + event recording. The SDK ships `workflowHarness` as the default; devs substitute via the same `Harness` contract.
 
 ```ts
 type Harness = {
@@ -56,22 +46,13 @@ type Harness = {
 
 type HarnessTask =
   | { kind: "plan";         workflowSnapshot; input }
-  | { kind: "orchestrate";  available; input }
   | { kind: "execute_step"; step; stepInput }
   | { kind: "fix_step";     step; error; attempts };
 ```
 
-One contract, four task kinds. See [Harness](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals/harness) for the full spec.
+One contract, three task kinds. See [Harness](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals/harness) for the full spec.
 
 **Worker unification:** the prior alpha had separate `RuntimeAiAdapter`, `RuntimeCodeRunner`, and tool-dispatch paths. All three are now unified through the worker harness. `ai.generate` steps make one model call with no tools; `code.run` steps validate and compile, but the default worker harness refuses to execute them (it checks the step's sandbox policy and then throws), so running one needs a custom `worker.harness` that implements `execute_step`; `tool.call` steps invoke the named tool directly. The harness emits the same event vocabulary for all.
-
-### Sub-Run Layer
-
-When the Orchestrator calls `run_workflow`, the SDK creates a **sub-run** with its own runId, its own event log, and its own per-step LWIR scheduler (unchanged). Sub-runs are fully independent for durability: a sub-run crash resumes via its own event log without touching the orchestrator's session.
-
-The orchestrator's harness records `harness.tool_call.started` with `args.subRunId` and `harness.tool_call.succeeded` with `result.runId`. Two levels of memoization compose cleanly — the orchestrator's session memoizes completed tool calls; each sub-run memoizes completed LWIR steps.
-
-See [Runtime Execution](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals/runtime-execution) and [Replay](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals/replay) for how both levels interact.
 
 ### Storage Layer
 
@@ -81,10 +62,10 @@ Three storage surfaces, all filesystem-backed in alpha (`localWorld`):
 |---|---|---|---|
 | **Event log** | `<dataDir>/events/events.db` | Per run id | SQLite/WAL, append-only event rows |
 | **Artifacts** | `<dataDir>/artifacts/` | Per run | Content-addressed blobs |
-| **Memory Stores** | `<dataDir>/memory/workflows/<id>/`, `pipelines/<key>/`, `org/` | Cross-run | Mounted at `/mnt/memory/` inside harness sessions |
+| **Memory Stores** | `<dataDir>/memory/workflows/<id>/`, `org/` | Cross-run | Mounted at `/mnt/memory/` inside harness sessions |
 | **Run Scratch** | `<dataDir>/runs/<runId>/scratch/` (hierarchical) | Per run | Mounted at `/mnt/scratch/` inside harness sessions |
 
-Memory Stores persist across runs and accumulate lessons. Run Scratch is ephemeral — orchestrator writes for planners, planners write for workers — and expires with the run. See [Memory + Scratch](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals/memory-scratch).
+Memory Stores persist across runs and accumulate lessons. Run Scratch is ephemeral — planners write for workers — and expires with the run. See [Memory + Scratch](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals/memory-scratch).
 
 ---
 
@@ -92,7 +73,7 @@ Memory Stores persist across runs and accumulate lessons. Run Scratch is ephemer
 
 ```txt
 packages/little-workflow/src/
-  authoring.ts          defineWorkflow(), runWorkflow(), runOrchestration(), model(), skill(), types
+  authoring.ts          defineWorkflow(), runWorkflow(), model(), skill(), types
   fixed-plan.ts         defineWorkflow({ plan }) — the fixed-plan planner harness
   tool-registry.ts      createToolRegistry() — AI SDK tool({...}) as the primitive
   schema.ts             schema + output-mode normalization (JSON Schema / Zod)
@@ -107,7 +88,6 @@ packages/little-workflow/src/
   memory.ts             Memory Store mount construction + path enforcement
   scratch.ts            Run Scratch mount construction + hierarchy
   skills.ts             Skill loading + system-prompt injection
-  orchestrator.ts       plan_workflow / run_workflow / start_workflow tool implementations
   run-state.ts          materializeRunStateFromEvents — folds event stream into MaterializedRunState
   world.ts              Local World: events, artifacts, manifests, locks
   outer-loop.ts         outer-loop scheduler + manifest read/write (Layer B)
@@ -150,7 +130,6 @@ Arrows point from importer to importee. The Harness layer sits between the contr
   memory["harness/memory.ts"]:::harness
   scratch["harness/scratch.ts"]:::harness
   skills["harness/skills.ts"]:::harness
-  orchestrator["orchestrator.ts"]:::harness
 
   runtime["runtime.ts"]:::runtime
   runState["run-state.ts"]:::runtime
@@ -189,8 +168,6 @@ Arrows point from importer to importee. The Harness layer sits between the contr
   workflowHarness --> memory
   workflowHarness --> scratch
   workflowHarness --> skills
-  orchestrator --> harnessTypes
-  orchestrator --> runtime
   runtime --> compiler
   runtime --> compilerLock
   runtime --> lwir
@@ -200,7 +177,6 @@ Arrows point from importer to importee. The Harness layer sits between the contr
   runtime --> schema
   runtime --> canonical
   runtime --> harnessTypes
-  runtime --> orchestrator
   replay --> runState
   replay --> world
   runState --> world
@@ -225,11 +201,10 @@ Arrows point from importer to importee. The Harness layer sits between the contr
 | `memory.ts` | Memory Store mount construction, path allowlist enforcement, lazy dir creation | Cross-run memory consolidation (dreaming) |
 | `scratch.ts` | Run Scratch mount hierarchy construction, cleanup policy stub | Memory (different lifecycle) |
 | `skills.ts` | Skill loading from directory + single-file forms, system-prompt frontmatter injection | Skill authoring, discovery |
-| `orchestrator.ts` | `plan_workflow` / `run_workflow` / `start_workflow` tool implementations; sub-run spawning + concurrency cap | Harness agent loop (delegates to workflowHarness) |
 | `world.ts` | On-disk store: SQLite/WAL event rows, artifact manifests + blobs, run locks, outer-loop manifests, sha256 verification, durable writes | Knowing what a step means |
 | `outer-loop.ts` | Outer-loop scheduler: per-cycle compile-and-run, `supervise()` dispatch, `OuterLoopCycleCompleted` | Individual step execution |
 | `run-state.ts` | Folding an event stream into `MaterializedRunState`. Pure and replay-safe | I/O |
-| `runtime.ts` | LWIR step scheduler: registering work, dispatching worker harness, retries, cancellation, parallel branches, run finalization | Persistence (world.ts), planning (compiler.ts), orchestration (orchestrator.ts) |
+| `runtime.ts` | LWIR step scheduler: registering work, dispatching worker harness, retries, cancellation, parallel branches, run finalization | Persistence (world.ts), planning (compiler.ts) |
 | `replay.ts` | Thin replay wrapper returning `ReplayPlanStep[]` + hydrated artifacts | New computation |
 | `model-registry.ts` | Bundled model registry JSON + `getModelInfoFor(providerId, modelId)`. Pricing + capabilities for known models | Live sync (post-alpha) |
 | `pricing.ts` | Turning recorded tokens + model identity into USD, and folding calls into `UsageTotals`. The only place cost is computed | Reading a cost off an event — events are token-only |

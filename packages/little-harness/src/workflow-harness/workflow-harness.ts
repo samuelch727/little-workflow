@@ -109,7 +109,7 @@ async function runWorkflowHarnessTask(
   if (task.kind === "execute_step") {
     return executeStep(task.step, task.stepInput, task.stepContext, ctx, options);
   }
-  if (task.kind === "fix_step" || task.kind === "plan" || task.kind === "orchestrate") {
+  if (task.kind === "fix_step" || task.kind === "plan") {
     return runModelLikeTask(task, ctx, options);
   }
   assertNever(task);
@@ -232,17 +232,10 @@ async function executeScopedToolCall(
     throw new Error(`Workflow tool '${toolName}' is not executable.`);
   }
 
-  const durableInput = workflowRunToolInput(toolName, input, {
-    ctx,
-    caller,
-    callIndex,
-    scope,
-    ...(caller === "model" ? { turn: turn ?? 1 } : {}),
-  });
   const toolCall = {
     caller,
     toolName,
-    args: durableInput,
+    args: input,
     callIndex,
     ...(caller === "model" ? { turn: turn ?? 1 } : {}),
     scope,
@@ -275,7 +268,7 @@ async function executeScopedToolCall(
         callId,
         caller,
         toolName,
-        args: durableInput,
+        args: input,
         callIndex,
         ...(caller === "model" ? { turn: turn ?? 1 } : {}),
         scope,
@@ -303,7 +296,7 @@ async function executeScopedToolCall(
       signal: runtimeToolContextSignal(options.toolExecutionContext) ?? ctx.abortSignal,
       caller,
     };
-    const output = await tool.execute(durableInput, {
+    const output = await tool.execute(input, {
       ...executionContext,
       toolCallId: callId,
       messages: [],
@@ -324,7 +317,7 @@ async function executeScopedToolCall(
         callId,
         caller,
         toolName,
-        args: durableInput,
+        args: input,
         callIndex,
         ...(caller === "model" ? { turn: turn ?? 1 } : {}),
         result: durableResult,
@@ -357,7 +350,7 @@ async function executeScopedToolCall(
         callId,
         caller,
         toolName,
-        args: durableInput,
+        args: input,
         callIndex,
         ...(caller === "model" ? { turn: turn ?? 1 } : {}),
         error: errorEnvelope(error),
@@ -379,55 +372,6 @@ async function executeScopedToolCall(
     }
     throw error;
   }
-}
-
-function workflowRunToolInput(
-  toolName: string,
-  input: unknown,
-  options: {
-    readonly ctx: WorkflowHarnessContext;
-    readonly caller: "model" | "code";
-    readonly callIndex: number;
-    readonly turn?: number;
-    readonly scope: Record<string, unknown>;
-  },
-): unknown {
-  if (toolName !== "start_workflow" && toolName !== "run_workflow") {
-    return input;
-  }
-  if (!isRecord(input)) {
-    return input;
-  }
-  if (typeof input.subRunId === "string" && input.subRunId.length > 0) {
-    return input;
-  }
-  return {
-    ...input,
-    subRunId: deterministicSubRunId(toolName, input, options),
-  };
-}
-
-function deterministicSubRunId(
-  toolName: string,
-  input: Record<string, unknown>,
-  options: {
-    readonly ctx: WorkflowHarnessContext;
-    readonly caller: "model" | "code";
-    readonly callIndex: number;
-    readonly turn?: number;
-    readonly scope: Record<string, unknown>;
-  },
-): string {
-  const digest = hashHarnessPrompt({
-    parentRunId: options.ctx.session.runId,
-    toolName,
-    caller: options.caller,
-    callIndex: options.callIndex,
-    ...(options.turn === undefined ? {} : { turn: options.turn }),
-    scope: options.scope,
-    args: input,
-  });
-  return `run_${digest.slice(7, 23)}`;
 }
 
 async function runAiGenerateStep(
@@ -854,16 +798,13 @@ function modelLikeResultFromAiResult(
       attempts: task.priorFixAttempts + 1,
     };
   }
-  if (task.kind === "plan") {
-    const raw = result.output ?? result.text;
-    const output = typeof raw === "string" ? jsonFromPlannerText(raw) : raw;
-    // `{ lwir }` is a bare wrapper; a reuse decision (`{ kind: "adapt", lwir, ... }`) keeps its shape.
-    const lwir = isObject(output) && Object.hasOwn(output, "lwir") && typeof output.kind !== "string"
-      ? output.lwir
-      : output;
-    return { kind: "plan", lwir };
-  }
-  return { kind: "orchestrate", output: result.output ?? result.text };
+  const raw = result.output ?? result.text;
+  const output = typeof raw === "string" ? jsonFromPlannerText(raw) : raw;
+  // `{ lwir }` is a bare wrapper; a reuse decision (`{ kind: "adapt", lwir, ... }`) keeps its shape.
+  const lwir = isObject(output) && Object.hasOwn(output, "lwir") && typeof output.kind !== "string"
+    ? output.lwir
+    : output;
+  return { kind: "plan", lwir };
 }
 
 /**
@@ -1320,9 +1261,6 @@ function outputSpecForAiSdkStep(step: unknown): JsonObject {
       // doesn't survive native structured output: @ai-sdk/anthropic sets additionalProperties
       // to false on every object, so Claude could only ever answer `{}`. The planning prompt
       // already asks for the JSON document alone.
-      return { mode: "text" };
-    }
-    if (step.kind === "orchestrate") {
       return { mode: "text" };
     }
   }

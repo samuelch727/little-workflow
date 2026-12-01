@@ -3,6 +3,13 @@
 `@little-stack/harness` and `@little-stack/workflow` are released together. Release notes for both
 live in the repository changelog: [`CHANGELOG.md`](../../CHANGELOG.md).
 
+## [0.2.0-alpha.6] - 2026-12-01
+
+- `createHarnessCodeHooks(registry, options)` runs read-only hooks on format 2
+  snapshots. Managed capabilities require the installed code-tool policy.
+  Build the snapshot with `registry.capabilityPins`, deliver only read-only
+  tools and start a fresh session turn.
+
 ## [0.2.0-alpha.5] - 2026-11-30
 
 - **Breaking:** MCP servers on the HTTP and SSE transports reject URLs with

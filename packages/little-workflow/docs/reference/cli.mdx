@@ -67,10 +67,6 @@ The generated `package.json` pins versions instead of using `latest`. `@little-s
 
 `add workflow` adds another workflow folder (under `workflows/`, or `--dir`) and records it in `little-workflow.json`. `add harness` creates or reuses a Harness agent and writes an agent workflow shim for either an existing manifest workflow (`--workflow-name`) or a new one (`--new-workflow`).
 
-## Orchestrate
-
-`little orchestrate` is reserved and exits with an error: planner-backed runs need a harness, which alpha exposes only through the SDK (`runWorkflow()`, or a Little Harness agent for composition). The CLI does not load harness adapters from JSON.
-
 ## Run
 
 ```bash
@@ -122,7 +118,7 @@ The `--caller` filter matches the `payload.caller` field on `harness.tool_call.s
 
 | `--caller` value | What it selects |
 | --- | --- |
-| `model` | Tool calls the agent's model emitted in its agent loop (including `bash`, and the deprecated orchestrator's `plan_workflow`, `run_workflow`, `start_workflow`) |
+| `model` | Tool calls the agent's model emitted in its agent loop (including `bash`) |
 | `code` | Tool calls a `code.run` step body made via the `tools` proxy |
 
 ### `harness.session.started` inspection
@@ -133,7 +129,7 @@ Each harness session's first event contains the full manifest used for that sess
 little events <runId> --type harness.session.started
 ```
 
-This shows the `OrchestratorManifest`, `PlannerManifest`, or `WorkerManifest` (depending on role) with its `manifestHash`. Useful for auditing what model, harness, skills, and tools were in effect when the session ran.
+This shows the `PlannerManifest`, `WorkerManifest`, or `FixerManifest` (depending on role) with its `manifestHash`. Useful for auditing what model, harness, skills, and tools were in effect when the session ran.
 
 ## Replay
 
@@ -184,7 +180,7 @@ Columns:
 
 The three renderings are deliberately distinct. `n/a` is not `0.000000` — an unpriced call is not a free call. And `<0.000001` is not `0.000000` either: one `gpt-4o-mini` call with a single input token costs $0.00000015, so a six-decimal figure would round real spend down to a zero that reads like a step which spent nothing. Only `0.000000` means zero. The JSON form is unaffected — it carries the exact number.
 
-The trailing note appears whenever `unpricedCalls > 0`, so a receipt can never quietly under-report. Model calls belonging to no step (a planner or orchestrator session) appear as an `(unattributed)` row so the per-step rows and the total reconcile.
+The trailing note appears whenever `unpricedCalls > 0`, so a receipt can never quietly under-report. Model calls belonging to no step (a planner session) appear as an `(unattributed)` row so the per-step rows and the total reconcile.
 
 The JSON form carries the same figures plus `reasoningTokens`, `pricedCalls`, and `unpricedCalls` on every row. Below is the same run, with the `steps` array trimmed to one entry for brevity — every row, including `total` and the optional `unattributed`, has the identical shape:
 

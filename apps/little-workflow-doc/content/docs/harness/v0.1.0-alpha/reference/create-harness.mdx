@@ -277,6 +277,8 @@ Set `trace: false` to disable trace persistence for this harness. A
 `streamHarness()` or `generateHarness()` call can override the harness-level
 policy for that run.
 
+`trace.redaction.values` accepts literal nonempty strings, merged across harness and run. It masks trace previews, spills and string metadata before clipping/hashing; it does not change tool/model data or authored files.
+
 ### `chat`
 
 `HarnessChatOptions`
@@ -628,7 +630,8 @@ qualification there and are rejected rather than silently omitted.
 Lets the agent ask a person a question without waiting on the answer. Adds the
 `ask_person` tool, which returns at once with a task id, and `ask` to every
 tool's execution context. The agent gets the answer from `await_tasks`; if it is
-not in yet, the turn parks. Needs a host with durable services, such as
+not in yet, the turn parks. A tool can also wait for the answer itself with
+`ask(question, { wait: true })`. Needs a host with durable services, such as
 `localHost`. With `tool: false` and application tools that wait,
 `taskTools: false` withholds the task group.
 
@@ -755,6 +758,81 @@ Workflow-run concurrency and queue settings do not impose custom-tool limits.
 Policy warnings are deduplicated per policy per turn. SDK/step and turn abort signals
 remain parents of the tool gate signal, with or without a deadline.
 
+### `turnLimits`
+
+`HarnessTurnLimits`
+
+Limits on every turn, unless a call or `turnOptions` passes its own:
+
+| Field | Effect |
+|---|---|
+| `accounting` | `"run"` (default) starts step/cost counts again on continuation. `"logical-turn"` persists actual provider attempts and known cost across parks, resumes and process restarts. |
+| `maxSteps` | The most model steps a run may take (actual provider invocations in logical-turn mode). A run whose last allowed step still calls tools stops with `StepLimitExceeded`; one that answers on it completes. |
+| `maxCostUsd` | The most a run's model calls may cost, in US dollars, by `price`. Checked after each step, so the step that crosses it finishes; then `CostLimitExceeded`. |
+| `deadlineMs` | How long a run may take from when it starts. Then its model call and tools are aborted and it stops with `Interrupted`. |
+| `price` | `({ model, usage }) => number`: what one model call cost. Little Harness has no price table, so a cost limit needs one. |
+| `refusedBeforeEffect` | Logical-turn mode only. `(error, { provider, modelId }) => boolean`: the host's word that a provider call it rejected had no effect and costs nothing. Unset by default. |
+
+```ts
+turnLimits: { maxSteps: 24, maxCostUsd: 3, deadlineMs: 300_000, price: ({ model, usage }) => priceOf(model, usage) }
+```
+
+A run stopped by a limit throws `HarnessTurnLimitError` (for `streamHarness`,
+`finished` rejects with it). Its `reason` is also its `name`, and the turn's
+`harness.session.failed` event carries it as `reason`. That holds for a limit reached on a call
+AI SDK retried, too: the turn throws the limit's error, not AI SDK's `RetryError` around it. Default `accounting: "run"` preserves per-run counts.
+
+For a cumulative allowance, set `accounting: "logical-turn"`. This requires a concrete
+provider model handle (including any `prepareStep.model` override) and a host with
+`orchestration.turnBudgets`. The initial trusted `runId` and session identify the
+budget; every parked continuation saves that identity. Keep the mode and limits
+unchanged when resuming. The standard file host durably acknowledges each model
+reservation before provider I/O and records known usage before delivering a response. Response-reported model identities
+take precedence for pricing and are recorded with settled receipts.
+A genuine repeated provider invocation counts again; replaying a completed response
+or a tool effect creates no pretend paid invocation.
+
+With only a step limit (no `maxCostUsd`), an unknown reservation still consumes
+one step but does not block another attempt. SDK retries therefore remain bounded
+by the same cumulative step allowance, including after restart. Unknown receipts
+keep their unknown usage; they are never settled as free calls.
+
+With a cost ceiling, unknown/incomplete usage or pricing and interrupted reservations
+stop with `BudgetStateUnavailable`; they never grant fresh allowance or claim the
+cost threshold was reached. HTTP status codes and `isRetryable` do not establish
+zero usage, including after transport errors, aborts or partial streams. Missing or
+corrupt required accounting stops both step-only and cost-limited budgets. Completed approved tools may
+replay at an exhausted budget, but another provider invocation is refused. The cost
+limit is a threshold after known response usage: the call crossing it can finish,
+so it is not a hard prepaid cap. Provider-internal billing/retries are opaque.
+`deadlineMs` remains per run.
+
+A host that knows its provider can say which rejections cost nothing with
+`refusedBeforeEffect`. Harness asks it only when the provider call itself rejects,
+never for an abort, an error inside a stream that began, or a stream that ends
+without usage. When it returns `true`, the reservation settles as `refused` with
+no usage and no cost, marked `refusal: "host-attested"` on the receipt, and it
+still takes one step, so `maxSteps` bounds a provider that keeps refusing. A hook
+that throws counts as `false`. For example, a host whose Anthropic adapter
+can attest that its 429 and 529 responses precede processing and billing could
+classify those rejections as follows:
+
+```ts
+import { APICallError } from "ai";
+
+turnLimits: {
+  accounting: "logical-turn", maxSteps: 24, maxCostUsd: 3, price,
+  refusedBeforeEffect: (error, { provider }) =>
+    provider.startsWith("anthropic") && APICallError.isInstance(error) &&
+    (error.statusCode === 429 || error.statusCode === 529),
+}
+```
+
+The bundled in-memory orchestration ledger preserves this contract only within its
+instance; it is not process-restart storage. Custom `DurableJsonStore` implementations
+need the optional `writeJsonDurable` capability for logical mode; legacy five-method
+stores remain supported for per-run mode. The file backend is a single-process
+reference over a private durable root, not a distributed/hostile-writer lock.
 
 ### `turnOptions`
 
@@ -780,12 +858,43 @@ turnOptions: async ({ sessionId, extraBody, trigger }) => {
 | `sessionId`, `session` | The turn's session. |
 | `extraBody` | The turn's `extraBody`. |
 | `trigger` | How the turn started; a connector's turn names the channel and the sender. |
+| `resumed` | Set when the turn continues a parked one: `{ continuationId, pin?, metadata? }`, what the parked turn's hook returned. |
 
-Options a call passes itself win over what the hook returns; `runtime` and
+Besides run options, the hook may return:
+
+| Field | Meaning |
+| --- | --- |
+| `metadata` | JSON for the turn's caller, such as the version that ran. `onTurnStart` gets it, and the agent server sends it on the event that ends the turn and in `GET /sessions/<session>/turn`. |
+| `pin` | JSON that says what the turn was decided from. A turn that parks saves it with its conversation, in the same durable record, and the hook of the turn that continues it gets it back in `resumed.pin`, after a restart too. |
+
+A continued turn runs the system prompt it saved when it parked. A hook that
+decides per turn should therefore decide the same again from `resumed.pin`:
+otherwise the rest of the turn runs the saved prompt with options decided now.
+
+```ts
+turnOptions: async ({ sessionId, resumed }) => {
+  const version = (resumed?.pin as { version?: string } | undefined)?.version ?? (await liveVersion(sessionId));
+  return { system: prompts[version], metadata: { version }, pin: { version } };
+}
+```
+
+A continued turn reports the parked turn's `metadata` when its hook returns
+none. Options a call passes itself win over what the hook returns; `runtime` and
 `trace` merge, with the call's on top; both `onEvent`s run, the hook's first. A
 hook that throws fails the turn. LittleDB's `db.managedHarness()` returns one
 that runs each session on its version of the prompt; see
 [LittleDB with Little Harness](/docs/littledb/harness#let-littledb-manage-the-prompt).
+
+### `codeHooks`
+
+Install `createHarnessCodeHooks(registry, options)` to run read-only hooks on a
+format 2 snapshot. A registry with managed capabilities also needs the installed
+code-tool policy. Use `registry.capabilityPins` when building the snapshot.
+Managed MCP and attached-memory reads use the installed catalog and grants. A
+shaper receives the owner's projection of a tool result, and the tool's
+disclosure policy checks the shaped result. Harness checks current authority
+before delivering a declared output. The hook runner has no tool access, and
+these turns require read-only tools and a fresh session turn.
 
 ### `onEvent`
 
@@ -906,4 +1015,139 @@ const harness = createHarness({
 });
 ```
 
-`trace.redaction.values` accepts literal nonempty strings, merged across harness and run. It masks trace previews, spills and string metadata before clipping/hashing; it does not change tool/model data or authored files.
+## Immutable execution snapshots (private draft)
+
+The source branch adds `createHarnessSnapshotRegistry()` and the per-call
+`executionSnapshot` option. This is an opt-in, local SDK seam; it does not enable
+control-plane admission, promotion, or deployment.
+Existing calls without snapshots retain their current behavior.
+
+Install actual AI SDK tools with canonical validators and fixed hook handlers in
+code. The registry derives schema hashes from those validators, binds an owner
+capability envelope, and admits JSON-only format-1 content. Candidate data may
+select allowed tools and registered hook profiles, edit descriptions, and supply
+bounded Markdown/data files. It cannot supply functions, validators or trusted
+hash stamps. Use `ownerRules` for protected system text. `runtime` and
+`accounting` identify owner-installed code; they are owner declarations, not
+cryptographic attestation of arbitrary JavaScript closures. Numeric owner ceilings
+are additionally bound into the runtime pin. Pass the same ceilings in
+`createHarness`, or let the registry supply them.
+
+```ts
+import { createHarness, createHarnessSnapshotRegistry, generateHarness, localHost } from "@little-stack/harness";
+
+const registry = await createHarnessSnapshotRegistry({
+  runtime: INSTALLED_BUILD_SHA256, // "sha256:" plus 64 lowercase hex characters
+  tools: {
+    lookup_order: { tool: lookup_order, implementationHash: LOOKUP_BUILD_SHA256, effect: "read" },
+  },
+  turnLimits: { maxSteps: 8 },
+  envelope: {
+    allowedTools: ["lookup_order"], requiredTools: ["lookup_order"],
+    defaultTools: ["lookup_order"], ownerRules: "Refunds require authorization.",
+  },
+  assertCurrent: async (snapshot) => checkCurrentPermissionAndInstallation(snapshot),
+});
+const admitted = registry.admit({ harnessFormat: 1, system: "Help with returns.", files: {} }).content;
+const executionSnapshot = await registry.snapshot(admitted, {
+  model, toolState: TOOL_STATE_SHA256, memorySnapshot: EMPTY_MEMORY_SHA256,
+});
+const harness = createHarness({
+  host: localHost({ dataDir: ".little-harness" }), model,
+  tools: { lookup_order }, executionRegistry: registry, runtime: { bash: false },
+});
+await generateHarness({ harness, session: "returns", prompt: "Help", executionSnapshot });
+```
+
+The first qualified route requires a concrete model and `bash:false`. Inline
+skill files use a mandatory immutable `load_skill`; root references open from
+exact pinned bundle bytes, without arbitrary filesystem reads or truncation.
+Generate and stream get independent per-turn tools, descriptions, files and hook
+parameters. Selected `prepareStep` and `compaction` handlers may prune an ordered
+subset of existing messages and restrict optional tools; they cannot change the
+model or protected system text. `stopWhen` adds a stop; `turnLimits` can only
+lower installed numeric ceilings, preserving the installed accounting callbacks.
+Per-call loop overrides and tool subsets are refused; put those decisions in the
+admitted content/registered hooks before calculating the execution hash.
+
+The managed SDK registry can install three optional capabilities. Pass its
+`capabilityPins` as the `toolState` and `memorySnapshot` inputs to
+`registry.snapshot` or `registry.codeSnapshot`. Keep `mcp` and `memory` off the
+ordinary Harness config for snapshot turns. The existing configuration still
+applies on calls without a snapshot.
+
+- **MCP.** Install exact HTTPS operations, their canonical input and output
+  schemas, read-only policy, alias and managed binding. The `schema` digest is
+  over the canonical `{ inputSchema, outputSchema }` projection. Equip the host
+  with the current policy catalog and the raw deployment-scoped managed gateway
+  fetch. Snapshot turns require the gateway's preflight and response marker.
+  They compare the catalog and invoke only a selected named read, with the
+  gateway's existing sign-in and redaction policy.
+  Runtime discovery, generic dispatch, unsupported sign-in, and writes or
+  unknown effects remain refused.
+- **Memory.** Use `db.memory.snapshotAttached()` to install an exact set of
+  read-only attached layer definitions. Authorized data is fetched online and
+  mounted in a private view for that turn. The selected `list_files`,
+  `read_file` and `search_files` tools read that view. The ordinary session
+  filesystem and commit path receive no memory bytes. File contents and
+  revision receipts are separate from the execution pins.
+- **Installed-tool human input.** Set `humanInput: { tool: false }` on the
+  harness and register the same delivery binding and the authorized
+  write-effect tools. Those tools can use durable `ask`/answer with current
+  authorization. The model receives neither `ask_person` nor implicit task
+  controls. The effective tool catalog must match the admitted selections.
+  Existing installed-tool snapshots with a current installation guard can
+  continue to use in-session `ask` without a delivery adapter.
+
+The capability authorizer verifies the authenticated session, current
+installation and operation-specific grants at use. MCP dispatch and result
+checks receive validated arguments as runtime data. The disclosure check must
+also cover previously visible results, including on resume. On success the
+authorizer returns the same opaque scope identifier throughout that logical turn. This identifier
+carries no credential and grants no access by itself. On cold continuation the
+runtime checks the original scope and memory receipts before opening the model.
+A missing or changed required binding or withdrawn grant fails closed.
+Capability turns keep tool results out of ordinary session spools.
+
+Bash, configured and dynamic workflows, task and workflow inspection tools,
+Agent Groups, checkpoints, configured skills, typed input, arbitrary
+persistent directories and late-bound connector catalogs remain refused.
+Snapshot tools require a single JSON output with a preserving validator.
+
+The saved logical-turn pin retains the exact snapshot across a promotion or a
+client/host restart. A missing installation, changed state identity, modified pin,
+or current permission/deletion/revocation veto fails closed. Supply current
+checks through `assertCurrent` and the existing `beforeInvocation`; the snapshot
+is not a durable grant. A successful owner hook runs only after its output is
+checked. Catalog/file/tool/hook/warning events bind the execution identity and
+hashes, never file bodies or argument/output bodies in their new metadata. A
+parked tool has an uncertain effect receipt until it actually finishes. Existing
+trace content and redaction options continue to govern the normal model/tool
+events. Replayed effects are not dispatched again by this seam.
+
+The portable contract is mechanically prepared from the approved standalone
+artifact at source `3688a27d865e765e80bbd2807fb650d3974d6c0c`, manifest SHA-256
+`99158a3a8fafb0c48de7c8ebb9d9154d4214082bbe7b1f4171e81b382198dc55`.
+It contains no LittleDB runtime/service import. Build/typecheck/test verify the
+reviewable vendored manifest and every text payload hash before generation; changed generated files are
+refused rather than silently overwritten. Both packages run the same conformance
+vectors. Updating the pin requires an explicit reviewed artifact update.
+
+### Format 2 code tools (private draft)
+
+Install a `CodeToolInstallation` with a qualified `CodeRunner`, artifact loader,
+schema compiler and live authority callbacks. Code-tool snapshots can use the
+same managed capabilities described above. Use `registry.admitCode(request)`
+and `registry.codeSnapshot(content, context)` before passing a format 2
+`executionSnapshot` to generate or stream. Source and artifact bytes, toolchain
+and owner policies are pinned. The `calls` list limits broker access and `hides`
+removes optional raw tools from the model catalog. The host checks actual operation
+effects and disclosure. The broker can use enabled, host-granted MCP and memory
+reads declared in `calls`. Direct calls to named installed human-input tools use
+the existing `ask` and continuation path with current host grants. The package
+includes `docs/execution-snapshots.md` and the runnable synthetic stock example
+at `docs/examples/code-tool.mjs`.
+
+## Installed application flows
+
+Use `codeFlow: { admission, input }` on generate, stream or a host `turnOptions` decision to run an installed format 2 application flow inline. The host supplies the pinned bundle, live authorization, isolated code runner and any qualified child or reply adapters. The final authorized value becomes the draft reply. Code steps have no tool authority. Child grants are limited to a single installed model slot and permitted reads.

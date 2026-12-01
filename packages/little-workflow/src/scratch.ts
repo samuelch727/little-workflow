@@ -14,8 +14,8 @@ export function scratchMountsForScope(
   world: Pick<World, "dataDir" | "files"> = { dataDir: "/" },
 ): readonly ScratchMount[] {
   const path = runFilesFor(world).path;
-  if (scope.role === "orchestrator" || scope.role === "planner") {
-    return plannerOrOrchestratorScratchMounts(scope, path);
+  if (scope.role === "planner") {
+    return plannerScratchMounts(scope, path);
   }
   return workerScratchMounts(scope, path);
 }
@@ -31,7 +31,7 @@ export async function ensureScratchMounts(
   );
 }
 
-function plannerOrOrchestratorScratchMounts(scope: HarnessScope, path: typeof nodePath.posix): readonly ScratchMount[] {
+function plannerScratchMounts(scope: HarnessScope, path: typeof nodePath.posix): readonly ScratchMount[] {
   const mounts: ScratchMount[] = [
     {
       mountPath: "/mnt/scratch/own/",
@@ -39,7 +39,7 @@ function plannerOrOrchestratorScratchMounts(scope: HarnessScope, path: typeof no
       mode: "rw",
     },
   ];
-  if (scope.role === "planner" && scope.parentRunId !== undefined) {
+  if (scope.parentRunId !== undefined) {
     mounts.push({
       mountPath: "/mnt/scratch/from-orchestrator/",
       backingPath: path.join(parentRunLogDir(scope, path), "scratch"),

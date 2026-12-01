@@ -163,6 +163,11 @@ afterEach(async () => {
 });
 
 describe("little CLI", () => {
+  it("prints the installed package version", async () => {
+    const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    expect(await invoke(["--version"])).toEqual({ exitCode: 0, stdout: `${version}\n`, stderr: "" });
+  });
+
   it("validates LWIR JSON and exits non-zero with compact findings for invalid documents", async () => {
     const dir = await tempDir("little-workflow-cli-");
     const validPath = join(dir, "workflow.json");
@@ -265,15 +270,6 @@ describe("little CLI", () => {
         payload: expect.objectContaining({ caller: "code" }),
       }),
     ]);
-  });
-
-  it("describes reserved orchestration with harness terminology", async () => {
-    const result = await invoke(["orchestrate"]);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("requires a harness-backed planner");
-    expect(result.stderr).not.toContain("planner adapter");
   });
 
   it("replays a run into materialized state without appending events", async () => {

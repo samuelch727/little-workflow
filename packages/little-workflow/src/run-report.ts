@@ -22,7 +22,7 @@ export type RunReport = {
   readonly status: MaterializedRunState["status"];
   readonly steps: readonly RunReportRow[];
   /**
-   * Model calls recorded without a `stepPath` (for example a run-level orchestrator
+   * Model calls recorded without a `stepPath` (for example a run-level planner
    * session). Present so the per-step rows and the run total always reconcile.
    */
   readonly unattributed?: RunReportRow;

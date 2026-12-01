@@ -97,7 +97,8 @@ export type HarnessCodeHooksOptions = {
   assertCurrent(snapshot: HookSnapshot, sessionId: string): void | Promise<void>;
 };
 
-const installed = new WeakSet<object>();
+const installed = new WeakMap<object, HarnessCodeHooks["prepare"]>();
+const managedTurnChecks = new WeakMap<PreparedCodeHooks, () => Promise<void>>();
 const kinds = ["card", "table", "file", "form", "document_edit", "page_ui_tool", "none"];
 
 function fail(message: string): never {
@@ -226,7 +227,8 @@ async function runHook(options: {
 /** Install the hook surfaces for an owner registry. Format 1 turns keep their existing path. */
 export function createHarnessCodeHooks(registry: HarnessSnapshotRegistry, options: HarnessCodeHooksOptions) {
   assertSnapshotRegistry(registry);
-  registry.assertNativeCodeRegistry();
+  if (!registry.hasCodeToolInstallation) registry.assertNativeCodeRegistry();
+  const managed = registry.capabilityPins !== undefined;
   const {
     runner, createFreshRunner, loadModules, assertCurrent, allowUserMessage,
   } = options;
@@ -375,43 +377,51 @@ export function createHarnessCodeHooks(registry: HarnessSnapshotRegistry, option
       return assemble(base, checked, pins(checked, contract.object(modules, "/code/modules") as typeof modules));
     },
     async prepare(input: unknown, model: LanguageModel, sessionId: string, emit: SnapshotEmitter) {
-      const raw = registry.readCodeHookSnapshot(input, model);
-      const { code, ...rest } = raw.content;
-      if (rest.harnessFormat !== 2) fail("Expected format 2 hook content.");
-      const base = await registry.snapshot({ ...rest, harnessFormat: 1 }, {
-        model, modelDecision: raw.modelDecision, toolState: raw.pins.toolState, memorySnapshot: raw.pins.memorySnapshot,
-      }, raw.warnings);
-      const checked = validateCode(code, base);
-      const codePins = raw.pins.code;
-      if (codePins.toolchainHash !== toolchainHash || codePins.policyHash !== policyHash ||
-          codePins.declaredOutputsHash !== declaredOutputsHash)
-        fail("The installed code policy, toolchain or declared output pin changed.");
-      const bundleHash = contract.hash(codePins.bundleHash, "/pins/code/bundleHash");
-      const current = () => Promise.resolve().then(() => assertCurrent(raw, sessionId));
-      await registry.verify(base, model);
-      await current();
-      let artifacts: unknown;
-      try {
-        artifacts = await loadModules(bundleHash);
-      } catch {
-        fail("The pinned hook artifacts are unavailable.");
-      }
-      const modules = freezeJson(contract.json(artifacts, "/code/modules")) as Readonly<Record<string, string>>;
-      contract.object(modules, "/code/modules");
-      const expected = assemble(base, checked, pins(checked, modules));
-      if (contract.digest(raw) !== contract.digest(expected)) fail("Code snapshot pins or execution identity changed.");
-      await current();
-      const shapers = new Map(checked.shapers.map((shaper) => [shaper.tool, shaper]));
-      const filler = checked.outputs[0];
-      const protectsContent = shapers.size > 0 || filler !== undefined ||
-        [...toolPolicies.keys()].some((name) => Object.hasOwn(base.content.tools, name) && base.content.tools[name]?.enabled);
-      const bundle = Object.freeze({ hash: bundleHash, modules });
-      return {
-        base, snapshot: expected, scope: Object.freeze({ snapshot: expected, sessionId }), bundle,
-        hooks: makeHooks({ base, current, emit, shapers, filler, protectsContent, executionHash: expected.executionHash, bundle }),
-      };
+      registry.assertNativeCodeRegistry();
+      return prepare(input, model, sessionId, emit);
     },
   };
+
+  async function prepare(input: unknown, model: LanguageModel, sessionId: string, emit: SnapshotEmitter) {
+    const raw = registry.readCodeHookSnapshot(input, model);
+    const { code, ...rest } = raw.content;
+    if (rest.harnessFormat !== 2) fail("Expected format 2 hook content.");
+    const base = await registry.snapshot({ ...rest, harnessFormat: 1 }, {
+      model, modelDecision: raw.modelDecision, toolState: raw.pins.toolState, memorySnapshot: raw.pins.memorySnapshot,
+    }, raw.warnings);
+    const checked = validateCode(code, base);
+    const codePins = raw.pins.code;
+    if (codePins.toolchainHash !== toolchainHash || codePins.policyHash !== policyHash ||
+        codePins.declaredOutputsHash !== declaredOutputsHash)
+      fail("The installed code policy, toolchain or declared output pin changed.");
+    const bundleHash = contract.hash(codePins.bundleHash, "/pins/code/bundleHash");
+    const current = async () => {
+      if (managed) await registry.current(raw);
+      await assertCurrent(raw, sessionId);
+    };
+    if (!managed) await registry.verify(base, model);
+    await current();
+    let artifacts: unknown;
+    try {
+      artifacts = await loadModules(bundleHash);
+    } catch {
+      fail("The pinned hook artifacts are unavailable.");
+    }
+    const modules = freezeJson(contract.json(artifacts, "/code/modules")) as Readonly<Record<string, string>>;
+    contract.object(modules, "/code/modules");
+    const expected = assemble(base, checked, pins(checked, modules));
+    if (contract.digest(raw) !== contract.digest(expected)) fail("Code snapshot pins or execution identity changed.");
+    await current();
+    const shapers = new Map(checked.shapers.map((shaper) => [shaper.tool, shaper]));
+    const filler = checked.outputs[0];
+    const protectsContent = shapers.size > 0 || filler !== undefined ||
+      [...toolPolicies.keys()].some((name) => Object.hasOwn(base.content.tools, name) && base.content.tools[name]?.enabled);
+    const bundle = Object.freeze({ hash: bundleHash, modules });
+    return {
+      base, snapshot: expected, scope: Object.freeze({ snapshot: expected, sessionId }), bundle,
+      hooks: makeHooks({ base, current, emit, shapers, filler, protectsContent, executionHash: expected.executionHash, bundle }),
+    };
+  }
 
   function makeHooks(cfg: {
     base: HarnessExecutionSnapshot;
@@ -429,8 +439,13 @@ export function createHarnessCodeHooks(registry: HarnessSnapshotRegistry, option
     const checkCurrent = async (surface: CodeHookPoint) => {
       try {
         signal?.throwIfAborted();
-        await registry.current(cfg.base);
+        if (!managed) await registry.current(cfg.base);
         await cfg.current();
+        if (managed) {
+          const check = managedTurnChecks.get(hooks);
+          if (!check) fail("Managed code hooks require an authorized snapshot turn.");
+          await check();
+        }
         signal?.throwIfAborted();
       } catch {
         throw new HarnessCodeHookError({ surface, path: "fail_closed", reason: "authorization_lost" });
@@ -505,7 +520,7 @@ export function createHarnessCodeHooks(registry: HarnessSnapshotRegistry, option
         }
       },
     });
-    return {
+    const hooks = {
       protectsContent: cfg.protectsContent,
       current: cfg.current,
       start(turn: { signal: AbortSignal | undefined; deadlineAtMs: number; latestUserText: () => string | undefined }) {
@@ -668,14 +683,27 @@ export function createHarnessCodeHooks(registry: HarnessSnapshotRegistry, option
         return prepareReply({ text: chat }, text, started);
       },
     };
+    return hooks;
   }
 
-  installed.add(api);
+  installed.set(api, prepare);
   return Object.freeze(api);
 }
 
 export type HarnessCodeHooks = ReturnType<typeof createHarnessCodeHooks>;
 export type PreparedCodeHooks = Awaited<ReturnType<HarnessCodeHooks["prepare"]>>["hooks"];
+
+/** Managed preparation belongs to the SDK turn path. */
+export function prepareCodeHookTurn(installation: HarnessCodeHooks, ...args: Parameters<HarnessCodeHooks["prepare"]>) {
+  const prepare = installed.get(installation);
+  if (!prepare) fail("Format 2 code hooks require the corresponding owner installation.");
+  return prepare(...args);
+}
+
+/** Bind the existing code and managed checks after the SDK admits the turn. */
+export function bindManagedCodeHookTurn(hooks: PreparedCodeHooks, checkCurrent: () => Promise<void>): void {
+  managedTurnChecks.set(hooks, checkCurrent);
+}
 
 export function assertInstalledCodeHooks(value: unknown, registry: HarnessSnapshotRegistry): asserts value is HarnessCodeHooks {
   if (!value || typeof value !== "object" || !installed.has(value) || (value as HarnessCodeHooks).registry !== registry)

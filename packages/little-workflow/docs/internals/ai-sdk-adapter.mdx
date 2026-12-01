@@ -29,9 +29,6 @@ export const workflowHarness: Harness = {
       case "plan":
         return runPlanTask(task, ctx);
 
-      case "orchestrate":
-        return runOrchestrateTask(task, ctx);
-
       case "execute_step":
         return runExecuteStepTask(task, ctx); // dispatches by step.uses
 
@@ -138,7 +135,7 @@ Every model turn builds one AI SDK request and records the response in the harne
 2. Calls `streamText(request)` when available, otherwise `generateText(request)`.
 3. Coerces the response into the harness's internal result shape with `output`, `text`, `reasoning`, `toolCalls`, and `usage`.
 
-A failed call throws the provider's own error, which is recorded as `harness.model.failed`: the harness passes `streamText` an `onError` that keeps the error (and keeps it off the console), and a rejected `text` or `finishReason` also throws. Only `output` is read leniently, because it also rejects for a turn that ends in tool calls. In a planner, fixer or orchestrator loop, a turn with tool calls runs them and calls the model again; the loop ends on the first turn with no tool calls.
+A failed call throws the provider's own error, which is recorded as `harness.model.failed`: the harness passes `streamText` an `onError` that keeps the error (and keeps it off the console), and a rejected `text` or `finishReason` also throws. Only `output` is read leniently, because it also rejects for a turn that ends in tool calls. In a planner or fixer loop, a turn with tool calls runs them and calls the model again; the loop ends on the first turn with no tool calls.
 
 Usage normalization handles both AI SDK naming styles (`inputTokens`/`promptTokens`, `outputTokens`/`completionTokens`). In AI SDK 7, `usage` is the all-steps total, so it is read first; `totalUsage` is read only from older, v6-shaped results that lack `usage`. It also carries through two subset counts, reading whichever spelling the provider used:
 

@@ -1,11 +1,10 @@
 ---
 title: Compose With Little Harness
-description: Hand workflows to a Little Harness agent as typed tools with asHarnessWorkflow — the supported way to compose workflows, replacing the deprecated orchestrator.
+description: Hand workflows to a Little Harness agent as typed tools with asHarnessWorkflow.
 ---
 
 To compose workflows, author each one with `defineWorkflow`, adapt it with `asHarnessWorkflow`, and pass the adapters to `createHarness({ workflows })` from `@little-stack/harness`. Each workflow becomes one typed tool. The agent decides when to call which workflow and how to chain their results, so there is no static pipeline to maintain.
 
-This replaces the orchestrator: `runOrchestration({ workflows: [...], orchestrator })` and its `plan_workflow` / `run_workflow` / `start_workflow` tools. The orchestrator is deprecated (`LWF_DEP_ORCHESTRATOR`); see [Migrating from the orchestrator](#migrating-from-the-orchestrator).
 
 ## Install
 
@@ -129,7 +128,7 @@ createHarness({
 });
 ```
 
-Calls beyond `maxConcurrentWorkflowRuns` wait for a slot instead of failing. A call that would grow the queue past `maxQueuedWorkflowRuns` returns a failed result with `causeCode: "max_queued_workflow_runs"`, and the turn continues. This replaces the orchestrator's `maxConcurrentSubRuns`.
+Calls beyond `maxConcurrentWorkflowRuns` wait for a slot instead of failing. A call that would grow the queue past `maxQueuedWorkflowRuns` returns a failed result with `causeCode: "max_queued_workflow_runs"`, and the turn continues.
 
 ## Where Runs Are Stored
 
@@ -174,15 +173,3 @@ const refund = await loadWorkflow(new URL("./workflows/refund", import.meta.url)
 | `sourceIdentity` | A stable source identity, such as a commit SHA. Required in durable mode when the import graph has dynamic or unresolved local imports. |
 
 `little add harness` connects a folder workflow to a Little Harness agent. It writes `agents/<agent>/workflows/<name>.ts`, which default-exports `loadWorkflow(...)` for the manifest folder, and Little Harness discovers it from the agent folder. `little test <name>` runs a folder workflow on its own. See [CLI](/docs/workflow/v0.1.0-alpha/reference/cli#init-and-add).
-
-## Migrating From The Orchestrator
-
-| Orchestrator (deprecated) | Harness surface |
-| --- | --- |
-| `runOrchestration({ world, workflows: [a, b], orchestrator: { model, system, skills, tools } })` | `createHarness({ host, model, system, skills, tools, workflows: [asHarnessWorkflow(a, …), asHarnessWorkflow(b, …)] })`, then `streamHarness` / `generateHarness` |
-| `start_workflow(workflowId, input)` | The workflow's own typed tool, such as `billing_refund(input)` |
-| `maxConcurrentSubRuns` | `workflowBudgets.maxConcurrentWorkflowRuns` / `maxQueuedWorkflowRuns` |
-| Sub-run ids on `harness.tool_call.succeeded.payload.result.runId` | `runId` on the workflow tool result. Runs are stored under the session's `workflows` directory. |
-| `plan_workflow` once, then `run_workflow` × N (plan once, run many) | **Not available yet.** See [Plan once, run many](/docs/workflow/v0.1.0-alpha/cookbook/plan-once-run-many). |
-
-The orchestrator still works in this release and emits a one-time `DeprecationWarning` (code `LWF_DEP_ORCHESTRATOR`). It is scheduled to be unexported in the next minor release.

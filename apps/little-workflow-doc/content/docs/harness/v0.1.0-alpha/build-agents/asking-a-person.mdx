@@ -129,8 +129,14 @@ continue, for example because the model call failed, stays queued; `willRetry`
 says so. A call after `retryDelayMs` (default 15 seconds, doubling after each
 failure) tries it again, and after `maxAttempts` failed tries (default 5) it is
 dropped; `attempts` counts them. Each try runs again the steps the turn took
-before it failed, so a tool with side effects can run more than once. Pass
-`sessionId` to continue one session's turns only.
+before it failed, so a tool with side effects can run more than once, unless the
+turn has a session log: pass `sessionLog` (a session log for each queue record),
+or give the harness one. Each continued turn then runs as the run `resumeId` of
+its queue record, and a try replays the steps and tool calls that finished; a
+call that started and never finished runs again with the same `toolCallId`. The
+agent server does this for you, with a file for each continued turn. Pass
+`sessionId` to continue one session's turns only, or `resumeId` to continue one
+queued turn.
 
 ## Ask From Your Own Tool
 
@@ -168,6 +174,44 @@ once the officer answers, calls `send_email` again and gets `sent`. Pass
 to ask the same words again as a new question. With `humanInput: { tool: false }`
 your tools can ask but the agent cannot.
 
+## Wait Inside The Tool
+
+Pass `wait: true` and the tool waits for the answer itself, with no
+`await_tasks` call from the agent. While the question has no answer, `ask`
+returns `status: "parked"` and an `output`; return that from the tool, and the
+turn pauses after this step:
+
+```ts
+const sendEmail = tool({
+  description: "Email the applicant. A loan officer approves each email first.",
+  inputSchema: z.object({ to: z.string(), subject: z.string(), body: z.string() }),
+  execute: async (input, options) => {
+    const approval = await harnessToolContext(options).ask!(
+      {
+        question: `Send "${input.subject}" to ${input.to}?\n\n${input.body}`,
+        options: [{ id: "send", label: "Send" }, { id: "hold", label: "Hold" }],
+      },
+      { key: `email-${options.toolCallId}`, wait: true },
+    );
+    if (approval.status === "parked") return approval.output;
+    if (approval.answer?.option !== "send") return { status: "held" };
+    await mailer.send(input);
+    return { status: "sent" };
+  },
+});
+```
+
+Once every question the step waits on has an answer, `resumeParked` continues
+the turn by running the same tool call again: the same `toolCallId` and input,
+with the `extraBody` you pass to `resumeParked`. This time `ask` returns the
+answer, and the agent sees only the tool's final result, `sent` or `held`. Other
+calls in the same step keep their results and don't run again.
+
+The tool runs from the top a second time, so make it safe to run again up to its
+`ask`: read before you write, or key any write on `options.toolCallId`. A call
+waits once. In its second run, a new question with `wait` fails the call, and
+the agent can call the tool again. `wait` works only in a tool the agent called.
+
 ## When Nobody Answers
 
 `await_tasks` takes `maxWaitMs`. Once it passes, `resumeParked` continues the turn
@@ -182,7 +226,11 @@ open, and a later answer is recorded as usual. Time-outs are checked when
 - The continued turn does not keep the first turn's `extraBody` or `output`. Pass
   `extraBody` to `resumeParked`; an Input Type's `output` is used again.
 - If the process stops while `resumeParked` is continuing a turn, that turn is
-  not tried again.
+  not tried again. Through the agent server's resume route it can be: see
+  [Continuing Turns From Your App](/docs/harness/v0.1.0-alpha/build-agents/serving-agents#continuing-turns-from-your-app).
+- `answerInputRequest` takes the question's `requestId`, or the `key` a tool
+  asked it with. The same answer twice succeeds once and changes nothing, so a
+  retry is safe; a different second answer is refused.
 - Questions and saved conversations are kept as JSON under the session's data dir
   (`results/`).
 

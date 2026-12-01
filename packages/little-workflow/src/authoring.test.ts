@@ -4,7 +4,6 @@ import {
   createRuntime,
   localWorld,
   model,
-  runOrchestration,
   runWorkflow,
   skill,
 } from "./authoring.js";
@@ -16,7 +15,6 @@ import type {
   InferWorkflowOutput,
   MemoryConfig,
   ModelSlot,
-  OrchestratorConfig,
   OutputMode,
   PlannerConfig,
   RunResult,
@@ -48,8 +46,7 @@ import {
       switch (task.kind) {
         case "plan":
           return { kind: "plan", lwir: { apiVersion: "littleworkflow.dev/v0.1" } };
-        case "orchestrate":
-          return { kind: "orchestrate", output: { ok: true } };
+
         case "execute_step":
           return { kind: "execute_step", output: task.stepInput, artifactRefs: [] };
         case "fix_step":
@@ -127,7 +124,7 @@ import {
 
   const _legacyCompilableWorkflowDefinition: CompilableWorkflowDefinition = {
     id: "types.old-compile-reuse-policy",
-    // @ts-expect-error old deterministic policy is no longer public compile/orchestrator API
+    // @ts-expect-error old deterministic policy is no longer public compile API
     workflowVersionReuse: "structure",
   };
   void _legacyCompilableWorkflowDefinition;
@@ -242,8 +239,7 @@ const testHarness: Harness = {
     switch (task.kind) {
       case "plan":
         return { kind: "plan", lwir: { apiVersion: "littleworkflow.dev/v0.1" } };
-      case "orchestrate":
-        return { kind: "orchestrate", output: { ok: true } };
+
       case "execute_step":
         return { kind: "execute_step", output: task.stepInput, artifactRefs: [] };
       case "fix_step":
@@ -458,11 +454,6 @@ describe("authoring helpers", () => {
         methods: ["GET", "POST"],
       },
     } as const satisfies BashCapabilities;
-    const orchestratorBash = {
-      network: {
-        allow: ["https://orchestrator.example.com/*"],
-      },
-    } as const satisfies BashCapabilities;
 
     const workflow = createLittleWorkflow({
       id: "bash-capability-config",
@@ -474,21 +465,6 @@ describe("authoring helpers", () => {
     });
 
     expect(workflow.bash).toBe(workflowBash);
-
-    const runOptions: RunWorkflowRequest<readonly [typeof workflow]> = {
-      world: localWorld(),
-      workflows: [workflow],
-      input: { batch: "networked" },
-      bash: { network: false },
-      orchestrator: {
-        model: ai,
-        harness: testHarness,
-        bash: orchestratorBash,
-      },
-    };
-
-    expect(runOptions.bash).toEqual({ network: false });
-    expect(runOptions.orchestrator.bash).toBe(orchestratorBash);
   });
 
   it("re-exports the authoring surface from the public package entrypoint", () => {
@@ -499,7 +475,6 @@ describe("authoring helpers", () => {
     expect(publicApi).not.toHaveProperty("createRuntime");
     expect(publicApi.skill).toBe(skill);
     expect(publicApi.runWorkflow).toBe(runWorkflow);
-    expect(publicApi.runOrchestration).toBe(runOrchestration);
     expect(internalsApi.DEFAULT_WORKFLOW_VERSION_REUSE_STRATEGY).toBe("planner_reviewed");
     expect(internalsApi.resolveWorkflowVersionReuseStrategy()).toBe("planner_reviewed");
     expect(publicApi).not.toHaveProperty("DEFAULT_WORKFLOW_VERSION_REUSE_POLICY");
@@ -631,18 +606,10 @@ describe("authoring helpers", () => {
       skillOidcToken: oidcToken,
       skills: [remoteSkill],
     };
-    const orchestratorWithSkillDefaults: OrchestratorConfig = {
-      model: reasoningModel,
-      harness: testHarness,
-      skillMaxRisk: "HIGH",
-      skillOidcToken: oidcToken,
-      skills: [remoteSkill],
-    };
     expect(rawModelPlanner.harness).toBe(testHarness);
     expect(slotModelPlanner.harness).toBe(testHarness);
     expect(plannerWithSkillDefaults.skillMaxRisk).toBe("LOW");
     expect(workerWithSkillDefaults.skillMaxRisk).toBe("MEDIUM");
-    expect(orchestratorWithSkillDefaults.skillMaxRisk).toBe("HIGH");
 
     const invalidOptions: RunWorkflowRequest<typeof ticketWorkflow> = {
       world: localWorld(),
@@ -660,34 +627,8 @@ describe("authoring helpers", () => {
         { world: localWorld() },
       );
 
-      const orchestrator = {
-        model: { provider: "openai", modelId: "gpt-5" },
-        harness: testHarness,
-      };
-
-      // @ts-expect-error runWorkflow runs one workflow; workflow arrays go to runOrchestration.
+      // @ts-expect-error runWorkflow runs one workflow.
       void runWorkflow([ticketWorkflow, arrayWorkflow] as const, {}, { world: localWorld() });
-
-      void runOrchestration({
-        world: localWorld(),
-        // @ts-expect-error runOrchestration takes a workflow array, not a single workflow.
-        workflows: ticketWorkflow,
-        input: { ticketId: "TIN-4", body: "Single workflow belongs to runWorkflow." },
-        orchestrator,
-      });
-
-      // @ts-expect-error runOrchestration requires orchestrator config.
-      void runOrchestration({
-        world: localWorld(),
-        workflows: [ticketWorkflow, arrayWorkflow] as const,
-        input: {},
-      });
-
-      void runOrchestration({
-        workflows: [ticketWorkflow, arrayWorkflow] as const,
-        input: {},
-        orchestrator,
-      });
 
       void runWorkflow(ticketWorkflow, { ticketId: "TIN-4", body: "Models in runWorkflow should be removed." }, {
         world: localWorld(),

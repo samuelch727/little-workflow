@@ -14,7 +14,7 @@ import {
   type SnapshotEvent,
 } from "../execution-snapshot.js";
 import { digest, json, object, parseHarnessFiles } from "../harness-contract-v1/harness.js";
-import { assertInstalledCodeHooks, type PreparedCodeHooks } from "../reviewer-code-hooks.js";
+import { assertInstalledCodeHooks, bindManagedCodeHookTurn, prepareCodeHookTurn, type PreparedCodeHooks } from "../reviewer-code-hooks.js";
 import type { SnapshotTurnCapabilities } from "../snapshot-capabilities.js";
 import type { HarnessTurnLimits } from "./turn-limits.js";
 
@@ -105,7 +105,7 @@ export async function prepareSnapshotTurn<T extends Turn>(
   const pending: SnapshotEvent[] = [];
   let emit: SnapshotEventSink = async (event) => { pending.push(event); };
   if (hookProfile && resumed !== undefined) fail("Code hook snapshots cannot continue a parked turn.");
-  const hookTurn = hookProfile ? await installation.prepare(candidate, model, session.id, (event) => emit(event)) : undefined;
+  const hookTurn = hookProfile ? await prepareCodeHookTurn(installation, candidate, model, session.id, (event) => emit(event)) : undefined;
   const verifiedCode = isCode && hookTurn === undefined
     ? await registry.verifyCode(candidate, model, session.id)
     : undefined;
@@ -209,13 +209,18 @@ export async function prepareSnapshotTurn<T extends Turn>(
   if (hookTurn) {
     state.verifyCode = async () => {
       registry.readCodeHookSnapshot(hookTurn.snapshot, turn.model ?? config.model!);
-      await registry.verify(hookTurn.base, turn.model ?? config.model!);
+      if (!capabilities) await registry.verify(hookTurn.base, turn.model ?? config.model!);
       await hookTurn.hooks.current();
     };
     const catalog = await registry.codeHookTools(
       hookTurn, hookTurn.base, emit, config.tools, () => state.deadlineAtMs,
-      hookTurn.hooks.protectsContent ? hookTurn.hooks : undefined,
+      hookTurn.hooks.protectsContent || capabilities ? hookTurn.hooks : undefined,
+      capabilities,
     );
+    if (capabilities) {
+      if (!catalog.checkCurrent) fail("Managed code hook snapshots require the installed code-tool authorization.");
+      bindManagedCodeHookTurn(hookTurn.hooks, catalog.checkCurrent);
+    }
     state.tools = catalog.tools;
     if (catalog.checkCatalog) state.checkCodeCatalog = catalog.checkCatalog;
   } else if (verifiedCode) {

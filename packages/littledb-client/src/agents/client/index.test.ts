@@ -156,7 +156,7 @@ describe("managed chat listing and updates", () => {
     id: "older", title: "Earlier notes", createdAt: "2026-11-20T12:00:00Z", updatedAt: "2026-11-20T12:10:00Z", turns: 2,
   } satisfies ChatSummary;
 
-  it("keeps the no-argument array form with either host response", async () => {
+  it("returns a page with or without a cursor from the host", async () => {
     const { agent, fetch } = fakeAgent((request) => {
       expect(request.method).toBe("GET");
       expect(request.url).toBe(`${connection}/chats`);
@@ -164,10 +164,7 @@ describe("managed chat listing and updates", () => {
     });
     fetch.mockResolvedValueOnce(Response.json({ chats: [older] }));
 
-    const legacy = agent.chats();
-    expectTypeOf(legacy).toEqualTypeOf<Promise<ChatSummary[]>>();
-    await expect(legacy).resolves.toEqual([older]);
-    await expect(agent.chats()).resolves.toEqual([newest]);
+    await expect(agent.chats({})).resolves.toEqual({ chats: [older], cursor: null });
     const page = agent.chats({});
     expectTypeOf(page).toEqualTypeOf<Promise<ChatPage>>();
     await expect(page).resolves.toEqual({ chats: [newest], cursor: "next-page" });

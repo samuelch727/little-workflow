@@ -1,5 +1,4 @@
 packages:
-  - "apps/little-harness-doc"
   - "apps/little-workflow-doc"
   - "demos/*"
   - "packages/little-harness"

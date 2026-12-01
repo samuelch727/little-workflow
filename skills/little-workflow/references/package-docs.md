@@ -15,7 +15,7 @@ Useful searches:
 rg "defineWorkflow|runWorkflow|localWorld|createToolRegistry|mcp_list_tools|mcp_call_tool" packages/little-workflow/docs packages/little-workflow/src
 rg "lwir|ai.generate|tool.call|code.run|parallel|decision" packages/little-workflow/docs packages/little-workflow/src
 rg "asHarnessWorkflow|loadWorkflow|definitionIdentity|workflowBudgets|outputSummary" packages/little-workflow/docs packages/little-workflow/src
-rg "orchestrator|run_workflow|start_workflow|workflowVersionReuse|permissions" packages/little-workflow/docs packages/little-workflow/src
+rg "asHarnessWorkflow|workflowVersionReuse|permissions" packages/little-workflow/docs packages/little-workflow/src
 ```
 
 High-value docs:
@@ -34,7 +34,6 @@ High-value docs:
 | Tools and MCP | `docs/authoring/tools-and-capabilities.mdx` |
 | Skills | `docs/authoring/skills.mdx` |
 | Memory | `docs/authoring/memory.mdx` |
-| Orchestration (deprecated) | `docs/authoring/orchestrating-workflows.mdx` |
 | What changed in this release | `docs/reference/changelog.mdx` |
 | Runtime and replay internals | `docs/internals/runtime-execution.mdx`, `docs/internals/replay.mdx` |
 | Recipes from runnable demos | `docs/cookbook/` (demos live at repo `demos/`) |

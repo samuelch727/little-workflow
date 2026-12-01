@@ -1,6 +1,6 @@
 ---
 title: Identity Manifests
-description: WorkflowDefinitionHash, the three harness manifests, drift detection on resume, and how identity links across a pipeline run.
+description: WorkflowDefinitionHash, the three harness manifests, drift detection on resume, and how identity links across a workflow run.
 ---
 
 Little Workflow uses content-addressed identity at every layer. This page covers the two workflow-level hashes and the three harness session manifests that compose them for drift detection and audit.
@@ -56,7 +56,7 @@ type WorkflowDefinitionSnapshot = {
 WorkflowDefinitionHash = sha256(canonicalJson(WorkflowDefinitionSnapshot));
 ```
 
-Used by: orchestrator manifest (available workflow list), planner manifest (pins to one definition), `little workflows list` CLI.
+Used by: planner manifest (pins to one definition), `little workflows list` CLI.
 
 ### `WorkflowVersion`
 
@@ -82,32 +82,9 @@ A `WorkflowDefinition` produces many `WorkflowVersion`s. The definition hash is 
 
 Every harness session stores a manifest in its `harness.session.started` event. The manifest describes the capability surface the session was given. On resume, the SDK recomputes the manifest and compares hashes — mismatch fails closed.
 
-### `OrchestratorManifest`
-
-For `orchestrate` tasks.
-
-```ts
-type OrchestratorManifest = {
-  readonly harnessId: string;                    // e.g. "workflowHarness@1.0.0"
-  readonly orchestratorModelSlotId: string;
-  readonly systemPromptHash: string;
-  readonly skillsHash: string;
-  readonly availableWorkflows: ReadonlyArray<{
-    readonly id: string;
-    readonly definitionHash: string;
-  }>;                                            // sorted by id
-  readonly globalToolsHash: string;
-  readonly memoryStoreIds: ReadonlyArray<string>; // sorted
-  readonly bashCapabilitiesHash: string;
-  readonly maxConcurrentSubRuns: number;
-};
-
-OrchestratorManifestHash = sha256(canonicalJson(OrchestratorManifest));
-```
-
 ### `PlannerManifest`
 
-For `plan` tasks, whether top-level or nested inside an orchestrator.
+For `plan` tasks.
 
 ```ts
 type PlannerManifest = {
@@ -168,25 +145,21 @@ type FixerManifest = WorkerManifest & {
   "type": "harness.session.started",
   "payload": {
     "runId": "run_abc123",
-    "role": "orchestrator",
-    "task": { "kind": "orchestrate" },
+    "role": "planner",
+    "task": { "kind": "plan" },
     "parentRunId": null,
 
     "manifest": {
       "harnessId": "workflowHarness@1.0.0",
-      "orchestratorModelSlotId": "gpt-5",
+      "plannerModelSlotId": "gpt-5",
       "systemPromptHash": "sha256:...",
       "skillsHash": "sha256:...",
-      "availableWorkflows": [
-        { "id": "candidate.review", "definitionHash": "sha256:def123" },
-        { "id": "candidate.scoring", "definitionHash": "sha256:def456" }
-      ],
-      "globalToolsHash": "sha256:...",
-      "memoryStoreIds": ["pipeline:abc", "org"],
-      "bashCapabilitiesHash": "sha256:...",
-      "maxConcurrentSubRuns": 10
+      "workflowDefinitionHash": "sha256:def123",
+      "toolRegistryHash": "sha256:...",
+      "memoryStoreIds": ["workflow:candidate-review", "org"],
+      "bashCapabilitiesHash": "sha256:..."
     },
-    "manifestHash": "sha256:orch789"
+    "manifestHash": "sha256:plan789"
   }
 }
 ```
@@ -218,26 +191,24 @@ async function checkManifestDrift(world, runId, currentManifest) {
 `CapabilityDriftError` is thrown BEFORE any execution resumes. The dev sees what changed:
 
 ```text
-CapabilityDriftError: Run 'run_abc123' was started with a different orchestrator config.
+CapabilityDriftError: Run 'run_abc123' was started with a different planner config.
 
 Changes detected:
-- orchestratorModelSlotId: "gpt-5" → "gpt-4o-mini"
-- availableWorkflows[1].definitionHash: "sha256:def456" → "sha256:def789"
+- plannerModelSlotId: "gpt-5" → "gpt-4o-mini"
+- workflowDefinitionHash: "sha256:def456" → "sha256:def789"
   (candidate.scoring workflow definition changed)
 
 To resume cleanly, restore the prior state.
 To start fresh, run with a new runId.
 ```
 
-### What counts as drift (orchestrator session)
+### What counts as drift (planner session)
 
 | Change | Drift? |
 | --- | --- |
-| `orchestrator.model` slot changed | Yes |
-| `orchestrator.system` prompt text changed | Yes |
-| `orchestrator.harness` changed | Yes |
-| Order or set of `workflows: [...]` changed | Yes |
-| Any sub-workflow's `WorkflowDefinitionHash` changed | Yes |
+| `planner.model` slot changed | Yes |
+| `planner.system` prompt text changed | Yes |
+| `planner.harness` changed | Yes |
 | Tool registry gained/lost a tool or schema changed | Yes |
 | Bash sandbox/network capability changed | Yes |
 | Org memory store contents changed | No — only store IDs are in the manifest |
@@ -249,33 +220,6 @@ To start fresh, run with a new runId.
 - **Re-run fresh** — discard the runId; create a new run.
 - **Restore prior state** — revert the definition or tool registry changes and resume cleanly.
 - `acceptManifestDrift: true` is post-alpha.
-
-## Manifest Composition in a Pipeline Run
-
-A pipeline run nests multiple harness sessions:
-
-```text
-pipeline_run_X  (orchestrator session — OrchestratorManifest)
-  plan session for candidate.review  (PlannerManifest — workflowDefinitionHash: "sha256:def123")
-  run session for candidate.review × 50
-    each sub-run: worker sessions per LWIR step  (WorkerManifest — workflowVersionId: "sha256:lwir1")
-  plan session for candidate.scoring  (PlannerManifest — workflowDefinitionHash: "sha256:def456")
-  run session for candidate.scoring  (WorkerManifest per step)
-```
-
-Identity links from a worker step back to the orchestrator:
-
-```text
-WorkerManifest.workflowVersionId  →  LWIR hash
-                                      ↓ emitted by planner with
-PlannerManifest.workflowDefinitionHash
-                                      ↓ appears in
-OrchestratorManifest.availableWorkflows[X].definitionHash
-                                      ↓ hashed in
-harness.session.started of pipeline_run_X
-```
-
-All edges are durable in the event log. The CLI can render the dependency chain for any committed step.
 
 ## Re-plan After Supervise
 

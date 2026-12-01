@@ -20,6 +20,7 @@
     "http-api",
     "topology-credential-worker",
     "---Status---",
+    "status",
     "planned-enforcement"
   ],
   "root": true

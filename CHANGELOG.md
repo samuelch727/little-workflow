@@ -115,6 +115,45 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.6] - 2026-12-01
+
+The three SDK commands now report their installed package version with `--version`.
+
+### Little Harness
+
+- `createHarnessCodeHooks(registry, options)` runs read-only hooks on format 2
+  snapshots. For a registry with managed capabilities, install the code-tool
+  policy and pin the snapshot with `registry.capabilityPins`. Deliver only
+  read-only tools and start a fresh session turn.
+
+### Little Workflow
+
+- **Breaking:** Removed `runOrchestration` and its planning and execution tools.
+  Parallel calls plan independently under the workflow's normal reuse policy.
+- Retired the orchestrator fan-out, ticket factory, and hiring candidates demos.
+  The delegated candidates demo runs a single workflow, and `demos/kill-resume`
+  demonstrates durability.
+
+### LittleDB client
+
+- **Breaking:** `agent.chats()` requires an argument.
+- **Breaking:** The `littledb` CLI removes sign-in through
+  `~/.config/littledb/agents.json` and `LITTLEDB_AGENTS_KEY`.
+
+### Documentation
+
+- Retired the standalone Harness and Compute docs apps. Find both products at [little-stack.dev](https://little-stack.dev/docs).
+- Feedback examples use top-level `role` and `expected`.
+- Moved historical planning notes to `docs/archive/`.
+
+### Migrations
+
+- Replace `runOrchestration` with `asHarnessWorkflow` for each workflow and pass
+  the adapted workflows to `createHarness({ workflows })`.
+- Call `agent.chats({})` for the first page and read its `chats` array. Pass the
+  returned `cursor` to `agent.chats({ cursor })` for the next page.
+- Run `littledb login` for terminal sign-in or set `LITTLEDB_MANAGEMENT_KEY`.
+
 ## [0.2.0-alpha.5] - 2026-11-30
 
 ### Little Harness

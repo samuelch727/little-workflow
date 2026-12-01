@@ -16,7 +16,6 @@ export type Harness = {
 
 export type HarnessTask =
   | PlanTask
-  | OrchestrateTask
   | ExecuteStepTask
   | FixStepTask;
 
@@ -25,12 +24,6 @@ export type PlanTask = {
   readonly workflowSnapshot: WorkflowDefinitionSnapshot;
   readonly input: unknown;
   readonly outerLoopContext?: OuterLoopContext;
-};
-
-export type OrchestrateTask = {
-  readonly kind: "orchestrate";
-  readonly available: readonly WorkflowDefinitionSnapshot[];
-  readonly input: unknown;
 };
 
 export type ExecuteStepTask = {
@@ -50,13 +43,12 @@ export type FixStepTask = {
 
 export type HarnessResult =
   | { readonly kind: "plan"; readonly lwir: unknown }
-  | { readonly kind: "orchestrate"; readonly output: unknown }
   | { readonly kind: "execute_step"; readonly output: unknown; readonly artifactRefs: readonly ArtifactRef[] }
   | { readonly kind: "fix_step"; readonly output: unknown; readonly fixedSource: string; readonly attempts: number }
   | { readonly kind: "delegate_to_default" };
 ```
 
-`ctx.tools` arrives pre-merged from the SDK — role-specific tools (`plan_workflow`, `start_workflow`, etc.) are already present; the harness exposes them to the model as-is. `ctx.durability` is the event writer; the harness calls it for every model turn and tool invocation. Little Workflow also supplies optional `ctx.bash` and `ctx.recorder` compatibility conveniences for custom harnesses that still use those helpers directly.
+`ctx.tools` arrives pre-merged from the SDK — role-specific tools such as Bash are already present; the harness exposes them to the model as-is. `ctx.durability` is the event writer; the harness calls it for every model turn and tool invocation. Little Workflow also supplies optional `ctx.bash` and `ctx.recorder` compatibility conveniences for custom harnesses that still use those helpers directly.
 
 ## HarnessContext
 
@@ -87,14 +79,13 @@ export type HarnessScope = {
 
 export type HarnessRole =
   | "planner"
-  | "orchestrator"
   | "worker.ai-generate"
   | "worker.code-run"
   | "worker.tool-call"
   | "fixer";
 ```
 
-`scope.logDir` is the absolute path for events and scratch. `scope.parentRunId` links a sub-run to its orchestrator.
+`scope.logDir` is the absolute path for events and scratch.
 
 ## Bash Tool
 
@@ -123,7 +114,7 @@ The sandbox defaults are:
 - JavaScript: on, inside the sandbox.
 - Filesystem: explicit mounts only; read/write mode follows the Memory Store, Run Scratch, and Skill mount descriptors.
 
-Developers can enable network at the workflow, run, or orchestrator level:
+Developers can enable network at the workflow or run level:
 
 ```ts
 defineWorkflow({
@@ -138,7 +129,7 @@ defineWorkflow({
 });
 ```
 
-Effective precedence is closest scope first: `workflow.bash` for planner/worker/fixer sessions, `orchestrator.bash` for orchestrator sessions, then the `bash` run option (`runWorkflow(workflow, input, { bash })`), then defaults. The normalized Bash capabilities are hashed into the `OrchestrationRequest.capabilityManifest` and every harness session manifest.
+Effective precedence is closest scope first: `workflow.bash` for planner/worker/fixer sessions, then the `bash` run option (`runWorkflow(workflow, input, { bash })`), then defaults. The normalized Bash capabilities are hashed into the `OrchestrationRequest.capabilityManifest` and every harness session manifest.
 
 Replay never re-executes Bash commands. It replays the recorded `stdout`, `stderr`, and `exitCode` from harness tool-call events.
 
@@ -152,9 +143,6 @@ export const workflowHarness: Harness = {
     switch (task.kind) {
       case "plan":
         return runPlanTask(task, ctx);
-
-      case "orchestrate":
-        return runOrchestrateTask(task, ctx);
 
       case "execute_step":
         return runExecuteStepTask(task, ctx);
@@ -212,34 +200,7 @@ The harness assembles the system prompt in this order:
 5. Available tools                      description + input schema from ctx.tools
 ```
 
-`ctx.system` is first so developer intent shapes the model's attention; SDK additions are explicit append-only. Example for an orchestrator session:
-
-```text
-[ctx.system]
-You orchestrate candidate-evaluation workflows. Plan once per shared context; spawn parallel runs.
-
-[Role addendum]
-You are the Orchestrator for a Little Workflow run. Your tools:
-- plan_workflow(workflowId, input) -> workflowVersionId
-- run_workflow(workflowVersionId, input) -> output
-- start_workflow(workflowId, input) -> output
-- bash(cmd) -> {stdout, stderr, exitCode}
-
-[Skill frontmatter list]
-Available skills (read via `cat .agents/skills/<name>/SKILL.md`):
-- batch-fan-out: Patterns for parallel tool calling when processing many items.
-
-[Memory + scratch mount descriptions]
-Memory mounts (read with bash):
-- /mnt/memory/pipeline/ (rw) — persistent notes for this pipeline.
-- /mnt/memory/org/ (ro) — organization-wide knowledge.
-
-Scratch mounts (ephemeral, this run only):
-- /mnt/scratch/own/ (rw) — your working area.
-
-[Available tools]
-fetchCandidates: Fetch candidates from ATS by job id. Input: {jobId: string}.
-```
+`ctx.system` is first so developer intent shapes the model's attention; SDK additions are explicit append-only.
 
 ## Event Vocabulary
 
@@ -254,7 +215,7 @@ type SessionStartedEvent = {
     runId: RunId;
     role: HarnessRole;
     task: { kind: HarnessTask["kind"] };
-    manifest: OrchestratorManifest | PlannerManifest | WorkerManifest | FixerManifest;
+    manifest: PlannerManifest | WorkerManifest | FixerManifest;
     manifestHash: string;
     parentRunId?: RunId;
   };
@@ -283,7 +244,7 @@ type SessionFailedEvent = {
 };
 ```
 
-### Agent-loop events (plan / orchestrate / ai.generate / fix_step)
+### Agent-loop events (plan / ai.generate / fix_step)
 
 ```ts
 type ModelCalledEvent = {
@@ -399,7 +360,6 @@ type ExecuteStepSucceededEvent = {
 | Task kind | Sequence |
 | --- | --- |
 | `plan` | `harness.session.started` → (`harness.model.called` → `harness.model.responded` → `harness.tool_call.started/succeeded` × tools) × turns → `harness.session.completed` |
-| `orchestrate` | same as plan |
 | `execute_step` (ai.generate) | `harness.session.started` → `harness.execute_step.started` → `harness.model.called` → `harness.model.responded` → `harness.execute_step.succeeded` → `harness.session.completed` (one model call, no tool calls) |
 | `execute_step` (code.run) | `harness.session.started` → `harness.execute_step.started` → (`harness.tool_call.started/succeeded` × tools) → `harness.execute_step.succeeded` → `harness.session.completed` |
 | `execute_step` (tool.call) | `harness.session.started` → `harness.execute_step.started` → `harness.tool_call.started` → `harness.tool_call.succeeded` → `harness.execute_step.succeeded` → `harness.session.completed` |
@@ -416,8 +376,6 @@ Every model call and tool call is event-logged. On resume, the harness fast-forw
 4. When the log catches up to the crash boundary, resume from that point.
 
 This mirrors LWIR per-step memoization one level up. Because both model calls AND tool calls are memoized, resumed sessions reach the same state byte-for-byte as the original.
-
-Sub-runs (spawned by `start_workflow` / `run_workflow`) maintain their own event logs and their own per-step memoization. The orchestrator's `harness.tool_call.started` reserves `args.subRunId` and stays in-flight until the sub-run completes; two levels of memoization compose cleanly. See [Identity Manifests](/docs/workflow/v0.1.0-alpha/internals/identity-manifests) for crash recovery scenarios.
 
 ## Cancellation
 

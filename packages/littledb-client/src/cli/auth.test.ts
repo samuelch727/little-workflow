@@ -270,7 +270,7 @@ test("npx sign-in hints use this package version", async () => {
   );
 });
 
-test("logout names deletion of the older once-shown project-key sign-in", async () => {
+test("only operator logout removes the saved operator sign-in", async () => {
   await storeLogin();
   await writeFile(
     join(home, ".config/littledb/agents.json"),
@@ -278,7 +278,11 @@ test("logout names deletion of the older once-shown project-key sign-in", async 
   );
   const lines: string[] = [];
   await logout((line) => lines.push(line));
-  expect(lines.join("\n")).toContain("legacy agents.json");
+  expect(lines[0]).toContain("Removed config.json.");
+  await expect(readFile(join(home, ".config/littledb/agents.json"), "utf8"))
+    .resolves.toContain("ldbak_once_shown");
+  await logout((line) => lines.push(line), true);
+  expect(lines[1]).toContain("legacy agents.json");
   await expect(
     readFile(join(home, ".config/littledb/agents.json")),
   ).rejects.toThrow();
@@ -302,12 +306,12 @@ test("redaction matches complete key shapes, preserving ordinary agent and branc
 
 test("logout names only files actually removed, and is honest on a second call", async () => {
   await mkdir(join(home, ".config/littledb"), { recursive: true });
-  await writeFile(join(home, ".config/littledb/agents.json"), "{}");
+  await writeFile(join(home, ".config/littledb/login-pending.json"), "{}");
   const lines: string[] = [];
   await logout((line) => lines.push(line));
-  expect(lines[0]).toContain("Removed legacy agents.json.");
+  expect(lines[0]).toContain("Removed login-pending.json.");
   expect(lines[0]).not.toContain("config.json");
-  expect(lines[0]).not.toContain("login-pending.json");
+  expect(lines[0]).not.toContain("agents.json");
   await logout((line) => lines.push(line));
   expect(lines[1]).toContain("No saved sign-in files were present.");
 });

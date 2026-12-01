@@ -13,7 +13,7 @@ In the Little stack, Workflow and Harness are the SDK and LittleDB is the produc
 ## Install
 
 ```sh
-pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/anthropic   # or any AI SDK 7 provider
+pnpm add @little-stack/workflow@0.2.0-alpha.6 ai@^7 zod @ai-sdk/anthropic   # or any AI SDK 7 provider
 ```
 
 - **Node.js 22 or later.**

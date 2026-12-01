@@ -14,7 +14,6 @@ import { createToolRegistryOverlay, type AiSdkTool, type ToolRegistry } from "./
 import {
   fixerManifest,
   hashHarnessManifest,
-  orchestratorManifest,
   type SkillManifestIdentity,
   workerManifest,
 } from "./manifests.js";
@@ -96,8 +95,6 @@ import type {
 } from "./harness/types.js";
 import {
   ensureMemoryMounts,
-  orchestratorAvailableWorkflowMemoryMounts,
-  pipelineMemoryMounts,
   workflowMemoryMounts,
 } from "./memory.js";
 import {
@@ -122,11 +119,7 @@ import {
   type MaterializedRunState,
   type RunId,
 } from "./world.js";
-import {
-  createOrchestratorTools,
-  workflowSnapshotsForOrchestrator,
-} from "./orchestrator.js";
-import { inheritPermissions, type ToolPermissions } from "./permission.js";
+import type { ToolPermissions } from "./permission.js";
 import {
   buildReuseBrief,
   selectPlannerReuseCandidates,
@@ -137,12 +130,9 @@ import {
   getPlanningDefinitionSnapshot,
 } from "./workflow-definition-hash.js";
 import {
-  assertWorkflowVersionInputCompatible,
   concreteInputStructure,
   plannerReviewsEarlierPlans,
   resolveWorkflowVersionReuseStrategy,
-  type AdaptiveArrayPath,
-  type WorkflowVersionReusePolicy,
 } from "./workflow-version-reuse.js";
 import {
   readStoredWorkflowVersion,
@@ -211,7 +201,6 @@ export type ExecuteWorkflowVersionOptions = {
   readonly workerSkillWarnings?: readonly WorkflowSkillWarning[];
   readonly mcpCapabilities?: HarnessMcpCapabilityManifest;
   readonly parentRunId?: RunId;
-  readonly pipelineWorkflowDefinitionHashes?: readonly string[];
   readonly maxAttempts?: number;
   /** Outer-loop session ID. When set, included in RunStarted.payload.outerLoopId (Spec §3.5). */
   readonly outerLoopId?: string;
@@ -243,7 +232,6 @@ type RuntimeMcpContext = {
 };
 
 type ExecuteWorkflowVersionInternalOptions = ExecuteWorkflowVersionOptions & {
-  readonly workflowVersionReuse?: WorkflowVersionReusePolicy;
   readonly resolvedMcp?: RuntimeMcpContext;
 };
 
@@ -445,7 +433,7 @@ const triggerWorldInner = new WeakMap<object, LocalWorld>();
 
 /**
  * The World with `trigger` added to the run's own RunStarted. The many places that record
- * RunStarted (compiled, reused, orchestrated, outer-loop cycles, pre-runtime failures) all
+ * RunStarted (compiled, reused, outer-loop cycles, pre-runtime failures) all
  * append through this World, so none of them needs the trigger passed in. A sub-run's
  * RunStarted carries `parentRunId` and is left as it is.
  */
@@ -656,12 +644,6 @@ type LockedRuntimeWorkflowVersion = WorkflowVersion & {
 export async function executeWorkflowVersion(
   options: ExecuteWorkflowVersionOptions,
 ): Promise<RuntimeRunResult> {
-  return executeWorkflowVersionWithReusePolicy(options);
-}
-
-async function executeWorkflowVersionWithReusePolicy(
-  options: ExecuteWorkflowVersionInternalOptions,
-): Promise<RuntimeRunResult> {
   assertVirtualSkills(options.workerSkills, options.world);
   const runId = options.runId ?? `run_${randomUUID()}`;
   const withTrigger: ExecuteWorkflowVersionInternalOptions = options.trigger === undefined
@@ -736,39 +718,7 @@ async function runWorkflowInternal<TWorkflow extends WorkflowRunTarget = Workflo
       );
     }
   }
-  const workflows = options.workflows;
-  if (Array.isArray(workflows)) {
-    if ((options.maxOuterCycles ?? 1) > 1) {
-      throw new RunFailedError({
-        runId: options.runId ?? "uncompiled",
-        workflowVersionId: "uncompiled",
-        causeCode: "runtime_config_error",
-        message:
-          "runtime_config_error: outer_loop_not_supported_for_workflow_arrays — " +
-          "runWorkflow orchestration mode does not support maxOuterCycles.",
-      });
-    }
-    const runId = options.runId ?? `run_${randomUUID()}`;
-    return withRunExecutionFence(options.world, runId, async () => {
-      const terminalReplay = await existingRunWorkflowTerminalReplay(
-        options.world,
-        runId,
-        options.input,
-      );
-      if (terminalReplay !== undefined) {
-        return terminalReplay;
-      }
-      return withRuntimeMcp(options.mcp, options, async (resolvedMcp) =>
-        runOrchestratedWorkflowUnfenced(
-          workflows as readonly RunnableWorkflowDefinition[],
-          applyRuntimeMcpToOptions(options, resolvedMcp),
-          runId,
-        )
-      );
-    }) as Promise<RunResult<InferWorkflowOutput<TWorkflow>>>;
-  }
-
-  const workflow = workflows;
+  const workflow = options.workflows;
   assertSingleWorkflow(workflow);
 
   if ((options.maxOuterCycles ?? 1) > 1) {
@@ -945,13 +895,10 @@ export type RunWorkflowCycleOptions = {
   readonly promptNote?: string;
   /** Outer-loop session ID. When set, included in RunStarted.payload.outerLoopId (Spec §3.5). */
   readonly outerLoopId?: string;
-  /** Parent run id for sub-runs spawned by an orchestrator run. */
+  /** Parent run id recorded for a child run. */
   readonly parentRunId?: RunId;
   /** Pipeline workflow definition hashes for shared pipeline memory mounts. */
-  readonly pipelineWorkflowDefinitionHashes?: readonly string[];
   readonly workflowVersionReuseStrategy?: import("./workflow-version-reuse.js").WorkflowVersionReuseStrategy;
-  readonly preResolvedWorkerSkills?: HarnessContext["skills"];
-  readonly preResolvedWorkerSkillWarnings?: readonly WorkflowSkillWarning[];
   readonly bash?: BashCapabilities;
   /** Human-readable label stamped into RunStarted.payload.label. */
   readonly label?: string;
@@ -959,525 +906,6 @@ export type RunWorkflowCycleOptions = {
   readonly tags?: readonly string[];
   readonly progress?: (event: WorkflowRunProgressEvent) => void | Promise<void>;
 };
-
-async function runOrchestratedWorkflowUnfenced(
-  workflows: readonly RunnableWorkflowDefinition[],
-  options: {
-    readonly world: LocalWorld;
-    readonly input: unknown;
-    readonly tools?: ToolRegistry;
-    readonly maxAttempts?: number;
-    readonly signal?: AbortSignal;
-    readonly orchestrator?: unknown;
-    readonly maxConcurrentSubRuns?: number;
-    readonly bash?: BashCapabilities;
-    readonly label?: string;
-    readonly tags?: readonly string[];
-    readonly permissions?: ToolPermissions;
-    readonly mcpCapabilities?: HarnessMcpCapabilityManifest;
-    readonly resolvedMcp?: RuntimeMcpContext;
-    readonly progress?: (event: WorkflowRunProgressEvent) => void | Promise<void>;
-  },
-  runId: RunId,
-): Promise<UnplannedRunResult<unknown>> {
-  const orchestrator = options.orchestrator;
-  if (!isRecord(orchestrator)) {
-    throw new Error("runWorkflow requires orchestrator config when workflows is an array.");
-  }
-  const harness = propertyValue(orchestrator, "harness");
-  if (harness !== undefined && typeof (harness as Harness).run !== "function") {
-    throw new Error("runWorkflow orchestrator.harness must implement run(task, ctx).");
-  }
-  const orchestratorHarness = harness === undefined ? workflowHarness : harness as Harness;
-  const orchestratorModelBinding = propertyValue(orchestrator, "model");
-  if (orchestratorModelBinding === undefined) {
-    throw new Error("runWorkflow orchestrator.model is required for workflow arrays.");
-  }
-  const orchestratorSystem = stringProperty(orchestrator, "system");
-  const orchestratorBashCapabilities = bashCapabilitiesFromUnknown(
-    propertyValue(orchestrator, "bash"),
-  ) ?? options.bash;
-  const maxConcurrentSubRuns = numberProperty(orchestrator, "maxConcurrentSubRuns") ??
-    options.maxConcurrentSubRuns ??
-    10;
-  if (!Number.isInteger(maxConcurrentSubRuns) || maxConcurrentSubRuns < 1) {
-    throw new Error("runWorkflow maxConcurrentSubRuns must be an integer >= 1.");
-  }
-
-  const resolvedWorkflowEntries = await Promise.all(
-    workflows.map(async (workflow) => {
-      const plannerResolvedSkills = await resolveRoleSkillsWithWarnings(
-        isRecord(workflow.planner) ? workflow.planner.skills : undefined,
-        options.world,
-        roleSkillResolveDefaults(workflow.planner, options.signal),
-      );
-      const workerResolvedSkills = await resolveRoleSkillsWithWarnings(
-        isRecord(workflow.worker) ? workflow.worker.skills : undefined,
-        options.world,
-        roleSkillResolveDefaults(workflow.worker, options.signal),
-      );
-      const plannerSkills = appendMcpSkills(plannerResolvedSkills.skills, options.resolvedMcp);
-      const workerSkills = appendMcpSkills(workerResolvedSkills.skills, options.resolvedMcp);
-      return {
-        workflow: workflowWithResolvedSkillIdentities(workflow, plannerSkills, workerSkills),
-        plannerSkills,
-        plannerSkillWarnings: plannerResolvedSkills.warnings,
-        workerSkills,
-        workerSkillWarnings: workerResolvedSkills.warnings,
-      };
-    }),
-  );
-  const workflowsWithResolvedSkills = resolvedWorkflowEntries.map((entry) => entry.workflow);
-  const plannerSkillsByWorkflowId = new Map(
-    resolvedWorkflowEntries.map((entry) => [entry.workflow.id, entry.plannerSkills]),
-  );
-  const workerSkillsByWorkflowId = new Map(
-    resolvedWorkflowEntries.map((entry) => [entry.workflow.id, entry.workerSkills]),
-  );
-  const plannerSkillWarningsByWorkflowId = new Map(
-    resolvedWorkflowEntries.map((entry) => [entry.workflow.id, entry.plannerSkillWarnings]),
-  );
-  const workerSkillWarningsByWorkflowId = new Map(
-    resolvedWorkflowEntries.map((entry) => [entry.workflow.id, entry.workerSkillWarnings]),
-  );
-  const available = workflowSnapshotsForOrchestrator(workflowsWithResolvedSkills, options.tools);
-  const pipelineWorkflowDefinitionHashes = available.map((entry) => entry.workflowDefinitionHash);
-  const model = isModelSlot(orchestratorModelBinding)
-    ? orchestratorModelBinding.aiSdkModel
-    : orchestratorModelBinding;
-  const orchestratorModelSlotId = isModelSlot(orchestratorModelBinding)
-    ? stringProperty(orchestratorModelBinding.metadata, "id") ??
-      stringProperty(model, "modelId") ??
-      "orchestrator"
-    : stringProperty(model, "modelId") ?? "orchestrator";
-
-  const logDir = runFilesFor(options.world).path.resolve(options.world.dataDir, "runs", runId);
-  const orchestratorScope: HarnessContext["scope"] = {
-    runId,
-    logDir,
-    role: "orchestrator",
-  };
-  const orchestratorMemoryMounts = [
-    ...pipelineMemoryMounts({
-      world: options.world,
-      workflowDefinitionHashes: pipelineWorkflowDefinitionHashes,
-      mode: "rw",
-    }),
-    ...orchestratorAvailableWorkflowMemoryMounts({
-      world: options.world,
-      workflows: available,
-    }),
-  ];
-  const orchestratorScratchMounts = scratchMountsForScope(orchestratorScope, options.world);
-  await ensureScratchMounts(orchestratorScratchMounts, options.world);
-  await ensureMemoryMounts(orchestratorMemoryMounts, options.world);
-  const orchestratorResolvedSkills = await resolveRoleSkillsWithWarnings(
-    propertyValue(orchestrator, "skills"),
-    options.world,
-    roleSkillResolveDefaults(orchestrator, options.signal),
-  );
-  const orchestratorSkills = appendMcpSkills(orchestratorResolvedSkills.skills, options.resolvedMcp);
-  const orchestratorSkillWarnings = orchestratorResolvedSkills.warnings;
-  let plannerPlanCallCount = 0;
-
-  const orchestratorToolSet = createOrchestratorTools({
-    world: options.world,
-    workflows: workflowsWithResolvedSkills,
-    tools: options.tools,
-    maxConcurrentSubRuns,
-    resultStore: {
-      backingDir: runFilesFor(options.world).path.join(logDir, "scratch", "workflow-results"),
-      mountDir: "/mnt/scratch/own/workflow-results",
-    },
-    planWorkflow: async ({ workflow, input, tools, signal }) => {
-      const combinedSignal = combineAbortSignals(options.signal, signal);
-      const workflowBashCapabilities = bashCapabilitiesForWorkflow(workflow, options.bash);
-      plannerPlanCallCount += 1;
-      const plannerRunId = `run_planner_${sha256Digest({
-        orchestratorRunId: runId,
-        workflowId: workflow.id,
-        planCall: plannerPlanCallCount,
-      }).slice(7, 23)}`;
-      const plannerLogDir = runLogDir(options.world, plannerRunId, runId);
-      const plannerSkills = plannerSkillsByWorkflowId.get(workflow.id);
-      if (plannerSkills === undefined) {
-        throw new RuntimeConfigError(
-          `runtime_config_error: resolved planner skills missing for workflow '${workflow.id}'.`,
-        );
-      }
-      const plannerSkillWarnings = plannerSkillWarningsByWorkflowId.get(workflow.id) ?? [];
-      const plannerMemoryMounts = [
-        ...workflowMemoryMounts({
-          world: options.world,
-          workflowId: workflow.id,
-          memory: workflow.memory,
-        }),
-        ...pipelineMemoryMounts({
-          world: options.world,
-          workflowDefinitionHashes: pipelineWorkflowDefinitionHashes,
-          mode: "ro",
-          includeOrg: false,
-        }),
-      ];
-      const plannerScope: HarnessContext["scope"] = {
-        runId: plannerRunId,
-        parentRunId: runId,
-        logDir: plannerLogDir,
-        role: "planner",
-      };
-      const plannerScratchMounts = scratchMountsForScope(plannerScope, options.world);
-      await ensureScratchMounts(plannerScratchMounts, options.world);
-      await ensureMemoryMounts(plannerMemoryMounts, options.world);
-      const compiled = await compileWorkflow(workflow, {
-        input,
-        tools,
-        mcpCapabilities: options.mcpCapabilities,
-        bash: workflowBashCapabilities,
-        plannerHarnessRuntime: {
-          world: options.world,
-          runId: plannerRunId,
-          parentRunId: runId,
-          logDir: plannerLogDir,
-          memoryMounts: plannerMemoryMounts,
-          scratchMounts: plannerScratchMounts,
-          skills: plannerSkills,
-          skillWarnings: plannerSkillWarnings,
-          mcpCapabilities: options.mcpCapabilities,
-          bashCapabilities: workflowBashCapabilities,
-          abortSignal: combinedSignal,
-        },
-      });
-      await registerStoredWorkflowVersion(options.world, compiled.workflowVersion);
-      return compiled;
-    },
-    readWorkflowVersion: async (workflowVersionId) => {
-      try {
-        return await readStoredWorkflowVersion(options.world, workflowVersionId);
-      } catch (error) {
-        if (isErrno(error, "ENOENT")) {
-          return undefined;
-        }
-        throw error;
-      }
-    },
-    executeWorkflowVersion: async (runOptions) => {
-      const combinedSignal = combineAbortSignals(options.signal, runOptions.signal);
-      const workerSkills = workerSkillsByWorkflowId.get(runOptions.workflow.id);
-      if (workerSkills === undefined) {
-        throw new RuntimeConfigError(
-          `runtime_config_error: resolved worker skills missing for workflow '${runOptions.workflow.id}'.`,
-        );
-      }
-      const workerSkillWarnings = workerSkillWarningsByWorkflowId.get(runOptions.workflow.id) ?? [];
-      try {
-        const workflowBashCapabilities = bashCapabilitiesForWorkflow(
-          runOptions.workflow,
-          options.bash,
-        );
-        validateRunInputAgainstWorkflowSchema(runOptions.workflow, runOptions.input);
-        const runtimeModels = runtimeModelsForWorkflow(runOptions.workflow);
-        const workerConfig = runtimeWorkerConfigForWorkflow(runOptions.workflow);
-        // Sub-run inheritance: the worker gets the parent's denies, so a
-        // delegated run can never re-enable a tool the parent forbade.
-        const inheritedPermissions: ToolPermissions | undefined =
-          options.permissions === undefined
-            ? undefined
-            : {
-                ruleset: inheritPermissions(options.permissions.ruleset, []),
-                ...(options.permissions.onAsk === undefined
-                  ? {}
-                  : { onAsk: options.permissions.onAsk }),
-              };
-        const runtimeResult = await executeWorkflowVersionWithReusePolicy({
-          world: runOptions.world,
-          workflowVersion: runOptions.workflowVersion as ExecuteWorkflowVersionOptions["workflowVersion"],
-          input: runOptions.input,
-          runId: runOptions.runId,
-          models: runtimeModels,
-          tools: runOptions.tools,
-          maxAttempts: options.maxAttempts,
-	          signal: combinedSignal,
-          workflowVersionReuse: runOptions.workflowVersionReuse,
-          ...(workerConfig.workerHarness === undefined ? {} : { workerHarness: workerConfig.workerHarness }),
-          workflowId: runOptions.workflow.id,
-          workflowMemory: runOptions.workflow.memory,
-          ...(runOptions.workflow.policy === undefined ? {} : { workflowPolicy: runOptions.workflow.policy }),
-          parentRunId: runId,
-          pipelineWorkflowDefinitionHashes,
-          workerSkills,
-          workerSkillWarnings,
-          mcpCapabilities: options.mcpCapabilities,
-          bashCapabilities: workflowBashCapabilities,
-          ...(inheritedPermissions === undefined ? {} : { permissions: inheritedPermissions }),
-          ...(options.progress === undefined ? {} : { progress: options.progress }),
-        });
-        if (runtimeResult.status === "failed") {
-          return {
-            runId: runtimeResult.runId,
-            status: "failed" as const,
-            ...(runtimeResult.output === undefined ? {} : { output: runtimeResult.output }),
-            ...(runtimeResult.outputRef === undefined ? {} : { outputRef: runtimeResult.outputRef }),
-            artifacts: runtimeResult.artifacts,
-            error: {
-              message: errorMessageFromRuntimeResult(runtimeResult),
-            },
-          };
-        }
-        return {
-          runId: runtimeResult.runId,
-          status: "completed" as const,
-          ...(runtimeResult.output === undefined ? {} : { output: runtimeResult.output }),
-          outputRef: runtimeResult.outputRef,
-          artifacts: runtimeResult.artifacts,
-        };
-      } catch (error) {
-        if (error instanceof RunFailedError) {
-          return {
-            runId: error.runId,
-            status: "failed" as const,
-            ...(error.result?.output === undefined ? {} : { output: error.result.output }),
-            ...(error.result?.artifacts === undefined ? {} : { artifacts: error.result.artifacts }),
-            // Surface the failure reason so an orchestrator agent can adapt its
-            // next call instead of blindly retrying the same failing input.
-            error: { message: error.message },
-          };
-        }
-        throw error;
-      }
-    },
-  });
-
-  const recorder = createHarnessEventRecorder({ world: options.world, runId });
-  const orchestratorTools = {
-    ...(options.tools?.toRecord() ?? {}),
-    ...(isRecord(propertyValue(orchestrator, "tools"))
-      ? propertyValue(orchestrator, "tools") as Record<string, unknown>
-      : {}),
-    ...orchestratorToolSet,
-  };
-  const harnessContext = {
-    scope: orchestratorScope,
-    session: {
-      runId,
-      role: "orchestrator" as const,
-      task: { kind: "orchestrate" as const },
-      manifest: {},
-      manifestHash: sha256Digest({}),
-      ...(orchestratorSkillWarnings.length === 0 ? {} : { warnings: orchestratorSkillWarnings }),
-    },
-    model: {
-      slotId: orchestratorModelSlotId,
-      providerId: modelProviderId(model) ?? "runtime",
-      modelId: stringProperty(model, "modelId") ?? orchestratorModelSlotId,
-      model,
-    },
-    ...(orchestratorSystem === undefined ? {} : { system: orchestratorSystem }),
-    tools: orchestratorTools,
-    bash: createBashTool(
-      withBashCapabilities(
-        bashScopeForHarness(
-          logDir,
-          orchestratorMemoryMounts,
-          orchestratorScratchMounts,
-          orchestratorSkills,
-        ),
-        orchestratorBashCapabilities,
-        options.world.files,
-      ),
-    ),
-    memoryMounts: orchestratorMemoryMounts,
-    scratchMounts: orchestratorScratchMounts,
-    skills: orchestratorSkills,
-    mounts: harnessRuntimeMounts(
-      orchestratorMemoryMounts,
-      orchestratorScratchMounts,
-      orchestratorSkills,
-    ),
-    ...(orchestratorBashCapabilities === undefined ? {} : { bashCapabilities: orchestratorBashCapabilities }),
-    durability: {
-      append: async (event) => {
-        const eventWithWarnings = eventWithSessionWarnings(event, orchestratorSkillWarnings);
-        if (eventWithWarnings.payload === undefined) {
-          throw new TypeError("Little Workflow recorder requires an inline Harness event payload.");
-        }
-        await recorder.append({
-          type: eventWithWarnings.type,
-          appendIdempotencyKey: eventWithWarnings.appendIdempotencyKey,
-          ...(eventWithWarnings.occurrenceId === undefined ? {} : { occurrenceId: eventWithWarnings.occurrenceId }),
-          payload: eventWithWarnings.payload,
-        });
-      },
-      priorEvents: async (query) => {
-        const events = await recorder.priorEvents(query?.runId ?? runId);
-        const queryType = query?.type;
-        return queryType === undefined
-          ? events as never
-          : events.filter((event) => isEventEnvelope(event) && normalizeHarnessEventType(event.type) ===
-            normalizeHarnessEventType(queryType)) as never;
-      },
-    },
-    recorder,
-    abortSignal: options.signal ?? new AbortController().signal,
-    // The policy gates the orchestrator's own tool calls (plan/run/start). Each
-    // sub-run inherits the parent's denies below, at the executeWorkflowVersion
-    // delegate. Planner (bash-only) and fixer (internal) are intentionally not
-    // gated — the policy targets the autonomous, delegating actors.
-    ...(options.permissions === undefined ? {} : { permissions: workflowToolPermissions(options.permissions) }),
-  } as RuntimeHarnessContext;
-
-  const manifest = orchestratorManifest({
-    harnessId: harnessIdFor(orchestratorHarness),
-    orchestratorModelSlotId,
-    ...(orchestratorSystem === undefined ? {} : { systemPrompt: orchestratorSystem }),
-    skills: orchestratorSkills.map(skillManifestIdentity),
-    mcpCapabilities: options.mcpCapabilities,
-    availableWorkflows: available.map((entry) => ({
-      id: entry.id,
-      definitionHash: entry.workflowDefinitionHash,
-    })),
-    toolRegistry: options.tools,
-    memoryStoreIds: orchestratorMemoryMounts.map((mount) => mount.storeId),
-    bashCapabilities: orchestratorBashCapabilities,
-    maxConcurrentSubRuns,
-  });
-
-  await options.world.appendEvent(runId, {
-    type: "RunStarted",
-    payload: stripUndefined({
-      workflowVersionId: "orchestrated",
-      input: options.input,
-      label: resolveRunLabel({ runLabel: options.label, id: "orchestrated" }),
-      tags: options.tags ?? [],
-    }),
-  });
-  const manifestHash = hashHarnessManifest(manifest);
-  const skillContents = orchestratorSkills.length === 0
-    ? undefined
-    : await readSkillContents(orchestratorSkills);
-  const runHarnessContext: RuntimeHarnessContext = {
-    ...harnessContext,
-    session: {
-      runId,
-      role: "orchestrator",
-      task: { kind: "orchestrate" },
-      manifest,
-      manifestHash,
-      ...(orchestratorSkillWarnings.length === 0 ? {} : { warnings: orchestratorSkillWarnings }),
-      ...(skillContents === undefined ? {} : { skillContents }),
-    },
-  };
-
-  const sessionWrappedOrchestratorHarness: Harness = {
-    ...(orchestratorHarness.harnessId === undefined ? {} : { harnessId: orchestratorHarness.harnessId }),
-    run: async (task, ctx) => {
-      const taskResult = await orchestratorHarness.run(task, ctx);
-      if (taskResult.kind === "delegate_to_default" && orchestratorHarness === workflowHarness) {
-        throw new RuntimeConfigError(
-          "runtime_config_error: orchestrator harness delegated to default without an orchestrator default runtime.",
-        );
-      }
-      if (taskResult.kind !== "orchestrate" && taskResult.kind !== "delegate_to_default") {
-        throw new RuntimeConfigError(
-          `runtime_config_error: orchestrator harness returned '${taskResult.kind}' for orchestrate task.`,
-        );
-      }
-      return taskResult;
-    },
-  };
-
-  const taskResult = await raceSignal(
-    () => runWorkflowHarnessWithSession(
-      sessionWrappedOrchestratorHarness as never,
-      {
-        kind: "orchestrate",
-        available,
-        input: options.input,
-      } as never,
-      runHarnessContext as never,
-    ) as Promise<HarnessResult>,
-    options.signal,
-  );
-
-  const orchestratorResult = taskResult.kind === "delegate_to_default"
-    ? await runDelegatedDefaultOrchestratorHarness()
-    : taskResult;
-  if (orchestratorResult.kind !== "orchestrate") {
-    throw new RuntimeConfigError(
-      `runtime_config_error: orchestrator harness returned '${orchestratorResult.kind}' for orchestrate task.`,
-    );
-  }
-
-  const events = await options.world.listEvents(runId);
-  const state = materializeRunStateFromEvents(runId, events);
-  return {
-    runId,
-    workflowVersionId: "orchestrated",
-    status: "completed",
-    output: orchestratorResult.output,
-    usage: state.usage,
-    events,
-    artifacts: [],
-  };
-
-  async function runDelegatedDefaultOrchestratorHarness(): Promise<HarnessResult> {
-    const defaultManifest = { ...manifest, harnessId: harnessIdFor(workflowHarness) };
-    const defaultRecorder = createHarnessEventRecorder({
-      world: options.world,
-      runId,
-      skipManifestDriftCheck: true,
-    });
-    const defaultHarnessContext = {
-      ...runHarnessContext,
-      recorder: defaultRecorder,
-      durability: {
-        append: async (event: Parameters<HarnessContext["durability"]["append"]>[0]) => {
-          const eventWithWarnings = eventWithSessionWarnings(event, orchestratorSkillWarnings);
-          if (eventWithWarnings.payload === undefined) {
-            throw new TypeError("Little Workflow recorder requires an inline Harness event payload.");
-          }
-          await defaultRecorder.append({
-            type: eventWithWarnings.type,
-            appendIdempotencyKey: eventWithWarnings.appendIdempotencyKey,
-            ...(eventWithWarnings.occurrenceId === undefined ? {} : { occurrenceId: eventWithWarnings.occurrenceId }),
-            payload: eventWithWarnings.payload,
-          });
-        },
-        priorEvents: async (query?: { readonly runId?: string; readonly type?: string }) => {
-          const events = await defaultRecorder.priorEvents(query?.runId ?? runId);
-          const queryType = query?.type;
-          return queryType === undefined
-            ? events as never
-            : events.filter((event) => isEventEnvelope(event) && normalizeHarnessEventType(event.type) ===
-              normalizeHarnessEventType(queryType)) as never;
-        },
-      },
-      session: {
-        runId,
-        role: "orchestrator" as const,
-        task: { kind: "orchestrate" as const },
-        manifest: defaultManifest,
-        manifestHash: hashHarnessManifest(defaultManifest),
-        ...(orchestratorSkillWarnings.length === 0 ? {} : { warnings: orchestratorSkillWarnings }),
-        ...(skillContents === undefined ? {} : { skillContents }),
-      },
-    };
-    const result = await runWorkflowHarnessWithSession(
-      workflowHarness as never,
-      {
-        kind: "orchestrate",
-        available,
-        input: options.input,
-      } as never,
-      defaultHarnessContext as never,
-    );
-    if (result.kind === "delegate_to_default") {
-      throw new RuntimeConfigError(
-        "runtime_config_error: workflowHarness delegated orchestrator task to default runtime.",
-      );
-    }
-    return result;
-  }
-}
 
 function runtimeModelsForWorkflow(
   workflow: CompilableWorkflowDefinition,
@@ -1768,24 +1196,14 @@ async function workerHarnessEnvironment(
 }> {
   const workflowId = options.workflowId ?? "workflow";
   const workflowMode = options.workflowMemory?.workflow;
-  const memoryMounts = [
-    ...workflowMemoryMounts({
-      world: options.world,
-      workflowId,
-      memory: {
-        ...options.workflowMemory,
-        workflow: workflowMode === "none" ? "none" : "ro",
-      },
-    }),
-    ...(options.pipelineWorkflowDefinitionHashes === undefined
-      ? []
-      : pipelineMemoryMounts({
-          world: options.world,
-          workflowDefinitionHashes: options.pipelineWorkflowDefinitionHashes,
-          mode: options.parentRunId === undefined ? "rw" : "ro",
-          includeOrg: false,
-        })),
-  ];
+  const memoryMounts = workflowMemoryMounts({
+    world: options.world,
+    workflowId,
+    memory: {
+      ...options.workflowMemory,
+      workflow: workflowMode === "none" ? "none" : "ro",
+    },
+  });
   const scratchMounts = scratchMountsForScope(scope, options.world);
   await ensureScratchMounts(scratchMounts.filter((mount) => mount.mode === "rw"), options.world);
   await ensureMemoryMounts(memoryMounts, options.world);
@@ -2472,25 +1890,17 @@ async function executePartialPlannerReuseReplay(options: {
   readonly runId: RunId;
   readonly outerLoopId?: string;
   readonly parentRunId?: RunId;
-  readonly pipelineWorkflowDefinitionHashes?: readonly string[];
-  readonly preResolvedWorkerSkills?: HarnessContext["skills"];
-  readonly preResolvedWorkerSkillWarnings?: readonly WorkflowSkillWarning[];
   readonly mcpCapabilities?: HarnessMcpCapabilityManifest;
   readonly resolvedMcp?: RuntimeMcpContext;
   readonly bash?: BashCapabilities;
   readonly workflowVersionId: string;
   readonly progress?: (event: WorkflowRunProgressEvent) => void | Promise<void>;
 }): Promise<UnplannedRunResult<unknown>> {
-  const workerResolvedSkills = options.preResolvedWorkerSkills === undefined
-    ? await resolveRoleSkillsWithWarnings(
-      isRecord(options.workflow.worker) ? options.workflow.worker.skills : undefined,
-      options.world,
-      roleSkillResolveDefaults(options.workflow.worker, options.signal),
-    )
-    : {
-        skills: options.preResolvedWorkerSkills,
-        warnings: options.preResolvedWorkerSkillWarnings ?? [],
-      };
+  const workerResolvedSkills = await resolveRoleSkillsWithWarnings(
+    isRecord(options.workflow.worker) ? options.workflow.worker.skills : undefined,
+    options.world,
+    roleSkillResolveDefaults(options.workflow.worker, options.signal),
+  );
   const workerSkills = appendMcpSkills(workerResolvedSkills.skills, options.resolvedMcp);
   const workerSkillWarnings = workerResolvedSkills.warnings;
   const workflowForExecution = workflowWithResolvedSkillIdentities(
@@ -2547,9 +1957,6 @@ async function executePartialPlannerReuseReplay(options: {
     workerSkillWarnings,
     mcpCapabilities: options.mcpCapabilities,
     ...(options.parentRunId === undefined ? {} : { parentRunId: options.parentRunId }),
-    ...(options.pipelineWorkflowDefinitionHashes === undefined
-      ? {}
-      : { pipelineWorkflowDefinitionHashes: options.pipelineWorkflowDefinitionHashes }),
     maxAttempts: options.maxAttempts,
     signal: executionCancellation.signal,
     outerLoopId: options.outerLoopId,
@@ -2609,10 +2016,7 @@ async function runWorkflowCycleUnfenced(
     readonly signal?: AbortSignal;
     readonly timeout?: string | number;
     readonly parentRunId?: RunId;
-    readonly pipelineWorkflowDefinitionHashes?: readonly string[];
     readonly workflowVersionReuseStrategy?: import("./workflow-version-reuse.js").WorkflowVersionReuseStrategy;
-    readonly preResolvedWorkerSkills?: HarnessContext["skills"];
-    readonly preResolvedWorkerSkillWarnings?: readonly WorkflowSkillWarning[];
     readonly bash?: BashCapabilities;
     readonly label?: string;
     readonly tags?: readonly string[];
@@ -2624,7 +2028,6 @@ async function runWorkflowCycleUnfenced(
   promptNote: string | undefined,
   outerLoopId: string | undefined = undefined,
 ): Promise<UnplannedRunResult<unknown>> {
-    assertVirtualSkills(options.preResolvedWorkerSkills, options.world);
     const startedAt = Date.now();
     const timeoutMs = timeoutMsFor(options.timeout);
     const existingTerminalFailure = await existingRunWorkflowTerminalFailure(
@@ -2682,9 +2085,6 @@ async function runWorkflowCycleUnfenced(
         runId,
         outerLoopId,
         parentRunId: options.parentRunId,
-        pipelineWorkflowDefinitionHashes: options.pipelineWorkflowDefinitionHashes,
-        preResolvedWorkerSkills: options.preResolvedWorkerSkills,
-        preResolvedWorkerSkillWarnings: options.preResolvedWorkerSkillWarnings,
         mcpCapabilities: options.mcpCapabilities,
         resolvedMcp: options.resolvedMcp,
         bash: options.bash,
@@ -2702,16 +2102,11 @@ async function runWorkflowCycleUnfenced(
       options.world,
       roleSkillResolveDefaults(workflow.planner, options.signal),
     );
-    const workerResolvedSkills = options.preResolvedWorkerSkills === undefined
-      ? await resolveRoleSkillsWithWarnings(
-        isRecord(workflow.worker) ? workflow.worker.skills : undefined,
-        options.world,
-        roleSkillResolveDefaults(workflow.worker, options.signal),
-      )
-      : {
-          skills: options.preResolvedWorkerSkills,
-          warnings: options.preResolvedWorkerSkillWarnings ?? [],
-        };
+    const workerResolvedSkills = await resolveRoleSkillsWithWarnings(
+      isRecord(workflow.worker) ? workflow.worker.skills : undefined,
+      options.world,
+      roleSkillResolveDefaults(workflow.worker, options.signal),
+    );
     const plannerSkills = plannerResolvedSkills.skills;
     const plannerSkillWarnings = plannerResolvedSkills.warnings;
     const plannerSkillsWithMcp = appendMcpSkills(plannerSkills, options.resolvedMcp);
@@ -2723,21 +2118,11 @@ async function runWorkflowCycleUnfenced(
       workerSkills,
     );
     const bashCapabilities = bashCapabilitiesForWorkflow(workflowForCompile, options.bash);
-    const plannerMemoryMounts = [
-      ...workflowMemoryMounts({
-        world: options.world,
-        workflowId: workflowForCompile.id,
-        memory: workflowForCompile.memory,
-      }),
-      ...(options.pipelineWorkflowDefinitionHashes === undefined
-        ? []
-        : pipelineMemoryMounts({
-            world: options.world,
-            workflowDefinitionHashes: options.pipelineWorkflowDefinitionHashes,
-            mode: options.parentRunId === undefined ? "rw" : "ro",
-            includeOrg: false,
-          })),
-    ];
+    const plannerMemoryMounts = workflowMemoryMounts({
+      world: options.world,
+      workflowId: workflowForCompile.id,
+      memory: workflowForCompile.memory,
+    });
     const plannerScope: HarnessContext["scope"] = {
       runId,
       ...(options.parentRunId === undefined ? {} : { parentRunId: options.parentRunId }),
@@ -3010,9 +2395,6 @@ async function runWorkflowCycleUnfenced(
         workerSkillWarnings,
         mcpCapabilities: options.mcpCapabilities,
         ...(options.parentRunId === undefined ? {} : { parentRunId: options.parentRunId }),
-        ...(options.pipelineWorkflowDefinitionHashes === undefined
-          ? {}
-          : { pipelineWorkflowDefinitionHashes: options.pipelineWorkflowDefinitionHashes }),
         maxAttempts: options.maxAttempts,
         signal: executionCancellation.signal,
         outerLoopId,
@@ -3120,9 +2502,6 @@ async function runWorkflowCycleUnfenced(
       workerSkillWarnings,
       mcpCapabilities: options.mcpCapabilities,
       ...(options.parentRunId === undefined ? {} : { parentRunId: options.parentRunId }),
-      ...(options.pipelineWorkflowDefinitionHashes === undefined
-        ? {}
-        : { pipelineWorkflowDefinitionHashes: options.pipelineWorkflowDefinitionHashes }),
       maxAttempts: options.maxAttempts,
       signal: executionCancellation.signal,
       outerLoopId,
@@ -3300,7 +2679,7 @@ function assertSingleWorkflow(
   workflow: WorkflowRunTarget,
 ): asserts workflow is RunnableWorkflowDefinition {
   if (Array.isArray(workflow)) {
-    throw new Error("runWorkflow orchestration mode arrives after alpha.");
+    throw new Error("runWorkflow only supports a single workflow.");
   }
   if (isRecord(workflow) && "workflows" in workflow) {
     throw new Error("runWorkflow only supports a single workflow in alpha.");
@@ -4087,7 +3466,6 @@ async function executeWorkflowVersionUnlocked(
     assertWorkflowVersionInputMatches(
       lockedWorkflowVersion,
       options.input,
-      options.workflowVersionReuse,
     );
     events = await appendRunStartEvents(options, runId, workflowVersionId);
   }
@@ -4107,7 +3485,6 @@ async function executeWorkflowVersionUnlocked(
         assertWorkflowVersionInputMatches(
           lockedWorkflowVersion,
           options.input,
-          options.workflowVersionReuse,
         );
       } else {
         assertPlannerReuseDecisionInputHashMatches(
@@ -4364,28 +3741,12 @@ async function executeWorkflowVersionUnlocked(
 function assertWorkflowVersionInputMatches(
   workflowVersion: LockedRuntimeWorkflowVersion,
   input: unknown,
-  policy: WorkflowVersionReusePolicy | undefined,
 ): void {
-  if (workflowVersion.lock.inputBinding !== "required") {
-    return;
-  }
-  try {
-    assertWorkflowVersionInputCompatible({
-      policy: policy ?? "exact",
-      plannedInputHash: workflowVersion.lock.inputHash,
-      plannedInputStructure: workflowVersion.lock.plannedInputStructure,
-      plannedInputStructureHash: workflowVersion.lock.plannedInputStructureHash,
-      runInput: input,
-      adaptiveArrayPaths: adaptiveArrayPathsForWorkflow(workflowVersion.lwir),
-    });
-  } catch (error) {
-    const message = error instanceof Error
-      ? error.message
-      : "WorkflowVersion planned input does not match run input.";
-    if (message === "WorkflowVersion planned input hash does not match run input.") {
-      throw new RuntimeIntegrityError("WorkflowVersion inputHash does not match run input.");
-    }
-    throw new RuntimeIntegrityError(message);
+  if (
+    workflowVersion.lock.inputBinding === "required" &&
+    workflowVersion.lock.inputHash !== sha256Digest(input)
+  ) {
+    throw new RuntimeIntegrityError("WorkflowVersion inputHash does not match run input.");
   }
 }
 
@@ -4457,46 +3818,6 @@ function assertWorkflowVersionExecutionCapabilitiesCompatible(
       "capability_drift: bash capability changed for locked WorkflowVersion. Re-run runWorkflow() to compile a fresh WorkflowVersion against the current capability set.",
     );
   }
-}
-
-function adaptiveArrayPathsForWorkflow(workflow: LwirWorkflow): readonly AdaptiveArrayPath[] {
-  const paths: AdaptiveArrayPath[] = [];
-  collectAdaptiveArrayPaths(workflow.steps, paths);
-  return paths;
-}
-
-function collectAdaptiveArrayPaths(
-  steps: readonly LwirStep[],
-  paths: AdaptiveArrayPath[],
-): void {
-  for (const step of steps) {
-    if (step.uses === "parallel") {
-      const config = configFor(step);
-      const cardinality = propertyValue(config, "cardinality");
-      const path = typeof config.items === "string"
-        ? simpleInputPathExpression(config.items)
-        : undefined;
-      if (
-        path !== undefined &&
-        isRecord(cardinality) &&
-        cardinality.kind === "matches_items" &&
-        typeof config.maxBranches === "number" &&
-        Number.isInteger(config.maxBranches)
-      ) {
-        paths.push({ path, maxBranches: config.maxBranches });
-      }
-    }
-    collectAdaptiveArrayPaths(step.steps ?? [], paths);
-  }
-}
-
-function simpleInputPathExpression(value: string): readonly string[] | undefined {
-  const match = /^\s*\{\{\s*input((?:\.[A-Za-z_$][\w$-]*)+)\s*\}\}\s*$/u.exec(value);
-  const suffix = match?.[1];
-  if (suffix === undefined) {
-    return undefined;
-  }
-  return suffix.slice(1).split(".");
 }
 
 async function withRunExecutionFence<T>(

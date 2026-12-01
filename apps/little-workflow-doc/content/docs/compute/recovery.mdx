@@ -141,42 +141,14 @@ full deadline inventory. Only an uninterrupted full-policy-horizon monotonic
 run can create the receipt that clears quarantine; restart, takeover, clock
 anomaly, or primary change restarts that proof from zero.
 
-The M1 exit profile must qualify real two-node primary failover and forward and
-backward clock steps at every irreversible time path, while publishing
-uncertainty, cut-lag, paused-admission, and late-expiry telemetry. Later M4/M8
-profiles requalify the installation's specific HA, STONITH, and provider
-bindings; they do not substitute for the baseline M1 proof.
+The two-node primary failover and clock-step qualification (the M1 safe-time
+failover gate) was cut from the Little Compute roadmap on 2026-10-23, together with
+the rolling-upgrade and HA backup/restore gates. The database safe-time guard
+described above stays: the single-node runtime depends on it. There is no
+supported multi-node or HA profile; see [Status](/docs/compute/status).
 
 ## Backup/restore promotion
 
-`little-compute-ha-backup-restore` packages the physical PostgreSQL
-backup/restore gate. Its `qualify-local` operation runs an already-present
-PostgreSQL 17 or 18 image through streamed `pg_basebackup`,
-`pg_verifybackup`, restore, safe-time uncertainty, stale-authority rejection,
-fresh-authority issuance, RPO/RTO measurement, and bounded owned-resource
-cleanup. That evidence is intentionally `local_physical` and can never make a
-production claim.
-
-`qualify-production` runs the same proof across two distinct named Podman
-connections. It writes a run-specific repository only from the source host,
-verifies that backup before stopping the source, mounts the repository
-read-only on the restore host, and copies it into a restore-owned volume.
-Source, restore, and repository identity digests must be pairwise distinct;
-the later external attestation still proves their actual failure-domain
-separation. The repository is retained rather than deleted so an independent
-immutable-store authority can seal and attest it.
-
-Production evidence remains blocked until `verify-promotion` re-reads its
-read-only raw artifacts and verifies a separately signed Ed25519 attestation
-under an independently pinned trust policy. The attestation binds the exact
-evidence, image, portable-HA manifest, source host, restore host, backup
-repository, immutable evidence store, policy sequence, revocation epoch, and
-validity window. Source, restore, and backup repository must be different
-identities and different in every failure-domain class required by policy.
-RPO must be exactly zero, measured restore duration must meet both RTO limits,
-and evidence retention must remain long enough at verification time.
-
-The raw evidence keeps its external-attestation blocker. Only the derived
-create-once promotion receipt is eligible, and release automation must
-reproduce it from the evidence, attestation, policy, and current anti-rollback
-floors rather than trusting a receipt file by itself.
+The HA backup/restore qualification and its promotion verifier were cut from the Little Compute roadmap on 2026-10-23.
+`little-compute-ha-backup-restore` refuses to start. PostgreSQL and the artifact
+store remain the durable data boundaries. See [Status](/docs/compute/status).

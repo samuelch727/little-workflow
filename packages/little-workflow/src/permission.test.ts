@@ -9,8 +9,8 @@ import {
 describe("evaluateToolPermission", () => {
   it("allows by default when nothing matches (opt-in policy)", () => {
     expect(evaluateToolPermission([], "bash")).toBe("allow");
-    const onlyRunWorkflow: PermissionRuleset = [{ tool: "run_workflow", action: "deny" }];
-    expect(evaluateToolPermission(onlyRunWorkflow, "bash")).toBe("allow");
+    const onlyLookupOrder: PermissionRuleset = [{ tool: "lookup_order", action: "deny" }];
+    expect(evaluateToolPermission(onlyLookupOrder, "bash")).toBe("allow");
   });
 
   it("deny short-circuits — most restrictive wins over a broad allow", () => {
@@ -23,9 +23,9 @@ describe("evaluateToolPermission", () => {
   });
 
   it("asks when an ask matches and no deny does", () => {
-    const rules: PermissionRuleset = [{ tool: "run_*", action: "ask" }];
-    expect(evaluateToolPermission(rules, "run_workflow")).toBe("ask");
-    expect(evaluateToolPermission(rules, "plan_workflow")).toBe("allow");
+    const rules: PermissionRuleset = [{ tool: "lookup_*", action: "ask" }];
+    expect(evaluateToolPermission(rules, "lookup_order")).toBe("ask");
+    expect(evaluateToolPermission(rules, "read_customer")).toBe("allow");
   });
 });
 
@@ -33,8 +33,8 @@ describe("matchToolGlob", () => {
   it("matches wildcards and exact names, with regex chars escaped", () => {
     expect(matchToolGlob("*", "anything")).toBe(true);
     expect(matchToolGlob("bash*", "bash.run")).toBe(true);
-    expect(matchToolGlob("run_workflow", "run_workflow")).toBe(true);
-    expect(matchToolGlob("run_workflow", "plan_workflow")).toBe(false);
+    expect(matchToolGlob("lookup_order", "lookup_order")).toBe(true);
+    expect(matchToolGlob("lookup_order", "lookup_customer")).toBe(false);
     expect(matchToolGlob("a.b", "axb")).toBe(false); // '.' is literal, not a wildcard
   });
 });

@@ -22,11 +22,8 @@ import { HarnessInputError } from "../errors.js";
  * Excess calls WAIT for a slot (FIFO) rather than failing: model-issued tool calls must not
  * fail because of pacing. Only the queue bound fails, and it names the budget.
  *
- * The waiting algorithm is ported from the concurrency gate the (now deprecated)
- * orchestrator used for `maxConcurrentSubRuns` (`little-workflow` `src/orchestrator.ts:587`)
- * — retiring that surface must not lose the bound. It is extended here with a per-acquire
- * limit, the queue bound, and a synchronous fast path (an uncontended call invokes the task
- * in the caller's own tick, so a single workflow tool call gains no latency).
+ * Each acquire uses its own limits. An uncontended call invokes the task
+ * synchronously in the caller's tick.
  *
  * The registry entry is deleted as soon as a session has no active and no waiting run, so
  * the module-level map holds only in-flight sessions.

@@ -10,7 +10,6 @@ import {
   checkHarnessManifestDrift,
   fixerManifest,
   hashHarnessManifest,
-  orchestratorManifest,
   plannerManifest,
   workerManifest,
 } from "./manifests.js";
@@ -89,24 +88,6 @@ describe("manifest builders", () => {
 
     expect(first.skillsHash).not.toBe(second.skillsHash);
     expect(hashHarnessManifest(first)).not.toBe(hashHarnessManifest(second));
-  });
-
-  it("sorts available workflows and memory store ids", () => {
-    const manifest = orchestratorManifest({
-      harnessId: "workflowHarness@1.0.0",
-      orchestratorModelSlotId: "gpt-5",
-      systemPrompt: "Orchestrate.",
-      skills: [],
-      availableWorkflows: [
-        { id: "zeta", definitionHash: "sha256:z" },
-        { id: "alpha", definitionHash: "sha256:a" },
-      ],
-      memoryStoreIds: ["workflow:zeta", "org", "workflow:alpha"],
-      maxConcurrentSubRuns: 4,
-    });
-
-    expect(manifest.availableWorkflows.map((workflow) => workflow.id)).toEqual(["alpha", "zeta"]);
-    expect(manifest.memoryStoreIds).toEqual(["org", "workflow:alpha", "workflow:zeta"]);
   });
 
   it("changes tools hash when the registry snapshot changes", () => {
@@ -223,17 +204,6 @@ describe("manifest builders", () => {
     expect(JSON.stringify(first)).not.toContain("Search Figma files");
   });
 
-  it("omits absent MCP capability hashes from orchestrator manifests", () => {
-    const manifest = orchestratorManifest({
-      harnessId: "workflowHarness@1.0.0",
-      orchestratorModelSlotId: "gpt-5",
-      availableWorkflows: [{ id: "support.mcp", definitionHash: "sha256:wf" }],
-      maxConcurrentSubRuns: 2,
-    });
-
-    expect(Object.hasOwn(manifest, "mcpCapabilitiesHash")).toBe(false);
-    expect(() => hashHarnessManifest(manifest)).not.toThrow();
-  });
 });
 
 describe("checkHarnessManifestDrift", () => {

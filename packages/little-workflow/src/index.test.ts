@@ -25,7 +25,6 @@ const ROOT_VALUES = [
   "output",
   "readWorkflowVersion",
   "replayRun",
-  "runOrchestration",
   "runPinnedCodeWorkflow",
   "runWorkflow",
   "skill",

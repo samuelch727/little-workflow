@@ -1,5 +1,5 @@
 /**
- * Shared candidate + hiring-post contract for hiring-candidates.
+ * Schema for fictional candidate records.
  *
  * Pure data + pure validators so the run script, the stub generator, and the
  * tests all agree on one source of truth for the dataset shape and the allowed

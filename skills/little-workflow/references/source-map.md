@@ -7,7 +7,7 @@ The paths below are repository paths. An installed package has no `src/` and no 
 | Task | Source files |
 | --- | --- |
 | Public exports | `packages/little-workflow/src/index.ts` (root, pinned by `src/index.test.ts`), `packages/little-workflow/src/entries/` (`lwir.ts`, `eval.ts`, `internals.ts`), `packages/little-workflow/src/scaffold.ts` |
-| Authoring types and factories (`defineWorkflow`, `runWorkflow`, `runOrchestration`, `RunWorkflowOptions`) | `packages/little-workflow/src/authoring.ts`; fixed plans in `packages/little-workflow/src/fixed-plan.ts` |
+| Authoring types and factories (`defineWorkflow`, `runWorkflow`, `RunWorkflowOptions`) | `packages/little-workflow/src/authoring.ts`; fixed plans in `packages/little-workflow/src/fixed-plan.ts` |
 | Run workflow and execute workflow versions | `packages/little-workflow/src/runtime.ts` |
 | Little Harness adapter (`asHarnessWorkflow`, `outputSummary` cap) | `packages/little-workflow/src/harness-workflow.ts` |
 | Folder workflows (`loadWorkflow`, tool/skill discovery, import-graph identity, `little test` name resolution) | `packages/little-workflow/src/workspace/` (`load-workflow.ts`, `discover-tools.ts`, `discover-skills.ts`, `import-graph.ts`, `resolve-workflow-reference.ts`) |
@@ -26,7 +26,6 @@ The paths below are repository paths. An installed package has no `src/` and no 
 | Scratch mounts | `packages/little-workflow/src/scratch.ts` |
 | Harness integration | `packages/little-workflow/src/harness/`, `packages/little-workflow/src/runtime.ts`; default worker harness (incl. `code.run` refusal) in `packages/little-harness/src/workflow-harness/workflow-harness.ts` |
 | Harness-side workflow tools (tool naming, result compaction, `workflowBudgets` gate) | `packages/little-harness/src/workflows.ts`, `packages/little-harness/src/utils/workflow-concurrency.ts` |
-| Orchestrator tools (deprecated) | `packages/little-workflow/src/orchestrator.ts` |
 | Replay and run state | `packages/little-workflow/src/replay.ts`, `packages/little-workflow/src/run-state.ts` |
 | CLI | `packages/little-workflow/src/cli-core.ts` (dispatch, `validate`/`run`/`test`/`events`/`replay`/`report`), `packages/little-workflow/src/cli/workflow-commands.ts` + `workflow-scaffold.ts` (`init`/`add`), `packages/little-workflow/src/cli.ts` |
 

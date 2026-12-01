@@ -53,21 +53,7 @@ await runWorkflow(candidateReview, input, {
   world,
   tools,
 });
-
-// DEPRECATED (LWF_DEP_ORCHESTRATOR): array of workflows → Orchestrator session
-await runOrchestration({
-  world,
-  workflows: [candidateReview, candidateScoring],
-  input,
-  tools,
-  orchestrator: {
-    model: openai("gpt-5"),
-    system: "Orchestrate candidate evaluation. Plan once, run in parallel.",
-  },
-});
 ```
-
-The array form still runs in this release. It is the deprecated orchestrator surface and is scheduled to be unexported in the next minor release. Both forms use the same harness machinery; `task.kind` determines which role is active.
 
 ## Harness — The Agent Runtime
 
@@ -85,30 +71,17 @@ See [Harness Implementation](https://little-stack.dev/docs/workflow/v0.1.0-alpha
 
 > **The word "Harness" is overloaded.** In Little Workflow it is a per-role runtime *primitive* — the `workflowHarness` each role runs in. In Little Harness it is the whole *product* (`createHarness`). They are related but distinct; see the [Little Harness docs](https://github.com/samuelch727/little-workflow/tree/main/packages/little-harness) for the product. The default `workflowHarness` is in fact implemented on top of Little Harness.
 
-## The Four Roles
+## Workflow Roles
 
 Every role runs the same harness machinery — discriminated by `task.kind`:
 
 | Role | `task.kind` | Scope | Configured at |
 |---|---|---|---|
 | **Planner** | `"plan"` | One per workflow run | `WorkflowDefinition.planner` |
-| **Orchestrator** *(deprecated)* | `"orchestrate"` | One per pipeline run | `RunWorkflowOptions.orchestrator` |
 | **Worker** | `"execute_step"` | One per LWIR step | `WorkflowDefinition.worker` (defaults to `workflowHarness`) |
 | **Fixer** | `"fix_step"` | On-demand when a `code.run` step fails | LWIR step's `onFailure.fixer` field |
 
-The Planner and Orchestrator are run-level decision-makers. The Worker runs once per step. The Fixer runs only when a `code.run` step fails and declared a fixer config.
-
-### Orchestrator tools
-
-> **Deprecated.** These tools belong to the orchestrator surface (`LWF_DEP_ORCHESTRATOR`). New code composes workflows with [`asHarnessWorkflow` and `createHarness({ workflows })`](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness), where each workflow is its own typed tool.
-
-When `workflows` is an array, the Orchestrator's harness session receives three SDK-injected tools:
-
-- `plan_workflow(workflowId, input) → workflowVersionId` — drafts LWIR for one workflow; returns a locked version id
-- `run_workflow(workflowVersionId, input) → output` — executes a version; call many times with different inputs (plan-once-run-many)
-- `start_workflow(workflowId, input) → output` — convenience: plan + run in one shot
-
-The Orchestrator decides when to reuse a `WorkflowVersion` vs plan a new one. For N items sharing the same workflow shape, the pattern is `plan_workflow` once + `run_workflow` × N in parallel.
+The Planner makes decisions for the run. The Worker runs once per step. The Fixer runs only when a `code.run` step fails and declared a fixer config.
 
 ## Memory Stores and Run Scratch
 
@@ -118,15 +91,13 @@ Two storage surfaces are mounted into every harness session:
 
 ```
 /mnt/memory/workflow/   (rw by that workflow's planner; lessons accumulate across runs)
-/mnt/memory/pipeline/   (rw by the orchestrator; pipeline-level notes)
 /mnt/memory/org/        (ro by all roles; org-wide runbooks and policies)
 ```
 
-**Run Scratch** — ephemeral, top-down context passing within one pipeline run:
+**Run Scratch** — ephemeral, top-down context passing within a workflow run:
 
 ```
 /mnt/scratch/own/                (rw; this role's working area)
-/mnt/scratch/from-orchestrator/  (ro; context the orchestrator wrote before spawning)
 /mnt/scratch/from-planner/       (ro; context the planner wrote before workers start)
 /mnt/scratch/peer-steps/         (ro; outputs of sibling steps in the current run)
 ```
@@ -167,9 +138,9 @@ RunCompleted
 
 **Three manifests** are stored in `harness.session.started` events — one per role:
 
-- `OrchestratorManifest` — harness id, model, system hash, available workflow definition hashes, tool registry hash, memory store ids
 - `PlannerManifest` — same fields scoped to the planner session + `workflowDefinitionHash`
-- `WorkerManifest` — both `workflowDefinitionHash` AND `workflowVersionId` (the LWIR being executed), plus step config hash
+- `WorkerManifest` — workflow definition, workflow version, and step config hashes
+- `FixerManifest` — worker manifest with the fixer model, prompt and attempt limit
 
 On resume, the SDK recomputes each manifest and compares to the stored hash. Any change — model swap, system prompt edit, tool schema change, workflow definition change — triggers a `CapabilityDriftError` before execution resumes (fail-closed policy).
 
@@ -201,7 +172,7 @@ Per-step memoization now applies at two levels:
 1. **Step level** — a `StepCompleted` event is the unit of durability; completed steps are never re-executed on resume.
 2. **Harness session level** — every `harness.model.called` and `harness.tool_call.started` is event-logged; on resume, committed calls are fast-forwarded without re-invoking.
 
-A crashed orchestrator session resumes by replaying completed tool calls and re-dispatching the ones that never got a `Succeeded` response. A crashed planner session re-runs the in-flight model turn from its last committed state.
+A crashed planner session re-runs the in-flight model turn from its last committed state.
 
 ## Artifacts and Events
 

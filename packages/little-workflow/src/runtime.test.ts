@@ -17,7 +17,6 @@ import {
   createToolRegistry,
   localWorld,
   model,
-  runOrchestration,
   runWorkflow,
   skill,
 } from "./index.js";
@@ -470,70 +469,6 @@ Use this skill.
     expect(result.status).toBe("completed");
   });
 
-  it("mounts orchestrator skills under .agents/skills and bash reads them from the default cwd", async () => {
-    const world = await tempWorld();
-    const skillDir = await writeRuntimeSkill(join(world.dataDir, "local-skills"), "orchestrator-guide");
-    const workflow = createLittleWorkflow({
-      id: "runtime.orchestrator-relative-skill",
-      inputSchema: { type: "object", additionalProperties: false, properties: {} },
-      outputSchema: { type: "object", additionalProperties: false, properties: { ok: { type: "boolean" } } },
-      models: [runtimeWorkerModel],
-      planner: {
-        model: { provider: "test", modelId: "planner" },
-        harness: {
-          harnessId: "orchestratorSkillPlannerHarness@1.0.0",
-          async run(task) {
-            if (task.kind !== "plan") return { kind: "delegate_to_default" } as const;
-            return {
-              kind: "plan",
-              lwir: {
-                apiVersion: "littleworkflow.dev/v0.1",
-                kind: "Workflow",
-                metadata: { name: "runtime.orchestrator-relative-skill" },
-                input: { schema: { type: "object", additionalProperties: false, properties: {} } },
-                output: { schema: { type: "object", additionalProperties: false, properties: { ok: { type: "boolean" } } } },
-                permissions: { tools: ["done"] },
-                steps: [{ id: "done", uses: "tool.call", with: { tool: "done" }, output: { mode: "object", schema: { type: "object" } } }],
-              },
-            } as const;
-          },
-        } satisfies Harness & { readonly harnessId: string },
-      },
-      globalTools: ["done"],
-    });
-    const orchestratorHarness = {
-      harnessId: "orchestratorSkillHarness@1.0.0",
-      async run(task, ctx) {
-        if (task.kind !== "orchestrate") return { kind: "delegate_to_default" } as const;
-        expect(ctx.skills).toEqual([
-          expect.objectContaining({ name: "orchestrator-guide", mountPath: ".agents/skills/orchestrator-guide/" }),
-        ]);
-        const bashResult = await ctx.bash?.execute({ cmd: "cat .agents/skills/orchestrator-guide/SKILL.md" });
-        expect(bashResult).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("name: orchestrator-guide") });
-        await expect(ctx.bash?.execute({ cmd: "pwd" })).resolves.toMatchObject({
-          exitCode: 0,
-          stdout: "/mnt/scratch/own\n",
-        });
-        return { kind: "orchestrate", output: { ok: true } } as const;
-      },
-    } satisfies Harness & { readonly harnessId: string };
-
-    const result = await runOrchestration({
-      world,
-      workflows: [workflow],
-      input: {},
-      tools: createToolRegistry({ done: { description: "done", execute: async () => ({ ok: true }) } }),
-      orchestrator: {
-        model: { provider: "test", modelId: "orchestrator" },
-        harness: orchestratorHarness,
-        skills: [skill(skillDir)],
-      },
-      runId: "run_runtime_orchestrator_relative_skill",
-    });
-
-    expect(result.status).toBe("completed");
-  });
-
   it("mounts worker skills for worker and fixer bash reads under .agents/skills", async () => {
     const world = await tempWorld();
     const skillDir = await writeRuntimeSkill(join(world.dataDir, "local-skills"), "worker-guide");
@@ -736,123 +671,6 @@ Use this skill.
     expect(toolResult.status).toBe("completed");
     expect(codeResult.status).toBe("completed");
     expect(seen).toEqual(["tool.call", "code.run"]);
-  });
-
-  it("inherits the parent's permission denies into a delegated sub-run worker", async () => {
-    const world = await tempWorld();
-    let orchestratorPermissions: unknown;
-    let workerPermissions: unknown;
-    const plannerHarness = {
-      harnessId: "permInheritPlannerHarness@1.0.0",
-      async run(task: { readonly kind: string }) {
-        if (task.kind !== "plan") {
-          return { kind: "delegate_to_default" } as const;
-        }
-        return {
-          kind: "plan",
-          lwir: {
-            apiVersion: "littleworkflow.dev/v0.1",
-            kind: "Workflow",
-            metadata: { name: "runtime.permissions.inherit" },
-            input: { schema: { type: "object", additionalProperties: false, properties: {} } },
-            output: {
-              schema: {
-                type: "object",
-                additionalProperties: false,
-                properties: { ok: { type: "boolean" } },
-              },
-            },
-            permissions: { models: ["writer"] },
-            steps: [
-              {
-                id: "done",
-                uses: "ai.generate",
-                with: { model: "writer" },
-                output: {
-                  mode: "object",
-                  schema: {
-                    type: "object",
-                    additionalProperties: false,
-                    properties: { ok: { type: "boolean" } },
-                  },
-                },
-              },
-            ],
-          },
-        } as const;
-      },
-    } satisfies Harness & { readonly harnessId: string };
-    const workerHarness = {
-      harnessId: "permInheritWorkerHarness@1.0.0",
-      async run(task, ctx) {
-        if (task.kind !== "execute_step" || task.step.uses !== "ai.generate") {
-          return { kind: "delegate_to_default" } as const;
-        }
-        workerPermissions = ctx.permissions;
-        return { kind: "execute_step", output: { ok: true }, artifactRefs: [] } as const;
-      },
-    } satisfies Harness & { readonly harnessId: string };
-    const workflow = createLittleWorkflow({
-      id: "runtime.permissions.inherit",
-      inputSchema: { type: "object", additionalProperties: false, properties: {} },
-      outputSchema: {
-        type: "object",
-        additionalProperties: false,
-        properties: { ok: { type: "boolean" } },
-      },
-      models: [model({ provider: "test", modelId: "writer" }, { id: "writer" })],
-      planner: { model: { provider: "test", modelId: "planner" }, harness: plannerHarness },
-      worker: { harness: workerHarness },
-    });
-    const orchestratorHarness = {
-      harnessId: "permInheritOrchestratorHarness@1.0.0",
-      async run(task, ctx) {
-        if (task.kind !== "orchestrate") {
-          return { kind: "delegate_to_default" } as const;
-        }
-        orchestratorPermissions = ctx.permissions;
-        const plan = ctx.tools.plan_workflow as { execute?: (input: unknown) => Promise<unknown> };
-        const run = ctx.tools.run_workflow as { execute?: (input: unknown) => Promise<unknown> };
-        const planned = (await plan.execute?.({
-          workflowId: "runtime.permissions.inherit",
-          input: {},
-        })) as { readonly workflowVersionId: string };
-        const executed = await run.execute?.({
-          workflowVersionId: planned.workflowVersionId,
-          input: {},
-        });
-        return { kind: "orchestrate", output: executed } as const;
-      },
-    } satisfies Harness & { readonly harnessId: string };
-
-    const result = await runOrchestration({
-      world,
-      workflows: [workflow],
-      input: {},
-      orchestrator: {
-        model: { provider: "test", modelId: "orchestrator" },
-        harness: orchestratorHarness,
-      },
-      runId: "run_permissions_inherit",
-      permissions: {
-        ruleset: [
-          { tool: "secret_tool", action: "deny" },
-          { tool: "audit_log", action: "ask" },
-        ],
-      },
-    });
-
-    expect(result.status).toBe("completed");
-    // The orchestrator (the policy owner) sees the full ruleset.
-    expect(orchestratorPermissions).toEqual({
-      ruleset: [
-        { tool: "secret_tool", action: "deny" },
-        { tool: "audit_log", action: "ask" },
-      ],
-    });
-    // The delegated sub-run inherits only the parent's DENY — the hard floor it
-    // cannot escape. The parent's "ask" stays where approval happens (the parent).
-    expect(workerPermissions).toEqual({ ruleset: [{ tool: "secret_tool", action: "deny" }] });
   });
 
   it("executes a simple LWIR DAG serially and records durable result envelopes", async () => {

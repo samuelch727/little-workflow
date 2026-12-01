@@ -77,18 +77,17 @@ The vocabulary has two tiers: **Harness events** (new — emitted by every harne
 
 ### Harness Session Events
 
-Emitted by every harness session (planner, orchestrator, worker, fixer). The same event types apply to all roles.
+Emitted by every harness session (planner, worker, fixer). The same event types apply to all roles.
 
 #### `harness.session.started`
 
 ```ts
 type SessionStartedPayload = {
   runId: RunId;
-  role: HarnessRole;          // "planner" | "orchestrator" | "worker.ai-generate" | "worker.code-run" | "worker.tool-call" | "fixer"
+  role: HarnessRole;          // "planner" | "worker.ai-generate" | "worker.code-run" | "worker.tool-call" | "fixer"
   task: { kind: HarnessTask["kind"] };  // task kind; full task stored separately (large)
-  manifest: PlannerManifest | OrchestratorManifest | WorkerManifest | FixerManifest;
+  manifest: PlannerManifest | WorkerManifest | FixerManifest;
   manifestHash: string;        // sha256 of canonicalized manifest
-  parentRunId?: RunId;         // present for sub-runs inside an orchestrator pipeline
 };
 ```
 
@@ -120,7 +119,7 @@ Sample (planner role):
 ```ts
 type SessionCompletedPayload = {
   runId: RunId;
-  output?: unknown;            // present for plan/orchestrate/execute_step/fix_step happy path
+  output?: unknown;            // present for plan/execute_step/fix_step happy path
   usage: {                     // token-only rollup; never carries a dollar figure
     inputTokens: number;
     outputTokens: number;
@@ -145,7 +144,7 @@ type SessionFailedPayload = {
 
 ### Agent-Loop Events
 
-Emitted by `plan`, `orchestrate`, `ai.generate` worker, and `fix_step` sessions. Not emitted by `code.run` / `tool.call` / `decision` workers (no model in the loop).
+Emitted by `plan`, `ai.generate` worker, and `fix_step` sessions. Not emitted by `code.run` / `tool.call` / `decision` workers (no model in the loop).
 
 #### `harness.model.called`
 
@@ -167,7 +166,7 @@ type ModelCalledPayload = {
 type ModelRespondedPayload = {
   turn: number;
   callId: string;
-  stepPath?: string;                 // stamped by the runtime; absent for planner/orchestrator
+  stepPath?: string;                 // stamped by the runtime; absent for planner
   model: {                           // pricing key — payload, not metadata, so it persists
     provider: string;
     modelId: string;
@@ -203,11 +202,9 @@ type ToolCallStartedPayload = {
 };
 ```
 
-`caller: "model"` — the harness's agent loop (planner, orchestrator, AI worker, fixer) invoked the tool.
+`caller: "model"` — the harness's agent loop (planner, AI worker, fixer) invoked the tool.
 
 `caller: "code"` — a `code.run` step body called `tools.x(args)` via the proxy, or a `tool.call` step's direct invocation.
-
-Sample (model-triggered, orchestrator calling `plan_workflow`):
 
 ```jsonc
 {
@@ -216,7 +213,6 @@ Sample (model-triggered, orchestrator calling `plan_workflow`):
     "turn": 1,
     "callId": "call_abc001",
     "caller": "model",
-    "toolName": "plan_workflow",
     "args": { "workflowId": "candidate.review", "input": { "jobDescription": "..." } }
   }
 }
@@ -285,7 +281,6 @@ type ExecuteStepSucceededPayload = {
 | Task kind | Event sequence |
 |---|---|
 | `plan` | `harness.session.started` → (`harness.model.called` → `harness.model.responded` → `harness.tool_call.*` × tools per turn) × N turns → `harness.session.completed` |
-| `orchestrate` | `harness.session.started` → (`harness.model.called` → `harness.model.responded` → `harness.tool_call.*` × tools per turn) × N turns → `harness.session.completed` |
 | `execute_step` (ai.generate) | `harness.session.started` → `harness.execute_step.started` → `harness.model.called` → `harness.model.responded` → `harness.execute_step.succeeded` → `harness.session.completed` (one model call, no tool calls) |
 | `execute_step` (code.run) | `harness.session.started` → `harness.execute_step.started` → (`harness.tool_call.*` with `caller:"code"` × tools invoked by code) → `harness.execute_step.succeeded` → `harness.session.completed` |
 | `execute_step` (tool.call) | `harness.session.started` → `harness.execute_step.started` → `harness.tool_call.*` with `caller:"code"` (single) → `harness.execute_step.succeeded` → `harness.session.completed` |
@@ -389,22 +384,6 @@ Materialization is the only place a dollar figure is produced. Events are token-
 Rates come from the bundled registry, quoted in USD per one million tokens. Cached input tokens are billed at the model's published cache-read rate where the registry has one and at the full input rate otherwise, which over-estimates rather than inventing a discount.
 
 `costUsd` is `number | null`. A call whose `provider/modelId` has no registry entry is priced as `null` and counted in `unpricedCalls` — never folded in as `0`. An aggregate is `null` only when every call in scope was unpriced; a genuine `0` means there were no model calls at all. Any consumer that treats `null` as free has inverted the guarantee this design exists to provide.
-
-## Sub-Run Event Logs
-
-Sub-runs spawned by an orchestrator's `run_workflow` / `start_workflow` have **their own run ids** and independent event streams in the same Local World event store. The orchestrator's stream records `harness.tool_call.started(start_workflow, args: { ..., subRunId: "run_sub_abc" })` and `harness.tool_call.succeeded(result: { runId: "run_sub_abc", ... })`, but does NOT inline the sub-run's events.
-
-To audit a pipeline run:
-
-```bash
-# Orchestrator's session:
-little events run_pipeline_xyz
-
-# A specific sub-run's events:
-little events run_sub_abc
-```
-
-The `parentRunId` field on `harness.session.started` links a sub-run back to its orchestrator's pipeline run.
 
 ## Inline Output vs Artifact Refs
 

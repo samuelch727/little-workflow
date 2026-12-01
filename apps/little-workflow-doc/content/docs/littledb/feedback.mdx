@@ -191,7 +191,6 @@ reason codes of 1–50 characters, trimmed and deduplicated; `expected` is up to
 body `role` and always strips browser `metadata.role` and `metadata.correction`, even if the
 server returns no role. Other metadata is kept. The project's `feedback.expertRoles` decides
 which roles are experts; other users' `expected` remains feedback, not an automatic test item.
-Trusted direct server callers can still use LittleDB's temporary legacy metadata fallback.
 
 The result's `selection.anchor.status` is `exact` for a literal match, `loose` for a normalized
 match, `position` for an offset match, `pending` while the target is incomplete, or terminal

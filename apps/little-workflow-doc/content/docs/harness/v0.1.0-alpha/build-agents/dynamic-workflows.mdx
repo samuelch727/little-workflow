@@ -197,18 +197,32 @@ person approves; see [Agent-made workflows behind review](/docs/littledb/harness
 
 ### Where Their Runs Are Stored
 
-Runs of agent-defined workflows and one-shot plans are stored with `localWorld`: defined
-workflows in the host's agent-workflow store, one-shot plans in the session's store. Pass
-`world` to use another World, or a function that picks one per run, for example to trace them:
+On `localHost`, runs use `localWorld`: defined workflows in the host's agent-workflow
+store, one-shot plans in the session's store. On `virtualHost`, the default is
+`virtualWorld` over `dataFs`: one-shot runs use
+`<dataRoot>/sessions/<pathKey>/dynamic-workflows/<runId>`, and defined runs and kept plans use
+`<dataRoot>/agent-workflows`. The default data root is `/.little-harness/data/`.
+Their persistence is the filesystem's and the app's responsibility.
+`asHarnessWorkflow` and `versionedHarnessWorkflow` use the same default rule;
+version pins are read and written on that World. A World or World factory the
+caller supplies is used as given.
+
+Pass `world` to use another World, or a function that picks one per run, for example to trace them:
 
 ```ts
 dynamicWorkflows: dynamicWorkflows({
-  world: (run) => myTracingWorld(localWorld({ dataDir: run.dataDir }), run),
+  world: (run) => myTracingWorld(
+    run.fs
+      ? virtualWorld({ fs: run.fs, dataDir: run.dataDir })
+      : localWorld({ dataDir: run.dataDir }),
+    run,
+  ),
 })
 ```
 
 The function is told the run's `kind` (`defined` or `ad_hoc`), `workflowId`, `handle`, `runId`,
-`dataDir` (the store the default would use), `sessionId` and `turnId`, and for a defined
+`dataDir` (the store the default would use), optional `fs` (the virtual host's backing
+filesystem), `sessionId` and `turnId`, and for a defined
 workflow its `definition`, the offered `revision` and the registry's `metadata`.
 
 ## The Capability Invariant
@@ -298,13 +312,22 @@ const harness = createHarness({
   it is the same decision.
 - **A failed call is not recorded**, so the next attempt runs the tool.
 - **A result that cannot be saved is not run again.** When the result is not JSON
-  (a `BigInt`, a cycle) or the disk write fails, the call still returns it, and a
+  (a `BigInt`, a cycle) or the storage write fails, the call still returns it, and a
   repeat in the session fails with a `HarnessPersistenceError` instead of running
   the tool again. Return plain JSON from a `once` tool.
 - **Only step calls are recorded.** When the agent calls the tool itself, it runs
   every time, because the agent may mean to repeat it. Another session runs it
   again too.
 - Results are kept as JSON under the session's data dir (`once/`).
+
+On `virtualHost`, the session's data dir is
+`<dataRoot>/sessions/<pathKey>` in `dataFs`. `once()` records use that same
+filesystem, a temporary file and a move into place. Calls sharing the exact
+filesystem object and record path coordinate in process; distinct filesystem
+objects remain independent. Their durability is the filesystem's. In an app
+that saves files only after a completed turn, a mid-turn restart may lose an
+unsaved record and the call may run again. This does not promise exactly-once
+execution across process crashes.
 
 Every call a step makes, with or without `once`, gets the harness context of the
 agent's call (so `harnessToolContext(options)` works in a step) and an
@@ -326,21 +349,22 @@ On success, a plan is written to a durable store (`/persistent/dynamic-plans`)
 keyed by its purpose. A later run — even a fresh `createHarness` over the same
 host `dataDir` — can call `search_authored_plans` to find it and re-submit it.
 Records persist across harness instances the same way `memory` and
-`persistentDirs` do; recall round-trips through disk and always re-validates. A
+`persistentDirs` do; recall round-trips through the host's backing storage and always re-validates. A
 recalled plan is a remembered suggestion, never a privileged callable.
 
 Workflows the agent defines are stored in the same place, as
 `/persistent/dynamic-plans/workflows/<tool name>.json`, with every earlier revision
 under `workflows/history/`. Their runs, plans and grades live in one workflow store
-for the whole host, `<dataDir>/agent-workflows`, so a plan written in one session is
-kept in the next. Open it with `localWorld({ dataDir: "<dataDir>/agent-workflows" })`
-to read a run's plan or to call `gradeRun`; a `fail` grade sends the plan back to the
-planner.
+for the whole host: `<dataDir>/agent-workflows` on `localHost`, or
+`<dataRoot>/agent-workflows` in `dataFs` on `virtualHost`. A plan written in one
+session is kept in the next when those sessions share that storage. Open it with
+`localWorld({ dataDir })` or `virtualWorld({ fs, dataDir })` to read a run's plan or
+to call `gradeRun`; a `fail` grade sends the plan back to the planner.
 
 > **Scoping:** the store lives under the host `dataDir`, so recall is shared by
-> every session on that `dataDir` — exactly like `memory`. That is what makes
+> every session on that `dataDir` or backing `dataFs` — exactly like `memory`. That is what makes
 > cross-run recall work. In a multi-user deployment, **give each user their own
-> `dataDir`** — that is the supported isolation method today. The store's
+> `dataDir` or backing filesystem** — that is the supported isolation method today. The store's
 > harness path (`/persistent/dynamic-plans`) is fixed: `dynamicWorkflows()` does
 > not expose a per-user store override, and supplying your own `persistentDirs`
 > entry at that path is rejected as a duplicate. Sessions sharing one `dataDir`

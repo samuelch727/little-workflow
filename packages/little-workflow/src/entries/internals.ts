@@ -155,7 +155,6 @@ export type {
   HarnessRole,
   HarnessScope,
   HarnessTask,
-  OrchestrateTask,
   OuterLoopContext,
   PlanTask,
   ResolvedModel,
@@ -173,6 +172,3 @@ export * from "../scratch.js";
 export * from "../model-registry.js";
 export * from "../pricing.js";
 export * from "../run-report.js";
-
-// ── Deprecated orchestrator internals ─────────────────────────────────────────
-export * from "../orchestrator.js";

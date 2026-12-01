@@ -77,7 +77,7 @@ the demo host called; it is not proof of an end user's identity. For a deployabl
 service use TLS and verify per-user proof from a dedicated header (issuer,
 audience and expiry), then authorize each resource against that principal.
 `context` is only a host assertion. See the
-[remote-tools guide](../../apps/little-harness-doc/content/docs/v0.1.0-alpha/build-agents/remote-tools.mdx).
+[remote-tools guide](../../apps/little-workflow-doc/content/docs/harness/v0.1.0-alpha/build-agents/remote-tools.mdx).
 The demo router itself has no user authentication; user/chat namespacing remains
 a separate follow-up. Its trace table is not automatically a replay session log.
 Use business keys for retried writes; a timeout is an uncertain outcome.

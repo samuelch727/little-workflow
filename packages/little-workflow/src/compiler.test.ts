@@ -109,8 +109,7 @@ function harness(harnessId = "compilerHarness@1.0.0"): Harness & { readonly harn
         switch (task.kind) {
           case "plan":
             return { kind: "plan", lwir: validLwir() };
-          case "orchestrate":
-            return { kind: "orchestrate", output: { ok: true } };
+
           case "execute_step":
             return { kind: "execute_step", output: task.stepInput, artifactRefs: [] };
           case "fix_step":

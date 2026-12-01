@@ -16,10 +16,6 @@ const demoRealPlannerPath = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../demos/real-planner/run.mjs",
 );
-const demoOrchestratorFanoutPath = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../demos/orchestrator-fanout/run.mjs",
-);
 const toolRegistryPath = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "./tool-registry.ts",
@@ -275,12 +271,9 @@ describe.skipIf(!existsSync(contextPath))("context vocabulary", () => {
 describe("demo tool-registry usage", () => {
   it("uses AI SDK tool() registration shape in demos (no imperative registry.register)", async () => {
     const realPlanner = await readFile(demoRealPlannerPath, "utf8");
-    const orchestratorFanout = await readFile(demoOrchestratorFanoutPath, "utf8");
 
     expect(realPlanner).not.toContain(".register(");
-    expect(orchestratorFanout).not.toContain(".register(");
     expect(realPlanner.includes("tool(") || realPlanner.includes("ai.tool(")).toBe(true);
-    expect(orchestratorFanout.includes("tool(") || orchestratorFanout.includes("ai.tool(")).toBe(true);
   });
 });
 

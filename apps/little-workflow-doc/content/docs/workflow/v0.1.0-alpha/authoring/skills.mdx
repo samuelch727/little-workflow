@@ -7,7 +7,7 @@ A **Skill** is a piece of procedural knowledge for an agent role — "how to des
 
 Skills are files the developer authors alongside their workflow. The SDK mounts them into the Harness session; the agent reads them when useful.
 
-> **Related but distinct.** Skills (like sessions and persistent dirs) are canonically a **Harness** concept — the `SKILL.md` format, progressive disclosure, and staging are defined by Little Harness. See the [Little Harness skills docs](https://github.com/samuelch727/little-workflow/tree/main/packages/little-harness) for the format itself. This page covers only how Little Workflow *scopes* skills to the planner, orchestrator, worker, and fixer roles.
+> **Related but distinct.** Skills (like sessions and persistent dirs) are canonically a **Harness** concept — the `SKILL.md` format, progressive disclosure, and staging are defined by Little Harness. See the [Little Harness skills docs](https://github.com/samuelch727/little-workflow/tree/main/packages/little-harness) for the format itself. This page covers only how Little Workflow *scopes* skills to the planner, worker, and fixer roles.
 
 ## Format
 
@@ -184,7 +184,6 @@ Skills follow the model. Where a model runs in an agent loop, skills are useful.
 | Role | Skills available |
 |---|---|
 | Planner | `planner.skills` (workflow-declared) + org-mounted |
-| Orchestrator | `orchestrator.skills` (run-declared) + org-mounted |
 | Worker — `ai.generate` steps | `worker.skills` (workflow-declared) + org-mounted |
 | Worker — `code.run` steps | None (no model in the loop) |
 | Worker — `tool.call` steps | None (no model in the loop) |
@@ -201,7 +200,7 @@ In the default worker harness an `ai.generate` step is one model call with no ba
 Skills are declared on each role's config, not as a top-level workflow field.
 
 ```ts
-import { defineWorkflow, runOrchestration, skill } from "@little-stack/workflow";
+import { defineWorkflow, skill } from "@little-stack/workflow";
 import { openai } from "@ai-sdk/openai";
 
 const candidateReview = defineWorkflow({
@@ -220,19 +219,6 @@ const candidateReview = defineWorkflow({
     skills: [skill("./skills/ai-step-best-practices/")],
   },
 });
-
-// Orchestrator skills (deprecated surface) are declared on runOrchestration:
-await runOrchestration({
-  world,
-  workflows: [candidateReview, candidateScoring],
-  input,
-  tools,
-  orchestrator: {
-    model: openai("gpt-5"),
-    system: "Orchestrate candidate evaluation.",
-    skills: [skill("./skills/batch-fan-out/")],
-  },
-});
 ```
 
 ---
@@ -247,7 +233,7 @@ Files under `dataDir/memory/org/skills/`. Curated by an org admin, or written by
 
 ### 2. Workflow-declared skills
 
-Declared on the role config (`planner.skills`, `worker.skills`, `orchestrator.skills`). Local paths, or explicit Git URL references that the runtime materializes before the role session starts.
+Declared on the role config (`planner.skills` and `worker.skills`). Local paths, or explicit Git URL references that the runtime materializes before the role session starts.
 
 Run-time injection (a `skills` option on `runWorkflow` for all roles) is reserved for post-alpha.
 
@@ -323,5 +309,4 @@ The body is read once per session. Future turns don't re-read — it is already 
 ## Cross-references
 
 - [Memory](/docs/workflow/v0.1.0-alpha/authoring/memory) — org skills live under `dataDir/memory/org/skills/`
-- [Orchestrator](/docs/workflow/v0.1.0-alpha/authoring/orchestrating-workflows) — configuring `orchestrator.skills`
 - [Workflow Config](/docs/workflow/v0.1.0-alpha/authoring/advanced-createlittleworkflow) — workflow definition and planner config

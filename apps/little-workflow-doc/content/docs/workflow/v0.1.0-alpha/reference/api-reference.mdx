@@ -9,7 +9,7 @@ The package requires Node.js 22+ and takes `ai` (`^7.0.0`) as a peer dependency.
 
 | Import | Exports |
 | --- | --- |
-| `@little-stack/workflow` | `defineWorkflow`, `model`, `skill`, `output`, `createToolRegistry`, `runWorkflow`, `runOrchestration` *(deprecated)*, `localWorld`, `readWorkflowVersion`, `gradeRun`, `listRunGrades`, `replayRun`, `RunFailedError`, `isRunFailedError`, `asHarnessWorkflow`, `versionedHarnessWorkflow`, `loadWorkflow`, `dynamicWorkflows`, `agentWorkflow`, and their types |
+| `@little-stack/workflow` | `defineWorkflow`, `model`, `skill`, `output`, `createToolRegistry`, `runWorkflow`, `localWorld`, `readWorkflowVersion`, `gradeRun`, `listRunGrades`, `replayRun`, `RunFailedError`, `isRunFailedError`, `asHarnessWorkflow`, `versionedHarnessWorkflow`, `loadWorkflow`, `dynamicWorkflows`, `agentWorkflow`, and their types |
 | `@little-stack/workflow/lwir` | `validateLwir`, `assertValidLwir`, `LwirValidationError`, `registerWorkflowVersion`, and the LWIR types |
 | `@little-stack/workflow/eval` | Eval-set validation, hashing and storage |
 | `@little-stack/workflow/scaffold` | The generators behind `little setup` and `little init` |
@@ -472,7 +472,7 @@ const same = await reviewApplicants.run({ role: "Staff Engineer", applicants });
 
 `runWorkflow` runs one workflow. `world` defaults to `localWorld()` and `tools` to the tools declared inline on the workflow, so a typical run needs no plumbing. `workflow.run(input, options?)` is identical. Both return `RunResult<TOutput>` with a typed `.output`, `.runId`, `.usage` and `.plan` (whether the plan was drafted, kept, adapted or fixed, and whether the planner model was called) — see [`RunResult`](/docs/workflow/v0.1.0-alpha/running/run-a-workflow#return-shape) for the full shape. A failed run rejects with a `RunFailedError`; see [Error Types](#error-types).
 
-Passing an array throws a `TypeError`: compose several workflows with `asHarnessWorkflow` + `createHarness({ workflows })`, or use the deprecated `runOrchestration`.
+Passing an array throws a `TypeError`: compose several workflows with `asHarnessWorkflow` + `createHarness({ workflows })`.
 
 ### `RunWorkflowOptions`
 
@@ -514,45 +514,6 @@ type RunTrigger = {
 ```
 
 See [Run A Workflow → Options](/docs/workflow/v0.1.0-alpha/running/run-a-workflow#options) for what each field does. The planner and models are not run options: set them on `defineWorkflow`.
-
-### `runOrchestration` *(deprecated)*
-
-```ts
-import { runOrchestration } from "@little-stack/workflow";
-
-const result = await runOrchestration({
-  workflows: [candidateReview, candidateScoring],
-  input: { jobDescription, candidates: [...] },
-  tools,
-  orchestrator: {
-    model: openai("gpt-5"),
-    system: "Orchestrate candidate evaluation. For batch work, plan once + run many.",
-    skills: [skill("./skills/batch-fan-out/")],
-  },
-  maxConcurrentSubRuns: 10,                       // default 10
-});
-```
-
-`RunOrchestrationOptions` is `RunWorkflowOptions` without the outer-loop fields, plus `workflows` (a non-empty array), `input`, `orchestrator` (required), and `maxConcurrentSubRuns`.
-
-> **Deprecated.** The orchestrator composition surface is being retired in favour of `asHarnessWorkflow` + `createHarness({ workflows })`. `runWorkflow` is **not** deprecated. See [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).
-
-### `OrchestratorConfig`
-
-> **Deprecated.** Part of the orchestrator composition surface. Compose with `asHarnessWorkflow` + `createHarness({ workflows })` instead ([guide](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness)); scheduled to be unexported in the next minor. `createOrchestratorTools` and `workflowSnapshotsForOrchestrator` are deprecated with it.
-
-```ts
-type OrchestratorConfig = {
-  readonly model: AiSdkModel | ModelSlot;
-  readonly harness?: Harness;                // defaults to workflowHarness
-  readonly system?: string;
-  readonly skills?: readonly Skill[];
-  readonly skillMaxRisk?: SkillRiskLevel;
-  readonly skillOidcToken?: SkillOidcToken;
-  readonly tools?: ToolSet;
-  readonly bash?: BashCapabilities;          // orchestrator-session override
-};
-```
 
 ### `localWorld` options
 
@@ -736,7 +697,6 @@ type Harness = {
 
 type HarnessTask =
   | { readonly kind: "plan"; readonly workflowSnapshot: WorkflowDefinitionSnapshot; readonly input: unknown; readonly outerLoopContext?: OuterLoopContext }
-  | { readonly kind: "orchestrate"; readonly available: readonly WorkflowDefinitionSnapshot[]; readonly input: unknown }
   | { readonly kind: "execute_step"; readonly step: LwirStep; readonly stepInput: unknown; readonly stepContext: { stepPath: string; visitIndex: number } }
   | { readonly kind: "fix_step"; readonly step: LwirStep; readonly stepInput: unknown; readonly originalAttemptError: ErrorEnvelope; readonly priorFixAttempts: number };
 
@@ -768,31 +728,18 @@ type HarnessContext = {
 
 type HarnessResult =
   | { readonly kind: "plan"; readonly lwir: unknown }
-  | { readonly kind: "orchestrate"; readonly output: unknown }
   | { readonly kind: "execute_step"; readonly output: unknown; readonly artifactRefs: readonly ArtifactRef[] }
   | { readonly kind: "fix_step"; readonly output: unknown; readonly fixedSource: string; readonly attempts: number }
   | { readonly kind: "delegate_to_default" };   // fall back to workflowHarness for this task kind
 ```
 
-The SDK merges role-specific tools (bash, `plan_workflow`, `run_workflow`, `start_workflow` for orchestrator) into `ctx.tools` before calling the harness. Custom harnesses do not need workflow domain knowledge.
+The SDK merges role-specific tools such as Bash into `ctx.tools` before calling the harness. Custom harnesses do not need workflow domain knowledge.
 
 ## Manifest Types
 
 Each harness session writes a manifest to its `harness.session.started` event for drift detection on resume.
 
 ```ts
-type OrchestratorManifest = {
-  readonly harnessId: string;
-  readonly orchestratorModelSlotId: string;
-  readonly systemPromptHash: string;
-  readonly skillsHash: string;
-  readonly availableWorkflows: ReadonlyArray<{ readonly id: string; readonly definitionHash: string }>;
-  readonly globalToolsHash: string;
-  readonly memoryStoreIds: ReadonlyArray<string>;
-  readonly bashCapabilitiesHash: string;
-  readonly maxConcurrentSubRuns: number;
-};
-
 type PlannerManifest = {
   readonly harnessId: string;
   readonly plannerModelSlotId: string;

@@ -38,6 +38,13 @@ For simple apps, that can be a folder snapshot. For larger stores, future adapte
 
 The agent edits the `harnessDir` inside the isolated session. The backing store is not mutated on every write.
 
+`localDir()` keeps relative `sourceDir` folders under the host's `dataDir` on
+`localHost()`. On [`virtualHost()`](/docs/harness/v0.1.0-alpha/runtime/virtual-host),
+it uses `dataFs` under `/.little-harness/data/`; by default that is the session's
+own filesystem, hidden from bash. Virtual paths must be relative POSIX paths
+without `..`. `projectDir()` stays localHost-only. A shared `dataFs` shares
+folders between sessions without making their writes transactional.
+
 <Files>
   <Folder name="persistent" defaultOpen>
     <Folder name="user" defaultOpen>

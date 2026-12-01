@@ -7,6 +7,15 @@ This page summarizes the changes that matter to Little Workflow users. The full,
 
 Little Workflow is in its **alpha phase**: the LWIR wire format, public APIs, and persistence formats can change between alpha releases.
 
+## 0.2.0-alpha.6 — 1 December 2026
+
+- **Breaking:** `runOrchestration` and its planning and execution tools were
+  removed. Adapt each workflow with `asHarnessWorkflow` and pass the adapted
+  workflows to `createHarness({ workflows })`. Parallel calls plan independently
+  under each workflow's reuse policy.
+- The delegated candidates demo runs a single workflow. The `kill-resume` demo
+  shows how durable execution resumes after interruption.
+
 ## 0.2.0-alpha.5 — 30 November 2026
 
 `createPinnedCodeFlowPlan` and `runPinnedCodeWorkflow` run a pinned Workflow

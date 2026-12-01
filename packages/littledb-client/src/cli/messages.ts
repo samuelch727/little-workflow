@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-const { version } = JSON.parse(
+export const { version: littledbPackageVersion } = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
 ) as { version: string };
 
@@ -9,9 +9,9 @@ export function commandHint(command: string, legacy = false): string {
   const executable = legacy
     ? "littledb-agents"
     : process.env.npm_command === "dlx"
-      ? `pnpm dlx @little-stack/littledb@${version}`
+      ? `pnpm dlx @little-stack/littledb@${littledbPackageVersion}`
       : process.env.npm_command === "exec"
-        ? `npx @little-stack/littledb@${version}`
+        ? `npx @little-stack/littledb@${littledbPackageVersion}`
         : "littledb";
   return `${executable} ${command}`;
 }

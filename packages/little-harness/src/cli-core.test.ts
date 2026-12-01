@@ -187,6 +187,11 @@ async function snapshotTree(root: string, current = root): Promise<Record<string
 }
 
 describe("little-harness CLI", () => {
+  it("prints the installed package version", async () => {
+    const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    expect(await invoke(["--version"], tmpdir())).toEqual({ exitCode: 0, stdout: `${version}\n`, stderr: "" });
+  });
+
   it("lists sessions from a Local Host data directory", async () => {
     const dir = await mkdtemp(join(tmpdir(), "little-harness-cli-"));
     const harnessHost = localHost({ dataDir: join(dir, ".little-harness") });

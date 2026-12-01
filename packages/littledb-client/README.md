@@ -24,9 +24,9 @@ process exits so the queue is sent.
 
 ## Installation and commands
 
-Install the client with `pnpm add @little-stack/littledb@alpha`.
-For agent bundling, install `@little-stack/harness@alpha ai@^7` in your project;
-add `@little-stack/workflow@alpha` when using workflows. Harness and Workflow are
+Install the client with `pnpm add @little-stack/littledb@0.2.0-alpha.6`.
+For agent bundling, install `@little-stack/harness@0.2.0-alpha.6 ai@^7` in your project;
+add `@little-stack/workflow@0.2.0-alpha.6` when using workflows. Harness and Workflow are
 optional peers so the tracing client and `littledb --help` work without them.
 Node.js 22 or newer is required. `esbuild` compiles agent folders and `typescript`
 reads their provenance, so both are runtime dependencies of the bundling command.
@@ -376,7 +376,6 @@ reason codes of 1–50 characters, trimmed and deduplicated; `expected` is up to
 body `role` and always strips browser `metadata.role` and `metadata.correction`, even if the
 server returns no role. Other metadata is kept. The project's `feedback.expertRoles` decides
 which roles are experts; other users' `expected` remains feedback, not an automatic test item.
-Trusted direct server callers can still use LittleDB's temporary legacy metadata fallback.
 
 The result's `selection.anchor.status` is `exact` for a literal match, `loose` for a normalized
 match, `position` for an offset match, `pending` while the target is incomplete, or terminal
@@ -645,7 +644,7 @@ npx @little-stack/littledb@alpha deploy agents --all --branch dev
 echo "Say hello in one sentence." | npx @little-stack/littledb@alpha chat support --branch dev
 ```
 
-`login` opens browser approval and saves the terminal key with mode 0600. Interrupted polling resumes with the same command. `login --key <management-key> --project <slug>` supports scripts; prefer `LITTLEDB_MANAGEMENT_KEY` for CI so secrets do not enter shell history. `logout` removes `config.json`, `login-pending.json`, and the legacy `agents.json` sign-in in `~/.config/littledb`, and names those deletions in its output. It does not revoke keys; revoke them in LittleDB Settings. `whoami` shows the address, organization, project and scopes, never the key.
+`login` opens browser approval and saves the terminal key with mode 0600. Interrupted polling resumes with the same command. `login --key <management-key> --project <slug>` supports scripts; prefer `LITTLEDB_MANAGEMENT_KEY` for CI so secrets do not enter shell history. `logout` removes `config.json` and `login-pending.json` in `~/.config/littledb`, and names those deletions in its output. It does not revoke keys; revoke them in LittleDB Settings. `whoami` shows the address, organization, project and scopes, never the key.
 
 Commands retain the agent tool's arguments:
 
@@ -659,7 +658,7 @@ Commands retain the agent tool's arguments:
 - `models` lists, adds, removes and selects models.
 - `schedules`, `credits`, `limits`, `retention`, `webhooks`, `email` and `user-secret` manage developer settings.
 
-`--url`, `LITTLEDB_URL`, or the saved `~/.config/littledb/config.json` names LittleDB, not its agents service. The service address is discovered automatically; `LITTLEDB_AGENTS_URL` overrides it. CI may use `LITTLEDB_URL`, `LITTLEDB_MANAGEMENT_KEY` and `LITTLEDB_PROJECT` with no file. The legacy `~/.config/littledb/agents.json` remains readable. Without an agents service, the client library can still send runs.
+`--url`, `LITTLEDB_URL`, or the saved `~/.config/littledb/config.json` names LittleDB, not its agents service. The service address is discovered automatically; `LITTLEDB_AGENTS_URL` overrides it. CI may use `LITTLEDB_URL`, `LITTLEDB_MANAGEMENT_KEY` and `LITTLEDB_PROJECT` with no file. Without an agents service, the client library can still send runs.
 
 Deployment output names the reporting organization/project and next chat/promote commands. `deploy --rotate-tracing-key` explicitly replaces the project's tracing key and invalidates its previous copy, potentially affecting another service. No rotation happens automatically. Demo-model starters warn that replies are canned.
 

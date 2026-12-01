@@ -140,8 +140,10 @@ digest, or `project_head` with a `reason` (`configured`,
 `parent_files_unchanged`, `parent_sandbox_unknown`,
 `parent_not_on_project_head`, `fork_unavailable`). An `owner` policy must name
 one of the group's members. The group's completion receipt records the fork
-base, the policies and one outcome per member (`merged`, `branch` with its
-conflicting paths, or `resolved`); see [Fork and merge](/docs/compute/fork-and-merge).
+base, the effective policies and one outcome per member (`merged`, or
+`branch` with its conflicting paths and the snapshots of its branch and
+conflict workspace); a resolver's result is recorded per member after the
+receipt. See [Fork and merge](/docs/compute/fork-and-merge).
 
 The server also has one reserved local-recovery route,
 `POST /operations/{operationId}/recover-prepared-overlay`. It is not part of the

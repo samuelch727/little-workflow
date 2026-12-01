@@ -416,7 +416,7 @@ export async function createHarnessSnapshotRegistry(options: {
     codeHookSchemaCompiler: codeInstallation?.compileSchema.bind(codeInstallation),
     codeHookToolPolicyHash: codePins?.policyHash,
     readCodeHookSnapshot(input: unknown, model: LanguageModel) {
-      assertNativeCodeRegistry();
+      if (!codeInstallation) assertNativeCodeRegistry();
       return readCodeIdentity(input, model);
     },
     prepareCapabilities(context: SnapshotCapabilityContext, humanInput: HumanInputOptions | undefined, receipts: unknown) {
@@ -577,13 +577,15 @@ export async function createHarnessSnapshotRegistry(options: {
       tools: ToolSet,
       turnDeadline: () => number | undefined,
       delivery?: CodeHookToolDelivery,
-    ): Promise<{ tools: ToolSet; checkCatalog?: () => Promise<void> }> {
-      assertNativeCodeRegistry();
+      turnCapabilities?: SnapshotTurnCapabilities,
+    ): Promise<{ tools: ToolSet; checkCatalog?: () => Promise<void>; checkCurrent?: () => Promise<void> }> {
       if (codeInstallation) {
         // A registry with code tools installed still applies its catalog, effect and disclosure
         // checks to a hook-only snapshot. The hook adapter has already verified its own pins.
-        return api.codeTools({ ...verified, installation: codeInstallation }, emit, tools, turnDeadline, delivery);
+        if (capabilities && !delivery) fail("Managed code hook snapshots require read-only tool delivery.");
+        return api.codeTools({ ...verified, installation: codeInstallation }, emit, tools, turnDeadline, delivery, turnCapabilities);
       }
+      assertNativeCodeRegistry();
       return {
         tools: await api.tools(delivery ? verified.snapshot : base, emit, tools, undefined, undefined, delivery),
       };

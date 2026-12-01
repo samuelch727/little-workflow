@@ -1,6 +1,6 @@
 /**
  * Deterministic conversation compaction for the model loop. Long agentic loops
- * (an orchestrator fanning out many sub-runs, a worker reading many files)
+ * (for example, a worker reading many files)
  * accumulate bulky tool results that dominate the context window. This elides
  * the *content* of old tool results — keeping the tool name + args (so the model
  * still sees what it did) and the most recent turns in full.

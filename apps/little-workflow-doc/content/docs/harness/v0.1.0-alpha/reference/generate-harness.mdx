@@ -207,6 +207,53 @@ output: Output.object({ schema: renewalBriefSchema })
 
 Cancels the run when possible.
 
+### `turnLimits`
+
+`HarnessTurnLimits`
+
+Step, cost and time limits for this run. Overrides the harness's own
+[`turnLimits`](/docs/harness/v0.1.0-alpha/reference/create-harness#turnlimits) as a
+whole.
+
+```ts
+await generateHarness({
+  harness,
+  prompt,
+  turnLimits: { maxSteps: 24, maxCostUsd: 3, price: ({ model, usage }) => priceOf(model, usage) },
+});
+```
+
+A run stopped by one throws `HarnessTurnLimitError`, whose `reason` (and
+`name`) is `StepLimitExceeded`, `CostLimitExceeded`, `Interrupted`, or
+`BudgetStateUnavailable` (unknown or missing logical-turn accounting). The
+`harness.session.failed` event carries the same `reason`.
+
+### `beforeInvocation`
+
+`() => void | Promise<void>`
+
+A trusted caller fence awaited immediately before each actual provider `doGenerate`
+or `doStream`, including retries and `prepareStep.model` replacements. Rejection
+blocks provider I/O. Required-record errors and cancellation are rechecked after the
+fence resolves; `onEvent` is observational and cannot replace this guard. It requires
+concrete model handles; aliases with this option fail with `HarnessInputError`.
+`resumeParked` forwards the same option to each resumed run. An invocation already
+in flight may finish. The hook does not establish exactly-once provider billing.
+
+### `inbox`
+
+`HarnessInbox`
+
+Messages that arrive while the turn runs. Before each model step the turn calls
+`inbox.take()` and the model reads what it returns as the person's words, placed
+where they arrived in the conversation (a turn that parks keeps them). The
+agent server's `POST /sessions/<session>/staged` route is built on it.
+
+```ts
+const arrived: string[] = [];
+await generateHarness({ harness, prompt, inbox: { take: () => arrived.splice(0) } });
+```
+
 ### `runId`
 
 `string`
@@ -237,6 +284,41 @@ See
 [Execution Environments](/docs/harness/v0.1.0-alpha/runtime/execution-environments)
 for the remote session-log adapter.
 
+### `trigger`
+
+`HarnessTrigger`: `{ kind: string; source?: string; from?: string; label?: string }`
+
+How this turn started, for trace readers such as LittleDB: a `kind` (`message`,
+`schedule`, `api`, `cli`, or a word of your own), where it came from (`source`),
+who sent it, as the channel names them (`from`), and a short `label`. It goes on
+[the turn's trace](/docs/littledb/harness#a-session-start-to-finish). The
+`harness.session.started` event carries the string metadata `triggerKind`,
+`triggerSource`, `triggerFrom` and `triggerLabel`; it changes nothing about the
+run. A turn without one started from your own code.
+
+```ts
+await generateHarness({
+  harness,
+  session: orderId,
+  prompt,
+  trigger: { kind: "webhook", source: "POST /orders", label: `Order ${orderId}` },
+});
+```
+
+The turns Little Harness starts itself carry one already:
+
+| Started by | `trigger` |
+| --- | --- |
+| A Chat SDK connector | `{ kind: "message", source: <adapter name>, from: <author's user name> }` |
+| The email connector | `{ kind: "message", source: "email", from: <sender>, label: <subject> }` |
+| A web-rich connector | `{ kind: "message", source: "web", from: <user's email or id> }` |
+| A schedule | `{ kind: "schedule", source: <schedule id>, label: <description> }` |
+| `little-harness start` | `{ kind: "api", source: "POST /sessions/<session>/messages" }` or `"POST /jobs/<type>"` |
+| The terminal chat of `little-harness test` | `{ kind: "cli" }` |
+
+`from` can be a phone number or an email address. To keep it out of traces, add
+`triggerFrom` to `trace.redaction.metadataKeys`.
+
 ### `onEvent`
 
 Function that receives a `HarnessEvent`.
@@ -258,17 +340,6 @@ the setting from `createHarness()` is used. If neither is configured, Little
 Harness spools tool results larger than 16 KB into `/session/.tool-results`.
 The compact result includes `summary` metadata with text counts and, for JSON
 content, a bounded structure sketch.
-
-### `trigger`
-
-`HarnessTrigger`
-
-Optional context describing how the turn started. Set `kind` to a short label
-such as `api`, `message`, `schedule`, or `webhook`. The optional `source`, `from`,
-and `label` fields describe its origin, sender, and human-readable title.
-Harness carries this context into turn hooks and the session-start event;
-[LittleDB can display it in a session's trace](/docs/littledb/harness#a-session-start-to-finish).
-Omit it for a turn started directly by your application code.
 
 ### `trace`
 

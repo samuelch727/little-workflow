@@ -172,6 +172,10 @@ export function connectPage(connectionUrl: string, token: () => Promise<string>)
 }
 ```
 
+List conversations with `agent.chats({})`. It returns `{ chats, cursor }`. Pass
+`{ cursor }` from the previous page to fetch more chats.
+
+
 Supply the connection URL printed for the intended branch/production target.
 For anonymous access, omit `user` and the browser keeps a random identity.
 For signed access, use `signUserToken` from `@little-stack/littledb/agents/server`

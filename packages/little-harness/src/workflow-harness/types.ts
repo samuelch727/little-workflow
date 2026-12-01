@@ -14,7 +14,6 @@ export type WorkflowHarness = {
 
 export type WorkflowHarnessTask =
   | WorkflowPlanTask
-  | WorkflowOrchestrateTask
   | WorkflowExecuteStepTask
   | WorkflowFixStepTask;
 
@@ -24,12 +23,6 @@ export type WorkflowPlanTask = {
   readonly input: unknown;
   readonly systemMessage?: string;
   readonly outerLoopContext?: unknown;
-};
-
-export type WorkflowOrchestrateTask = {
-  readonly kind: "orchestrate";
-  readonly available: readonly WorkflowDefinitionSnapshot[];
-  readonly input: unknown;
 };
 
 export type WorkflowExecuteStepTask = {
@@ -87,7 +80,6 @@ export type WorkflowHarnessSessionContext = {
 
 export type WorkflowHarnessResult =
   | { readonly kind: "plan"; readonly lwir: unknown }
-  | { readonly kind: "orchestrate"; readonly output: unknown }
   | {
       readonly kind: "execute_step";
       readonly output: unknown;
@@ -111,7 +103,6 @@ export type WorkflowHarnessScope = {
 
 export type WorkflowHarnessRole =
   | "planner"
-  | "orchestrator"
   | "worker.ai-generate"
   | "worker.code-run"
   | "worker.tool-call"

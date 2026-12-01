@@ -1,5 +1,4 @@
 import type { LocalWorld, MemoryConfig } from "./authoring.js";
-import { sha256Digest } from "./canonical.js";
 import { runFilesFor } from "./run-files.js";
 import type { World } from "./world-port.js";
 
@@ -72,48 +71,6 @@ export function workflowMemoryMounts(options: {
   }
 
   return mounts;
-}
-
-export function pipelineMemoryMounts(options: {
-  readonly world: LocalWorld;
-  readonly workflowDefinitionHashes: readonly string[];
-  readonly mode?: MemoryAccessMode;
-  readonly includeOrg?: boolean;
-}): readonly MemoryMount[] {
-  const pipelineKey = pipelineKeyForWorkflowDefinitions(options.workflowDefinitionHashes);
-  const mounts: MemoryMount[] = [
-    {
-      storeId: `pipeline:${pipelineKey}`,
-      mountPath: "/mnt/memory/pipeline/",
-      backingPath: runFilesFor(options.world).path.join(options.world.dataDir, "memory", "pipelines", pipelineKey),
-      mode: options.mode ?? "rw",
-    },
-  ];
-  if (options.includeOrg ?? true) {
-    mounts.push(orgMemoryMount(options.world, "ro"));
-  }
-  return mounts;
-}
-
-export function orchestratorAvailableWorkflowMemoryMounts(options: {
-  readonly world: LocalWorld;
-  readonly workflows: readonly WorkflowMemorySnapshot[];
-}): readonly MemoryMount[] {
-  return uniqueMemoryKeys(options.workflows, (workflow) => workflow.id, "available workflow")
-    .sort((left, right) => left.key.localeCompare(right.key))
-    .map((workflow) => {
-      const workflowId = workflow.key;
-      return {
-        storeId: workflowStoreId(workflowId),
-        mountPath: `/mnt/memory/available-workflows/${workflowId}/`,
-        backingPath: workflowMemoryPath(options.world, workflowId),
-        mode: "ro",
-      };
-    });
-}
-
-export function pipelineKeyForWorkflowDefinitions(hashes: readonly string[]): string {
-  return sha256Digest([...hashes].sort());
 }
 
 function orgMemoryMount(world: LocalWorld, mode: MemoryAccessMode): MemoryMount {

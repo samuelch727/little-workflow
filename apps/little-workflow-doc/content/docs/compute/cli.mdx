@@ -134,23 +134,22 @@ The control-plane and supervisor images already run these files by path.
 | `little-compute-lifecycle-five-process-qualifier` | `dist/qualification/lifecycle-five-process-podman-cli-v1.js` |
 | `little-compute-lifecycle-five-process-verifier` | `dist/qualification/lifecycle-five-process-podman-verifier-cli-v1.js` |
 | `little-compute-lifecycle-executable-boundary-qualifier` | `dist/qualification/lifecycle-executable-boundary-podman-cli-v1.js` |
-| `little-compute-ha-backup-restore` | `dist/qualification/ha-backup-restore/cli-v1.js` |
 | `little-compute-self-host-release-activation-state` | `dist/cli/self-host-release-activation-state-cli-v1.js` |
 | `little-compute-gvisor-live-density` | `dist/qualification/gvisor-live-density-v1/cli.js` |
-| `little-compute-thousands-environment-campaign` | `dist/qualification/thousands-environment-scale/cli.js` |
-| `little-compute-thousands-environment-multi-host-release` | `dist/activation-bundles/multi-host-release.js` |
-| `little-compute-thousands-environment-host-daemon` | `dist/activation-bundles/multi-host-host-daemon.js` |
-| `little-compute-thousands-environment-central-coordinator` | `dist/activation-bundles/multi-host-central-coordinator.js` |
 | `little-compute-canonical-managed-agent-scale` | `dist/qualification/canonical-managed-agent-scale-v1/cli.js` |
 | `little-compute-workflow-installer` | `dist/qualification/m1-postgres/workflow-installer-entry.js` |
-| `little-compute-topology-authority` | `dist/topology-authority/cli.js` |
-| `little-compute-credential-worker` | `dist/topology-authority/credential-worker-cli.js` |
-| `little-compute-credential-dispatcher` | `dist/topology-authority/credential-dispatcher-cli.js` |
 | `little-compute-storage-quota-authority` | `dist/storage-quota-authority/cli-v1-main.js` |
 | `little-compute-repository-cache-quota-authority` | `dist/storage-quota-authority/repository-cache-cli-v150-main.js` |
 | `little-compute-storage-quota-host` | `dist/storage-quota-authority/host-installer-cli-v1-main.js` |
 
 </details>
+
+The HA backup/restore qualifier, the thousand-environment campaign, multi-host
+release, host daemon and central coordinator, and the topology authority,
+credential worker and credential dispatcher are not in this list: they were
+cut from the Little Compute roadmap on 2026-10-23. Their files still ship, but each
+refuses to start with `... was cut from the Little Compute roadmap on
+2026-10-23; see FROZEN.md`. See [Status](/docs/compute/status).
 
 ## Advanced production-separated CLI (parked)
 
@@ -395,138 +394,11 @@ scale release campaign.
 
 ## Multi-host thousand-environment release campaign
 
-`little-compute-thousands-environment-multi-host-release` coordinates the
-independent production scale gate:
-
-```bash
-little-compute-thousands-environment-multi-host-release \
-  --config /absolute/multi-host-release-config.v1.json \
-  --output /absolute/new-campaign-evidence-directory
-```
-
-The config is an effective-owner-owned, single-link canonical JSON file at
-exact mode `0400`. It binds the complete 1,000+ Operation plan, release and
-trust-policy digests, separately pinned operator-trust-registry and topology
-authorization files, a file-backed release signer, the authenticated public
-API, and one mutually authenticated TLS 1.3 physical-host daemon per sorted
-host. Client certificate, private-key, and CA files are owner-private `0400`
-files. The daemon endpoint is purpose-frozen at
-`/v1/thousands-environment/campaign-agent`; hostname, exact SPKI digest, and
-the single exact SPIFFE URI SAN are all verified. Tokens are read from the
-private config and never from argv or inherited environment variables.
-
-The `qualified_static_process` transport is an explicit advanced alternative,
-not the production default. It accepts only a separately qualified,
-digest-pinned static Linux ELF and never invokes an SSH shell, interpreter,
-dynamic loader, or ambient `PATH`.
-
-The host agents sign independently pinned machine/kernel readiness and the
-actual scheduler, provider host/cluster, snapshot-content, cgroup-v2,
-isolation, failure/fence, and cleanup observations. Exactly one cleanup
-observer must be outside all workload ranges and on a distinct host and
-failure domain. Provider-host, scheduler-leader, and database-primary failures
-are mandatory.
-
-The command creates or resumes an owner-private `0700` directory. A
-crash-recoverable exact-CAS claim is acquired before any mutation or transport
-is opened. Each predecessor evidence artifact is installed no-replace at mode
-`0400`; interrupted hard-link publication is recovered only when the one exact
-sibling inode and canonical bytes match. The command reopens and verifies the
-full chain, then writes the terminal receipt last. It accepts success only
-after the public v108/v140 campaign path reports physical evidence verified,
-the separately signed multi-host release cut authorized, and the durable
-decision persisted and replayable.
-
-Availability of the command is not a release claim. Promotion remains closed
-until the exact candidate runs on real distinct hosts and the resulting
-immutable evidence directory is retained. Local Podman and gVisor campaigns
-cannot substitute for this gate.
-
-### Central coordination authority
-
-Self-host one central coordination authority for the campaign:
-
-```bash
-little-compute-thousands-environment-central-coordinator \
-  --config /etc/little-compute/central/config.v141.json \
-  --config-digest sha256:<exact-config-file-digest>
-```
-
-This is a self-contained Node bundle without runtime `node_modules`, Docker,
-Docker Desktop, or dynamic plugins. The config is canonical JSON with one
-trailing newline in an effective-owner-owned, single-link `0400` file. The
-second argument pins the raw bytes of that file. Every referenced plan,
-operator registry, topology authorization, campaign execution, database
-credential, and TLS credential is independently `0400` and digest-pinned.
-Credentials and implementations are not accepted through argv or inherited
-environment variables.
-
-The process owns one verified PostgreSQL pool of at most four connections,
-shared by distinct coordination and v142 exact-shard cleanup-step authorities
-for every plan host, including the observer-only host. A digest-pinned remote
-release signer and a digest-pinned global-metrics process are central-only;
-remote signing key material and database credentials are never sent to host
-daemons.
-
-The pinned PostgreSQL DSN explicitly names its user, host, port, and database
-without query or fragment options. It may omit a password when the required
-TLS 1.3 client certificate authenticates the service; inherited `PG*`
-settings are rejected before pool construction. Listener request, response,
-concurrent, and replay byte limits are cross-bounded, with capacity for at
-least one in-flight operation from every bound host. Cleanup claim lease and
-retry timing are central policy, the listener timeout must cover the lease,
-and replay capacity reserves all seven authenticated operations for every
-bound host.
-
-The listener accepts TLS 1.3 only and pins its server SPIFFE identity/SPKI,
-certificate/key/CA bytes, and every client SPIFFE/SPKI/capability binding. One
-canonical self-digesting ready record is printed only after all host
-authorities are ready and the listener is bound. Signals and unexpected
-listener failure trigger ownership-ordered, retry-safe shutdown.
-
-### Physical-host daemon
-
-The package provides this Docker-independent, self-contained production
-command:
-
-```bash
-little-compute-thousands-environment-host-daemon \
-  --config /etc/little-compute/host-daemon/host-a/config.v1.json
-```
-
-The config and its plan, trust-registry, topology, campaign-execution, and
-executor-configuration artifacts are separate canonical, single-link,
-effective-owner-owned `0400` files with exact content digests. It pins the
-host/listener, TLS 1.3 server and coordinator SPIFFE identities and SPKI
-fingerprints, credential paths, journal root, bounded periodic garbage
-collection, concurrency, operation deadlines, and shutdown deadline.
-
-The installed bundle statically composes the first-party host-attestation,
-mTLS coordination, canonical Operation/lifecycle/provider, physical-evidence,
-v142 remote exact-shard cleanup, per-target physical cleanup, failure, and
-independent cleanup-observer authorities required by that host's signed plan.
-The host bundle contains no cleanup PostgreSQL adapter or credentials. No
-dynamic executor factory or test/stub fallback is accepted. Release and
-packed-package checks reject the former
-`multi_host_host_daemon_production_authorities_unavailable` marker and prove
-the production authority closure is bundled without runtime `node_modules`.
-
-The pinned executor artifact uses
-`little.compute.thousands-environment-multi-host-host-daemon-production-config.v1`.
-It cross-binds every campaign and host digest, admits exactly the signer keys
-authorized for the host, and references credentials only through absolute,
-effective-owner-owned, single-link `0400` files. The shard-cleanup PostgreSQL
-URL, CA/client TLS material, claimant identity, and lease policy are accepted
-only by the central coordinator and cannot appear in this artifact. Workload
-hosts receive one central, exact-target fenced claim at a time over their
-authenticated mTLS capability; observer-only hosts are mutation-forbidden and
-may attest only an exact empty shard.
-
-Startup acquires the crash-sticky journal writer lease and checks all planned
-authorities before opening the listener or emitting the canonical ready record.
-A helper, PostgreSQL, mTLS, signer, or binding failure therefore leaves the
-endpoint closed. Shutdown stops admission, joins admitted authority work, and
-closes each nested port through exactly one owner.
+The thousand-environment campaigns were cut from the Little Compute roadmap on 2026-10-23:
+the local Podman campaign, the multi-host release, the central coordination
+authority and the physical-host daemon. Their commands and activation bundles
+refuse to start. The scale qualification API routes are absent unless the
+verifier binding is configured, and no installation configures it.
 
 Executable configuration also pins
 `runtime.providerCompilationAuthority.manifestPath` and `expectedDigest`.
@@ -682,11 +554,10 @@ LITTLE_COMPUTE_SCHEDULER_LEASE_TTL_MS='15000' \
 
 Recognized role names are `api`, `scheduler`, `reconciler`, `runner`,
 `vault-cleanup`, `gc`, `provider-gateway`, `workspace-authority`,
-`lease-attachment-verifier`, `evidence-verifier`, `time-sampler`, `directory`,
-`router`, and `capacity-delegator`. Exactly one is accepted per process; `all`
-and comma-combined roles are rejected. Capacity delegation is the deliberate
-two-database exception: its resolver owns two distinct, independently verified
-credentials rather than sharing one LOGIN across both authorities.
+`lease-attachment-verifier`, `evidence-verifier`, and `time-sampler`. Exactly
+one is accepted per process; `all` and comma-combined roles are rejected. The
+multi-Cell roles `directory`, `router` and `capacity-delegator` were
+cut from the Little Compute roadmap on 2026-10-23; `serve` refuses them.
 
 The CLI has complete lifecycle bindings for `api`, `scheduler`, and
 `time-sampler`. Executable-profile status also distinguishes components that
@@ -712,8 +583,6 @@ Every role reads only its role-specific database variable:
 | API | `LITTLE_COMPUTE_API_DATABASE_URL` | `little_compute_api` |
 | Scheduler | `LITTLE_COMPUTE_SCHEDULER_DATABASE_URL` | `little_compute_scheduler` |
 | Time sampler | `LITTLE_COMPUTE_TIME_SAMPLER_DATABASE_URL` | `little_compute_time_sampler` |
-| Capacity delegator (Cell) | `LITTLE_COMPUTE_CAPACITY_DELEGATOR_CELL_DATABASE_URL` | `little_compute_reconciler` |
-| Capacity delegator (Global) | `LITTLE_COMPUTE_CAPACITY_DELEGATOR_GLOBAL_DATABASE_URL` | `little_compute_router` |
 
 `LITTLE_COMPUTE_DATABASE_URL` and `DATABASE_URL` are not fallbacks for
 `serve`; they remain migration inputs. PostgreSQL system identifier, live WAL
@@ -734,27 +603,6 @@ database-clock freshness for destructive readiness (default 30000, bounded to
 recomputes that digest instead of trusting a self-consistent modified file; the
 envelope binds the publisher and frozen topology to an exact resource vector.
 Holder identity is never inferred from a mutable hostname or process ID.
-
-`capacity-delegator` additionally requires installation, Cell, and unique
-replica holder IDs under the
-`LITTLE_COMPUTE_CAPACITY_DELEGATOR_{INSTALLATION_ID,CELL_ID,HOLDER_ID}`
-variables. `LITTLE_COMPUTE_CAPACITY_DELEGATOR_DESIRED_FILE` is a private,
-descriptor-stable JSON file with schema
-`little.compute.cell-capacity-delegator-desired-set.v125`; it binds the
-installation and Cell and contains one or more signed v125 desired intents.
-The process re-reads it each cycle so an operator can rotate it atomically.
-
-Expired aggregate rights are not treated as proof that provider resources
-disappeared. The role therefore requires a purpose-exclusive mutual-TLS
-provider endpoint configured by
-`LITTLE_COMPUTE_CAPACITY_DELEGATOR_FENCE_DETACH_ENDPOINT`,
-`..._SERVER_NAME`, `..._CLIENT_SPIFFE_ID`,
-`..._CLIENT_CERTIFICATE_FILE`, `..._CLIENT_PRIVATE_KEY_FILE`, and
-`..._SERVER_CA_FILE`. The endpoint accepts the digest-bound v125 probe and
-fence-or-detach protocol only. Readiness remains false until the Cell
-Reconciler credential, separate Global Router credential, desired set, and
-provider readiness probe all succeed. Global policy bootstrap remains a
-separate operator path and this process never accepts its credential.
 
 Before opening a worker or HTTP listener, startup verifies every connection
 lane, the exact service-group membership, the immutable migration/profile
@@ -777,37 +625,9 @@ advisory lock belongs to one PostgreSQL backend session.
 
 ## HA backup/restore qualification
 
-The installed package includes one configuration-driven command:
-
-```bash
-little-compute-ha-backup-restore \
-  --config /absolute/private/ha-backup-restore-config.v1.json
-```
-
-The mode-`0400`, caller-owned configuration uses schema
-`little.compute.ha-backup-restore-cli-config.v1`. `qualify-local` requires an
-absolute Podman executable, an already-present PostgreSQL 17 or 18 image, an
-exact profile manifest and safe-time policy, and an absolute new evidence
-path. It never pulls or prunes and always reports `local_physical`.
-
-`qualify-production` requires two different preconfigured Podman connection
-names, one already-present image digest on both hosts, and one empty,
-run-specific backup-repository path as seen from each host. Connection
-credentials stay in the operator-owned Podman connection store. The source
-writes and verifies the base backup, the restore host copies that repository
-material read-only into its own volume, and measured RTO includes the copy.
-Cleanup removes only run-ID-labelled containers and volumes and deliberately
-retains the repository for immutable-storage attestation. Production context
-must bind three distinct source, restore, and repository identities.
-
-`verify-promotion` supplies absolute evidence, attestation, trust-policy, and
-new receipt paths plus the independently configured trust-policy digest,
-minimum policy sequence, and minimum revocation epoch. It re-verifies the raw
-artifact bytes, Ed25519 trust, exact release bindings, three-way failure-domain
-separation, RPO=0, bounded RTO, evidence age, and immutable-store retention
-before publishing a mode-`0400` promotion receipt. The receipt is not a
-standalone bearer credential; consumers must rerun verification with current
-anti-rollback floors.
+The HA backup/restore qualification was cut from the Little Compute roadmap on 2026-10-23.
+`little-compute-ha-backup-restore` refuses to start; see
+[Recovery and safe time](/docs/compute/recovery).
 
 ## Database lifecycle
 
@@ -921,7 +741,8 @@ The names `quota-allocator`, `capacity-allocator`, `scheduler-lane`,
 `positive-authority-refresher`, and `emergency-fencer` remain reserved for
 later qualified agent-scale profiles. The parser rejects them today so an
 operator cannot accidentally deploy an empty service. `directory`, `router`,
-and `capacity-delegator` are active, independently bound process roles.
+and `capacity-delegator` were cut from the Little Compute roadmap on 2026-10-23 and
+are refused as well.
 
 Production multi-node `install`/`render` commands remain gated on their provider,
 recovery, and security qualification. The local `up`, `status`, and `down`

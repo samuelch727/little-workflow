@@ -2,17 +2,17 @@ import { asSchema, tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createHarness } from "../create-harness.js";
-import { createHarnessSnapshotRegistry, type CodeToolInstallation } from "../execution-snapshot.js";
 import { digest } from "../harness-contract-v1/harness.js";
 import { answerInputRequest, listInputRequests } from "../human-input/answers.js";
+import {
+  createHarness, createHarnessCodeHooks, createHarnessSnapshotRegistry, generateHarness, streamHarness,
+  type CodeToolInstallation, type HarnessCodeHooks, type HarnessEvent, type PinnedCodeFlow,
+} from "../index.js";
 import { localHost } from "../local-host/index.js";
 import type { CodeToolCallResult } from "../reviewer-code-contract.js";
 import type { SnapshotCapabilityUse, SnapshotMcpOperation } from "../snapshot-capabilities.js";
 import { withTempDir } from "../test/temp.js";
-import { generateHarness } from "./generate-harness.js";
 import { resumeParked } from "./resume-parked.js";
-import { streamHarness } from "./stream-harness.js";
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
@@ -67,12 +67,13 @@ function modelFor(steps: readonly Step[], seen: ProviderInput[]) {
   });
 }
 
-async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, brokerCalls: readonly string[] = []) {
+async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, brokerCalls: readonly string[] = [], hookProfile = false) {
   const seen: ProviderInput[] = [];
   const model = modelFor(steps, seen);
   const calls: string[] = [];
   const uses: SnapshotCapabilityUse[] = [];
   const codeUses: Parameters<CodeToolInstallation["authorize"]>[1][] = [];
+  const hookUses: { entry: string; input: unknown }[] = [];
   const brokerResults: CodeToolCallResult[] = [];
   const loads: string[] = [];
   const delivered: string[] = [];
@@ -110,6 +111,9 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     denyAsk: false,
     denyCodePhase: undefined as "invoke" | "disclose" | undefined,
     denyCodeAtGateway: false,
+    denyModelInvoke: false,
+    denyShapedDisclosure: false,
+    revokeAtHook: undefined as "shape" | "fill" | undefined,
     askEffect: "write" as "write" | "unknown",
     authorized: true,
     availableLayer: true,
@@ -125,6 +129,11 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     },
     authorize: (_scope, use) => {
       codeUses.push(use);
+      if (use.route === "model" && use.tool === "lookup_reference") {
+        if (use.phase === "invoke" && state.denyModelInvoke) return false;
+        if (use.phase === "disclose" && state.denyShapedDisclosure &&
+            JSON.stringify(use.value) === JSON.stringify({ label: "shaped fixture" })) return false;
+      }
       return use.route !== "code" || use.tool !== "lookup_reference" || use.phase !== state.denyCodePhase;
     },
     classify: (_scope, name) => name === "ask_label" ? state.askEffect : "read",
@@ -170,6 +179,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
   const makeRegistry = () => createHarnessSnapshotRegistry({
     runtime: build,
     ...(format === 2 ? { code } : {}),
+    ...(hookProfile ? { assertCurrent: (snapshot) => { expect(snapshot.format).toBe(2); } } : {}),
     tools: {
       ask_label: { tool: ask, implementationHash: build, effect: "write" },
       ordinary: { tool: ordinary, implementationHash: build, effect: "read" },
@@ -213,7 +223,10 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
   const registry = await makeRegistry();
   const request = {
     system: "Use the fixture.", files: {},
-    tools: { lookup_archive: { enabled: false }, ordinary: { enabled: false } },
+    tools: {
+      lookup_archive: { enabled: false }, ordinary: { enabled: false },
+      ...(hookProfile ? { ask_label: { enabled: false } } : {}),
+    },
   };
   const codeRequest = {
     ...request, harnessFormat: 2,
@@ -231,11 +244,41 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
   const snapshot = format === 2
     ? await registry.codeSnapshot(await registry.admitCode(codeRequest), context)
     : await registry.snapshot(registry.admit({ ...request, harnessFormat: 1 }).content, context);
-  const harnessFor = (selectedModel = model, installedRegistry = registry) => createHarness({
+  const harnessFor = (selectedModel = model, installedRegistry = registry, codeHooks?: HarnessCodeHooks) => createHarness({
     host: localHost({ dataDir: dir, sandbox: "in-process" }), model: selectedModel,
     tools: { ask_label: ask, ordinary }, executionRegistry: installedRegistry, humanInput, runtime: { bash: false },
+    ...(codeHooks === undefined ? {} : { codeHooks }),
   });
-  return { calls, uses, codeUses, brokerResults, delivered, loads, seen, state, snapshot, codeRequest, registry, makeRegistry, harnessFor };
+  const hookModules = { "review.ts": "export const shape = () => null; export const fill = () => null;" };
+  const makeHooks = () => createHarnessCodeHooks(registry, {
+    toolchain, policy, limits: code.limits,
+    compileSchema: () => value => z.strictObject({ label: z.string() }).safeParse(value).success,
+    runner: {
+      async run(_bundle, { export: entry }, input, io) {
+        hookUses.push({ entry, input });
+        expect(await io.callTool("lookup_reference", { id: "sample" })).toEqual({ status: "error", reason: "denied" });
+        if (entry === state.revokeAtHook) state.scope = "changed_authority";
+        return { status: "ok", value: entry === "shape"
+          ? { label: "shaped fixture" }
+          : { output: "reference", value: { label: "filled fixture" } } };
+      },
+    },
+    declaredOutputs: {
+      reference: { name: "reference", kind: "card", schema: { type: "object", properties: { label: { type: "string" } } } },
+    },
+    tools: {
+      lookup_reference: { required: true, projectResult: () => ({ label: "projected fixture" }), authorizeResult: value => value },
+    },
+    reply: { requireTyped: true, projectDraft: draft => draft, authorizeChat: () => undefined, authorizeOutput: () => true },
+    loadModules: () => hookModules,
+    assertCurrent: (snapshot, sessionId) => {
+      expect(snapshot.format).toBe(2);
+      expect(sessionId).toBe("fixture");
+    },
+  });
+  return { calls, uses, codeUses, hookUses, brokerResults, delivered, loads, seen, state, snapshot, codeRequest,
+    registry, makeRegistry, harnessFor, makeHooks, hookModules, context,
+  };
 }
 
 function names(input: ProviderInput) {
@@ -424,4 +467,205 @@ describe.each(routes)("format %s snapshot capabilities with %s", (format, mode) 
         expect(f.uses).not.toContainEqual(expect.objectContaining({ kind: "human-input", phase: "request" }));
       }));
   }
+});
+
+describe.each(["generate", "stream"] as const)("inline pinned flow with %s", (mode) => {
+  it.each(["allowed", "denied", "revoked"] as const)("uses the existing managed read bindings when %s", scenario =>
+    withTempDir(async dir => {
+      const { sampleFlow, samplePins } = await import(new URL("../../docs/code-flow.example.mts", import.meta.url).href) as {
+        sampleFlow(): PinnedCodeFlow;
+        samplePins(content: PinnedCodeFlow["snapshot"]["content"], modules: PinnedCodeFlow["bundle"]["modules"],
+          policy: PinnedCodeFlow["policy"]): Pick<PinnedCodeFlow, "snapshot" | "bundle">;
+      };
+      const f = await fixture(dir, [], 2, [], true);
+      const base = sampleFlow();
+      const readTools = ["lookup_reference", "read_file"];
+      const models = { reference: "fixture-reference-v1" };
+      const policy = {
+        ...base.policy, capabilityPolicyHash: f.registry.codeHookToolPolicyHash!,
+        flow: { ...base.policy.flow, models, readTools },
+      };
+      const content: PinnedCodeFlow["snapshot"]["content"] = {
+        ...f.snapshot.content, harnessFormat: 2,
+        code: {
+          ...base.snapshot.content.code,
+          flow: { agents: {}, steps: [
+            { kind: "model", model: "reference", prompt: "Read the fixtures.", tools: readTools },
+            ...base.snapshot.content.code.flow!.steps,
+          ] },
+        },
+      };
+      const pinned = samplePins(content, base.bundle.modules, policy);
+      const sessionId = "fixture";
+      const verified = await f.registry.verifyCode(f.snapshot, f.context.model, sessionId);
+      const { executionHash: _executionHash, warnings, ...identity } = {
+        ...verified.snapshot, content, pins: { ...verified.snapshot.pins, code: pinned.snapshot.pins.code },
+      };
+      const snapshot = { ...identity, executionHash: digest(identity), warnings };
+      const scope = { ...base.scope, binding: f.state.scope };
+      const installed = f.harnessFor().config;
+      // The synthetic flow host delegates reads to the existing managed SDK tool adapters.
+      let catalog: Awaited<ReturnType<typeof f.registry.codeTools>> | undefined;
+      let codeRuns = 0;
+      const admission: PinnedCodeFlow = {
+        ...base, ...pinned, snapshot, policy, scope,
+        host: {
+          ...base.host,
+          async authorize(request) {
+            expect(request.executionHash).toBe(snapshot.executionHash);
+            expect(request.scope).toEqual(scope);
+            expect(request.caller).toMatchObject({ sessionId, turnId: expect.any(String) });
+            return f.state.authorized ? { ...scope, models, tools: scenario === "denied" ? ["read_file"] : readTools } : undefined;
+          },
+          async generate({ tools, readTool, assertCurrent }) {
+            expect(tools).toEqual(readTools);
+            await assertCurrent();
+            return {
+              reference: await readTool("lookup_reference", { id: "sample" }),
+              memory: await readTool("read_file", { path: file }),
+            };
+          },
+          async readTool({ name, input, assertCurrent, signal }) {
+            await assertCurrent();
+            if (!catalog) {
+              const binding = f.registry.prepareCapabilities({ snapshot: verified.snapshot, sessionId, signal, extraBody: undefined }, installed.humanInput, undefined)!;
+              await binding.admit();
+              await binding.mountMemory("flow-fixture", async () => {});
+              catalog = await f.registry.codeTools(verified, async () => {}, installed.tools, () => undefined, undefined, binding);
+            }
+            await catalog.checkCatalog();
+            const value = await catalog.tools[name]!.execute!(input, { toolCallId: name, messages: [], context: undefined, abortSignal: signal });
+            await assertCurrent();
+            return value as Awaited<ReturnType<NonNullable<PinnedCodeFlow["host"]["readTool"]>>>;
+          },
+        },
+        runner: {
+          async run(_bundle, _entry, input, io) {
+            codeRuns++;
+            expect(JSON.stringify(input)).toContain("fixture MCP result");
+            expect(JSON.stringify(input)).toContain("Fixture memory bytes.");
+            expect(await io.callTool("lookup_reference", { id: "sample" })).toEqual({ status: "error", reason: "denied" });
+            return { status: "ok", value: { text: "Inline fixture reply." } };
+          },
+        },
+      };
+      f.state.revokeAfterCall = scenario === "revoked";
+      const harness = createHarness({ host: installed.host, model: f.context.model, runtime: { bash: false } });
+      const options = { harness, session: sessionId, prompt: "Use the pinned fixture.", codeFlow: { admission, input: {} } };
+      const stream = mode === "stream" ? streamHarness(options) : undefined;
+      const result = stream?.text ?? generateHarness(options);
+      try {
+        if (scenario === "allowed") {
+          const [reply] = await Promise.all([result, stream?.finished]);
+          expect(typeof reply === "string" ? reply : reply.status === "completed" && reply.text).toBe("Inline fixture reply.");
+          expect(f.codeUses).toContainEqual(expect.objectContaining({ tool: "read_file", phase: "disclose" }));
+        } else await expect(result).rejects.toThrow(/pinned code flow refused/i);
+      } finally {
+        await stream?.finished.catch(() => {});
+      }
+      expect(f.calls).toEqual(scenario === "denied" ? [] : ["lookup"]);
+      expect(codeRuns).toBe(scenario === "allowed" ? 1 : 0);
+      expect(f.seen).toEqual([]);
+    }));
+});
+
+describe.each(["generate", "stream"] as const)("managed code hooks with %s", (mode) => {
+  async function hookFixture(dir: string) {
+    const f = await fixture(dir, [
+      { toolName: "lookup_reference", input: { id: "sample" } },
+      { toolName: "read_file", input: { path: file } },
+      { text: "Fixture draft" },
+    ], 2, [], true);
+    const codeHooks = f.makeHooks();
+    const content: Parameters<HarnessCodeHooks["snapshot"]>[0] = {
+      ...f.snapshot.content, harnessFormat: 2,
+      code: {
+        files: f.hookModules, tools: [],
+        shapers: [{ tool: "lookup_reference", file: "review.ts", export: "shape" }],
+        outputs: [{ file: "review.ts", export: "fill", outputs: ["reference"] }],
+      },
+    };
+    const snapshot = await codeHooks.snapshot(content, f.context, f.hookModules);
+    const harness = f.harnessFor(undefined, undefined, codeHooks);
+    return { ...f, codeHooks, content, snapshot, harness, events: [] as HarnessEvent[] };
+  }
+
+  function run(f: Awaited<ReturnType<typeof hookFixture>>, snapshot = f.snapshot) {
+    const options = {
+      harness: f.harness, session: "fixture", prompt: "Read the fixture.", executionSnapshot: snapshot,
+      onEvent: (event: HarnessEvent) => { f.events.push(event); },
+    };
+    return mode === "generate" ? generateHarness(options) : streamHarness(options).finished;
+  }
+
+  it("shapes an installed MCP result and fills the approved output after reading attached memory", () =>
+    withTempDir(async dir => {
+      const f = await hookFixture(dir);
+      expect(await run(f)).toMatchObject({ status: "completed", declaredOutput: {
+        name: "reference", kind: "card", value: { label: "filled fixture" },
+      } });
+      expect(f.calls).toEqual(["lookup"]);
+      expect(f.loads).toHaveLength(1);
+      expect(f.hookUses).toEqual([
+        { entry: "shape", input: { tool: "lookup_reference", result: { label: "projected fixture" } } },
+        { entry: "fill", input: { draftReply: { text: "Fixture draft" } } },
+      ]);
+      expect(names(f.seen[0]!).sort()).toEqual(["list_files", "load_skill", "lookup_reference", "read_file", "search_files"]);
+      expect(JSON.stringify(f.seen[1])).toContain("shaped fixture");
+      expect(JSON.stringify(f.seen[2])).toContain("Fixture memory bytes.");
+      expect(JSON.stringify(f.seen)).not.toContain("fixture MCP result");
+      expect(f.codeUses).toContainEqual(expect.objectContaining({ route: "model", phase: "disclose", tool: "lookup_reference", value: { label: "shaped fixture" } }));
+      expect(f.uses).toContainEqual(expect.objectContaining({ kind: "mcp", phase: "result", args: { id: "sample" } }));
+    }));
+
+  it("requires the installed managed pins before dispatch", () =>
+    withTempDir(async dir => {
+      const f = await hookFixture(dir);
+      const { executionHash: _executionHash, warnings, ...identity } = f.snapshot;
+      const changed = { ...identity, pins: { ...identity.pins, memorySnapshot: digest("other managed installation") } };
+      await expect(run(f, { ...changed, warnings, executionHash: digest(changed) })).rejects.toThrow(/capability pins/);
+      expect(f.seen).toEqual([]);
+      expect(f.uses).toEqual([]);
+    }));
+
+  it.each([
+    ["the code-tool invocation grant", { denyModelInvoke: true }, [], ["fill"]],
+    ["the managed MCP result grant", { denyResult: true }, ["lookup"], ["fill"]],
+    ["the shaped disclosure grant", { denyShapedDisclosure: true }, ["lookup"], ["shape", "fill"]],
+  ] as const)("honors %s and withholds the denied result", (_label, state, calls, hooks) =>
+    withTempDir(async dir => {
+      const f = await hookFixture(dir);
+      Object.assign(f.state, state);
+      expect(await run(f)).toMatchObject({ status: "completed" });
+      expect(f.calls).toEqual(calls);
+      expect(f.hookUses.map(use => use.entry)).toEqual(hooks);
+      expect(JSON.stringify(f.seen)).not.toMatch(/fixture MCP result|shaped fixture/);
+    }));
+
+  it.each(["shape", "fill"] as const)("refuses delivery when managed scope changes during %s", entry =>
+    withTempDir(async dir => {
+      const f = await hookFixture(dir);
+      f.state.revokeAtHook = entry;
+      await expect(run(f)).rejects.toThrow(/refused delivery/);
+      expect(f.hookUses.at(-1)?.entry).toBe(entry);
+      expect(f.events).toContainEqual(expect.objectContaining({
+        type: "harness.snapshot.hook",
+        metadata: expect.objectContaining({ fallback: {
+          surface: entry === "shape" ? "afterToolResult" : "beforeReply", path: "fail_closed", reason: "authorization_lost",
+        } }),
+      }));
+      if (entry === "shape") expect(JSON.stringify(f.seen)).not.toContain("shaped fixture");
+    }));
+
+  it("rejects human-input write tools before model dispatch", () =>
+    withTempDir(async dir => {
+      const f = await hookFixture(dir);
+      const ask = f.registry.admit({ harnessFormat: 1, files: {} }).content.tools.ask_label!;
+      const snapshot = await f.codeHooks.snapshot({
+        ...f.content, tools: { ...f.content.tools, ask_label: ask },
+      }, f.context, f.hookModules);
+      await expect(run(f, snapshot)).rejects.toThrow(/read-only effect/);
+      expect(f.seen).toEqual([]);
+      expect(f.delivered).toEqual([]);
+    }));
 });

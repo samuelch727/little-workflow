@@ -10,9 +10,9 @@ Alpha is artifact-first and event-driven. The runtime stores facts in the event 
 Alpha emits two families of events:
 
 - **LWIR events** — track workflow compilation, step scheduling, and step lifecycle. Present in all runs.
-- **Harness session events** — track every model call and tool call inside a planner, orchestrator, or worker harness session. New in this milestone.
+- **Harness session events** — track every model call and tool call inside a planner, worker, or fixer harness session. New in this milestone.
 
-Both families write to the same Local World event store, keyed by `runId` and per-run sequence. For pipeline runs (array of workflows), the orchestrator has its own `runId`; each sub-workflow run has a separate `runId` reserved in `harness.tool_call.started.payload.args.subRunId` and returned as `harness.tool_call.succeeded.payload.result.runId`.
+Both families write to the same Local World event store, keyed by `runId` and per-run sequence.
 
 ### LWIR Events
 
@@ -46,20 +46,20 @@ Planner lifecycle events (`PlannerStarted`, `PlannerDraftedWorkflow`, `WorkflowV
 
 ### Harness Session Events
 
-These events wrap every model call and tool call inside a harness session. They are present in runs where the planner, orchestrator, or worker uses the harness (all runs in this milestone).
+These events wrap every model call and tool call inside a harness session. They are present in runs where the planner, worker, or fixer uses the harness (all runs in this milestone).
 
 #### Session lifecycle
 
 ```ts
-// Emitted at the start of every harness session (planner, orchestrator, worker, fixer).
+// Emitted at the start of every harness session (planner, worker, fixer).
 // The manifest records the session's full capability surface for drift detection on resume.
 type SessionStartedEvent = {
   type: "harness.session.started";
   payload: {
     runId: string;
-    role: "planner" | "orchestrator" | "worker.ai-generate" | "worker.code-run" | "worker.tool-call" | "fixer";
-    task: { kind: "plan" | "orchestrate" | "execute_step" | "fix_step" };
-    manifest: OrchestratorManifest | PlannerManifest | WorkerManifest;
+    role: "planner" | "worker.ai-generate" | "worker.code-run" | "worker.tool-call" | "fixer";
+    task: { kind: "plan" | "execute_step" | "fix_step" };
+    manifest: PlannerManifest | WorkerManifest | FixerManifest;
     manifestHash: string;        // sha256 of canonicalized manifest; compared on resume
     parentRunId?: string;        // present for sub-workflow runs inside a pipeline
   };
@@ -92,7 +92,7 @@ type SessionFailedEvent = {
 
 #### Agent-loop events
 
-Emitted for harness sessions that run an agent loop: `plan`, `orchestrate`, `execute_step` (ai.generate), `fix_step`.
+Emitted for harness sessions that run an agent loop: `plan`, `execute_step` (ai.generate), `fix_step`.
 
 ```ts
 type ModelCalledEvent = {
@@ -113,7 +113,7 @@ type ModelRespondedEvent = {
   payload: {
     turn: number;
     callId: string;
-    stepPath?: string;                 // stamped by the runtime; absent for planner/orchestrator
+    stepPath?: string;                 // stamped by the runtime; absent for planner
     model: { provider: string; modelId: string };  // what the call is priced against
     response: {
       text?: string;
@@ -132,7 +132,7 @@ type ModelRespondedEvent = {
 `harness.model.responded` is the atomic, priceable record of one model call, and it is the only source a run's dollar total is built from. Two details make that work:
 
 - **Model identity rides the payload**, not the trace metadata, because only the payload is written to the durable log. Without it a call cannot be matched to a registry rate.
-- **`stepPath` is stamped by the runtime** as the event is bridged into the log, which is what makes per-step attribution correct under parallel branches. Sessions with no owning step (planner, orchestrator) leave it absent and land in the report's `(unattributed)` row.
+- **`stepPath` is stamped by the runtime** as the event is bridged into the log, which is what makes per-step attribution correct under parallel branches. Sessions with no owning step (planner) leave it absent and land in the report's `(unattributed)` row.
 
 Usage on every event is token-only. Cost is derived downstream, once, at materialization.
 
@@ -159,7 +159,7 @@ type ToolCallSucceededEvent = {
   type: "harness.tool_call.succeeded";
   payload: {
     callId: string;
-    result: unknown;             // for start_workflow/run_workflow: includes runId
+    result: unknown;
     durationMs: number;
   };
 };
@@ -173,8 +173,6 @@ type ToolCallFailedEvent = {
   };
 };
 ```
-
-For `start_workflow` and `run_workflow` tool calls, `harness.tool_call.started.payload.args.subRunId` is reserved before the sub-run starts, and `harness.tool_call.succeeded.payload.result.runId` is the runId of the spawned sub-workflow. Use this to navigate from an orchestrator's event log to a sub-run's event log.
 
 #### Direct-execute step events
 
@@ -207,23 +205,13 @@ For `code.run` steps, any tools the code body invokes also emit `harness.tool_ca
 | Task kind | Event sequence |
 |---|---|
 | `plan` | `harness.session.started` → (`harness.model.called` → `harness.model.responded` → `harness.tool_call.*` × tools per turn) × turns → `harness.session.completed` |
-| `orchestrate` | `harness.session.started` → (`harness.model.called` → `harness.model.responded` → `harness.tool_call.*` × tools per turn) × turns → `harness.session.completed` |
 | `execute_step` (ai.generate) | `harness.session.started` → `harness.execute_step.started` → `harness.model.called` → `harness.model.responded` → `harness.execute_step.succeeded` → `harness.session.completed` (one model call, no tool calls) |
 | `execute_step` (code.run) | `harness.session.started` → `harness.execute_step.started` → (`harness.tool_call.*` × tools invoked by code) → `harness.execute_step.succeeded` → `harness.session.completed` |
 | `execute_step` (tool.call) | `harness.session.started` → `harness.execute_step.started` → `harness.tool_call.*` (single) → `harness.execute_step.succeeded` → `harness.session.completed` |
 | `execute_step` (decision) | `harness.session.started` → `harness.execute_step.started` → `harness.execute_step.succeeded` → `harness.session.completed` |
 | `fix_step` | `harness.session.started` → agent-loop events × turns → `harness.session.completed` |
 
-### Example: Event log shape
-
-```json
-{ "type": "harness.session.started", "payload": { "runId": "run_abc", "role": "orchestrator", "task": { "kind": "orchestrate" }, "manifest": { "harnessId": "workflowHarness@1.0.0", "orchestratorModelSlotId": "gpt-5", "maxConcurrentSubRuns": 10 }, "manifestHash": "sha256:orch789" } }
-{ "type": "harness.model.called", "payload": { "turn": 1, "promptHash": "sha256:p1", "request": { "model": "gpt-5", "messages": [], "tools": [{ "toolName": "plan_workflow", "schemaHash": "sha256:s1" }] } } }
-{ "type": "harness.model.responded", "payload": { "turn": 1, "callId": "m1", "model": { "provider": "openai", "modelId": "gpt-4o-mini" }, "response": { "toolCalls": [{ "toolName": "start_workflow", "callId": "c1", "args": { "workflowId": "candidate.review", "input": { "candidateId": "c_1" } } }], "usage": { "inputTokens": 800, "outputTokens": 120 } } } }
-{ "type": "harness.tool_call.started", "payload": { "turn": 1, "callId": "c1", "caller": "model", "toolName": "start_workflow", "args": { "workflowId": "candidate.review", "input": { "candidateId": "c_1" }, "subRunId": "run_def" } } }
-{ "type": "harness.tool_call.succeeded", "payload": { "callId": "c1", "result": { "workflowVersionId": "sha256:lwir1", "runId": "run_def" }, "durationMs": 4200 } }
-{ "type": "harness.session.completed", "payload": { "runId": "run_abc", "usage": { "inputTokens": 2800, "outputTokens": 450, "cachedInputTokens": 0, "reasoningTokens": 0 } } }
-```
+### Session summaries
 
 The `harness.session.completed` rollup restates model calls that were already recorded one-by-one as `harness.model.responded`. It exists for session-level consumers; the run materializer deliberately skips it, because summing both would double-count every call. If you aggregate the log yourself, aggregate the atomic events, not the rollup.
 
@@ -255,10 +243,6 @@ little events run_123 | jq 'select(.type == "harness.tool_call.started" and .pay
 # Show all harness session summaries (usage + status):
 little events run_123 | jq 'select(.type | startswith("harness.session."))'
 
-# Navigate to a sub-run from an orchestrator event log:
-little events run_123 | jq 'select(.type == "harness.tool_call.succeeded" and .payload.result.runId != null) | .payload.result.runId'
-# → "run_def"
-little events run_def   # inspect the sub-run's own event log
 ```
 
 That is the alpha event-dump surface. JSON output, one event per line, in commit order.
@@ -295,7 +279,7 @@ Reading the table:
 - **`0.000000`** therefore means a genuine zero.
 - The trailing note counts unpriced calls whenever there are any, so the total can never quietly under-report.
 
-Model calls made outside any step — a planner or orchestrator session — appear as an `(unattributed)` row so the per-step rows and the run total always reconcile.
+Model calls made outside any step — a planner session — appear as an `(unattributed)` row so the per-step rows and the run total always reconcile.
 
 ## Automatic Retry And Replay
 

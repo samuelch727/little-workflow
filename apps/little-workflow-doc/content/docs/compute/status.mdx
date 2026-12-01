@@ -1,0 +1,42 @@
+---
+title: Status
+description: Supported Compute interfaces and the roadmap cuts of October 23, 2026.
+---
+
+<BoundaryCallout>
+**UNRELEASED review preview.** The Little Compute self-hosted control plane has
+been frozen since 2026-10-23. It accepts bug fixes for the supported path. See
+`packages/little-compute/FROZEN.md` and ADR 0037 in the source checkout.
+</BoundaryCallout>
+
+## Supported interfaces
+
+- [Fork and merge](/docs/compute/fork-and-merge) supports child Tasks in forked
+  workspace generations, durable joins and Git convergence.
+- Workspace volumes, prepared stock and warm pools can accelerate launches on
+  the supported single-node Podman path. See [Providers](/docs/compute/providers).
+- The [HTTP API](/docs/compute/http-api), typed client and
+  [Harness adapters](/docs/compute/use-from-harness) expose Compute to agents.
+- The microsandbox microVM provider and runtime cloning remain experimental.
+
+## Roadmap cuts
+
+| Item | Status since 2026-10-23 |
+| --- | --- |
+| Kubernetes Agent Sandbox provider | Removed with its dependency, comparison fixtures and CI job. |
+| Multi-Cell agent-scale profile | Directory and router roles refuse startup. Each installation keeps its seeded home Cell. |
+| High availability | Rolling-upgrade, failover and HA backup/restore qualification refuse startup. The database safe-time guard remains. |
+| Thousand-environment campaigns | Multi-host activation, host daemon and coordinator entry points refuse startup. |
+| Capacity delegation | The delegator refuses startup. Existing migrations remain in the schema history. |
+| Topology credentials | The topology authority, credential worker and credential dispatcher refuse startup. |
+| Egress credential proxy | The design was closed before implementation. Baseline sandbox networking remains deny-all. |
+
+The fenced features share code or migrations with the supported runtime. Their
+process entry points report the roadmap cut and refer to `FROZEN.md`.
+
+## Managed workspaces
+
+Managed workspaces are part of LittleDB's hosted service. They keep a durable
+per-user workspace, run the folder tier in just-bash and use a container for
+commands that need one. The turn trace records the execution tier and any
+reported infrastructure cost. See [Workspaces](/docs/how-they-fit#workspaces).

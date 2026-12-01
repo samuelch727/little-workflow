@@ -9,6 +9,7 @@ import {
   readLocalTrace,
 } from "./trace/inspect.js";
 import { connectorsCommand, initCommand, newCommand, testCommand } from "./cli/agent-commands.js";
+import { harnessPackageVersion } from "./cli/scaffold-versions.js";
 import { devCommand, schedulesCommand, startCommand } from "./cli/serve-commands.js";
 
 export type CliIo = {
@@ -33,6 +34,9 @@ export async function runCli(
     }
 
     switch (command) {
+      case "--version":
+        await writeStdout(io, `${harnessPackageVersion()}\n`);
+        return 0;
       case "sessions":
         return sessionsCommand(parsed.dataDir, io);
       case "trace":
@@ -340,6 +344,7 @@ async function writeStderr(io: CliIo, text: string): Promise<void> {
 function usage(): string {
   return [
     "Usage: little-harness [--data-dir <dir>] <command>",
+    "       little-harness --version",
     "",
     "Commands:",
     "  sessions                 List Local Host sessions",

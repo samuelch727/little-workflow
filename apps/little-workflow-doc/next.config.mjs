@@ -15,9 +15,15 @@ const legacyComputePages = [
   'recovery',
   'runtime-io',
   'self-hosting',
+  'status',
   'topology-credential-worker',
 ];
 const computePage = `:page(${legacyComputePages.join('|')})`;
+
+const workflowVersion = '/docs/workflow/v0.1.0-alpha';
+const legacyWorkflowVersion = '/docs/v0.1.0-alpha';
+const composeWithHarness = workflowVersion + '/authoring/compose-with-harness';
+const retiredCompositionGuides = ['authoring/orchestrating-workflows', 'cookbook/plan-once-run-many'];
 
 /**
  * Old Little Workflow URLs on this host, and old Little Compute page names, moved
@@ -29,6 +35,24 @@ const computePage = `:page(${legacyComputePages.join('|')})`;
  */
 async function redirects() {
   return [
+    ...[workflowVersion, legacyWorkflowVersion].flatMap((root) =>
+      retiredCompositionGuides.flatMap((guide) => {
+        const source = root + '/' + guide;
+        return [
+          { source, destination: composeWithHarness, permanent: true },
+          {
+            source: `/llms.mdx${source}/content.md`,
+            destination: `/llms.mdx${composeWithHarness}/content.md`,
+            permanent: true,
+          },
+          {
+            source: `/og${source}/image.png`,
+            destination: `/og${composeWithHarness}/image.png`,
+            permanent: true,
+          },
+        ];
+      }),
+    ),
     // LittleDB moved to its own root.
     {
       source: '/docs/v0.1.0-alpha/running/using-littledb',

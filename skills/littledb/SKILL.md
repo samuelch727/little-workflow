@@ -5,7 +5,7 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.5`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.6`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
 

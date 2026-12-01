@@ -303,6 +303,40 @@ See
 [Execution Environments](/docs/harness/v0.1.0-alpha/runtime/execution-environments#the-session-log-as-a-service)
 for the remote session-log adapter.
 
+### `trigger`
+
+`HarnessTrigger`: `{ kind: string; source?: string; from?: string; label?: string }`
+
+How this turn started, for trace readers such as LittleDB: a `kind` (`message`,
+`schedule`, `api`, `cli`, or a word of your own), where it came from (`source`),
+who sent it, as the channel names them (`from`), and a short `label`. It goes on
+the turn's `harness.session.started` event as the string metadata `triggerKind`,
+`triggerSource`, `triggerFrom` and `triggerLabel`; it changes nothing about the
+run. A turn without one started from your own code.
+
+```ts
+streamHarness({
+  harness,
+  session: orderId,
+  prompt,
+  trigger: { kind: "webhook", source: "POST /orders", label: `Order ${orderId}` },
+});
+```
+
+The turns Little Harness starts itself carry one already:
+
+| Started by | `trigger` |
+| --- | --- |
+| A Chat SDK connector | `{ kind: "message", source: <adapter name>, from: <author's user name> }` |
+| The email connector | `{ kind: "message", source: "email", from: <sender>, label: <subject> }` |
+| A web-rich connector | `{ kind: "message", source: "web", from: <user's email or id> }` |
+| A schedule | `{ kind: "schedule", source: <schedule id>, label: <description> }` |
+| `little-harness start` | `{ kind: "api", source: "POST /sessions/<session>/messages" }` or `"POST /jobs/<type>"` |
+| The terminal chat of `little-harness test` | `{ kind: "cli" }` |
+
+`from` can be a phone number or an email address. To keep it out of traces, add
+`triggerFrom` to `trace.redaction.metadataKeys`.
+
 ### `onEvent`
 
 Function that receives a `HarnessEvent`.

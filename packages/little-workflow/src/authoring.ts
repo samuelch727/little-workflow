@@ -110,25 +110,6 @@ export type WorkerConfig = {
   readonly tools?: ToolSet;
 };
 
-/**
- * Configures the orchestrator agent for `runOrchestration({ workflows: [...], orchestrator })`.
- *
- * @deprecated The orchestrator is one of two composition surfaces and the one being retired.
- * Compose with the Harness surface instead: author each workflow with `defineWorkflow`, adapt it
- * with `asHarnessWorkflow`, and pass the adapters to `createHarness({ workflows })`. Still
- * supported in this release; scheduled to be unexported in the next minor.
- */
-export type OrchestratorConfig = {
-  readonly model: unknown | ModelSlot;
-  readonly harness?: Harness;
-  readonly system?: string;
-  readonly skills?: readonly Skill[];
-  readonly skillMaxRisk?: SkillRiskLevel;
-  readonly skillOidcToken?: SkillOidcToken;
-  readonly tools?: ToolSet;
-  readonly bash?: BashCapabilities;
-};
-
 export type MemoryConfig = {
   readonly workflow?: "rw" | "ro" | "none";
   readonly org?: "rw" | "ro" | "none";
@@ -218,7 +199,6 @@ type AuthoredWorkflow<TInput = unknown, TOutput = unknown> = WorkflowDefinitionI
 
 type AnyAuthoredWorkflow = AuthoredWorkflow<any, any>;
 
-type NonEmptyWorkflowList = readonly [AnyAuthoredWorkflow, ...AnyAuthoredWorkflow[]];
 
 export type LocalWorldOptions = {
   dataDir?: string;
@@ -261,16 +241,12 @@ type RunResultBase = {
   artifacts: readonly ArtifactRef[];
 };
 
-export type WorkflowRunTarget = AnyAuthoredWorkflow | WorkflowRunList;
-type WorkflowRunList = NonEmptyWorkflowList;
+export type WorkflowRunTarget = AnyAuthoredWorkflow;
 
 export type WorkflowRunProgressEvent = {
   readonly currentStep?: string;
   readonly lastEvent?: unknown;
 };
-
-type InferRunWorkflowInput<TWorkflow extends WorkflowRunTarget> =
-  TWorkflow extends WorkflowRunList ? unknown : InferWorkflowInput<TWorkflow>;
 
 /**
  * How a run started, recorded as `trigger` on its `RunStarted` event for trace readers such as
@@ -325,55 +301,18 @@ export type RunWorkflowOptions = {
   readonly progress?: (event: WorkflowRunProgressEvent) => void | Promise<void>;
   /**
    * Runtime tool-call policy for the model (allow/deny/ask over tool names).
-   * Governs the orchestrator's own tool calls; every sub-run inherits the
-   * parent's denies, so a delegated worker can never re-enable a forbidden
-   * tool. Absent means unrestricted (the compile-time tool contract still
-   * applies).
+   * Absent means unrestricted within the compile-time tool contract.
    */
   readonly permissions?: ToolPermissions;
 };
 
-/**
- * Options for {@link runOrchestration}: the run options plus the workflows the orchestrator agent
- * may plan and run, the shared input, and the orchestrator config.
- *
- * @deprecated The orchestrator composition surface is being retired. Compose workflows with
- * `asHarnessWorkflow` + `createHarness({ workflows })` instead.
- */
-export type RunOrchestrationOptions<TWorkflows extends WorkflowRunList = WorkflowRunList> =
-  Omit<RunWorkflowOptions, "maxOuterCycles" | "outerLoopId"> & {
-    readonly workflows: TWorkflows;
-    readonly input: unknown;
-    readonly orchestrator: OrchestratorConfig;
-    /** Cap on concurrently running sub-workflow runs. Default 10. */
-    readonly maxConcurrentSubRuns?: number;
-  };
-
-type BaseRunWorkflowRequest<TWorkflow extends WorkflowRunTarget> = Omit<RunWorkflowOptions, "world"> & {
-  world: LocalWorld;
-  workflows: TWorkflow;
-  input: NoInfer<InferRunWorkflowInput<TWorkflow>>;
-  maxConcurrentSubRuns?: number;
-};
-
-type SingleRunWorkflowRequest<TWorkflow extends AnyAuthoredWorkflow> = BaseRunWorkflowRequest<TWorkflow> & {
-  orchestrator?: never;
-};
-
-type MultiRunWorkflowRequest<TWorkflows extends WorkflowRunList> = BaseRunWorkflowRequest<TWorkflows> & {
-  orchestrator: OrchestratorConfig;
-};
-
-/**
- * INTERNAL. The runtime's single request object (world, workflow or workflows, input, run options)
- * that `runWorkflow` and `runOrchestration` build. Not a public calling convention.
- */
+/** The internal request built by the public runWorkflow call. */
 export type RunWorkflowRequest<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget> =
-  TWorkflow extends WorkflowRunList
-    ? MultiRunWorkflowRequest<TWorkflow>
-    : TWorkflow extends AnyAuthoredWorkflow
-      ? SingleRunWorkflowRequest<TWorkflow>
-      : never;
+  Omit<RunWorkflowOptions, "world"> & {
+    world: LocalWorld;
+    workflows: TWorkflow;
+    input: NoInfer<InferWorkflowInput<TWorkflow>>;
+  };
 
 export type RuntimeOptions = {
   world?: LocalWorld;
@@ -812,40 +751,17 @@ export async function runWorkflow<TWorkflow extends AnyAuthoredWorkflow>(
 ): Promise<RunResult<InferWorkflowOutput<TWorkflow>>> {
   if (Array.isArray(workflow)) {
     throw new TypeError(
-      "runWorkflow runs one workflow. Compose several with asHarnessWorkflow + createHarness({ workflows }), or use the deprecated runOrchestration({ workflows, orchestrator, input }).",
+      "runWorkflow runs one workflow. Compose several with asHarnessWorkflow + createHarness({ workflows }).",
     );
   }
   if (typeof workflow === "object" && workflow !== null && "workflows" in workflow && !("id" in workflow)) {
     throw new TypeError(
-      "runWorkflow(options) was removed: call runWorkflow(workflow, input, { world, ... }). For a workflow array use runOrchestration(options).",
+      "runWorkflow(options) was removed: call runWorkflow(workflow, input, { world, ... }).",
     );
   }
   return runWorkflowCore(buildRunWorkflowOptions(workflow, input, options)) as Promise<
     RunResult<InferWorkflowOutput<TWorkflow>>
   >;
-}
-
-/**
- * Let an orchestrator agent plan and run several workflows (`plan_workflow` / `run_workflow` /
- * `start_workflow`) for one input. `world` defaults to `localWorld()`.
- *
- * @deprecated The orchestrator composition surface is being retired. Adapt each workflow with
- * `asHarnessWorkflow` and pass them to `createHarness({ workflows })` from `@little-stack/harness`.
- * Calling this emits a one-time `DeprecationWarning` (`LWF_DEP_ORCHESTRATOR`).
- */
-export async function runOrchestration<TWorkflows extends WorkflowRunList>(
-  options: RunOrchestrationOptions<TWorkflows>,
-): Promise<Omit<RunResult<unknown>, "plan">> {
-  if (!Array.isArray(options.workflows) || options.workflows.length === 0) {
-    throw new TypeError(
-      "runOrchestration requires a non-empty workflows array. Run a single workflow with runWorkflow(workflow, input).",
-    );
-  }
-  const { world, ...rest } = options;
-  return runWorkflowCore({
-    ...rest,
-    world: world ?? localWorld(),
-  } as unknown as RunWorkflowRequest<TWorkflows>) as Promise<Omit<RunResult<unknown>, "plan">>;
 }
 
 export function model<const TModel = unknown>(

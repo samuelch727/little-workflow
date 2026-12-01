@@ -29,7 +29,7 @@ WorkflowDefinition
 
 **Harness** is the agent runtime each role lives in — model + bash environment + scoped storage + tools + persistent agent loop. Think Claude Code or OpenCode. The SDK ships a default `workflowHarness`; devs can substitute by implementing the single `run(task, ctx)` interface. Every model call and tool call inside a harness session is event-logged for deterministic crash recovery.
 
-**Composition** happens on the Little Harness side. `asHarnessWorkflow` turns each workflow into a typed tool for a `createHarness` agent, which decides when to call which workflow and how to chain their outputs. There is no static pipeline IR. See [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness). The older **Orchestrator** role (`runWorkflow` with an array of definitions and the `plan_workflow` / `run_workflow` / `start_workflow` tools) is deprecated.
+**Composition** happens on the Little Harness side. `asHarnessWorkflow` turns each workflow into a typed tool for a `createHarness` agent, which decides when to call which workflow and how to chain their outputs. There is no static pipeline IR. See [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).
 
 **Memory Stores** are persistent, filesystem-shaped collections of text documents mounted into each harness session at `/mnt/memory/workflow/`, `/mnt/memory/pipeline/`, and `/mnt/memory/org/`. Planners write lessons learned; future planners read them. Agents self-improve across runs without model fine-tuning.
 
@@ -66,7 +66,7 @@ run. See [How they fit](/docs/how-they-fit).
 
 - [Setup](/docs/get-started/setup) — create a project with `little setup` (shared guide for all products)
 - [How they fit](/docs/how-they-fit) — Workflow next to Harness, LittleDB and workspaces
-- [Releases](/docs/releases) — what alpha.5 contains and what remains unpublished
+- [Releases](/docs/releases) — what alpha.6 contains and what remains unpublished
 
 The **Guides and API** section keeps the `v0.1.0-alpha` segment in its URLs so old links stay stable. That segment is a historical URL, not the package version. The section covers the current alpha line, including the Harness, Memory Stores, Run Scratch, and Skills primitives, plus composition with Little Harness. See the [Roadmap](/docs/workflow/v0.1.0-alpha/roadmap) for post-alpha direction, and [Comparisons](/docs/workflow/comparisons) for where Little Workflow fits next to other tools.
 

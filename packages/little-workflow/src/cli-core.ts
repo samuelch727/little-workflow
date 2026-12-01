@@ -19,6 +19,7 @@ import { concreteInputStructure } from "./workflow-version-reuse.js";
 import { loadWorkflow } from "./workspace/load-workflow.js";
 import { resolveWorkflowReference } from "./workspace/resolve-workflow-reference.js";
 import { addCommand, initCommand } from "./cli/workflow-commands.js";
+import { workflowPackageVersion } from "./cli/workflow-scaffold.js";
 
 type CliIo = {
   readonly stdout?: (text: string) => void | Promise<void>;
@@ -55,6 +56,9 @@ export async function runCli(
     }
 
     switch (command) {
+      case "--version":
+        await writeStdout(io, `${workflowPackageVersion()}\n`);
+        return 0;
       case "init":
         return await initCommand(args, io);
       case "add":
@@ -71,10 +75,6 @@ export async function runCli(
         return await runCommand(args, parsed.dataDir, io);
       case "test":
         return await testCommand(args, parsed.dataDir, io);
-      case "orchestrate":
-        throw new CliUsageError(
-          "little orchestrate requires a harness-backed planner, which is only exposed through the SDK in alpha.",
-        );
       default:
         throw new CliUsageError(`Unknown command: ${command}`);
     }
@@ -597,6 +597,7 @@ function errorMessage(error: unknown): string {
 function usage(): string {
   return [
     "Usage:",
+    "  little --version",
     "  little setup [directory | --here] [--template node|next|existing-next|existing-node] [--workflow] [--littledb]",
     "  little init [name | --here] [--workflow-name <name>] [--with-harness] [--provider <id>] [--model <id>]",
     "  little add workflow <name> | little add harness",

@@ -81,7 +81,6 @@ In this milestone, drift detection applies at **three manifest scopes**:
 
 | Manifest | Scope | What is hashed |
 | --- | --- | --- |
-| `OrchestratorManifest` | Pipeline level | Harness id, model slot id, system prompt, skills, available workflow definition hashes, tool registry, memory store ids |
 | `PlannerManifest` | Workflow-compile level | Harness id, model slot id, system prompt, skills, workflow definition hash, tool registry, memory store ids |
 | `WorkerManifest` | Per-step level | Harness id, workflow + version ids, step config, model slot (ai.generate only), skills, allowed tools |
 

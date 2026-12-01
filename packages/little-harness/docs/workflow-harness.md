@@ -16,7 +16,6 @@ import {
 `workflowHarness` is `workflowHarness@1.0.0`. It handles:
 
 - `plan`
-- `orchestrate`
 - `fix_step`
 - `execute_step` for `ai.generate` and `tool.call`
 - `execute_step` for `code.run` **only as far as validating its sandbox declaration** — it then
@@ -67,5 +66,3 @@ Workflow harness runs emit dotted event names such as:
 - `harness.tool_call.started`
 - `harness.execute_step.succeeded`
 - `harness.session.completed`
-
-For orchestrator sub-runs, `run_workflow` and `start_workflow` reserve `payload.args.subRunId` in `harness.tool_call.started` before the child run starts, and return the same ID as `payload.result.runId` on success. (Those tools belong to Little Workflow's **deprecated** orchestrator surface. To compose workflows into an agent, use `asHarnessWorkflow` + `createHarness({ workflows })` instead — each workflow becomes its own tool.)

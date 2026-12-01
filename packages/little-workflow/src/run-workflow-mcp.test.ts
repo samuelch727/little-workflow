@@ -6,7 +6,6 @@ import {
   localWorld,
   model,
   output,
-  runOrchestration,
   runWorkflow,
 } from "./index.js";
 import type {
@@ -561,91 +560,4 @@ describe("runWorkflow MCP integration", () => {
     expect(secondClose).toHaveBeenCalledTimes(1);
   });
 
-  it("passes MCP tools and guide skills to orchestrator contexts and delegated sub-runs", async () => {
-    const close = mockResolvedMcp();
-    const world = await tempWorld();
-    const plannerHarness = {
-      harnessId: "plannerHarness@1.0.0",
-      run: vi.fn<Harness["run"]>(async (task, ctx) => {
-        // Planning is offered no workflow tools, MCP gateway tools included: they run from the
-        // plan's tool.call steps.
-        expect(Object.keys(ctx.tools)).toEqual([]);
-        expect(ctx.skills.map((entry) => entry.name)).toEqual(["figma-mcp"]);
-        return task.kind === "plan" ? { kind: "plan", lwir: mcpToolLwir("support.mcp-orchestrated") } : { kind: "delegate_to_default" };
-      }),
-    } satisfies Harness & { readonly harnessId: string };
-    const workerHarness = {
-      harnessId: "workerHarness@1.0.0",
-      run: vi.fn<Harness["run"]>(async (task, ctx) => {
-        expect(Object.keys(ctx.tools)).toEqual(["mcp_call_tool"]);
-        expect(ctx.skills.map((entry) => entry.name)).toEqual(["figma-mcp"]);
-        return task.kind === "execute_step"
-          ? { kind: "execute_step", output: { summary: "from sub-run" }, artifactRefs: [] }
-          : { kind: "delegate_to_default" };
-      }),
-    } satisfies Harness & { readonly harnessId: string };
-    const orchestratorHarness = {
-      harnessId: "orchestratorHarness@1.0.0",
-      run: vi.fn<Harness["run"]>(async (task, ctx) => {
-        expect(task.kind).toBe("orchestrate");
-        expect(Object.keys(ctx.tools).sort()).toEqual([
-          "mcp_call_tool",
-          "mcp_list_tools",
-          "plan_workflow",
-          "run_workflow",
-          "start_workflow",
-        ]);
-        expect(ctx.skills.map((entry) => entry.name)).toEqual(["figma-mcp"]);
-        const planTool = ctx.tools.plan_workflow as {
-          execute(input: { workflowId: string; input: unknown }, options?: unknown): Promise<{ workflowVersionId: string }>;
-        };
-        const runTool = ctx.tools.run_workflow as {
-          execute(input: { workflowVersionId: string; input: unknown }, options?: unknown): Promise<{ output?: unknown }>;
-        };
-        const planned = await planTool.execute({ workflowId: "support.mcp-orchestrated", input: { query: "alpha" } });
-        const run = await runTool.execute({ workflowVersionId: planned.workflowVersionId, input: { query: "alpha" } });
-        return { kind: "orchestrate", output: run.output };
-      }),
-    } satisfies Harness & { readonly harnessId: string };
-    const workflow = createLittleWorkflow({
-      id: "support.mcp-orchestrated",
-      description: "Use MCP in a sub-run.",
-      output: output.object({ schema: outputSchema }),
-      models: [workerModel],
-      globalTools: ["mcp_call_tool"],
-      planner: {
-        model: { provider: "test", modelId: "planner" },
-        harness: plannerHarness,
-      },
-      worker: { harness: workerHarness },
-    } as unknown as Parameters<typeof createLittleWorkflow>[0]);
-    const mcp = {
-      servers: [
-        {
-          id: "figma",
-          description: "Figma.",
-          transport: { type: "http" as const, url: "https://mcp.example.test" },
-        },
-      ],
-    };
-
-    const result = await runOrchestration({
-      world,
-      workflows: [workflow],
-      input: { query: "alpha" },
-      runId: "run_mcp_orchestrated",
-      mcp,
-      orchestrator: {
-        model: { provider: "test", modelId: "orchestrator" },
-        harness: orchestratorHarness,
-      },
-    });
-
-    expect(result.output).toEqual({ summary: "from sub-run" });
-    expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledTimes(1);
-    expect(plannerHarness.run).toHaveBeenCalledTimes(1);
-    expect(workerHarness.run).toHaveBeenCalledTimes(1);
-    expect(orchestratorHarness.run).toHaveBeenCalledTimes(1);
-    expect(close).toHaveBeenCalledTimes(1);
-  });
 });

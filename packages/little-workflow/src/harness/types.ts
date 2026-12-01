@@ -15,7 +15,6 @@ export type {
   WorkflowHarnessRole as HarnessRole,
   WorkflowHarnessScope as HarnessScope,
   WorkflowMemoryMount as MemoryMount,
-  WorkflowOrchestrateTask as OrchestrateTask,
   WorkflowPlanTask as PlanTask,
   WorkflowScratchMount as ScratchMount,
   WorkflowSkillDescriptor as SkillDescriptor,

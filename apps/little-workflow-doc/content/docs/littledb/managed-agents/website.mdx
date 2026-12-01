@@ -132,6 +132,10 @@ Use `agent.chat(options)` or `agent.transport(options)` to offer that tool.
 The model waits for its result. A client tool missing from the page is not offered to the model.
 `context` reaches the agent as `extraBody`; send public request context, never a signing secret.
 
+List earlier conversations with `agent.chats({})`. The returned page contains
+`chats` and a `cursor`. If the cursor is present, pass it as `agent.chats({ cursor })`
+to fetch the next page.
+
 ## 5. Handle errors and signed users
 
 After `chat.send`, inspect `chat.status` and `chat.errorDetails`.

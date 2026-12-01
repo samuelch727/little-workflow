@@ -76,7 +76,7 @@ When `maxOuterCycles > 1`, cycles share an `outerLoopId`. The outer-loop manifes
 
 ## Layer C — Per-Harness-Session Memoization
 
-Every harness session (planner, orchestrator, worker, fixer) writes a durable event log — one entry for every model call and every tool call. On resume, the agent loop fast-forwards by replaying committed events:
+Every harness session (planner, worker, fixer) writes a durable event log — one entry for every model call and every tool call. On resume, the agent loop fast-forwards by replaying committed events:
 
 1. Read events for the session's `runId`.
 2. For each `harness.model.called` that has a matching `harness.model.responded`, treat the response as committed — skip the model call and replay the cached response into the agent's conversation state.
@@ -87,14 +87,11 @@ This mirrors the Layer A pattern, one level up. The harness session is durable a
 
 **Determinism guarantee.** Because both model calls AND tool calls are memoized, a resumed session reaches the same state as the original run. Temperature only matters on the first invocation of a given prompt; subsequent replays read the cached response.
 
-**Sub-run delegation.** When the orchestrator calls `start_workflow`, the harness records `harness.tool_call.started(start_workflow, { subRunId })`. The sub-workflow execution runs in its own run with its own event log. If the sub-run crashes, its own Layer A + Layer C replay handles recovery; the orchestrator's `harness.tool_call.started` remains in-flight (no `Succeeded` yet) until the sub-run completes. Two levels of memoization compose cleanly.
 
 ### Crash scenarios by role
 
 | Crash point | Recovery |
 |---|---|
-| Orchestrator session, mid-model-turn | Layer C: replay committed turns; re-invoke the model at the uncommitted turn. |
-| Orchestrator session, during a `start_workflow` tool call | Layer C: orchestrator's `harness.tool_call.started` is in-flight. Sub-run's own event log handles sub-run recovery. On sub-run completion, orchestrator receives the result and records `harness.tool_call.succeeded`. |
 | Planner session, mid-model-turn | Layer C: replay committed turns; re-run only the uncommitted turn. |
 | Planner session, at compilation (LWIR emission) | Once planner emits LWIR, `harness.session.completed` is committed; Layer A takes over for step execution. |
 | Worker session (`ai.generate` step), mid-model-turn | Layer C: replay within the worker session; re-run the uncommitted turn. |
@@ -102,13 +99,12 @@ This mirrors the Layer A pattern, one level up. The harness session is durable a
 
 ### `CapabilityDriftError` on resume
 
-Every harness session computes a manifest (orchestrator, planner, or worker) and stores it in the `harness.session.started` event. On resume, the SDK recomputes the manifest and compares it to the stored hash. If they differ, a `CapabilityDriftError` is thrown before any execution resumes:
+Every harness session computes a manifest (planner, worker, or fixer) and stores it in the `harness.session.started` event. On resume, the SDK recomputes the manifest and compares it to the stored hash. If they differ, a `CapabilityDriftError` is thrown before any execution resumes:
 
 ```
-CapabilityDriftError: Run 'run_abc123' was started with a different orchestrator config.
+CapabilityDriftError: Run 'run_abc123' was started with a different planner config.
 
 Changes detected:
-- orchestratorModelSlotId: "gpt-5" → "gpt-4o-mini"
 - availableWorkflows[1].definitionHash: "sha256:def456" → "sha256:def789"
   (candidate.scoring workflow definition changed)
 
@@ -116,7 +112,7 @@ To resume cleanly, restore the prior state.
 To start fresh, run with a new runId.
 ```
 
-Drift is fail-closed. The dev's options are: restore the prior environment and resume, or start a fresh run with a new `runId`. See the [Manifests](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/orchestrating-workflows) section for what counts as drift at each harness scope.
+Drift is fail-closed. The dev's options are: restore the prior environment and resume, or start a fresh run with a new `runId`. See [Identity and Manifests](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals/identity-manifests) for the fields checked on resume.
 
 ## Replay Versus Retry
 

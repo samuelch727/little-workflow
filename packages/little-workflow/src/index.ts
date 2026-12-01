@@ -13,7 +13,7 @@ export { output } from "./schema.js";
 export { createToolRegistry } from "./tool-registry.js";
 
 // ── Run ───────────────────────────────────────────────────────────────────────
-export { localWorld, runOrchestration, runWorkflow } from "./authoring.js";
+export { localWorld, runWorkflow } from "./authoring.js";
 export { virtualWorld, type VirtualWorldOptions } from "./world.js";
 export { isRunFailedError, RunFailedError } from "./runtime.js";
 export { replayRun } from "./replay.js";
@@ -46,12 +46,10 @@ export type {
   MemoryConfig,
   ModelSelectionMetadata,
   ModelSlot,
-  OrchestratorConfig,
   OutputMode,
   OutputSchemaLike,
   PlannerConfig,
   RemoteSkillOptions,
-  RunOrchestrationOptions,
   RunResult,
   RunTrigger,
   RunWorkflowOptions,

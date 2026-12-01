@@ -28,7 +28,7 @@ to an AI SDK 7-compatible range, and a TypeScript 6 toolchain — never `latest`
 To use Little Harness inside an existing app:
 
 ```sh
-pnpm add @little-stack/harness@alpha ai@^7 zod @ai-sdk/<provider>
+pnpm add @little-stack/harness@0.2.0-alpha.6 ai@^7 zod @ai-sdk/<provider>
 ```
 
 Use any AI SDK 7 `LanguageModel` from your provider package (for example `@ai-sdk/openai` or
@@ -201,7 +201,7 @@ Custom harnesses can handle any subset of workflow task kinds and return `{ kind
 Configured workflows are the happy path: you author them, review them, and expose them to the agent as callable tools. But some requests fit no configured workflow. **Dynamic workflows** let the agent author a *one-shot* plan on the fly — a step-DAG over its own tools and MCP handles — run it once, and move on.
 
 Opt in with `dynamicWorkflows()`, imported from `@little-stack/workflow` (this feature
-needs `pnpm add @little-stack/workflow@alpha` — `@little-stack/harness` does not depend on or
+needs `pnpm add @little-stack/workflow@0.2.0-alpha.6` — `@little-stack/harness` does not depend on or
 re-export it):
 
 ```ts
@@ -254,7 +254,6 @@ Durable workflow harness events use dotted names:
 - `harness.tool_call.started`
 - `harness.execute_step.succeeded`
 
-For orchestrator sub-runs, `run_workflow` and `start_workflow` reserve `payload.args.subRunId` in `harness.tool_call.started` before the child run starts, and return the same ID as `payload.result.runId` on success. (Those tools belong to Little Workflow's **deprecated** orchestrator surface. To compose workflows into an agent, use `asHarnessWorkflow` + `createHarness({ workflows })` instead — each workflow becomes its own tool.)
 
 ## Agent folders on self-hosted workerd
 

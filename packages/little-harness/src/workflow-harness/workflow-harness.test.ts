@@ -1645,68 +1645,6 @@ describe("workflowHarness", () => {
     ).rejects.toThrow("stream reset by provider");
   });
 
-  it("adds deterministic subRunId to workflow run tool started events before execution", async () => {
-    const events: RecordedEvent[] = [];
-    let executedInput: unknown;
-    let turn = 0;
-    const harness = createWorkflowHarness({
-      aiLoop: {
-        generate: async () => {
-          turn += 1;
-          if (turn === 1) {
-            return {
-              usage: { inputTokens: 1, outputTokens: 1 },
-              toolCalls: [{
-                toolName: "start_workflow",
-                args: { workflowId: "child.workflow", input: { id: "TIN-1" } },
-              }],
-            };
-          }
-          return {
-            output: { ok: true },
-            usage: { inputTokens: 1, outputTokens: 1 },
-          };
-        },
-      },
-    });
-
-    await runWorkflowHarnessWithSession(
-      harness,
-      {
-        kind: "orchestrate",
-        available: [],
-        input: { request: "start child" },
-      },
-      workflowHarnessTestContext({
-        durability: recordDurability(events),
-        scope: {
-          runId: "run_parent",
-          logDir: "/tmp/little-harness-test",
-          role: "orchestrator",
-        },
-        session: {
-          runId: "run_parent",
-          role: "orchestrator",
-          task: { kind: "orchestrate" },
-          manifest: { test: true },
-          manifestHash: "sha256:test",
-        },
-        tools: {
-          start_workflow: {
-            execute: async (input: unknown) => {
-              executedInput = input;
-              return { runId: (input as { subRunId?: string }).subRunId, status: "completed" };
-            },
-          },
-        },
-      }),
-    );
-
-    const started = events.find((event) => event.type === "harness.tool_call.started");
-    const startedArgs = started?.payload.args as { subRunId?: string } | undefined;
-    expect(startedArgs?.subRunId).toMatch(/^run_[0-9a-f]{16}$/u);
-    expect((executedInput as { subRunId?: string } | undefined)?.subRunId).toBe(startedArgs?.subRunId);
-  });
 });
 
 const mockModelUsage = {

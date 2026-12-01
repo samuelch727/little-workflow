@@ -60,12 +60,10 @@ async function save(path: string, value: unknown) {
   }
 }
 export const savedLogin = () => read<Login>(file());
-export async function savedConfig() {
+export async function savedConfig(legacy = false) {
   const s = await savedLogin();
-  const old = await read<{ url?: string; key?: string; project?: string }>(
-    legacyFile(),
-  );
-  return s ? { url: s.url, key: s.key, project: s.project?.slug } : (old ?? {});
+  if (s) return { url: s.url, key: s.key, project: s.project?.slug };
+  return legacy ? ((await read<LegacyLogin>(legacyFile())) ?? {}) : {};
 }
 function origin(value: string) {
   try {
@@ -86,11 +84,11 @@ function origin(value: string) {
     );
   }
 }
-function explicitKey(flags: Flags) {
+function explicitKey(flags: Flags, legacy: boolean) {
   return (
     flags.key ||
     process.env.LITTLEDB_MANAGEMENT_KEY ||
-    process.env.LITTLEDB_AGENTS_KEY
+    (legacy ? process.env.LITTLEDB_AGENTS_KEY : undefined)
   );
 }
 export function assertSavedDestination(savedUrl: string, targetUrl: string) {
@@ -148,21 +146,24 @@ async function legacyControlUrl(
 export async function boundControlKey(
   flags: Flags,
   url: string,
+  legacy = false,
 ): Promise<string | undefined> {
+  const agentsKey = legacy ? process.env.LITTLEDB_AGENTS_KEY : undefined;
   const management = [
     flags.key,
     process.env.LITTLEDB_MANAGEMENT_KEY,
-    process.env.LITTLEDB_AGENTS_KEY,
+    agentsKey,
   ].find((key) => key?.startsWith("ldbm_"));
   if (management) return management;
   const projectKey = process.env.LITTLEDB_API_KEY;
   if (projectKey && !projectKey.startsWith("ldbak_")) return projectKey;
-  if (flags.key || process.env.LITTLEDB_AGENTS_KEY) return undefined;
+  if (flags.key || agentsKey) return undefined;
   const saved = await savedLogin();
   if (saved) {
     assertSavedDestination(saved.url, url);
     return saved.key.startsWith("ldbm_") ? saved.key : undefined;
   }
+  if (!legacy) return undefined;
   const old = await read<LegacyLogin>(legacyFile());
   if (old?.key?.startsWith("ldbm_")) {
     const trustedUrl = await legacyControlUrl(
@@ -182,12 +183,10 @@ export async function config(
   flags: Flags,
   legacy = false,
 ): Promise<ServiceConfig> {
-  const s = await savedLogin(),
-    old = await read<{ url?: string; key?: string; project?: string }>(
-      legacyFile(),
-    );
+  const s = await savedLogin();
+  const old = legacy ? await read<LegacyLogin>(legacyFile()) : undefined;
   const url = flags.url || process.env.LITTLEDB_URL || s?.url;
-  const chosen = explicitKey(flags);
+  const chosen = explicitKey(flags, legacy);
   const key = chosen || s?.key || old?.key;
   const project =
     flags.project ||
@@ -222,18 +221,6 @@ export async function config(
     } else if (old?.url) {
       if (agentsUrl) assertSavedAgentsDestination(old.url, agentsUrl);
       agentsUrl ??= old.url;
-      if (url && !legacy && old.key) {
-        const trustedUrl = await legacyControlUrl({
-          url: old.url,
-          key: old.key,
-          ...(project ? { project } : {}),
-        });
-        if (!trustedUrl)
-          throw new CliError(
-            "The saved agents service did not name a LittleDB address.",
-          );
-        assertSavedDestination(trustedUrl, url);
-      }
     }
   }
   if (!agentsUrl && url) {
@@ -464,12 +451,12 @@ export async function login(
     );
   }
 }
-export async function logout(out: (s: string) => void) {
+export async function logout(out: (s: string) => void, legacy = false) {
   const s = await savedLogin();
   const removed: string[] = [];
   for (const [path, name] of [
     [file(), "config.json"],
-    [legacyFile(), "legacy agents.json"],
+    ...(legacy ? [[legacyFile(), "legacy agents.json"] as const] : []),
     [pendingFile(), "login-pending.json"],
   ] as const) {
     try {

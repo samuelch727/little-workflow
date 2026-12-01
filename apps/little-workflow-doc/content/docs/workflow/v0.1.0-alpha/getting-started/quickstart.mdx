@@ -5,7 +5,6 @@ description: Define a workflow with the ergonomic front door, run it in one call
 
 > **Starting a new project?** [Setup](/docs/get-started/setup) creates a Node or Next.js project with a Harness agent and, with `--workflow`, a sample durable workflow, or adds them to an existing Next.js app. This page adds Little Workflow to code you already have.
 
-
 `defineWorkflow` describes a workflow: a model, inline tools keyed by name, and plain `input`/`output` schemas. It normalizes into the engine's full shape — model slots plus a planner — so you describe the job, not the plumbing. This covers a single workflow. To compose several workflows, see [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness). For every field (several model slots, a planner config, a fixed plan), see [Workflow Config](/docs/workflow/v0.1.0-alpha/authoring/advanced-createlittleworkflow).
 
 ## Install
@@ -147,7 +146,7 @@ const result = await reviewApplicants.run({
 });
 ```
 
-To coordinate **distinct** workflows rather than one batched workflow, hand each one to a Little Harness agent as a typed tool: `asHarnessWorkflow(def, { definitionIdentity })` passed to `createHarness({ workflows })`. See [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness). The older orchestrator (`runOrchestration`) is deprecated.
+To coordinate **distinct** workflows rather than one batched workflow, hand each one to a Little Harness agent as a typed tool: `asHarnessWorkflow(def, { definitionIdentity })` passed to `createHarness({ workflows })`. See [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).
 
 ## Inspect The Run
 

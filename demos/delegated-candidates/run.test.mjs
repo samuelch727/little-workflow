@@ -24,9 +24,8 @@ function assertValidCandidate(c) {
 
 test("stub run completes keyless and yields N schema-valid candidates", async () => {
   const world = localWorld({ dataDir: ".little-workflow-test-delegated" });
-  const { result, candidates, subRuns } = await runDelegatedCandidates({ useStub: true, count: 6, world });
+  const { result, candidates } = await runDelegatedCandidates({ useStub: true, count: 6, world });
   assert.equal(result.status, "completed", `run status: ${result.status}`);
   assert.equal(candidates.length, 6);
-  assert.equal(subRuns.length, 0, "the stub path runs the workflow directly (no orchestrator sub-runs)");
   for (const c of candidates) assertValidCandidate(c);
 });

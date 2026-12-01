@@ -7,7 +7,6 @@ import {
   createToolRegistry,
   localWorld,
   output,
-  runOrchestration,
   model,
 } from "./index.js";
 import type {
@@ -193,74 +192,7 @@ describe("RunStarted label/tags — outer-loop path", () => {
   });
 });
 
-describe("RunStarted label/tags — orchestration path", () => {
-  it("stamps label and tags into the top-level RunStarted for an orchestrated (array) run", async () => {
-    const world = await tempWorld();
-    let subRunId: string | undefined;
-
-    const plannerHarness: Harness = {
-      run: async (task) => {
-        if (task.kind !== "plan") {
-          return { kind: "delegate_to_default" };
-        }
-        return { kind: "plan", lwir: echoLwir() };
-      },
-    };
-    const orchestratorHarness: Harness = {
-      run: async (task, ctx) => {
-        if (task.kind !== "orchestrate") {
-          return { kind: "delegate_to_default" };
-        }
-        const planTool = ctx.tools.plan_workflow as { execute?: (input: unknown) => Promise<unknown> };
-        const runTool = ctx.tools.run_workflow as { execute?: (input: unknown) => Promise<unknown> };
-        const planned = await planTool.execute?.({ workflowId: "label-test.workflow", input: { value: "hello" } }) as { workflowVersionId: string };
-        const runResult = await runTool.execute?.({ workflowVersionId: planned.workflowVersionId, input: { value: "hello" } });
-        subRunId = (runResult as { runId?: string } | undefined)?.runId;
-        return { kind: "orchestrate", output: runResult };
-      },
-    };
-
-    const workflowForOrchestration = createLittleWorkflow({
-      id: "label-test.workflow",
-      description: "Workflow for label/tag testing.",
-      inputSchema,
-      output: output.object({ schema: outputSchema }),
-      models: [workerModel],
-      globalTools: ["echo"],
-      planner: {
-        model: { provider: "test", modelId: "planner-model" },
-        harness: plannerHarness,
-      },
-    } as unknown as Parameters<typeof createLittleWorkflow>[0]);
-
-    const orchRunId = "run_label_orchestration_test";
-    await runOrchestration({
-      world,
-      workflows: [workflowForOrchestration],
-      orchestrator: {
-        model: { provider: "test", modelId: "orchestrator-model" },
-        harness: orchestratorHarness,
-      },
-      input: { value: "hello" },
-      tools: toolRegistry,
-      runId: orchRunId,
-      label: "nightly",
-      tags: ["exp"],
-    });
-
-    const events = await listEvents(world, orchRunId);
-    const runStarted = events.find((e) => e.type === "RunStarted");
-    expect(runStarted).toBeDefined();
-    expect(runStarted?.payload.label).toBe("nightly");
-    expect(runStarted?.payload.tags).toContain("exp");
-
-    expect(subRunId).toBeDefined();
-    const subRunEvents = await listEvents(world, subRunId!);
-    const subRunStarted = subRunEvents.find((e) => e.type === "RunStarted");
-    expect(subRunStarted).toBeDefined();
-    expect(subRunStarted?.payload.parentRunId).toBe(orchRunId);
-  });
-
+describe("RunStarted parent run", () => {
   it("stamps parentRunId into failed sub-run RunStarted events", async () => {
     const world = await tempWorld();
     const runId = "run_failed_child_start";
@@ -364,49 +296,4 @@ describe("RunStarted trigger", () => {
     expect(most).toBe(1);
   });
 
-  it("gives an orchestrated run the trigger and its sub-runs only parentRunId", async () => {
-    const world = await tempWorld();
-    let subRunId: string | undefined;
-    const plannerHarness: Harness = {
-      run: async (task) => (task.kind === "plan" ? { kind: "plan", lwir: echoLwir() } : { kind: "delegate_to_default" }),
-    };
-    const orchestratorHarness: Harness = {
-      run: async (task, ctx) => {
-        if (task.kind !== "orchestrate") return { kind: "delegate_to_default" };
-        const planTool = ctx.tools.plan_workflow as { execute?: (input: unknown) => Promise<unknown> };
-        const runTool = ctx.tools.run_workflow as { execute?: (input: unknown) => Promise<unknown> };
-        const planned = await planTool.execute?.({ workflowId: "label-test.workflow", input: { value: "hello" } }) as { workflowVersionId: string };
-        const runResult = await runTool.execute?.({ workflowVersionId: planned.workflowVersionId, input: { value: "hello" } });
-        subRunId = (runResult as { runId?: string } | undefined)?.runId;
-        return { kind: "orchestrate", output: runResult };
-      },
-    };
-    const workflowForOrchestration = createLittleWorkflow({
-      id: "label-test.workflow",
-      description: "Workflow for label/tag testing.",
-      inputSchema,
-      output: output.object({ schema: outputSchema }),
-      models: [workerModel],
-      globalTools: ["echo"],
-      planner: { model: { provider: "test", modelId: "planner-model" }, harness: plannerHarness },
-    } as unknown as Parameters<typeof createLittleWorkflow>[0]);
-
-    const orchRunId = "run_trigger_orchestration";
-    await runOrchestration({
-      world,
-      workflows: [workflowForOrchestration],
-      orchestrator: { model: { provider: "test", modelId: "orchestrator-model" }, harness: orchestratorHarness },
-      input: { value: "hello" },
-      tools: toolRegistry,
-      runId: orchRunId,
-      trigger,
-    });
-
-    const runStarted = (await listEvents(world, orchRunId)).find((e) => e.type === "RunStarted");
-    expect(runStarted?.payload.trigger).toEqual(trigger);
-    expect(subRunId).toBeDefined();
-    const subRunStarted = (await listEvents(world, subRunId!)).find((e) => e.type === "RunStarted");
-    expect(subRunStarted?.payload.parentRunId).toBe(orchRunId);
-    expect(subRunStarted?.payload).not.toHaveProperty("trigger");
-  });
 });

@@ -3,13 +3,11 @@ title: Roadmap
 description: Where Little Workflow is headed after the alpha — framed as direction, not shipped versions.
 ---
 
-The alpha release (`0.2.0-alpha.5`) is the minimum implementation that proves the thesis: a developer-supplied control plane compiles to validated LWIR and executes durably enough for a local development loop. Everything below is **direction**, not a shipped release. Dates and version numbers are deliberately omitted — the shape of the work is what matters.
+The alpha release (`0.2.0-alpha.6`) is the minimum implementation that proves the thesis: a developer-supplied control plane compiles to validated LWIR and executes durably enough for a local development loop. Everything below is **direction**, not a shipped release. Dates and version numbers are deliberately omitted — the shape of the work is what matters.
 
 ## Composition on the Harness surface
 
-The orchestrator is deprecated in favour of [`asHarnessWorkflow` + `createHarness({ workflows })`](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness), and is scheduled to be unexported in the next minor:
-
-- **Plan once, run many on the Harness surface.** Prepared runs would let an agent plan a workflow once and run the compiled version across many inputs. The protocol already reserves `prepareForHarness` / `runPreparedForHarness`, but neither side implements them yet. Until they do, this pattern stays on the orchestrator; see [Plan once, run many](https://little-stack.dev/docs/workflow/v0.1.0-alpha/cookbook/plan-once-run-many).
+- **Plan once, run many on the Harness surface.** Prepared runs would let an agent plan a workflow once and run the compiled version across many inputs. The protocol already reserves `prepareForHarness` / `runPreparedForHarness`, but neither side implements them yet.
 - Bridging a workflow run's events into the calling agent's trace as a nested span. Today they stay in the workflow's own run record.
 
 ## Beta polish

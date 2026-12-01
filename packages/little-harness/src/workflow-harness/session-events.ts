@@ -130,19 +130,12 @@ function workflowSessionInvocationId(
   if (task.kind === "fix_step") {
     return `fix:${ctx.scope.stepPath ?? task.step.id}:attempt:${task.priorFixAttempts + 1}:manifest:${ctx.session.manifestHash}`;
   }
-  if (task.kind === "plan") {
-    return `plan:${stableHash({
-      manifestHash: ctx.session.manifestHash,
-      workflowDefinitionHash: task.workflowSnapshot.workflowDefinitionHash,
-      input: task.input,
-      systemMessage: task.systemMessage,
-      outerLoopContext: task.outerLoopContext,
-    })}`;
-  }
-  return `orchestrate:${stableHash({
+  return `plan:${stableHash({
     manifestHash: ctx.session.manifestHash,
-    available: task.available.map((workflow) => workflow.workflowDefinitionHash),
+    workflowDefinitionHash: task.workflowSnapshot.workflowDefinitionHash,
     input: task.input,
+    systemMessage: task.systemMessage,
+    outerLoopContext: task.outerLoopContext,
   })}`;
 }
 

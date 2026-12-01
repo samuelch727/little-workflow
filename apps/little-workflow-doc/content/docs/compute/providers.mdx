@@ -15,9 +15,9 @@ This is the one provider list; other pages link here.
 | Provider | Status |
 | --- | --- |
 | Rootless Podman (`podman-direct`) | Default local substrate; the default self-host tier uses it. |
-| Kubernetes Agent Sandbox (`agent-sandbox-direct`) | Conditional production direction; adapter exists, not promoted. |
+| Kubernetes Agent Sandbox (`agent-sandbox-direct`) | Cut from the roadmap on 2026-10-23; the adapter was deleted. See [Status](/docs/compute/status). |
 | Cloudflare Sandbox (`cloudflare-sandbox`) | Contract fixtures only; its production gateway and managed G1 loop are unproven. |
-| microsandbox (`microsandbox`) | microVM provider with runtime clone, driven through `msb` 0.7.8. Passed a live three-child fork on Apple Silicon; not yet wired into self-host. |
+| microsandbox (`microsandbox`) | Experimental microVM provider with runtime clone. A live three-child fork passed on Apple Silicon. The supported managed-agent runtime uses Podman. Microsandbox host verification is available in source, and managed-agent startup remains unwired. |
 | OpenSandbox | Evaluated against pinned fixtures and not selected. |
 | `fake`, `in-memory-selected` | Test doubles for conformance and unit tests. |
 
@@ -183,58 +183,15 @@ than independent hardware proof.
 
 ## Production lifecycle direction
 
-The pinned Kind comparison selected direct Kubernetes Agent Sandbox as the conditional
-production lifecycle substrate. Little remains responsible for scheduling, authority,
-durable exec/file/watch, preview grants, vector receipts, accounting, and canonical repair.
+There is no production provider beyond rootless Podman. The direct Kubernetes
+Agent Sandbox adapter that the pinned Kind comparison selected as the conditional
+production substrate was cut from the Little Compute roadmap on 2026-10-23, together
+with its `@kubernetes/client-node` dependency, the Kind fixtures and the manual
+Kind CI job. The M0 comparison itself stays on record in the package's
+`docs/provider-spike-results.md`; it is history, not a direction. Managed
+workspaces come with LittleDB's hosted service. See [Status](/docs/compute/status).
 
-`AgentSandboxProvider` talks directly to the v1beta1 CRD through the exact
-`@kubernetes/client-node` 1.4.0 dependency. It maps Little IDs and generations
-into hashed Kubernetes labels plus exact annotations, uses UID-preconditioned
-delete, normalizes resourceVersion watch expiry into a bounded relist, and
-executes only foreground commands through the controller-created pod. Network
-mode must be selected explicitly, and every enabled mode verifies an exact
-namespace-wide `little.compute/managed=true` ingress-and-egress deny-all
-NetworkPolicy before lifecycle I/O. The adapter also re-reads the exact
-v1beta1 CRD and pinned controller rollout at the last pre-create gate; a
-controller or schema drift is a known `capability_missing` refusal before the
-Sandbox CR is sent. `conformance-only` does not claim that the
-fixture CNI enforces that object. `qualified-deny-all` additionally requires a
-cluster-, namespace-, policy-, CNI-version-, and evidence-digest-bound record;
-without it the provider refuses to start and reports no egress enforcement.
-The default adapter refuses absence proof:
-operators may enable `conditional_admission_tombstone` only after a deployment-
-specific admission component has passed the exact delayed-send qualification.
-This prevents raw Agent Sandbox from being promoted on lifecycle mechanics
-alone.
-
-The exact Agent Sandbox v0.5.1 and OpenSandbox controller 0.2.0 fixtures both executed on
-native arm64. They recovered exact-name lifecycle after a discarded response, re-applied
-idempotently, emitted raw watch events, and deleted idempotently. Neither passed the production
-data-plane gate: the 4 MiB kubectl stdin path truncated, raw pod exec lacked durable identity
-and ordered replay, and the node used containerd/runc rather than gVisor, Kata, or a VM.
-
-The common run also attempted orphan repair, three-member vector behavior, and cursor expiry
-plus relist. Raw Kubernetes labels, UIDs, process groups, and resourceVersion were observable,
-but there were no Little fence-bound cleanup receipts, durable exec targets, per-member vector
-receipts, or owned replay cursor. OpenSandbox reached three indexed members but did not return
-`status.ready` to one within five seconds after scale-down; exact deletion cleaned it.
-
-The full OpenSandbox stack is not the default direction. Its official all-in-one chart is
-0.1.0 while the separately pinned controller, server, and execd lines are 0.2.0, 0.2.1, and
-1.0.20. Components such as execd can still be evaluated independently behind Little's
-contract.
-
-A manual CI gate exists for a dedicated native linux/amd64 runner with exact Podman 6.0.1. It
-forces only the locked qualification image cold, requires separate cold-pull/ensure/first-
-command measurements, validates the common artifact, and leaves no labeled resources. That
-workflow has not yet produced M0 Linux evidence, so Apple arm64 numbers are not Linux claims.
-
-Production promotion still requires durable restart-safe exec/file semantics, gVisor or
-Kata/VM isolation, selective CNI egress, storage/snapshot conformance, multi-node churn at the
-target scale, watch expiry/relist, leak and quota tests, N/N-1 upgrade/rollback, and complete
-artifact provenance/license closure.
-
-Both selected adapters report filesystem/runtime snapshot and clone support as
+The selected Podman adapter reports filesystem/runtime snapshot and clone support as
 `unsupported`, and refuse a sandbox request that names a checkpoint to start from.
 Upstream feature discovery cannot enable them; an exact provider,
 runtime, storage, threat-model and compatibility qualification must change the
@@ -280,9 +237,8 @@ starts. Each child keeps its checkpoint's image, CPU, memory and deny-all networ
 and runs on the same host. Templates are released when they expire, including ones an
 earlier provider process left behind; a host should call
 `releaseExpiredRuntimeCheckpoints()` periodically, because a held template keeps a paused
-microVM's memory. The provider is not wired into the self-host runtime yet. Its unit tests
-drive a scripted `msb`, and `driver.microsandbox.test.ts` is the live check for Apple
-Silicon or Linux with KVM. On an Apple Silicon Mac it forked a running Python process into
+microVM's memory. Its unit tests drive a scripted `msb`, and `driver.microsandbox.test.ts`
+is the live check for Apple Silicon or Linux with KVM. On an Apple Silicon Mac it forked a running Python process into
 three children: the checkpoint paused the source for about 750 ms, each child answered in
 under 300 ms with the source's process and in-memory token, kernel randomness differed in
 every sandbox, and Python's own random generator did not. The in-memory reference provider
@@ -300,6 +256,25 @@ captures paused it for 478 ms (full, 73 MB) and 555 ms (incremental, 37 MB), so 
 taken only on ready does not keep a long-running sandbox's fork pause short: prepare again
 shortly before forking. The cost is memory: after its first capture a sandbox keeps a
 baseline of about one more VM's memory on macOS.
+
+### Workspace volume contract
+
+A provider-owned workspace volume can seed a later generation or supply
+independent copies for forked children. The committed File Snapshot remains
+canonical. A volume that has expired or disappeared falls back to snapshot
+materialization. The reference binds the provider and cluster, placement host,
+owning Attempt, generation, content fingerprint, image and expiry.
+
+A resume can attach a detached volume to a new Lease for the same Attempt.
+A fork can clone that volume for each child under its own Lease, preserving the
+source. Providers verify ownership, identity, compatibility and expiry before
+either operation. Advertised content cloning requires provider conformance.
+The resume planner records why it selected a volume or snapshot materialization.
+
+The Podman provider records volume identity so it can re-establish a reference
+after a restart. PostgreSQL tracks ownership, attachment and per-tenant quota.
+The dispatcher can accept an explicit volume seed. Automatic selection by the
+hibernation-resume worker remains unwired.
 
 ## Distribution boundary
 

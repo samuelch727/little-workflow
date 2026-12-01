@@ -14,7 +14,6 @@ type JsonRecord = Record<string, unknown>;
 export type HarnessManifest =
   | PlannerManifest
   | WorkerManifest
-  | OrchestratorManifest
   | FixerManifest;
 
 export type SkillManifestIdentity = {
@@ -51,22 +50,6 @@ export type WorkerManifest = {
   readonly systemPromptHash?: string;
 };
 
-export type OrchestratorManifest = {
-  readonly harnessId: string;
-  readonly orchestratorModelSlotId: string;
-  readonly systemPromptHash: string;
-  readonly skillsHash: string;
-  readonly mcpCapabilitiesHash?: string;
-  readonly availableWorkflows: ReadonlyArray<{
-    readonly id: string;
-    readonly definitionHash: string;
-  }>;
-  readonly globalToolsHash: string;
-  readonly memoryStoreIds: readonly string[];
-  readonly bashCapabilitiesHash: string;
-  readonly maxConcurrentSubRuns: number;
-};
-
 export type FixerManifest = WorkerManifest & {
   readonly fixerModelSlotId: string;
   readonly fixerSystemHash: string;
@@ -99,22 +82,6 @@ export type WorkerManifestInput = {
   readonly bashCapabilities?: BashCapabilities;
   readonly modelSlotId?: string;
   readonly systemPrompt?: string;
-};
-
-export type OrchestratorManifestInput = {
-  readonly harnessId: string;
-  readonly orchestratorModelSlotId: string;
-  readonly systemPrompt?: string;
-  readonly skills?: ReadonlyArray<SkillManifestIdentity>;
-  readonly mcpCapabilities?: unknown;
-  readonly availableWorkflows: ReadonlyArray<{
-    readonly id: string;
-    readonly definitionHash: string;
-  }>;
-  readonly toolRegistry?: ToolRegistry;
-  readonly memoryStoreIds?: readonly string[];
-  readonly bashCapabilities?: BashCapabilities;
-  readonly maxConcurrentSubRuns: number;
 };
 
 export type FixerManifestInput = WorkerManifestInput & {
@@ -182,22 +149,6 @@ export function workerManifest(input: WorkerManifestInput): WorkerManifest {
     memoryStoreIds: sortedStrings(input.memoryStoreIds ?? []),
     bashCapabilitiesHash: hashBashCapabilities(input.bashCapabilities),
   }) as WorkerManifest;
-}
-
-export function orchestratorManifest(input: OrchestratorManifestInput): OrchestratorManifest {
-  return stripUndefined({
-    harnessId: input.harnessId,
-    orchestratorModelSlotId: input.orchestratorModelSlotId,
-    systemPromptHash: sha256Digest(input.systemPrompt ?? ""),
-    skillsHash: skillsHash(input.skills),
-    mcpCapabilitiesHash: hashMcpCapabilities(input.mcpCapabilities),
-    availableWorkflows: [...input.availableWorkflows]
-      .sort((left, right) => compareStrings(left.id, right.id)),
-    globalToolsHash: hashToolRegistry(input.toolRegistry),
-    memoryStoreIds: sortedStrings(input.memoryStoreIds ?? []),
-    bashCapabilitiesHash: hashBashCapabilities(input.bashCapabilities),
-    maxConcurrentSubRuns: input.maxConcurrentSubRuns,
-  }) as OrchestratorManifest;
 }
 
 export function fixerManifest(input: FixerManifestInput): FixerManifest {

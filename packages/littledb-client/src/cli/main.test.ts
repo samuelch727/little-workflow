@@ -111,6 +111,13 @@ function output() {
   });
   return () => lines.join("");
 }
+
+test("--version prints the installed package version", async () => {
+  const { version } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
+  const stdout = output();
+  await main(["--version"]);
+  expect(stdout()).toBe(`${version}\n`);
+});
 function deployed(reporting: unknown) {
   return {
     deployment: { number: 3 },
@@ -552,9 +559,9 @@ async function isolatedServer(
   };
 }
 
-test.each([false, true])(
-  "legacy saved management key follows only its saved service's control address (legacy=%s)",
-  async (legacy) => {
+test(
+  "operator sign-in follows only its saved service's control address",
+  async () => {
     const control = await isolatedServer(() => ({ models: [], agents: [] }));
     const service = await isolatedServer(() => ({ littledbUrl: control.url }));
     const other = await isolatedServer(() => ({ models: [], agents: [] }));
@@ -566,7 +573,7 @@ test.each([false, true])(
     output();
     for (const explicitAddress of [false, true]) {
       vi.stubEnv("LITTLEDB_URL", explicitAddress ? control.url : "");
-      await main(["models"], legacy);
+      await main(["models"], true);
     }
     expect(
       service.requests.every(
@@ -582,15 +589,35 @@ test.each([false, true])(
       ),
     ).toBe(true);
     vi.stubEnv("LITTLEDB_URL", other.url);
-    await expect(main(["models"], legacy)).rejects.toThrow(
+    await expect(main(["models"], true)).rejects.toThrow(
       "You are signed in to",
     );
     await expect(
-      main(["models", "--littledb-url", other.url], legacy),
+      main(["models", "--littledb-url", other.url], true),
     ).rejects.toThrow("You are signed in to");
     expect(other.requests).toEqual([]);
   },
 );
+
+test("developer commands ignore saved operator sign-in and the operator environment key", async () => {
+  const control = await isolatedServer(() => ({ models: [] }));
+  const service = await isolatedServer(() => ({ agents: [] }));
+  await mkdir(join(home, ".config/littledb"), { recursive: true });
+  await writeFile(
+    join(home, ".config/littledb/agents.json"),
+    JSON.stringify({ url: service.url, key: "ldbm_operator_saved", project: "p" }),
+  );
+  vi.stubEnv("LITTLEDB_URL", control.url);
+  vi.stubEnv("LITTLEDB_AGENTS_URL", service.url);
+  vi.stubEnv("LITTLEDB_AGENTS_KEY", "ldbm_operator_env");
+  output();
+  await expect(main(["agents"])).rejects.toThrow("Not signed in");
+  await expect(main(["models"])).rejects.toThrow("This needs a LittleDB key");
+  expect(control.requests).toEqual([]);
+  expect(service.requests).toEqual([]);
+  await main(["agents", "--project", "p"], true);
+  expect(service.requests[0]?.authorization).toBe("Bearer ldbm_operator_env");
+});
 
 test.each([false, true])(
   "never sends an agents key to LittleDB (legacy=%s)",
@@ -630,6 +657,6 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.5 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.6 status support",
   );
 });

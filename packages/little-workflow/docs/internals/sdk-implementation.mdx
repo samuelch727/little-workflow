@@ -7,7 +7,7 @@ This page is the alpha implementation contract. It translates the product spec i
 
 For a deeper, diagrammed walkthrough of how each module is actually wired (planner pipeline, runtime loop, parallel branching, event log, replay), see [Implementation Details](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals).
 
-Alpha is intentionally local and narrow: compile one developer-authored workflow into validated LWIR, execute it in Local World, persist every result boundary, and prove replay after a process kill. The harness milestone extends this with a unified agent-runtime primitive (Harness), memory + scratch storage, skills, and the Orchestrator role for multi-workflow composition.
+Alpha is intentionally local and narrow: compile one developer-authored workflow into validated LWIR, execute it in Local World, persist every result boundary, and prove replay after a process kill. The harness milestone extends this with a unified agent-runtime primitive (Harness), memory + scratch storage, and skills.
 
 ## Alpha Goal
 
@@ -27,9 +27,8 @@ defineWorkflow()
 Alpha must support:
 
 - Workflows that delegate bounded sets of AI worker steps in parallel (N candidate branches).
-- Multi-workflow orchestration (Orchestrator role composes multiple workflows via `plan_workflow` / `run_workflow` tools).
 - Memory stores and run scratch for agent context.
-- Skills for procedurally-disclosed planner and orchestrator knowledge.
+- Skills for procedurally-disclosed planner knowledge.
 - Self-healing `code.run` steps via the Fixer harness role.
 
 Alpha must not try to solve production distribution, sharded fan-out, tree reducers, human approvals, or a full capability firewall.
@@ -50,7 +49,6 @@ The alpha SDK keeps these internal modules separate, even if they ship from one 
 | `memory.ts` | Memory store mount computation and enforcement. On-disk layout under `<dataDir>/memory/`. Bash path allowlist computation. |
 | `scratch.ts` | Run scratch mount computation and layout. On-disk layout under `<dataDir>/runs/`. Mount semantics per role. |
 | `skills.ts` | Skill resolution (path → frontmatter + bodyPath), URL fetching + caching, conflict detection, system-prompt injection of skill list. |
-| `orchestrator.ts` | `plan_workflow`, `run_workflow`, `start_workflow` tool implementations. Orchestrator manifest computation. Pipeline memory key derivation. |
 | `model-registry.json` | Bundled model registry keyed by `provider/modelId`. Contains description, pricing (USD/1M tokens, with an optional `cachedInput` cache-read rate), contextWindow, capabilities. |
 | `pricing.ts` | The single site where tokens become dollars: `priceModelCall`, `UsageTotals` folding, and the `TOKENS_PER_PRICE_UNIT` constant. |
 | `run-report.ts` | `runReport` / `formatRunReport` — per-step tokens, cache-hit share, and dollars from materialized run state. |
@@ -77,11 +75,6 @@ little-harness/workflow-harness ──> harness/types
                      ──> memory
                      ──> scratch
                      ──> skills
-
-orchestrator ──> little-harness/workflow-harness  (plan_workflow, run_workflow delegates)
-             ──> harness/types
-             ──> compiler              (plan_workflow invokes planner)
-             ──> runtime               (run_workflow invokes run)
 
 runtime  ──> little-harness/workflow-harness  (worker + fixer sessions)
          ──> harness/types
@@ -293,19 +286,13 @@ The fixer has bash + scratch + memory. Its system prompt is `onFailure.fixer.sys
   memory/
     workflows/
       <workflowId>/           ← workflow-scoped store; rw by planner of this workflow
-    pipelines/
-      <pipelineKey>/           ← pipeline-scoped store; rw by orchestrator
     org/                       ← org store; ro by all roles (override with memory.org: "rw")
 ```
-
-`<pipelineKey>` = sha256 of sorted `WorkflowDefinitionHash` array for available workflows. Stable across runs of the same pipeline composition.
 
 Mounted inside harness bash at:
 
 - `/mnt/memory/workflow/` — workflow store
-- `/mnt/memory/pipeline/` — pipeline store (orchestrator sessions)
 - `/mnt/memory/org/` — org store
-- `/mnt/memory/available-workflows/<id>/` — peer workflow stores (orchestrator reads only)
 - `/mnt/memory/peer-workflows/<id>/` — attached peer stores (via `memory.attach`)
 
 Bash path allowlist enforcement: the SDK resolves `..` and symlinks before each bash command; rejects writes to `ro` mounts and access outside registered roots.
@@ -314,18 +301,14 @@ Bash path allowlist enforcement: the SDK resolves `..` and symlinks before each 
 
 ```txt
 <dataDir>/runs/
-  pipeline_X/
-    scratch/                   ← orchestrator's own scratch (/mnt/scratch/own/)
-    events.db
-    sub-runs/
-      run_Y/
-        scratch/               ← planner's own scratch
-        steps/
-          step_Z/
-            scratch/           ← worker's own scratch
+  run_Y/
+    scratch/                   ← planner's own scratch
+    steps/
+      step_Z/
+        scratch/               ← worker's own scratch
 ```
 
-Each role mounts its `own` scratch rw; upper-layer scratches are mounted ro (`from-orchestrator`, `from-planner`, `peer-steps`).
+The planner and each worker have writable own scratch. Workers can read the planner's scratch and peer step scratch.
 
 ## Skill Loading
 
@@ -358,7 +341,7 @@ Event sequencing by task kind:
 
 | Task kind | Sequence |
 | --- | --- |
-| `plan` / `orchestrate` / `fix_step` | `harness.session.started` → (`harness.model.called` → `harness.model.responded` → `harness.tool_call.*` per turn) × turns → `harness.session.completed` |
+| `plan` / `fix_step` | `harness.session.started` → (`harness.model.called` → `harness.model.responded` → `harness.tool_call.*` per turn) × turns → `harness.session.completed` |
 | `execute_step` (ai.generate) | `harness.session.started` → `harness.execute_step.started` → `harness.model.called` → `harness.model.responded` → `harness.execute_step.succeeded` → `harness.session.completed` (one model call, no tool calls) |
 | `execute_step` (code.run) | `harness.session.started` → `harness.execute_step.started` → `harness.tool_call.*` (caller: "code") → `harness.execute_step.succeeded` → `harness.session.completed` |
 | `execute_step` (tool.call) | `harness.session.started` → `harness.execute_step.started` → single `harness.tool_call.*` → `harness.execute_step.succeeded` → `harness.session.completed` |
@@ -386,7 +369,6 @@ Per-run because LWIR depends on input + planner non-determinism.
 
 Three manifests; stored in `harness.session.started.payload.manifest`. Recomputed on resume; hash mismatch → `CapabilityDriftError`.
 
-- **`OrchestratorManifest`**: `harnessId`, `orchestratorModelSlotId`, `systemPromptHash`, `skillsHash`, `availableWorkflows[]`, `globalToolsHash`, `bashCapabilitiesHash`, `memoryStoreIds`, `maxConcurrentSubRuns`
 - **`PlannerManifest`**: `harnessId`, `plannerModelSlotId`, `systemPromptHash`, `skillsHash`, `workflowDefinitionHash`, `globalToolsHash`, `bashCapabilitiesHash`, `memoryStoreIds`, `outerLoopContextHash?`
 - **`WorkerManifest`**: `harnessId`, `workflowDefinitionHash`, `workflowVersionId`, `stepPath`, `stepConfigHash`, `modelSlotId?`, `systemPromptHash?`, `skillsHash`, `allowedToolsHash`, `bashCapabilitiesHash`, `memoryStoreIds`
 
@@ -402,18 +384,6 @@ On resume:
 2. For each `harness.model.called` + matching `harness.model.responded`: replay response into agent state; skip model invocation.
 3. For each `harness.tool_call.started` + matching `harness.tool_call.succeeded`: replay result; skip tool invocation.
 4. From the last uncommitted event boundary, resume execution.
-
-Sub-run composition: orchestrator's `harness.tool_call.started(run_workflow)` reserves `args.subRunId` and stays in-flight until the sub-run completes. The sub-run's own per-step memoization handles its recovery independently. Two levels of memoization, composed cleanly.
-
-## Orchestrator Tools
-
-The SDK injects three tools into the orchestrator's `ctx.tools`:
-
-- **`plan_workflow(workflowId, input) → { workflowVersionId, summary? }`**: Invokes the named workflow's planner for one representative input shape; returns a locked `WorkflowVersion`. Content-addressed dedupe: if the same (workflowId, LWIR) was already planned in this pipeline run, returns the cached id.
-- **`run_workflow(workflowVersionId, input) → { runId, outputRef, outputPath, outputSummary, status }`**: Executes a previously-planned version for a structure-compatible input. Creates a sub-run with its own event log + per-step memoization and returns compact model-facing output metadata instead of the full payload.
-- **`start_workflow(workflowId, input) → { workflowVersionId, runId, output, status }`**: Convenience — plan + run in one call. For batch work: plan once + run many via `run_workflow`.
-
-Parallel fan-out: the model can emit multiple `run_workflow` tool calls in one turn. The harness dispatches them concurrently (bounded by `maxConcurrentSubRuns`; default 10).
 
 ## LWIR Alpha Step Types
 
@@ -530,14 +500,12 @@ The alpha SDK is not complete until these Vitest suites pass:
 - Ajv LWIR validation and compact validation error shape
 - planner harness session with mocked AI SDK calls (plan task, agent loop, event recording)
 - `WorkflowDefinitionHash` stability and change detection
-- `OrchestratorManifest`, `PlannerManifest`, `WorkerManifest` computation and drift detection on resume
+- `PlannerManifest`, `WorkerManifest`, `FixerManifest` computation and drift detection on resume
 - memory store creation, path allowlist enforcement, rw/ro scoping
 - run scratch layout and mount semantics per role
 - skill frontmatter resolution, URL caching, conflict detection
 - `code.run` direct execution with tools proxy; `harness.tool_call.started { caller: "code" }` event
 - `code.run` with `onFailure.fixer`: fixer session spawned, `fixedSource` in events
-- orchestrator `plan_workflow` / `run_workflow` / `start_workflow` tool dispatch
-- orchestrator parallel fan-out (multiple `run_workflow` in one turn, bounded by `maxConcurrentSubRuns`)
 - harness session durability: crash between turns, resume fast-forwards committed model + tool calls
 - event append/replay ordering (LWIR events + harness events)
 - result envelope persistence and artifact refs
@@ -586,7 +554,6 @@ Deferred to beta or later:
 - memory versioning, audit log, PII scanning
 - run-time skill injection (`RunWorkflowOptions.skills`)
 - OpenRouter sync for model pricing
-- recursive pipelines (orchestrators invoking orchestrators)
 - Dreaming workflow (post-alpha; uses same primitives; not implemented in alpha)
 
 Alpha should be boring and inspectable. If a feature cannot be represented in locked LWIR, persisted events, and deterministic replay, it should not ship in alpha.

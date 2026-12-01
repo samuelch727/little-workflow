@@ -37,17 +37,17 @@ Little Compute API + scheduler + reconciler + runner + attachment verifier + tim
           +-- SandboxProvider contract + conformance suite
                     |
                     +-- rootless Podman provider (default local)
-                    +-- Kubernetes Agent Sandbox provider (conditional)
+                    +-- microsandbox provider (experimental microVM)
                     +-- Cloudflare Sandbox provider (contract fixtures only)
-                    +-- little-cell provider (later)
 ```
 
 Provider statuses are kept in one table on the [Providers](/docs/compute/providers) page.
 
 Trusted model loops and control-plane credentials stay outside untrusted sandboxes. A
 Sandbox Lease receives only scoped, short-lived capabilities. Baseline networking is deny
-all. A credential-injecting egress proxy that would admit selected traffic is designed but
-not installed; see [Planned enforcement](/docs/compute/planned-enforcement).
+all. The credential-injecting egress proxy that would have admitted selected traffic was
+cut from the Little Compute roadmap on 2026-10-23 and is not installed; see
+[Planned enforcement](/docs/compute/planned-enforcement).
 
 ## Managed-agent activation boundary
 
@@ -86,41 +86,13 @@ own fence, outcome, and diagnostic identity. Scalar fallback remains part of con
 
 ## Aggregate Cell-capacity delegation
 
-The v123/v125 agent-scale authority separates global quota from the hot local
-admission path. A Cell obtains one bounded, renewable aggregate lease per
-installation, tenant, and stable lease identity from the global database.
-Ordinary environment admission then consumes a lane allocation in the Cell
-database without a global round trip. CPU, memory, ephemeral disk, and
-environment slots are conserved independently; auxiliary v24 envelope
-dimensions remain owned by the existing lane authority.
-
-The bridge is a durable two-database saga. The Cell stores the desired vector,
-canonical allocation across at most 128 lanes, conservative live-use
-reconciliation, and one immutable global request before making the external
-call. A lost response is recovered by reading the global lease head and then,
-only when necessary, replaying the exact request. The exact v123 receipt is
-validated and imported before any lane right becomes usable. The global Router
-credential cannot read Cell tables, and the Cell reconciler credential cannot
-read global tables.
-
-Admission fails closed at the receipt&apos;s `admitUntil` guard even if an older
-v24 snapshot still exists. Running environments are retained as liability and
-must be fenced or detached by `expiresAt`; quota debt remains accounted through
-`partitionDebtUntil`. Expiry never releases a charge by itself. Shrink and
-return wait for committed/staged scheduler charges and conservative provider
-absence evidence, so a partition can reduce availability but cannot manufacture
-capacity.
-
-The SQL authority, two-database PostgreSQL 17 qualification, and top-level
-`capacity-delegator` process are implemented in v125. The process holds one
-Cell Reconciler credential and a separate one-connection Global Router
-credential; it never holds global policy-admin or security-admin authority.
-A durable Cell controller fence makes restart and replica takeover exclusive.
-The worker re-reads a private desired-set file, recovers exact pending saga
-requests, and stays unready until both databases and the purpose-exclusive
-mutual-TLS provider fence/detach path pass their live probes. Reconciliation is
-bounded and intentionally serial at the global mutation boundary while the
-ordinary per-environment scheduling path remains Cell-local.
+Capacity delegation was cut from the Little Compute roadmap on 2026-10-23. The
+v123/v125 agent-scale authority (aggregate Cell-capacity leases from a global
+database, the two-database saga and the `capacity-delegator` process) stays in
+the tree because its tables are part of the migration history, but the role
+refuses to start and no installation uses it. Every installation keeps the one
+seeded home Cell, Scheduling Domain and scheduler lane of ADR 0030; admission
+consumes lane allocations in that single Cell. See [Status](/docs/compute/status).
 
 ## Warm-stock authority boundary
 

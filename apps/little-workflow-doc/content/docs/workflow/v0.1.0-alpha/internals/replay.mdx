@@ -125,31 +125,6 @@ Resume:
 2. Tool call `c42` has no terminal event → the tool is re-invoked with the same `args`.
 3. Execution continues from the tool result.
 
-## Cross-Scope Durability: Orchestrator + Sub-Runs
-
-When an orchestrator runs sub-workflows, two event streams are involved:
-
-- **Orchestrator stream** (`run_pipeline_X`): records `harness.tool_call.started(start_workflow, args: {workflowId, input, subRunId})`.
-- **Sub-run stream** (`run_sub_abc`): records the entire sub-run's events independently.
-
-On crash and resume:
-
-**Scenario: Orchestrator spawned 30 of 50 sub-runs; process dies.**
-
-1. Orchestrator's log shows 30 `harness.tool_call.succeeded(run_workflow)` events — these 30 sub-runs are done.
-2. Some sub-runs may have ALSO crashed — each sub-run's per-step memoization resumes them independently via their own event log.
-3. The remaining 20 sub-run tool calls in the orchestrator's log have `harness.tool_call.started` but no `Succeeded` → the harness re-dispatches those 20 with the same reserved `subRunId`s.
-4. Already-completed tool calls (1-30) fast-forward from the orchestrator's event cache.
-
-**Scenario: A sub-run completed but its result wasn't recorded in the orchestrator's log before crash.**
-
-1. Orchestrator's log shows `harness.tool_call.started(run_workflow)` but no `Succeeded`.
-2. Sub-run's log shows `RunCompleted` — the sub-run IS done.
-3. On resume: the SDK reads the sub-run's output from its log, emits `harness.tool_call.succeeded` to the orchestrator's log, returns the result.
-4. The sub-run is NOT re-executed.
-
-The two levels compose cleanly: sub-run per-step memoization handles crash-within-subrun; orchestrator harness-session memoization handles crash-between-subrun.
-
 ## Harness Session Events in `MaterializedRunState`
 
 `materializeRunStateFromEvents` prices each recorded model call and folds it into the run-level totals — and, when the event carries a `stepPath`, into that step's totals:

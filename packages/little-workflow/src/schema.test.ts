@@ -107,8 +107,7 @@ const schemaTestHarness: Harness = {
     switch (task.kind) {
       case "plan":
         return { kind: "plan", lwir: { apiVersion: "littleworkflow.dev/v0.1" } };
-      case "orchestrate":
-        return { kind: "orchestrate", output: { ok: true } };
+
       case "execute_step":
         return { kind: "execute_step", output: task.stepInput, artifactRefs: [] };
       case "fix_step":

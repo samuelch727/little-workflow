@@ -7,7 +7,6 @@
     "ai-sdk-native",
     "memory",
     "skills",
-    "orchestrating-workflows",
     "advanced-createlittleworkflow"
   ]
 }

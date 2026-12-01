@@ -25,6 +25,7 @@ import {
 | [`createHarness()`](/docs/harness/v0.1.0-alpha/reference/create-harness) | Define the reusable runtime surface: model, system prompt, tools, MCP gateway tools, skills, input types, file staging, persistence, and runtime policy. |
 | [`memory(...)`](/docs/harness/v0.1.0-alpha/build-agents/memory) | Add opt-in long-term memory: a Persistent Dir of plain files, listed in every turn's prompt, with a built-in `memory` skill. |
 | [`localHost()`](/docs/harness/v0.1.0-alpha/reference/local-host) | Configure the zero-service local development host, local sessions, local traces, and local Persistent Dir sources. |
+| [`virtualHost()`](/docs/harness/v0.1.0-alpha/runtime/virtual-host) | Keep each session's workspace in a just-bash filesystem instead of on disk. `dataFs` selects the filesystem for `localDir()` and memory backing folders (default: the session's `fs`, under `/.little-harness/data/`); takes a filesystem or async `(sessionId) => fs`. Shared storage is not transactional across sessions. See [Workflow storage](/docs/harness/v0.1.0-alpha/build-agents/dynamic-workflows#where-their-runs-are-stored). |
 | [`streamHarness()`](/docs/harness/v0.1.0-alpha/reference/stream-harness) | Stream an interactive agent turn, usually from a chat route using raw AI SDK `UIMessage[]`. |
 | [`generateHarness()`](/docs/harness/v0.1.0-alpha/reference/generate-harness) | Run the same harness to completion and return a final result, usually for workers, jobs, tests, or server actions. |
 | [`HarnessSession`](/docs/harness/v0.1.0-alpha/reference/harness-session) | Continue a private workspace, inspect session status, and stage files outside a model turn. |
@@ -40,6 +41,16 @@ The root entry exports only what an app needs to build and run an agent. Everyth
 subpath, listed under [Other subpaths](#other-subpaths). The root also re-exports the AI SDK `LanguageModel`, `ModelMessage`, and `UIMessage` types. `ai`
 is a peer dependency (`^7.0.0`); install with `pnpm add @little-stack/harness@alpha ai@^7 zod @ai-sdk/<provider>`
 on Node.js 22+.
+
+### Format 2 code hooks
+
+The SDK exposes `createHarnessCodeHooks()` for owner-installed format 2
+snapshots. `afterToolResult` shapes an admitted tool's result before the model
+receives it. `beforeReply` selects a schema-checked, owner-declared output or the
+authorized chat path. Both run through a host-supplied `CodeRunner`. Generate
+returns `declaredOutput` when selected, and stream also exposes it on
+`finished` and emits a `data-declared-output` UI part for presentation.
+See `docs/reviewer-code-hooks.md` in the SDK package for the synthetic example.
 
 ### `@little-stack/harness/connectors`
 
@@ -78,9 +89,10 @@ A route that needs no connector code imports `streamHarness` from the root entry
   [Sandboxes](/docs/harness/v0.1.0-alpha/runtime/execution-environments).
 - `@little-stack/harness/host` — for writing or tuning a host: `createInMemoryOrchestrationServices`,
   `createDurableOrchestrationServices`, the durable stores, `resolveLocalHostPaths`,
-  `LocalSessionStore` and `LocalSessionQueue`, `LocalHarnessSession`, `sessionKeyToPathKey`, and the
-  local trace readers (`readLocalTrace`, `listLocalSessions`, `doctorSession`, …). See
-  [Local Host](/docs/harness/v0.1.0-alpha/reference/local-host).
+  `LocalSessionStore` and `LocalSessionQueue`, `LocalHarnessSession`, `sessionKeyToPathKey`, the
+  session file writers (`createLocalFileWriter` for folders on disk, `createFsFileWriter` for a
+  just-bash filesystem), and the local trace readers (`readLocalTrace`, `listLocalSessions`,
+  `doctorSession`, …). See [Local Host](/docs/harness/v0.1.0-alpha/reference/local-host).
 - `@little-stack/harness/events` — the durable event contract for a custom session log:
   `HarnessSessionLog`, `DurableHarnessEventInput`, `PersistedDurableHarnessEvent`,
   `createHarnessAppendIdempotencyKey`, `canonicalHarnessEventRequestDigest`,

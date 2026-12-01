@@ -37,6 +37,10 @@ function ownManifest(): PackageManifest {
   return manifest;
 }
 
+export function harnessPackageVersion(): string {
+  return ownManifest().version;
+}
+
 export function scaffoldDependencyVersions(): ScaffoldDependencyVersions {
   const pkg = ownManifest();
   const ai = pkg.peerDependencies?.ai;

@@ -20,22 +20,6 @@ afterEach(async () => {
 });
 
 describe("scratch mounts", () => {
-  it("gives orchestrator writable own scratch", () => {
-    expect(
-      scratchMountsForScope({
-        runId: "run_pipeline",
-        logDir: "/tmp/little-workflow/runs/run_pipeline",
-        role: "orchestrator",
-      }),
-    ).toEqual([
-      {
-        mountPath: "/mnt/scratch/own/",
-        backingPath: "/tmp/little-workflow/runs/run_pipeline/scratch",
-        mode: "rw",
-      },
-    ]);
-  });
-
   it("gives top-level planner writable own scratch only", () => {
     expect(
       scratchMountsForScope({

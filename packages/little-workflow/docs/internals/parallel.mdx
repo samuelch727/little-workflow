@@ -181,14 +181,13 @@ After the workers drain, the runtime appends `ParallelGroupCompleted` (if there 
 
 The `parallel` step described above is a **within-workflow** construct. It fans out over a known array of items, runs each branch's step list in the same process, and fans results back into a deterministic array output — all within one LWIR execution.
 
-**Pipeline-level fan-out is a different mechanism.** When an Orchestrator session (see [Harness](https://little-stack.dev/docs/workflow/v0.1.0-alpha/internals/harness)) needs to run N independent sub-workflow instances in parallel, it does so by emitting **parallel tool calls in a single agent loop turn** — not by using the `parallel` LWIR step. The model emits multiple `run_workflow` (or `start_workflow`) tool-call blocks in one turn; the harness dispatches them concurrently, each as its own sub-run with its own `WorkflowVersion`, event log, and per-step durability.
+A Little Harness agent also runs independent workflow tool calls in parallel. See [Compose With Little Harness](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).
 
 Summary of the distinction:
 
 | Scenario | Mechanism | Unit of concurrency | Durability boundary |
 | --- | --- | --- | --- |
 | Within-workflow: fan out over an items array | `parallel` LWIR step | Branch within a step | `ParallelBranchCompleted` event |
-| Pipeline-level: fan out across multiple sub-workflow runs | Orchestrator parallel tool calls (one model turn) | Sub-workflow run | Sub-run's own per-step event log |
 
 The `maxBranches`, `maxConcurrency`, and `fanIn` fields documented above apply only to the within-workflow `parallel` step. Pipeline-level concurrency is controlled separately via `maxConcurrentSubRuns` on `runWorkflow`.
 
@@ -198,6 +197,5 @@ The `maxBranches`, `maxConcurrency`, and `fanIn` fields documented above apply o
 - **Not high-volume.** `maxBranches <= 100` and `maxConcurrency <= maxBranches` are alpha caps; sharded fan-out and tree reducers are post-alpha.
 - **Not cross-process.** Concurrency is `Promise.allSettled` inside one process. Distributed branch workers are a beta+ concern.
 - **Not a reducer.** Fan-in is the deterministic array; downstream steps reduce as a separate step (often `ai.generate` or `code.run`).
-- **Not the pipeline fan-out mechanism.** Use the Orchestrator's parallel tool calls for running N sub-workflow instances concurrently (see above).
 
 That is enough to ship the alpha demo and most real workloads that fan out to AI workers (candidate review, ticket batches, document scoring). It is intentionally not enough to be confused with a queue.

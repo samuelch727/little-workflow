@@ -1,4 +1,4 @@
-import { commandHint } from "./messages.js";
+import { commandHint, littledbPackageVersion } from "./messages.js";
 import { cliFetch as fetch, formatCliError } from "./network.js";
 import { withEnvironmentProxy } from "./proxy.js";
 import { apiUsage, runApi } from "./api.js";
@@ -36,7 +36,7 @@ import {
   type ScheduleStatus,
 } from "../agents/protocol.js";
 
-const help = (legacy: boolean) => `littledb: sign in, deploy agents and send runs to LittleDB
+const help = (legacy: boolean) => `littledb: sign in, deploy agents and send runs to LittleDB${legacy ? "" : "\n  --version"}
   login --url <LittleDB> [--project <slug>] [--key <management-key>]
   logout | whoami${legacy ? "" : `\n  ${apiUsage}`}
   deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key]
@@ -215,12 +215,13 @@ async function littledbApi<T = any>(
   path: string,
   body?: unknown,
 ): Promise<T> {
-  const saved = await savedConfig();
+  const legacy = legacyMode.getStore() === true;
+  const saved = await savedConfig(legacy);
   let url =
     flags["littledb-url"] ||
-    (legacyMode.getStore() === true ? undefined : flags.url) ||
+    (legacy ? undefined : flags.url) ||
     process.env.LITTLEDB_URL ||
-    (legacyMode.getStore() === true ? undefined : (await savedLogin())?.url);
+    (legacy ? undefined : (await savedLogin())?.url);
   if (url === undefined)
     url = await api<{ littledbUrl?: string }>(flags, "GET", "/me").then(
       (me) => me.littledbUrl,
@@ -230,7 +231,7 @@ async function littledbApi<T = any>(
     throw new CliError(
       "Where is LittleDB? Set LITTLEDB_URL (or --littledb-url).",
     );
-  const key = await boundControlKey(flags, url);
+  const key = await boundControlKey(flags, url, legacy);
   if (key === undefined)
     throw new CliError(
       "This needs a LittleDB key: LITTLEDB_MANAGEMENT_KEY (with --project) or LITTLEDB_API_KEY.",
@@ -405,6 +406,7 @@ async function runMain(
   legacy: boolean,
   dependencies?: CliDependencies,
 ): Promise<void> {
+  if (!legacy && argv[0] === "--version") return out(littledbPackageVersion);
   if (!legacy && argv[0] === "api") {
     return runApi(argv.slice(1), (line) => {
       process.stdout.write(`${line}\n`);
@@ -461,7 +463,7 @@ async function runMain(
     case "login":
       return login(flags, out);
     case "logout":
-      return logout(out);
+      return logout(out, legacy);
     case "whoami":
       return whoami(out, flags);
 

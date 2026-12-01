@@ -15,3 +15,30 @@ backend context. See [Managed memory](/docs/littledb/memory).
 The LittleDB client needs a LittleDB account. The LittleDB server is not open source. Little Harness works without it,
 including [Outcome Capture](/docs/harness/v0.1.0-alpha/build-agents/outcomes) to
 local traces. See [LittleDB](/docs/littledb) for status.
+
+## Turn and step spans
+
+The LittleDB tracer queues a running root span when a
+standalone turn starts and updates it when captured input arrives. Model and tool
+spans start with any captured input and receive a terminal status and result.
+A refused model tool call emits one error span. When start and finish enter
+the same ingest batch, LittleDB can receive a single completed span. See
+[Trace a harness](/docs/littledb/harness#trace-a-harness) for the tracer example
+and configuration.
+
+Harness content previews default to 512 UTF-16 code units and keep surrogate
+pairs intact. The option retains the name `trace.content.previewBytes`. A host
+storage limit can prevent an optional full-content copy while leaving its
+preview available. See [Tracing](/docs/harness/v0.1.0-alpha/foundations/tracing).
+
+For an app already exporting OpenTelemetry, LittleDB accepts JSON or protobuf
+over OTLP/HTTP. It understands the GenAI conventions and Vercel AI SDK
+telemetry. See [OpenTelemetry](/docs/littledb#opentelemetry-instead).
+
+## Parked managed turns
+
+The managed turn hook saves the admitted version and its model decision with a
+parked turn. On a restart it reuses that decision for the remainder of the turn.
+For a brokered model, the pin includes the model id, source and payment choice.
+Keep its resolver configured for resumed turns. The next turn resolves normally.
+See [Let LittleDB manage the prompt](/docs/littledb/harness#let-littledb-manage-the-prompt).

@@ -18,13 +18,12 @@ export { normalizeHarnessEventType } from "./event-names.js";
 
 const HARNESS_ROLES = [
   "planner",
-  "orchestrator",
   "worker.ai-generate",
   "worker.code-run",
   "worker.tool-call",
   "fixer",
 ] as const;
-const HARNESS_TASK_KINDS = ["plan", "orchestrate", "execute_step", "fix_step"] as const;
+const HARNESS_TASK_KINDS = ["plan", "execute_step", "fix_step"] as const;
 const HARNESS_STEP_USES = ["ai.generate", "code.run", "tool.call", "decision", "parallel"] as const;
 
 export function createHarnessEventRecorder(options: {

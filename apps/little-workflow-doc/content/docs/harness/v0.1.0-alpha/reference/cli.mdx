@@ -94,7 +94,7 @@ otherwise `--template existing-node`. The refusal names the original target
 overwriting existing files.
 
 The generated `package.json` pins versions instead of using `latest`: `@little-stack/harness` at the CLI's own
-version (`^0.2.0-alpha.5` for this release), `ai` at `^7.0.0`, the selected provider package at an AI SDK
+version (`^0.2.0-alpha.6` for this release), `ai` at `^7.0.0`, the selected provider package at an AI SDK
 7-compatible range, and a TypeScript 6 / `tsx` toolchain. The same table is exported as
 `scaffoldDependencyVersions()` from `@little-stack/harness/scaffold`.
 
@@ -203,6 +203,7 @@ little-harness start support --port 8080 --host 0.0.0.0 --token "$TOKEN"
 | `--port <n>` | `3000` | The port; `0` picks a free one. |
 | `--host <address>` | `127.0.0.1` | The address to listen on. |
 | `--token <token>` | `LITTLE_HARNESS_TOKEN` | Required by the API routes as `Authorization: Bearer <token>`. Without one, the server listens only on a loopback address, and the API answers only JSON requests to `localhost`, `127.0.0.1` or `[::1]` without an `Origin` header. Set one behind a tunnel (ngrok, cloudflared): tunneled requests arrive from loopback. Connectors are served either way. |
+| `--resume <timer\|caller>` | `timer` | Who continues a parked turn once its wait is over: this server on its timer, or only your app through `POST /sessions/<session>/resume`. See [Continuing Turns From Your App](/docs/harness/v0.1.0-alpha/build-agents/serving-agents#continuing-turns-from-your-app). |
 
 Schedule state goes to the agent host's data dir, or `--data-dir` when the host
 has none. See [Serving An Agent](/docs/harness/v0.1.0-alpha/build-agents/serving-agents)

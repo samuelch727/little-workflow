@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers the `alpha` tag at `0.2.0-alpha.5`.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers the `alpha` tag at `0.2.0-alpha.6`.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -37,9 +37,9 @@ The CLI checks these sources in order.
 | Input | Selection order |
 | --- | --- |
 | LittleDB origin | `--url`, `LITTLEDB_URL`, saved sign-in |
-| Key for managed-agent commands | `--key`, `LITTLEDB_MANAGEMENT_KEY`, `LITTLEDB_AGENTS_KEY`, saved sign-in, older saved agent credentials |
-| Project | `--project`, `LITTLEDB_PROJECT`, saved sign-in, older saved agent configuration |
-| Managed-agent destination | `LITTLEDB_AGENTS_URL`, destination saved for or discovered from your LittleDB, older saved destination when usable |
+| Key for managed-agent commands | `--key`, `LITTLEDB_MANAGEMENT_KEY`, saved sign-in |
+| Project | `--project`, `LITTLEDB_PROJECT`, saved sign-in |
+| Managed-agent destination | `LITTLEDB_AGENTS_URL`, destination saved for or discovered from your LittleDB |
 
 Use an origin without a path. The CLI saves sign-in in `~/.config/littledb/config.json`. A saved key is tied to its destination. Management keys need a project, which the CLI sends as `x-littledb-project`. When `whoami` uses an explicit management key, it checks your selected project remotely. Otherwise it can display saved sign-in details.
 

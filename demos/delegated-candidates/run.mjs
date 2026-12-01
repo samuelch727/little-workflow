@@ -1,13 +1,12 @@
 /**
- * delegated-candidates — the minimal, maximal-delegation counterpart to
- * hiring-candidates.
+ * delegated-candidates — a workflow that plans from a one-line goal and an output schema.
  *
  *   node run.mjs [count]        live DeepSeek run (default count = 24)
  *   node run.mjs stub [count]   keyless deterministic smoke run
  *
  * We define *only* the candidate output schema and a terse description
- * ("generate candidates data"). No input schema (flexible input), no planner or
- * orchestrator system prompts, no batch plan. Pro plans + orchestrates, flash is
+ * ("generate candidates data"). No input schema (flexible input) or planner
+ * system prompt. Pro plans and Flash is
  * the only worker model, and we hand the model nothing but a one-line goal +
  * count — then watch (in the littleDB viewer) what it chooses to do.
  *
@@ -24,10 +23,8 @@ import { createDeepSeek } from "@ai-sdk/deepseek";
 import {
   createToolRegistry,
   defineWorkflow,
-  localWorld,
   model,
   output,
-  runOrchestration,
   runWorkflow,
   skill,
 } from "@little-stack/workflow";
@@ -47,7 +44,6 @@ import { littledbWorld } from "./littledb-world.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const WORKFLOW_ID = "delegated.candidates";
 const TAGS = ["synthetic-candidates", "delegated", "flexible-input", "littledb-test"];
-const SUBRUN_TOOLS = new Set(["run_workflow", "start_workflow"]);
 
 const isDirectRun = import.meta.url === pathToFileURL(process.argv[1] ?? "").href;
 if (isDirectRun) {
@@ -74,12 +70,11 @@ async function main() {
   }
 
   console.log(`# delegated-candidates [${useStub ? "stub" : "live"}]`);
-  const { result, candidates, subRuns } = await runDelegatedCandidates({ useStub, count, engineUrl });
+  const { result, candidates } = await runDelegatedCandidates({ useStub, count, engineUrl });
 
-  const completed = subRuns.filter((r) => r.status === "completed").length;
   console.log(
     `status: ${result.status} | candidates: ${candidates.length} | ` +
-      `sub-runs: ${subRuns.length} (${completed} completed) | events: ${result.events?.length ?? 0}`,
+      `events: ${result.events.length}`,
   );
   console.log(`Run id: ${result.runId} — open the trace in the viewer (tag: delegated).`);
 
@@ -89,8 +84,7 @@ async function main() {
 }
 
 /**
- * Run the delegated-candidates workflow. Returns the run result, the harvested
- * candidates, and the number of fan-out (run_workflow) calls the model made.
+ * Run the delegated-candidates workflow and return its result and candidates.
  * Tests pass their own `world` (e.g. a localWorld) to avoid the littleDB tee.
  */
 export async function runDelegatedCandidates({
@@ -98,7 +92,6 @@ export async function runDelegatedCandidates({
   count = 24,
   world,
   engineUrl = "http://localhost:7878",
-  maxConcurrentSubRuns = Number(process.env.MAX_CONCURRENT_SUBRUNS ?? 5),
   runId = `run_delegated_candidates_${useStub ? "stub" : "live"}_${Date.now()}`,
   permissions,
   compaction,
@@ -123,28 +116,14 @@ export async function runDelegatedCandidates({
     tags,
     ...(permissions ? { permissions } : {}),
   };
-  // An orchestrator lets the model fan out over the workflow; without one it is a direct run.
-  const result = setup.orchestrator
-    ? await runOrchestration({
-        ...options,
-        workflows: [setup.workflow],
-        orchestrator: { ...setup.orchestrator, maxConcurrentSubRuns },
-        input,
-      })
-    : await runWorkflow(setup.workflow, input, options);
-
+  const result = await runWorkflow(setup.workflow, input, options);
   if (typeof traceWorld.flushTee === "function") await traceWorld.flushTee();
 
-  // The orchestrator runs the workflow via start_workflow / run_workflow; the
-  // candidates land in each sub-run's output (often an artifact). Harvest those.
-  const events = result.events ?? [];
-  const subRunResults = await hydrateSubRunOutputs(traceWorld, harvestSubRunResults(events));
-  const candidates = collectCandidates(result.output, subRunResults);
-  return { result, candidates, subRuns: subRunResults };
+  return { result, candidates: result.output };
 }
 
 // ---------------------------------------------------------------------------
-// Live setup — pro plans + orchestrates (no system prompts), flash workers.
+// Live setup — Pro plans (no system prompt), Flash workers.
 // ---------------------------------------------------------------------------
 
 function buildLiveSetup({ compaction } = {}) {
@@ -181,9 +160,8 @@ function buildLiveSetup({ compaction } = {}) {
     description: "Fast, cheap DeepSeek flash worker (thinking off) for bulk candidate generation.",
   });
 
-  // Instead of a hand-written system prompt, we hand the planner + orchestrator a
-  // *skill*: general workflow-design judgment (decompose, fan out, coordinate
-  // distinct sub-runs, right-size, honor the schema) they read when they need it.
+  // The planner can read this skill for guidance on decomposing the workflow,
+  // parallelizing independent steps, and meeting the output schema.
   const designSkill = skill(join(here, "skills", "designing-workflows"));
 
   return {
@@ -198,15 +176,11 @@ function buildLiveSetup({ compaction } = {}) {
       workflowVersionReuseStrategy: "planner_reviewed",
     }),
     tools: createToolRegistry({}),
-    // Pro orchestrates; it has plan_workflow / run_workflow available and decides
-    // entirely on its own whether (and how) to fan out. No system prompt — the
-    // design skill is its only guidance.
-    orchestrator: { model: pro, harness: createWorkflowHarness(harnessOpts), skills: [designSkill] },
   };
 }
 
 // ---------------------------------------------------------------------------
-// Stub setup — keyless, deterministic, no orchestrator (direct workflow run).
+// Stub setup — keyless and deterministic.
 // ---------------------------------------------------------------------------
 
 function buildStubSetup() {
@@ -254,7 +228,6 @@ function buildStubSetup() {
       workflowVersionReuseStrategy: "planner_reviewed",
     }),
     tools: createToolRegistry({ emit_candidates: emitCandidates }),
-    orchestrator: undefined, // direct run — the stub doesn't fan out
   };
 }
 
@@ -281,66 +254,6 @@ function buildDeterministicCandidates(count) {
       match_score: 50 + (i % 50),
     };
   });
-}
-
-// ---------------------------------------------------------------------------
-// Harvest — candidates live in result.output (direct/stub run) or in the
-// orchestrator's sub-run outputs (start_workflow / run_workflow), which are
-// often artifacts. Pair Started↔Succeeded, read artifacts, walk for candidates.
-// ---------------------------------------------------------------------------
-
-function harvestSubRunResults(events) {
-  const startedByCallId = new Map();
-  for (const e of events) {
-    if (e?.type === "harness.tool_call.started" && e.payload?.callId !== undefined) {
-      startedByCallId.set(e.payload.callId, e.payload.toolName);
-    }
-  }
-  const results = [];
-  for (const e of events) {
-    if (e?.type !== "harness.tool_call.succeeded") continue;
-    if (!SUBRUN_TOOLS.has(startedByCallId.get(e.payload?.callId))) continue;
-    const r = e.payload?.result ?? {};
-    results.push({ runId: r.runId, status: r.status, output: r.output, outputRef: r.outputRef });
-  }
-  return results;
-}
-
-async function hydrateSubRunOutputs(world, results) {
-  const hydrated = [];
-  for (const r of results) {
-    if (r.output !== undefined || typeof r.outputRef !== "string" || typeof world.readArtifact !== "function") {
-      hydrated.push(r);
-      continue;
-    }
-    try {
-      const artifact = await world.readArtifact(r.outputRef);
-      hydrated.push({ ...r, output: artifact.payload });
-    } catch {
-      hydrated.push(r);
-    }
-  }
-  return hydrated;
-}
-
-function collectCandidates(rootOutput, subRunResults) {
-  const out = [];
-  const isCandidate = (x) => x && typeof x === "object" && typeof x.candidate_id === "string";
-  const walk = (val) => {
-    if (Array.isArray(val)) {
-      val.forEach(walk);
-    } else if (isCandidate(val)) {
-      out.push(val);
-    } else if (val && typeof val === "object") {
-      if (Array.isArray(val.runs)) val.runs.forEach(walk);
-      if (val.output !== undefined) walk(val.output);
-      if (val.candidates !== undefined) walk(val.candidates);
-    }
-  };
-  walk(rootOutput);
-  for (const r of subRunResults) walk(r.output);
-  const seen = new Set();
-  return out.filter((c) => !seen.has(c.candidate_id) && seen.add(c.candidate_id));
 }
 
 async function loadDotEnvLocal() {

@@ -51,13 +51,12 @@ const PNPM_VERSION = "pnpm@10.27.0";
 // unless they are allow-listed, which leaves `require("better-sqlite3")` failing at run time.
 const NATIVE_BUILD_DEPENDENCIES = ["better-sqlite3"];
 
-/** Pin scaffolded projects to the CLI that wrote them, never to npm's `latest`. */
-function littleWorkflowVersionRange(): string {
+export function workflowPackageVersion(): string {
   // src/cli/ and dist/cli/ both sit two levels below the package root.
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
     readonly version: string;
   };
-  return `^${pkg.version}`;
+  return pkg.version;
 }
 
 export async function initWorkflowProject(
@@ -272,7 +271,7 @@ async function updatePackageJson(
   const versions = scaffoldDependencyVersions();
   const dependencies = {
     ...(existing.dependencies ?? {}),
-    "@little-stack/workflow": littleWorkflowVersionRange(),
+    "@little-stack/workflow": `^${workflowPackageVersion()}`,
     ai: versions.ai,
     zod: versions.zod,
   };

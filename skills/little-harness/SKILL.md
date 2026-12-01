@@ -5,7 +5,7 @@ description: "Use when working with the little-harness package: createHarness, s
 
 # Little Harness
 
-This release: `@little-stack/harness@0.2.0-alpha.5`.
+This release: `@little-stack/harness@0.2.0-alpha.6`.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/harness/skills/little-harness/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-harness/`; the package copy is made when the package is packed.
 
@@ -28,7 +28,7 @@ Prefer `npx @little-stack/workflow@alpha setup` for new standalone/Next projects
 
 | Need | Use |
 | --- | --- |
-| Install in an app (Node 22+, AI SDK 7) | `pnpm add @little-stack/harness@alpha ai@^7 zod @ai-sdk/<provider>` (`ai` is a peer dependency) |
+| Install in an app (Node 22+, AI SDK 7) | `pnpm add @little-stack/harness@0.2.0-alpha.6 ai@^7 zod @ai-sdk/<provider>` (`ai` is a peer dependency) |
 | Create an agent workspace | `npx @little-stack/harness@alpha init` (pins `@little-stack/harness`, `ai@^7`, provider, TS 6 — never `latest`) |
 | Script workspace creation | `little-harness init support-agents --provider openai --model gpt-5.2 --yes --no-install` |
 | Script a custom OpenAI-compatible provider | `little-harness init local-agents --provider openai-compatible --model local-model --yes --no-install` |
@@ -240,7 +240,7 @@ Two optional hooks put agent-defined workflows under the host's control. `dynami
   (Little Workflow's scaffolder), and `init --help` / `new --help` print usage.
 - `little-harness new <name>` adds another agent to an existing workspace; do not present it as the
   primary new-workspace command.
-- Install: Node.js >= 22; `ai` is a **peer dependency** (`^7.0.0`) — `pnpm add @little-stack/harness@alpha ai@^7 zod @ai-sdk/<provider>`. AI SDK 6 is unsupported. The root entry re-exports `LanguageModel`, `ModelMessage`, `UIMessage`. Package exports use the `default` condition (require(esm) works) and expose `./package.json`.
+- Install: Node.js >= 22; `ai` is a **peer dependency** (`^7.0.0`) — `pnpm add @little-stack/harness@0.2.0-alpha.6 ai@^7 zod @ai-sdk/<provider>`. AI SDK 6 is unsupported. The root entry re-exports `LanguageModel`, `ModelMessage`, `UIMessage`. Package exports use the `default` condition (require(esm) works) and expose `./package.json`.
 - AI SDK 7 names in examples that call `ai` directly: `instructions` (not `system`) for `generateText`/`streamText`, `isStepCount` (not `stepCountIs`), `onStepEnd`/`onEnd`, and tool execute options carry `context` (not `experimental_context`) — custom tools reading `callerRunIdentity`/`sequenceIndex`/`modelStepId`/a workflow `signal` read `context`. The harness's own options are unchanged: `createHarness({ system })`, `toUIMessageStreamResponse()`. `stopWhen` is a per-call `generateHarness`/`streamHarness` option (not `createHarness`), with an always-on cap of explicit `turnLimits.maxSteps` or otherwise `workflowBudgets.maxModelSteps` (20 by default); caller conditions can stop earlier but cannot disable it.
 - `localHost()` defaults to `.little-harness` and stores sessions, artifacts, persistent checkouts, staged skills (`.agents/`), turns, workflow run stores (`workflows/`), and traces. It sets the optional `HarnessSession.dataDir` port field to the session folder; a custom host without `dataDir` gets `<cwd>/<sessionId>/workflows`.
 - Sandbox modes: `localHost({ sandbox })` (type `HarnessSandboxMode | HarnessSandboxFactory`) defaults to `"auto"` (was `"in-process"` before 0.2.0): in-process just-bash only when `runtime.python` and `runtime.javascript` are both explicitly `false` and network is off; `subprocessSandbox()` otherwise (so almost always). `"in-process"`, `"subprocess"` (defaults only), or a factory override it. `subprocessSandbox({ env, watchdogGraceMs, initTimeoutMs, nodePath, workerPath })`: empty env by default (replaced, not merged), SIGKILL watchdog (5000 ms grace), 30 s init deadline; bundlers need `workerPath` or `@little-stack/harness` kept external.
@@ -324,11 +324,11 @@ Two optional hooks put agent-defined workflows under the host's control. `dynami
   or stale observation snapshots, bare verification booleans, reused external group refs, or conflicting
   same-revision join reductions. Do not enable only part of the page trio, trust caller sequences or forgeable
   cursors, re-run join/cancel while continuing pages, or reconstruct all members during a steady-state page.
-- Do not update package docs without checking whether `apps/little-harness-doc/content/docs/v0.1.0-alpha/` needs the same change.
+- Do not update package docs without checking whether `apps/little-workflow-doc/content/docs/harness/v0.1.0-alpha/` needs the same change.
 - Do not pass a raw `defineWorkflow(...)` result to `createHarness({ workflows })`; wrap it with `asHarnessWorkflow`. Do not claim the workflow tool returns the typed output.
 - Do not call just-bash (Tier-0) a security boundary or recommend `"in-process"` for model-authored code; do not say `localHost()` defaults to in-process.
 - Do not show `createHarness({ stopWhen })`; `stopWhen` is a per-call option.
-- Keep `@alpha`, `ai@^7`, and a Node 22+ note in SDK install commands during alpha. Install the LittleDB client with `pnpm add @little-stack/littledb@alpha`; it needs a LittleDB account; the LittleDB server is not open source.
+- Include `ai@^7` and a Node 22+ note in SDK install instructions. Use the matching package version for release-specific installs and `@alpha` when fetching the current CLI. Install the LittleDB client with `pnpm add @little-stack/littledb@0.2.0-alpha.6`. It needs a LittleDB account.
 - `trace.content.previewBytes` is a legacy option name bounding UTF-16 code units (default 512), with a dangling high surrogate dropped at the boundary. It is not a UTF-8 storage quota or a full-content guarantee; file/artifact caps and byte/hash metadata remain true bytes.
 - The LittleDB client queues running spans for standalone turns and model and tool steps. Captured step input travels on the running update, with terminal results sent when the step ends. Refused model tool calls remain single error spans.
 - A host's `FileWriter.limits.maxFileBytes` describes an existing ceiling. Over-limit optional trace copies are marked `captured:false`/`storage_limit` without writing an artifact; do not raise a required storage limit or treat that reference's preview as complete content.

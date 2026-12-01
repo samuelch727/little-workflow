@@ -19,7 +19,7 @@ Inside the session, the planner agent has access to:
 - **Memory mounts** — `/mnt/memory/workflow/` (rw) and `/mnt/memory/org/` (ro) by default; read prior run lessons before designing
 - **Scratch mounts** — `/mnt/scratch/own/` for working notes and draft documents
 - **Skills** — auto-injected into the system prompt (frontmatter) + readable on-demand via bash from `.agents/skills/<name>/SKILL.md`
-- **Role-specific tools** — injected by the SDK; the planner does not get `plan_workflow` / `run_workflow` (those are Orchestrator tools)
+- **Role-specific tools** — injected by the SDK, including Bash.
 
 The system prompt is assembled from: the dev-supplied `planner.system`, the SDK's role addendum, skill frontmatter, memory mount descriptions, and available tool descriptions — in that order.
 
@@ -129,7 +129,6 @@ The planner is one of four roles that run in a harness session. All four use the
 | Role | `task.kind` | What it designs or executes |
 |---|---|---|
 | **Planner** | `"plan"` | LWIR for one workflow run |
-| **Orchestrator** | `"orchestrate"` | Composition of multiple workflow runs (`plan_workflow` / `run_workflow` tools) |
 | **Worker** | `"execute_step"` | One LWIR step (`ai.generate` makes one model call with no tools; `code.run` / `tool.call` / `decision` run direct) |
 | **Fixer** | `"fix_step"` | Repairs a failed `code.run` step source so it produces output matching the schema |
 

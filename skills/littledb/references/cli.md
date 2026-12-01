@@ -31,13 +31,13 @@ For agent-service commands, selection works as follows:
 | Input | Precedence |
 | --- | --- |
 | LittleDB destination | `--url`, `LITTLEDB_URL`, saved login |
-| Key | `--key`, `LITTLEDB_MANAGEMENT_KEY`, compatibility `LITTLEDB_AGENTS_KEY`, saved key |
+| Key | `--key`, `LITTLEDB_MANAGEMENT_KEY`, saved key |
 | Project | `--project`, `LITTLEDB_PROJECT`, saved project, compatibility config |
 | Agents destination | Discovered from LittleDB; `LITTLEDB_AGENTS_URL` overrides it |
 
 Saved keys remain bound to their saved origins: changing an address alone
 cannot send them elsewhere. Another destination needs an explicitly selected,
-separately authorized credential. Compatibility `agents.json` remains readable.
+separately authorized credential.
 
 `models` calls the LittleDB control API. Its destination additionally accepts
 `--littledb-url`, ahead of `--url` and `LITTLEDB_URL`. Its key helper accepts a

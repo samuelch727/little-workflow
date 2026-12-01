@@ -6,7 +6,7 @@ description: Persistent Memory Stores and ephemeral Run Scratch — on-disk layo
 Two storage surfaces serve distinct concerns. Both are mounted directories in the harness's bash environment; the same `bash` tool reads and writes both.
 
 - **Memory Stores** — persistent across runs; filesystem-shaped; curated by agents over time.
-- **Run Scratch** — ephemeral, run-scoped; passes curated context from upper-layer agents down to lower-layer agents within one pipeline run.
+- **Run Scratch** — ephemeral, run-scoped; passes curated context from upper-layer agents down to lower-layer agents within a workflow run.
 
 See [Harness](/docs/workflow/v0.1.0-alpha/internals/harness) for how these mounts are wired into `HarnessContext`.
 
@@ -14,15 +14,12 @@ See [Harness](/docs/workflow/v0.1.0-alpha/internals/harness) for how these mount
 
 Memory stores are persistent, filesystem-shaped collections of text documents (markdown or plain text). Aligned with Anthropic's Managed Agents memory model: agents read and write stores with normal bash tools; self-improvement happens at the context layer.
 
-### Three scopes
+### Store scopes
 
 | Scope | On-disk path | Mount path inside harness | Default mode |
 | --- | --- | --- | --- |
 | Workflow | `<dataDir>/memory/workflows/<workflowId>/` | `/mnt/memory/workflow/` | `rw` for that workflow's planner; `ro` for workers |
-| Pipeline | `<dataDir>/memory/pipelines/<pipelineKey>/` | `/mnt/memory/pipeline/` | `rw` for the orchestrator; `ro` for planners + workers of sub-runs |
 | Org | `<dataDir>/memory/org/` | `/mnt/memory/org/` | `ro` for all roles by default |
-
-`<pipelineKey>` = `sha256(canonicalJson(sorted WorkflowDefinitionHash[]))` — runs with the same pipeline composition share one pipeline memory store.
 
 ### File layout (no enforced schema)
 
@@ -75,35 +72,13 @@ defineWorkflow({
 //   /mnt/memory/peer-workflows/candidate-review/ (ro — peer)
 ```
 
-### Available-workflows mount (orchestrator only)
-
-The orchestrator's harness gets read-only access to every available workflow's memory:
-
-```text
-/mnt/memory/available-workflows/
-  candidate-review/     ro — <dataDir>/memory/workflows/candidate-review/
-  candidate-scoring/    ro — <dataDir>/memory/workflows/candidate-scoring/
-```
-
-The orchestrator inspects prior workflow lessons before deciding to spawn a sub-run. It can only WRITE its own pipeline memory.
-
 ## Run Scratch
 
-Each pipeline run has a hierarchy of agents. Scratch lets upper-layer agents pass curated context to lower-layer agents for that run only.
+Scratch lets the planner pass context to workers for that run.
 
 ### On-disk layout
 
 ```text
-<dataDir>/runs/pipeline_X/
-  scratch/                        orchestrator's own scratch
-  sub-runs/
-    run_Y/
-      scratch/                    planner's own scratch
-      steps/
-        step_Z/
-          scratch/                worker's own scratch
-
-Single-workflow run (no orchestrator):
 <dataDir>/runs/run_Y/
   scratch/                        planner's own scratch
   steps/
@@ -115,15 +90,12 @@ Single-workflow run (no orchestrator):
 
 | Role | Mount path | Mode | Backing dir |
 | --- | --- | --- | --- |
-| Orchestrator | `/mnt/scratch/own/` | rw | `pipeline_X/scratch/` |
-| Planner of run_Y | `/mnt/scratch/own/` | rw | `pipeline_X/sub-runs/run_Y/scratch/` |
-| Planner of run_Y | `/mnt/scratch/from-orchestrator/` | ro | `pipeline_X/scratch/` |
-| Worker of step_Z | `/mnt/scratch/own/` | rw | `pipeline_X/sub-runs/run_Y/steps/step_Z/scratch/` |
-| Worker of step_Z | `/mnt/scratch/from-planner/` | ro | `pipeline_X/sub-runs/run_Y/scratch/` |
-| Worker of step_Z | `/mnt/scratch/from-orchestrator/` | ro | `pipeline_X/scratch/` |
-| Worker of step_Z | `/mnt/scratch/peer-steps/` | ro | `pipeline_X/sub-runs/run_Y/steps/*/scratch/` (all sibling steps) |
+| Planner of run_Y | `/mnt/scratch/own/` | rw | `run_Y/scratch/` |
+| Worker of step_Z | `/mnt/scratch/own/` | rw | `run_Y/steps/step_Z/scratch/` |
+| Worker of step_Z | `/mnt/scratch/from-planner/` | ro | `run_Y/scratch/` |
+| Worker of step_Z | `/mnt/scratch/peer-steps/` | ro | `run_Y/steps/*/scratch/` (all sibling steps) |
 
-Each role's `own` is writable; everything upward or sibling-of-upward is read-only; nothing downward (orchestrator cannot see worker scratch — not yet written when orchestrator decides).
+Each role can write to its own scratch. Workers can read planner and peer step scratch.
 
 ### Lifecycle
 
@@ -133,7 +105,7 @@ Scratch lives for the duration of the run plus an optional retention period. Def
 
 | | Scratch | Memory |
 | --- | --- | --- |
-| Scope | Single pipeline run | Cross-run, persistent |
+| Scope | Single workflow run | Cross-run, persistent |
 | Purpose | In-run coordination | Self-improvement over time |
 | Auto-cleaned | Eventually (retention policy) | Never (dev's responsibility) |
 
@@ -184,7 +156,6 @@ Memory mounts (filesystem; read with bash):
 
 Scratch mounts (ephemeral, this run only):
 - /mnt/scratch/own/ (rw) — your working area; write plan docs, intermediate notes here.
-- /mnt/scratch/from-orchestrator/ (ro) — the orchestrator's notes for this run.
 ```
 
 ## Forward-Look: Dreaming as a Workflow

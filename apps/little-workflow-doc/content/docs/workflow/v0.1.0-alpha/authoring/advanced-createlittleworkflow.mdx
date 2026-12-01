@@ -108,11 +108,10 @@ Each role runs in a **Harness** — an agent runtime with a model, bash environm
 | Role | Runs per | Decides | Configured at |
 |---|---|---|---|
 | **Planner** | Once per workflow run | LWIR for this run | `WorkflowDefinition.planner` |
-| **Orchestrator** *(deprecated)* | Once per pipeline run | Sequence + composition of sub-workflows | `runOrchestration({ orchestrator })` |
 | **Worker** | Once per LWIR step | Execution of one step | `WorkflowDefinition.worker` |
 | **Fixer** | When a `code.run` step fails | Repair the failed step's source | LWIR step's `onFailure.fixer` field |
 
-The Planner and Orchestrator are run-level decision-makers (one session each). The Worker runs once per step. The Fixer is per-step opt-in.
+The Planner runs once per workflow run. The Worker runs once per step. The Fixer is per-step opt-in.
 
 ### `PlannerConfig`
 
@@ -218,5 +217,5 @@ See [Tools](/docs/workflow/v0.1.0-alpha/authoring/tools-and-capabilities) for th
 - Tool registry, MCP, code.run proxy: [Tools](/docs/workflow/v0.1.0-alpha/authoring/tools-and-capabilities)
 - Memory stores + run scratch: [Memory](/docs/workflow/v0.1.0-alpha/authoring/memory)
 - Skills format + loading: [Skills](/docs/workflow/v0.1.0-alpha/authoring/skills)
-- Multi-workflow composition: [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness) (the [Orchestrator](/docs/workflow/v0.1.0-alpha/authoring/orchestrating-workflows) is deprecated)
+- Multi-workflow composition: [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness)
 - `runWorkflow` options: [Run A Workflow](/docs/workflow/v0.1.0-alpha/running/run-a-workflow)

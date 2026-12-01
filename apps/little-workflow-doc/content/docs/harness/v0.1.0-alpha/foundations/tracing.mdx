@@ -76,6 +76,13 @@ path. Large tool results that are sent back to the model are written under
 `/session/.tool-results/...` and emit file events, not artifact events. Spool writes
 do not capture a second diff (`diff.reason: "harness_file"`).
 
+Hosts may advertise an existing per-file byte ceiling as `FileWriter.limits.maxFileBytes`.
+If an optional model/tool trace copy would exceed that ceiling, Harness does not write an
+artifact. Its reference has `captured: false`, `unavailableReason: "storage_limit"`,
+`storageLimitBytes`, and sanitized byte/hash metadata; its preview keeps the legacy code-unit bound described below.
+This does not change the model input, returned reply, replay data, or required file writes.
+Unadvertised limits and failures from writes that are attempted still propagate.
+
 The trace does not capture:
 
 - API keys, cookies, auth headers, or provider credentials

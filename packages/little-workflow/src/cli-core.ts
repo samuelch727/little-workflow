@@ -1,4 +1,3 @@
-import { setupCommand } from "./cli/setup-command.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { sha256Digest } from "./canonical.js";
@@ -18,7 +17,7 @@ import { localWorld, type RunResult } from "./authoring.js";
 import { concreteInputStructure } from "./workflow-version-reuse.js";
 import { loadWorkflow } from "./workspace/load-workflow.js";
 import { resolveWorkflowReference } from "./workspace/resolve-workflow-reference.js";
-import { addCommand, initCommand } from "./cli/workflow-commands.js";
+import { addCommand } from "./cli/workflow-commands.js";
 import { workflowPackageVersion } from "./cli/workflow-scaffold.js";
 
 type CliIo = {
@@ -47,7 +46,6 @@ export async function runCli(
   io: CliIo = {},
 ): Promise<number> {
   try {
-    if (argv[0] === "setup") return await setupCommand(argv.slice(1), io);
     const parsed = parseSharedArgs(argv);
     const [command, ...args] = parsed.args;
     if (command === undefined || command === "--help" || command === "-h") {
@@ -59,8 +57,6 @@ export async function runCli(
       case "--version":
         await writeStdout(io, `${workflowPackageVersion()}\n`);
         return 0;
-      case "init":
-        return await initCommand(args, io);
       case "add":
         return await addCommand(args, io);
       case "validate":
@@ -598,8 +594,6 @@ function usage(): string {
   return [
     "Usage:",
     "  little --version",
-    "  little setup [directory | --here] [--template node|next|existing-next|existing-node] [--workflow] [--littledb]",
-    "  little init [name | --here] [--workflow-name <name>] [--with-harness] [--provider <id>] [--model <id>]",
     "  little add workflow <name> | little add harness",
     "  little validate <workflow.json>",
     "  little run <workflow.json> --input <input.json>",

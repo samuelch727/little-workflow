@@ -39,6 +39,12 @@ The folder loader uses `instructions.md` when `system` is omitted. Inline
 `tools/*.ts` default-export AI SDK tools. Local skills use a `SKILL.md` folder;
 `skill.ts` takes precedence when present. Include only intended skill assets.
 
+Optional `workflows/*.ts` modules default-export a `HarnessWorkflow`, typically
+`asHarnessWorkflow(defineWorkflow(...), options)` from `@little-stack/workflow`.
+Workflow uses the managed host's filesystem by default. For an explicit World,
+use `virtualWorld()` with a virtual filesystem. SQLite-backed `localWorld()`
+requires Node.js.
+
 | Tool kind | Runs where | Definition |
 | --- | --- | --- |
 | Agent server tool | Hosted agent | AI SDK tool with `execute`; use agent secrets for service credentials. |

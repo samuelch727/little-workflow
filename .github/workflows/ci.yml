@@ -52,17 +52,20 @@ jobs:
           pnpm build
           pnpm exec turbo run lint typecheck test --concurrency=1
 
-      - name: Qualify packed setup CLI in clean projects
+      - name: Qualify packed Create CLI in clean projects
         run: |
           pack_dir="${RUNNER_TEMP}/little-setup-packs"
           mkdir -p "${pack_dir}"
+          pnpm --filter @little-stack/create pack --pack-destination "${pack_dir}"
           pnpm --filter @little-stack/harness pack --pack-destination "${pack_dir}"
           pnpm --filter @little-stack/workflow pack --pack-destination "${pack_dir}"
           pnpm --filter @little-stack/littledb pack --pack-destination "${pack_dir}"
-          package_version="$(node -p "require('./packages/little-workflow/package.json').version")"
+          create_version="$(node -p "require('./packages/create/package.json').version")"
+          workflow_version="$(node -p "require('./packages/little-workflow/package.json').version")"
           harness_version="$(node -p "require('./packages/little-harness/package.json').version")"
           node scripts/verify-little-setup.mjs \
-            --tarball "${pack_dir}/little-stack-workflow-${package_version}.tgz" \
+            --tarball "${pack_dir}/little-stack-create-${create_version}.tgz" \
+            --workflow-tarball "${pack_dir}/little-stack-workflow-${workflow_version}.tgz" \
             --harness-tarball "${pack_dir}/little-stack-harness-${harness_version}.tgz" \
             --littledb-tarball "${pack_dir}/little-stack-littledb-$(node -p "require('./packages/littledb-client/package.json').version").tgz" \
             --managers npm,pnpm

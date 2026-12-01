@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createServer } from "node:http";
-import { execFileSync, spawn } from "node:child_process";
+import { createServer, type IncomingHttpHeaders } from "node:http";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtemp, rm, mkdir, readFile, symlink, truncate, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const bundle = (folder: string, name = "support") => ({
   name,
@@ -67,7 +68,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 async function service(
-  reply: (path: string, body: any, method: string) => { status?: number; body: unknown },
+  reply: (path: string, body: any, method: string, headers: IncomingHttpHeaders) => { status?: number; body: unknown },
   sourceReply?: (path: string, body: any, method: string) => { status?: number; body: unknown },
 ) {
   const requests: Array<{ path: string; method: string; body: any }> = [];
@@ -82,7 +83,7 @@ async function service(
     requests.push({ path, method, body });
     const result = path.endsWith("/deployments/source")
       ? sourceReply?.(path, body, method) ?? { body: { source: [] } }
-      : reply(path, body, method);
+      : reply(path, body, method, req.headers);
     res.statusCode = result.status ?? 200;
     if (Buffer.isBuffer(result.body)) {
       res.setHeader("content-type", "application/octet-stream");
@@ -118,6 +119,82 @@ test("--version prints the installed package version", async () => {
   await main(["--version"]);
   expect(stdout()).toBe(`${version}\n`);
 });
+
+test("settings and test-user commands select the production or branch connection", async () => {
+  const memoryKeys = { project: "fixture=preview" };
+  const token = { user: "u:littledb-test:cli", token: "synthetic-test-token", expiresAt: "2026-12-01T00:10:00Z", connection: "lc_preview" };
+  const { requests } = await service((path) => ({ body: path.endsWith("/test-user") ? token : path.endsWith("/patient")
+    ? { agent: { branches: [{ name: "preview", connection: token.connection }] } }
+    : { memoryKeys } }));
+  const stdout = output();
+  await main(["settings", "show", "patient"]);
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys });
+  await main(["settings", "set", "patient", "--branch", "preview", `--memory-keys=${JSON.stringify(memoryKeys)}`]);
+  await main(["test-user", "patient", "--branch", "preview", "--keys", '{"team":"fixture"}', "--name", "Fixture Tester"]);
+  expect(stdout()).toContain(token.token);
+  await main(["test-user", "patient"]);
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/agents/patient/settings", body: undefined },
+    { method: "PATCH", path: "/v1/agents/patient/settings?branch=preview", body: { memoryKeys } },
+    { method: "GET", path: "/v1/agents/patient", body: undefined },
+    { method: "POST", path: "/v1/agents/patient/test-user", body: { connection: token.connection, keys: { team: "fixture" }, name: "Fixture Tester" } },
+    { method: "POST", path: "/v1/agents/patient/test-user", body: {} },
+  ]);
+});
+
+test("settings and test-user reject malformed arguments without requests", async () => {
+  const { requests } = await service(() => ({ body: {} }));
+  await expect(main(["settings", "set", "patient", "--memory-keys", "[]"], true)).rejects.toThrow("JSON object");
+  await expect(main(["settings", "show", "patient", "--branch", "wrong/branch"], true)).rejects.toThrow("must name a branch");
+  await expect(main(["test-user", "patient", "--name"], true)).rejects.toThrow("needs a display name");
+  expect(requests).toEqual([]);
+});
+
+test("the built agents code-editing command reads the control API and prints its JSON", async () => {
+  const off = { mode: "off", surfaces: [], callableTools: [] };
+  const states = {
+    support: {
+      eligible: true, installationId: "synthetic-installation", deploymentSequence: 3,
+      configured: off, effective: off, cap: "propose", canChange: false, canWiden: false,
+      options: { surfaces: [{ id: "tool", available: true }], tools: [{ name: "lookup", effect: "read", callable: true }] },
+    },
+    reviewer: { eligible: false, reason: "system" },
+    archived: { eligible: false, reason: "not_managed" },
+  };
+  const pathFor = (agent: string) => `/v1/subjects/harness%3A${agent}/code-editing`;
+  const key = "ldbm_synthetic_test";
+  const { url, requests } = await service((path, _body, _method, headers) => {
+    if (headers.authorization !== `Bearer ${key}` || headers["x-littledb-project"] !== "fixture") {
+      return { status: 403, body: { error: { message: "Expected the synthetic project login" } } };
+    }
+    const match = Object.entries(states).find(([agent]) => path === pathFor(agent));
+    return match ? { body: match[1] } : { status: 404, body: { error: { message: "Subject not found" } } };
+  });
+  const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+  const run = (agent: string) => promisify(execFile)(process.execPath, [cli, "agents", "code-editing", agent, "--project", "fixture"], {
+    env: { HOME: home, LITTLEDB_URL: url, LITTLEDB_MANAGEMENT_KEY: key },
+    timeout: 10_000,
+  });
+  for (const [agent, state] of Object.entries(states)) {
+    const { stdout, stderr } = await run(agent);
+    expect(JSON.parse(stdout)).toEqual(state);
+    expect(stderr).toBe("");
+  }
+  await expect(run("missing")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("LittleDB 404: Subject not found") });
+  expect(requests).toEqual([...Object.keys(states), "missing"].map((agent) => ({
+    path: pathFor(agent), method: "GET", body: undefined,
+  })));
+});
+
+test("agents code-editing rejects invalid arguments before sending a request", async () => {
+  const { requests } = await service(() => ({ body: {} }));
+  await expect(main(["agents", "code-editing"])).rejects.toThrow("code-editing <agent>");
+  await expect(main(["agents", "code-editing", "support", "--enable"])).rejects.toThrow("code-editing <agent>");
+  await expect(main(["agents", "code-editing", "support", "off"])).rejects.toThrow("code-editing <agent>");
+  await expect(main(["agents", "code-editing", "../support"])).rejects.toThrow("Invalid agent name.");
+  expect(requests).toEqual([]);
+});
+
 function deployed(reporting: unknown) {
   return {
     deployment: { number: 3 },
@@ -657,6 +734,6 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.6 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.7 status support",
   );
 });

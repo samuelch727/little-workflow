@@ -1,15 +1,11 @@
 ---
-title: Setup
-description: Create a Node or Next.js project with a Little Harness agent, or add one to an existing Next.js app, with little setup.
+title: Create a project
+description: Create a Node or Next.js project with a Little Harness agent, or add one to an existing Next.js app, with @little-stack/create.
 ---
 
-`little setup` is the guided way to start a project. It ships with Little
-Workflow, published as `@little-stack/workflow` `0.2.0-alpha.6` on `alpha`.
-The `latest` tag remains `0.2.0-alpha.3`. It always includes a Little
-Harness agent. A sample durable Little Workflow is optional.
-
-This page is the canonical setup guide. The full command and flag reference is
-[Workflow CLI → Setup](/docs/workflow/v0.1.0-alpha/reference/cli#setup).
+From alpha.7, `@little-stack/create` creates a project with a Little Harness agent.
+Use `--workflow` to include a durable example. For older SDKs, use the
+[alpha.6 project setup guide](/docs/get-started/setup-alpha-6).
 
 ## Requirements
 
@@ -26,27 +22,17 @@ This page is the canonical setup guide. The full command and flag reference is
 }
 ```
 
-## `setup` or `init`
-
-Three commands create projects. Pick by what you want to end up with.
-
-| Command | Package | Creates |
-| --- | --- | --- |
-| `little setup` | `@little-stack/workflow` | A new Node or Next.js project with a Harness agent, or additive changes to an existing TypeScript App Router project. `--workflow` adds a working durable Workflow echo example. |
-| `little init` | `@little-stack/workflow` | A workflow-first TypeScript project with a starter workflow folder; `--with-harness` adds a Harness agent folder. It never installs packages. See [Init And Add](/docs/workflow/v0.1.0-alpha/reference/cli#init-and-add). |
-| `little-harness init` | `@little-stack/harness` | A standalone agent workspace with a starter `support` agent you chat with from the CLI. See [Harness Getting Started](/docs/harness/v0.1.0-alpha/getting-started). |
-
 ## New project
 
 ```bash
-# Interactive Next.js or standalone Node agent wizard
-npx @little-stack/workflow@alpha setup
+npm create @little-stack@alpha my-app -- --template next --workflow --yes --install --allow-native-build --verify
+pnpm create @little-stack@alpha my-app --template node --yes --install --verify
 ```
 
-The command synopsis is
-`little setup [directory | --here] [--template node|next|existing-next|existing-node] [--workflow] [--littledb]`. Run
-`setup --help` for provider, model, package manager, route, page, installation
-and verification options.
+Use `--template node` for a standalone agent or `--template next` for a Next.js
+app with a chat page. Run `npm create @little-stack@alpha -- --help` for all options.
+A new project defaults to the invoking package manager. For an existing app the
+project's lockfile or `packageManager` field takes precedence.
 
 ## Existing Next.js app
 
@@ -54,10 +40,10 @@ Preview first, then apply:
 
 ```bash
 # Preview additive changes in an existing TypeScript App Router project
-npx @little-stack/workflow@alpha setup --here --template existing-next --workflow --plan
+npm create @little-stack@alpha -- --here --template existing-next --workflow --plan
 
 # Apply, explicitly allow the SQLite native build, and run keyless verification
-npx @little-stack/workflow@alpha setup --here --template existing-next --workflow --yes --install --allow-native-build --verify
+npm create @little-stack@alpha -- --here --template existing-next --workflow --yes --install --allow-native-build --verify
 ```
 
 Leave out `--workflow` to add only the Harness agent. `--plan` previews the
@@ -69,8 +55,7 @@ runs a keyless verification.
 current directory and no longer selects the existing-app mode, so pass
 `--template existing-next` as above to add Little to an existing Next.js app. A new-project
 template (`node`, the default, or `next`) needs an empty target. The default
-provider is `openai` in `little setup`, `little init` and `little-harness init`,
-and `little init` names its workflow with `--workflow-name <name>`.
+provider is `openai`. Use `--provider` and `--model` to make a different choice.
 
 ## What setup does
 
@@ -99,7 +84,7 @@ Stop the installer first, then run rollback for the same project:
 
 ```bash
 # Recover CLI-owned files after an interrupted transaction
-npx @little-stack/workflow@alpha setup --here --rollback --yes
+npm create @little-stack@alpha -- --here --rollback
 ```
 
 Rollback restores unchanged CLI-written content and preserves concurrent edits.
@@ -108,7 +93,7 @@ Rollback restores unchanged CLI-written content and preserves concurrent edits.
 project directory or `--here`, the interrupted-setup error prints the exact
 recovery command, and recovery reports one of four outcomes. The library API
 is `recoverSetup()`, which can throw for an invalid journal or a still-running
-installer. See [Setup Recovery](/docs/workflow/v0.1.0-alpha/reference/setup-recovery).
+installer. See [Setup Recovery](/docs/get-started/setup-recovery).
 
 ## Next steps
 
@@ -129,8 +114,8 @@ For an existing project that is not a Next.js App Router app, use the additive
 the same plan, conflict checks, journal and rollback as `existing-next`.
 
 ```bash
-npx @little-stack/workflow@alpha setup --here --template existing-node --plan
-npx @little-stack/workflow@alpha setup --here --template existing-node --yes --install --verify
+npm create @little-stack@alpha -- --here --template existing-node --plan
+npm create @little-stack@alpha -- --here --template existing-node --yes --install --verify
 ```
 
 Every setup template includes `skills/answer-clearly/SKILL.md` beside the agent's
@@ -144,14 +129,14 @@ silently overwrite its generated files.
 
 ```bash
 # New project
-npx @little-stack/workflow@alpha setup my-app --template node --littledb --yes --install --verify
+npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify
 # Existing Next.js App Router app
-npx @little-stack/workflow@alpha setup --here --template existing-next --littledb --yes --install --verify
+npm create @little-stack@alpha -- --here --template existing-next --littledb --yes --install --verify
 # Another existing project
-npx @little-stack/workflow@alpha setup --here --template existing-node --littledb --yes --install --verify
+npm create @little-stack@alpha -- --here --template existing-node --littledb --yes --install --verify
 ```
 
-These additions ship in alpha.5. The LittleDB command needs an account; see [release status](/docs/releases).
+Deploying an agent to LittleDB requires an account; see [release status](/docs/releases).
 
 ## Move a Little project to LittleDB's model
 

@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the
 project will adopt [Semantic Versioning](https://semver.org/) guarantees once it
 reaches beta. Versions apply to `@little-stack/harness`, `@little-stack/workflow` and,
 from `0.2.0-alpha.4`, the first public LittleDB client, `@little-stack/littledb`.
-These three packages share one version number. Harness and Workflow were published
+From alpha.7, `@little-stack/create` follows the same version number. Harness and Workflow were published
 as `little-harness` and `little-workflow` through `0.2.0-alpha.1` (a Workflow-only
 release); `0.2.0-alpha.2` introduced the `@little-stack` scope.
 
@@ -114,6 +114,42 @@ Little Compute remains unpublished, with its first release candidate under Unrel
   - The managed Cloudflare loop, worker scale-out, the credential-injecting egress
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
+
+## [0.2.0-alpha.7] - 2026-12-01
+
+### Project creation
+
+- **Breaking:** Removed `little setup`, `little init`, `little-harness init`, and
+  `@little-stack/workflow/scaffold`. Run `npm create @little-stack@alpha` to
+  start a project, use `@little-stack/create` for programmatic setup, and use
+  `little add workflow` or `little add harness` to extend an existing project.
+- `npm create @little-stack@alpha` scaffolds Node.js and Next.js agent projects
+  with an optional durable workflow and can add an agent to an existing project.
+  The Create package exports planning and transaction recovery. See
+  [Create a project](https://little-stack.dev/docs/get-started/setup).
+
+### LittleDB client
+
+- **Breaking:** Removed `littleChat`. Serve chat from a route that calls
+  `streamHarness` on a `createHarness` agent, with AI SDK `useChat` on the page.
+  Use `db.chats` for stored chat access.
+- The CLI bundles an agent's `workflows/` folder with portable Workerd
+  dependencies when deploying the agent.
+- The read-only `littledb agents code-editing <agent>` command shows the
+  configured and effective code-editing settings.
+- `littledb settings show` and `settings set --memory-keys` manage connection
+  memory keys. `littledb test-user` creates a tester token with optional keys and
+  a display name. The commands support a selected branch.
+- `littledb skills list`, `show` and `archive` manage organization skills using a current admin's terminal sign-in. Archive requires `--yes` and preserves existing agent pins.
+- `db.managedHarness({ trace: { userId } })` also takes a function of the turn, so each trace can name the person from `extraBody`. `db.harnessTracer` takes `userIdFor(sessionId)`.
+- A Harness using `db.managedHarness` can omit `subject` in
+  `db.memory.layers({ keys })` to load the layers attached to that agent each
+  turn.
+- `littledb skills upload preview <file.md|directory|->` and
+  `littledb skills upload confirm <preview-id> <candidate-id>` save a markdown
+  file or a folder with a `SKILL.md` as an organization skill. They need a current
+  organization admin signed in with `littledb login`; a plain API key is refused.
+  `--into <skill-id>` saves a new version of a skill that was uploaded before.
 
 ## [0.2.0-alpha.6] - 2026-12-01
 

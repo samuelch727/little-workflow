@@ -1,4 +1,4 @@
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -21,7 +21,7 @@ async function tmp() {
   return d;
 }
 
-it("init -> loadWorkspace finds the agent -> its echo tool is discoverable", async () => {
+it("initWorkspace creates an agent with a discoverable echo tool", async () => {
   const root = await tmp();
   await initWorkspace(root);
   const { agents } = await loadWorkspace(root);
@@ -39,25 +39,21 @@ it("runCli dispatches `new` and scaffolds the agent", async () => {
   expect(agents.map((a) => a.name)).toContain("billing");
 });
 
-it("runCli dispatches `init` with flags and creates a runnable project", async () => {
+it("runCli rejects the retired init command without creating a project", async () => {
   const root = await tmp();
-  const code = await runCli([
-    "init",
-    "support-agents",
-    "--provider",
-    "openai",
-    "--model",
-    "gpt-5.2",
-    "--yes",
-    "--no-install",
-  ], { cwd: root, stdout: () => {} });
-  expect(code).toBe(0);
-  const { agents } = await loadWorkspace(join(root, "support-agents"));
-  expect(agents.map((a) => a.name)).toContain("support");
+  let error = "";
+  const code = await runCli(["init", "support-agents"], {
+    cwd: root,
+    stderr: text => { error += text; },
+  });
+  expect(code).toBe(1);
+  expect(error.trim()).toBe("Unknown command: init");
+  expect(await readdir(root)).toEqual(["node_modules"]);
 });
 
 it("runCli --help lists the agent commands", async () => {
   let out = "";
   await runCli(["--help"], { stdout: (t) => { out += t; } });
-  for (const cmd of ["init [name]", "new <name>", "test <name>", "connectors <name>"]) expect(out).toContain(cmd);
+  expect(out).not.toContain("init [name]");
+  for (const cmd of ["new <name>", "test <name>", "connectors <name>"]) expect(out).toContain(cmd);
 });

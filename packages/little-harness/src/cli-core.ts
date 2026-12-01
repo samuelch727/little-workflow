@@ -8,7 +8,7 @@ import {
   listLocalSessions,
   readLocalTrace,
 } from "./trace/inspect.js";
-import { connectorsCommand, initCommand, newCommand, testCommand } from "./cli/agent-commands.js";
+import { connectorsCommand, newCommand, testCommand } from "./cli/agent-commands.js";
 import { harnessPackageVersion } from "./cli/scaffold-versions.js";
 import { devCommand, schedulesCommand, startCommand } from "./cli/serve-commands.js";
 
@@ -51,8 +51,6 @@ export async function runCli(
         return doctorCommand(args, parsed.dataDir, io);
       case "outcomes":
         return outcomesCommand(args, parsed.dataDir, io);
-      case "init":
-        return initCommand(args, io);
       case "new":
         return newCommand(args, io);
       case "test":
@@ -358,8 +356,6 @@ function usage(): string {
     "                           folded from outcome.reported events. Omit the session id to",
     "                           aggregate across every session in the data dir.",
     "",
-    "  init [name]              Guided project setup wizard",
-    "                           Flags: --provider, --model, --yes, --no-install, --here, --force",
     "  new <name>               Scaffold a new agent folder under agents/",
     "                           Flags: --provider, --model, --force",
     "  test <name>              Interactively chat with an agent (REPL)",

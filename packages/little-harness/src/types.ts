@@ -567,6 +567,8 @@ export type HarnessTurnMemory<TExtraBody = unknown> = {
     turnId: string;
     extraBody?: TExtraBody | undefined;
     abortSignal?: AbortSignal | undefined;
+    /** Metadata selected by turnOptions or kept from the parked turn when continuing. */
+    metadata?: HarnessTurnMetadata;
   }): Promise<readonly HarnessMemoryOptions<TExtraBody>[]> | readonly HarnessMemoryOptions<TExtraBody>[];
 };
 

@@ -8,14 +8,14 @@
 // publishing them together, avoids that; this check enforces the bump.
 //
 // Usage: node scripts/check-unpublished-versions.mjs <package-dir>...
-//        (defaults to the packages `pnpm publish:alpha` publishes)
+//        (defaults to all four alpha SDK packages)
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const dirs = process.argv.slice(2);
-const packageDirs = dirs.length > 0 ? dirs : ["packages/little-harness", "packages/little-workflow", "packages/littledb-client"];
+const packageDirs = dirs.length > 0 ? dirs : ["packages/little-harness", "packages/little-workflow", "packages/littledb-client", "packages/create"];
 
 let failed = false;
 for (const dir of packageDirs) {

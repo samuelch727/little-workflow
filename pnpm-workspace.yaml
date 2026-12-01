@@ -4,6 +4,7 @@ packages:
   - "packages/little-harness"
   - "packages/little-workflow"
   - "packages/littledb-client"
+  - "packages/create"
 
 # Keep workerd-chats on the workspace versions of esbuild and sharp.
 overrides:

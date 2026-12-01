@@ -16,8 +16,13 @@ A Harness agent connects to LittleDB in up to four places, each optional:
 3. **Score** turns: code checks, and what your users say about them.
 4. **Review** the workflows the agent defines, with a registry on `dynamicWorkflows`.
 
-All of it goes through one client: `createLittleDB({ url, apiKey })`. See
-[Connect](/docs/littledb#connect).
+All of it goes through one client on your server, made from `LITTLEDB_URL` and
+`LITTLEDB_API_KEY`. See [Connect](/docs/littledb#connect).
+
+To build a chat page on this, start with
+[Chat on your own backend](/docs/littledb/own-backend). It sets up the client,
+the agent, the route that says who is signed in, and the page, file by file.
+This page is the reference for each part.
 
 ## Trace a harness
 
@@ -108,6 +113,7 @@ To keep a sender's phone number or address out of LittleDB, add `triggerFrom` to
 | `versionId` | The version, when you have it without a resolution. |
 | `environment` | `production` by default: `trial` or `holdout` from the resolution, and `experiment` for a turn inside an eval worker run. |
 | `userId` | Your user's id, on every trace. |
+| `userIdFor` | `(sessionId) => userId`, for one tracer shared by sessions of different people. Asked when each turn begins, and used instead of `userId`. From `0.2.0-alpha.7`. |
 | `traceId` | Put every turn the tracer sees in ONE trace, each turn a child of a root span. |
 | `traceIdFor` | Your own trace id per turn. The default is `turnTraceId(sessionId, turnId)`, stable across a replayed turn. |
 | `name` | The trace and root span name: `turn` by default, `session` with `traceId`. |
@@ -168,7 +174,9 @@ What a turn gets:
 - **Its version on the trace.** Every turn is traced with the version it ran,
   marked `trial` for a trial candidate and `holdout` for the project holdout.
   `trace: false` turns tracing off; `trace: { userId, captureContent, ... }` passes
-  tracer options.
+  tracer options. From `0.2.0-alpha.7`, `trace.userId` also takes a function of
+  the turn, so each trace names the person from `extraBody`: see
+  [Name the person on each trace](/docs/littledb/own-backend#7-name-the-person-on-each-trace).
 - **The default `apply`.** A version's `system` becomes the turn's system
   prompt, its `temperature` the temperature, and its `model` slot the model from
   `models`. Without `models`, LittleDB's model changes are not applied (and

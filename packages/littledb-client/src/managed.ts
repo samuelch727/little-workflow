@@ -1,13 +1,14 @@
-import type { HarnessExecutionSnapshot, HarnessSnapshotRegistry, SnapshotContext } from "@little-stack/harness";
+import type { HarnessExecutionSnapshot, HarnessSession, HarnessSnapshotRegistry, SnapshotContext } from "@little-stack/harness";
 import { digest as executionDigest } from "./harness-contract-v1/harness.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { ResolvedModelSchema, type Caller, type ResolvedModel } from "./contract.js";
 import { currentEvalContext, evalRunOf, pinFor } from "./eval-context.js";
 import type { LittleDBErrorHandler } from "./exporter.js";
-import type { HarnessEventLike, HarnessTracer, HarnessTracerOptions } from "./harness/tracer.js";
-import { readWorkflowMemory, type LayersMemory, type WorkflowMemory } from "./memory.js";
+import { readTraceUserId, type HarnessEventLike, type HarnessTracer, type HarnessTracerOptions } from "./harness/tracer.js";
+import { assertWorkflowMemorySubject, readWorkflowMemory, type LayersMemory, type WorkflowMemory } from "./memory.js";
 import { isModelId } from "./models.js";
-import { isRecord } from "./util.js";
+import { clipText, isRecord } from "./util.js";
 import type { AgentWorkflowRegistryOptions, LittleDBAgentWorkflowRegistry } from "./harness/registry.js";
 import type { Content, ContentSchema, Resolution, ResolveInput } from "./resolve.js";
 import type { EvalWorker, EvalWorkerOptions } from "./worker.js";
@@ -20,12 +21,14 @@ import type { TracingWorldOptions, WorldLike } from "./workflow/tracing-world.js
  */
 export type ManagedTurnLike<TExtraBody = unknown> = {
   readonly sessionId: string;
+  /** The Harness session handle, when called by the turn hook. */
+  readonly session?: Pick<HarnessSession, "id" | "dataDir"> | undefined;
   readonly extraBody?: TExtraBody | undefined;
   readonly trigger?:
     | { readonly kind: string; readonly source?: string | undefined; readonly from?: string | undefined; readonly label?: string | undefined }
     | undefined;
-  /** A parked turn continuing: the `pin` its hook returned when it parked. */
-  readonly resumed?: { readonly pin?: unknown } | undefined;
+  /** A parked turn continuing: the trusted Harness runtime loads its saved `pin` by continuation ID. */
+  readonly resumed?: { readonly pin?: unknown; readonly continuationId?: string } | undefined;
 };
 
 /** What `turnOptions` tells the turn's caller (Harness `metadata`): the version the turn ran. */
@@ -106,7 +109,10 @@ export type ManagedHarnessOptions<C extends Content, M, O extends object, TExtra
    */
   readonly caller?: ((turn: ManagedTurnLike<TExtraBody>) => Caller | undefined) | undefined;
   /** Trace every turn into LittleDB (default), with these tracer options, or `false`. */
-  readonly trace?: false | Omit<HarnessTracerOptions, "harness" | "resolution" | "resolutionFor" | "versionId" | "traceId" | "traceIdFor"> | undefined;
+  readonly trace?: false | (Omit<HarnessTracerOptions, "harness" | "resolution" | "resolutionFor" | "versionId" | "traceId" | "traceIdFor" | "userId" | "userIdFor"> & {
+    /** An opaque ID, or a per-turn ID derived from backend-authenticated context. */
+    readonly userId?: string | ((turn: ManagedTurnLike<TExtraBody>) => string | null | undefined) | undefined;
+  }) | undefined;
   /** Options for `registry`, the review of workflows the agent defines. */
   readonly agentWorkflows?: Omit<AgentWorkflowRegistryOptions, "harness"> | undefined;
 };
@@ -259,15 +265,64 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
   };
   const sessions = new Map<string, Session>();
   const runTracers = new Map<string, HarnessTracer>();
+  const { userId, ...trace } = options.trace || {};
+  const staticTrace = typeof userId === "string" ? { ...trace, userId } : trace;
+  const userIdForTurn = typeof userId === "function" ? userId : undefined;
+  const turnUser = userIdForTurn === undefined ? undefined : new AsyncLocalStorage<{ sessionId: string; userId: string } | undefined>();
+  type TraceSession = NonNullable<ManagedTurnLike["session"]>;
+  const continuationUsers = new Map<string, {
+    readonly userId: string;
+    readonly sessionId: string;
+    readonly hostScope: string | TraceSession;
+    continuationId?: string;
+  }>();
   const tracer =
     options.trace === false
       ? undefined
       : deps.harnessTracer({
-          ...(options.trace ?? {}),
+          ...staticTrace,
           harness: options.slug,
           resolutionFor: (sessionId) => sessions.get(sessionId)?.resolution,
+          ...(turnUser === undefined ? {} : { userIdFor: (sessionId: string) => {
+            const scoped = turnUser.getStore();
+            return scoped?.sessionId === sessionId ? scoped.userId : undefined;
+          } }),
         });
   let registry: LittleDBAgentWorkflowRegistry | undefined;
+
+  function attributionFor(turn: ManagedTurnLike, value: string | null | undefined): string | undefined {
+    // An explicit answer applies to this execution. A thrown callback (null) also bypasses fallback.
+    if (value !== undefined) return value === null ? undefined : clipText(value, 200);
+    if (turn.extraBody !== undefined || turn.resumed === undefined) return undefined;
+    const { continuationId, pin } = turn.resumed;
+    const session = turn.session;
+    if (typeof continuationId !== "string" || !continuationId.trim() || session?.id !== turn.sessionId) return undefined;
+    const ours = isRecord(pin) ? pin.littledb : undefined;
+    const token = isRecord(ours) ? ours.traceUserToken : undefined;
+    const saved = typeof token === "string" ? continuationUsers.get(token) : undefined;
+    // Harness retrieves this pin for the exact continuation in the session's durable store.
+    // Check the host scope as well. A custom host without a data directory must keep its session handle.
+    if (saved === undefined || saved.sessionId !== session.id || saved.hostScope !== (session.dataDir || session)) return undefined;
+    if (saved.continuationId !== undefined && saved.continuationId !== continuationId) return undefined;
+    saved.continuationId = continuationId;
+    return saved.userId;
+  }
+
+  function rememberAttribution(turn: ManagedTurnLike, userId: string | undefined): string | undefined {
+    if (userId === undefined || turn.session?.id !== turn.sessionId) return undefined;
+    // Only an opaque correlation token goes in the durable pin. The identifier stays in memory.
+    const token = randomUUID();
+    continuationUsers.set(token, {
+      userId,
+      sessionId: turn.sessionId,
+      hostScope: turn.session.dataDir || turn.session,
+    });
+    if (continuationUsers.size > MAX_SESSIONS) {
+      const oldest = continuationUsers.keys().next().value;
+      if (oldest !== undefined) continuationUsers.delete(oldest);
+    }
+    return token;
+  }
 
   /** LittleDB's model for the turn, unless `apply` already chose one (a slot). A missing key fails the turn. */
   const withModel = (overrides: O, resolution: Resolution<C>): Pick<Session, "overrides" | "modelDecision"> => {
@@ -421,7 +476,7 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
     if (run === undefined || options.trace === false) return undefined;
     let found = runTracers.get(run.runId);
     if (found === undefined) {
-      found = deps.harnessTracer({ ...(options.trace ?? {}), harness: options.slug, ...run.trace });
+      found = deps.harnessTracer({ ...staticTrace, harness: options.slug, ...run.trace });
       runTracers.set(run.runId, found);
       while (runTracers.size > MAX_RUN_TRACERS) {
         const oldest = runTracers.keys().next().value;
@@ -436,8 +491,14 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
     slug: options.slug,
     channel,
     async turnOptions(turn) {
-      const session = await prepare(turn as ManagedTurnLike<TExtraBody>);
-      const traced = runTracer() ?? tracer;
+      const typedTurn = turn as ManagedTurnLike<TExtraBody>;
+      const attribution = userIdForTurn === undefined || currentEvalContext() !== undefined
+        ? undefined
+        : attributionFor(turn, readTraceUserId(() => userIdForTurn(typedTurn), deps.onError));
+      const session = await prepare(typedTurn);
+      const run = runTracer();
+      const traced = run ?? tracer;
+      const traceUserToken = rememberAttribution(turn, attribution);
       const { resolution } = session;
       const decided = {
         metadata: {
@@ -462,11 +523,22 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
             version: versionOf(resolution),
             model: session.modelDecision === null ? null : { ...session.modelDecision },
             ...(session.snapshot ? { snapshot: session.snapshot } : {}),
+            ...(traceUserToken === undefined ? {} : { traceUserToken }),
           },
         },
       };
 
-      return traced === undefined ? { ...session.overrides, ...decided } : { ...session.overrides, ...decided, onEvent: traced.onEvent };
+      if (traced === undefined) return { ...session.overrides, ...decided };
+      if (turnUser === undefined || run !== undefined) return { ...session.overrides, ...decided, onEvent: traced.onEvent };
+      // The hook belongs to one invocation even when turnOptions calls for a session overlap.
+      const scoped = attribution === undefined ? undefined : { sessionId: turn.sessionId, userId: attribution };
+      let turnId: string | undefined;
+      const onEvent = (event: HarnessEventLike) => {
+        if (event.sessionId !== scoped?.sessionId || !event.turnId) return turnUser.run(undefined, () => traced.onEvent(event));
+        turnId ??= event.turnId;
+        return turnUser.run(turnId === event.turnId ? scoped : undefined, () => traced.onEvent(event));
+      };
+      return { ...session.overrides, ...decided, onEvent };
     },
     async session(sessionId) {
       return sessions.get(sessionId) ?? prepare({ sessionId });
@@ -484,6 +556,7 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
 
 export function createManagedWorkflow<C extends Content, TExtraBody>(options: ManagedWorkflowOptions<C, TExtraBody>, deps: Deps): ManagedWorkflow<C, TExtraBody> {
   if (typeof options.slug !== "string" || options.slug.length === 0) throw new TypeError("managedWorkflow needs the workflow's slug.");
+  assertWorkflowMemorySubject(options.memory);
   const channel = options.channel ?? "production";
   return {
     slug: options.slug,

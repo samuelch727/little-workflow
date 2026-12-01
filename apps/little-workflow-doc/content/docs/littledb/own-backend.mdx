@@ -1,0 +1,368 @@
+---
+title: Chat on your own backend
+description: Run a createHarness agent on your own server and give it a chat page, file by file. Your route says who is signed in. LittleDB keeps the prompt's versions, the traces and the memory. LittleDB account required.
+---
+
+<Callout title="LittleDB account required" type="info">
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+</Callout>
+
+You will have a chat page whose agent runs on your own server. The page talks
+only to your server, and your server talks to LittleDB.
+
+## How the parts connect
+
+<Mermaid chart={`%%{init: {"sequence": {"diagramMarginX": 8, "actorMargin": 24, "width": 140, "mirrorActors": false}}}%%
+sequenceDiagram
+  participant Page as Browser page
+  participant Server as Your server
+  participant LittleDB
+  Page->>Server: POST /api/chat:<br/>chat ID, messages
+  Server->>LittleDB: Which version?<br/>Load the memory.
+  LittleDB-->>Server: version, memory
+  Server-->>Page: the reply,<br/>as a stream
+  Server-)LittleDB: the trace, in<br/>the background
+`} />
+
+You write five files. Each step below builds one or two of them.
+
+| File | Runs | What it does |
+| --- | --- | --- |
+| `lib/littledb.ts` | On your server | The one LittleDB client. It reads the address and the key from the environment. |
+| `lib/support-agent.ts` | On your server | The agent: `createHarness` with its tools, its managed prompt and its memory. |
+| `lib/tools.ts` | On your server | The agent's tools. They read who is asking from `extraBody`. |
+| `app/api/chat/route.ts` | On your server | Checks your own sign-in, says who is asking, and streams the reply. |
+| `components/chat.tsx` | In the browser | The chat. It sends the chat ID and the messages, and nothing about who is asking. |
+
+The browser never calls LittleDB and never holds a key. Your server starts every
+call, so it works behind a firewall.
+[How your app connects](/docs/littledb/connect) compares this shape with a
+managed agent.
+
+The examples use Next.js. The route is a plain `Request` handler, so it moves to
+another framework unchanged.
+
+## Before you start
+
+- A LittleDB project. Step 1 of the [Quickstart](/docs/littledb/quickstart#1-choose-your-project) makes one.
+- Node.js 22 or newer, and a website with its own sign-in.
+- The packages, with an AI SDK 7 provider for the model your server runs:
+
+```bash
+pnpm add @little-stack/harness@alpha @little-stack/littledb@alpha ai@^7 zod @ai-sdk/react @ai-sdk/anthropic
+```
+
+## 1. Connect your server to LittleDB
+
+In LittleDB, open **Settings → API keys** and select **Create key**. Under
+**Access**, choose **For an app**, then also tick `read`. The key then holds
+`ingest` and `read`:
+[What the API key needs](/docs/littledb/connect#what-the-api-key-needs) says what
+each one allows. Copy the key when it is shown. LittleDB shows it once.
+
+Put the address you sign in at and the key in your server's environment:
+
+```text title=".env.local"
+LITTLEDB_URL=https://your-littledb.example
+LITTLEDB_API_KEY=<the key you copied>
+```
+
+Both stay on the server. Never give either a name your framework sends to the
+browser, such as one that starts with `NEXT_PUBLIC_`.
+
+Create the client once and import it everywhere:
+
+```ts title="lib/littledb.ts"
+import { littleDBFromEnv } from "@little-stack/littledb";
+
+// Reads LITTLEDB_URL and LITTLEDB_API_KEY. Import this one client everywhere.
+export const db = littleDBFromEnv();
+```
+
+Check the connection before you build on it:
+
+```ts title="scripts/check-littledb.ts"
+import { db } from "../lib/littledb";
+
+const result = await db.check();
+console.log(result.offline ? "LITTLEDB_URL is not set: running offline." : `Connected to ${result.url}.`);
+```
+
+```bash
+npx tsx --env-file=.env.local scripts/check-littledb.ts
+```
+
+```text
+Connected to https://your-littledb.example.
+```
+
+`db.check()` changes no project data. When the address, the key or a permission
+is wrong, it throws a `LittleDBError` that says which.
+
+## 2. Define the agent
+
+The agent is one `createHarness` call. Two of its options come from the LittleDB
+client:
+
+- `turnOptions: support.turnOptions` asks LittleDB which version of the prompt
+  this chat runs, and sends each turn's trace.
+- `memory: db.memory.layers(...)` loads the memory this chat may use.
+
+```ts title="lib/support-agent.ts"
+import { anthropic } from "@ai-sdk/anthropic";
+import { createHarness, localHost } from "@little-stack/harness";
+import { z } from "zod";
+import { db } from "./littledb";
+import { listOrders } from "./tools";
+
+// What the chat route passes with every turn. Only your server fills it.
+export type SupportContext = { userId: string; name?: string; projectId?: string };
+
+// The models your server can run. A version in LittleDB picks one by name.
+const models = { fast: anthropic("claude-haiku-5-5"), smart: anthropic("claude-sonnet-5-5") };
+
+// LittleDB keeps the versions of the prompt and says which one each chat runs.
+export const support = db.managedHarness({
+  slug: "support-desk",
+  // Version 1, and what runs when LittleDB cannot be reached.
+  bootstrap: { system: "You are the support assistant for Example Shop. Answer briefly.", model: "fast" },
+  schema: z.object({ system: z.string().min(1), model: z.enum(["fast", "smart"]) }),
+  models,
+});
+
+export const supportAgent = createHarness({
+  host: localHost<SupportContext>({ dataDir: ".little-harness" }),
+  model: models.fast,
+  tools: { listOrders },
+  turnOptions: support.turnOptions, // Resolves the version and sends the trace.
+  memory: db.memory.layers<SupportContext>({
+    subject: "support-desk", // The same slug. Optional from 0.2.0-alpha.7.
+    keys: ({ extraBody }) => ({ person: extraBody?.userId, project: extraBody?.projectId }),
+    name: ({ extraBody }) => extraBody?.name,
+  }),
+});
+```
+
+| Part | What it does | More |
+| --- | --- | --- |
+| `slug` | The agent's name in LittleDB. The first turn creates it under **Agents & Workflows**. | |
+| `bootstrap` | The prompt and model in your code. It becomes version 1, and it runs when LittleDB cannot be reached. | [Let LittleDB manage the prompt](/docs/littledb/harness#let-littledb-manage-the-prompt) |
+| `schema` and `models` | What a version may hold, and the models a version may pick. | [The content shape](/docs/littledb/harness#the-content-shape) |
+| `SupportContext` | The type of `extraBody`. The host and the memory declaration both take it. | |
+| `memory` | Names the keys that pick each person's and each project's memory. It does nothing until you attach a layer to the agent in LittleDB. | [Managed memory](/docs/littledb/memory) |
+
+A tool reads the same `extraBody` with `harnessToolContext`. This one lists the
+orders of the person who is signed in, straight from your own database:
+
+```ts title="lib/tools.ts"
+import { harnessToolContext } from "@little-stack/harness";
+import { tool } from "ai";
+import { z } from "zod";
+import { ordersOf } from "./orders"; // Your own data access.
+import type { SupportContext } from "./support-agent";
+
+export const listOrders = tool({
+  description: "List the signed-in customer's recent orders.",
+  inputSchema: z.object({}),
+  execute: async (_input, options) => {
+    // The same object the chat route passed as `extraBody`.
+    const { extraBody } = harnessToolContext<SupportContext>(options);
+    if (!extraBody?.userId) return { error: "Nobody is signed in." };
+    return ordersOf(extraBody.userId);
+  },
+});
+```
+
+The tool takes no customer ID as input, so the model cannot ask for another
+person's orders.
+
+## 3. Add the chat route
+
+The route does three things: it checks your own sign-in, it says who is asking,
+and it streams the reply.
+
+```ts title="app/api/chat/route.ts"
+import { streamHarness } from "@little-stack/harness";
+import type { UIMessage } from "ai";
+import { currentSession } from "@/lib/auth"; // Your site's session check.
+import { supportAgent } from "@/lib/support-agent";
+
+export const runtime = "nodejs";
+
+export async function POST(request: Request) {
+  const session = await currentSession(request);
+  if (!session) return new Response("Sign in", { status: 401 });
+
+  // useChat sends its chat ID and the messages. It sends nothing about who is asking.
+  const { id, messages }: { id: string; messages: UIMessage[] } = await request.json();
+
+  const result = streamHarness({
+    harness: supportAgent,
+    messages,
+    // The user ID in front keeps one person out of another person's chat.
+    session: `${session.user.id}:${id}`,
+    // From your own sign-in, never from the request body.
+    extraBody: {
+      userId: session.user.id,
+      name: session.user.displayName,
+      projectId: session.projectId,
+    },
+    abortSignal: request.signal,
+  });
+  return result.toUIMessageStreamResponse();
+}
+```
+
+| Option | Where the value comes from | What uses it |
+| --- | --- | --- |
+| `messages` | The browser | The model |
+| `session` | Your sign-in, plus the browser's chat ID | Harness keeps the chat's files under it. LittleDB groups its traces under it and keeps it on one prompt version. |
+| `extraBody` | Your sign-in only | Your tools, `turnOptions`, and the memory keys |
+
+Replace `currentSession` with your site's own session lookup. A value from the
+browser must never reach `extraBody` unchecked: whoever sets `userId` reads that
+person's memory and orders. A value the page may choose, such as a locale, is
+safe to pass once the route has checked it.
+
+## 4. Build the chat page
+
+The page is the AI SDK's `useChat` with its default transport. Nothing on it is
+specific to LittleDB.
+
+```tsx title="components/chat.tsx"
+"use client";
+
+import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport } from "ai";
+import { useState } from "react";
+
+const transport = new DefaultChatTransport({ api: "/api/chat" });
+
+export function Chat({ chatId }: { chatId: string }) {
+  const { messages, sendMessage, status, error } = useChat({ id: chatId, transport });
+  const [input, setInput] = useState("");
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!input.trim()) return;
+        sendMessage({ text: input });
+        setInput("");
+      }}
+    >
+      {messages.map((message) => (
+        <p key={message.id}>
+          <strong>{message.role === "user" ? "You" : "Support"}:</strong>{" "}
+          {message.parts.map((part) => (part.type === "text" ? part.text : "")).join("")}
+        </p>
+      ))}
+      {error && <p role="alert">{error.message}</p>}
+      <input value={input} onChange={(event) => setInput(event.target.value)} aria-label="Message" />
+      <button disabled={status !== "ready"}>Send</button>
+    </form>
+  );
+}
+```
+
+The request goes to your own origin, so the browser sends your session cookie
+with it. The same `chatId` continues the same conversation, and a new one starts
+a new conversation.
+
+## 5. Check the whole path
+
+1. Set your model provider's key, such as `ANTHROPIC_API_KEY`, and start your
+   site.
+2. Sign in and send a message. The reply streams in.
+3. In LittleDB, open **Agents & Workflows**. `support-desk` is there, with
+   version 1 holding the prompt from your `bootstrap`.
+4. Open **Traces** and select the new trace. It shows the question, the reply,
+   each model and tool call, and the version that ran.
+5. Open **Sessions**. The chat is one session, named `<user ID>:<chat ID>`.
+
+From here, a change to the prompt in LittleDB reaches the next new chat with no
+deploy. See [Let LittleDB manage the prompt](/docs/littledb/harness#let-littledb-manage-the-prompt).
+
+## 6. Take feedback from the page
+
+A thumbs up or down goes through your server too, so the browser never holds
+the key. Mount the handler on a second route:
+
+```ts title="app/api/feedback/route.ts"
+import { currentSession } from "@/lib/auth"; // Your site's session check.
+import { db } from "@/lib/littledb";
+
+const handler = db.feedbackHandler({
+  authorize: async (request) => {
+    const session = await currentSession(request);
+    return session ? { userId: session.user.id } : null; // null answers 401
+  },
+  // The browser names the chat. The server turns it into the session that chat ran in.
+  resolveTrace: ({ sessionId }, { userId }) =>
+    sessionId === undefined ? null : { sessionId: `${userId}:${sessionId}` },
+});
+
+export { handler as POST, handler as DELETE };
+```
+
+The page posts the answer with the chat ID:
+
+```ts
+await fetch("/api/feedback", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ sessionId: chatId, thumbs: "down", comment: "It did not say when the refund arrives." }),
+});
+```
+
+LittleDB stores it on the trace of that chat's latest turn.
+[User feedback](/docs/littledb/feedback) has ratings, surveys and feedback on one
+message.
+
+## 7. Name the person on each trace
+
+From `0.2.0-alpha.7`, a trace can say who the turn was for. Add a `trace.userId`
+function to `db.managedHarness` in `lib/support-agent.ts`. It receives the turn,
+with the `extraBody` your chat route filled in step 3:
+
+```ts
+import type { ManagedTurnLike } from "@little-stack/littledb";
+
+export const support = db.managedHarness({
+  slug: "support-desk",
+  bootstrap: { system: "You are the support assistant for Example Shop. Answer briefly.", model: "fast" },
+  schema: z.object({ system: z.string().min(1), model: z.enum(["fast", "smart"]) }),
+  models,
+  // Who each turn was for, from what the chat route passed.
+  trace: { userId: ({ extraBody }: ManagedTurnLike<SupportContext>) => extraBody?.userId },
+});
+```
+
+Send a message and open its trace. The **User** row now shows the person's ID.
+
+Return your app's own ID for the person, the same value memory reads as
+`person`. Never return an email or a name. When the function returns nothing,
+the trace is sent without a user.
+
+Earlier alphas take one fixed string as `trace.userId`. That suits a server
+that acts for a single person.
+
+## Without LittleDB
+
+Remove `LITTLEDB_URL` and the same code runs offline: the agent uses the prompt
+in your `bootstrap`, loads no managed memory and sends nothing. That is what a
+laptop or a test gets by default.
+
+When LittleDB is set but cannot be reached, a turn runs the last version
+LittleDB gave your server, or the bootstrap when there is none. A turn never
+waits on a trace. See [Rollbacks and outages](/docs/littledb/harness#rollbacks-and-outages).
+
+In a test, `testLittleDB()` from `@little-stack/littledb/testing` is an
+in-memory LittleDB. See [Tests](/docs/littledb/harness#tests).
+
+## Next
+
+- [LittleDB with Little Harness](/docs/littledb/harness): versions, traces and scores in detail.
+- [Managed memory](/docs/littledb/memory): define the layers and attach them to `support-desk`.
+- [Inside a private network](/docs/littledb/private-network): what your firewall must allow.
+- [Stream a chat response](/docs/harness/v0.1.0-alpha/build-agents/generating-and-streaming#stream-a-chat-response): more on `streamHarness`.

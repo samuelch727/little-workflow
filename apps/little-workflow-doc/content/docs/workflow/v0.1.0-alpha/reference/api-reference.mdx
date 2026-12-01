@@ -12,7 +12,6 @@ The package requires Node.js 22+ and takes `ai` (`^7.0.0`) as a peer dependency.
 | `@little-stack/workflow` | `defineWorkflow`, `model`, `skill`, `output`, `createToolRegistry`, `runWorkflow`, `localWorld`, `readWorkflowVersion`, `gradeRun`, `listRunGrades`, `replayRun`, `RunFailedError`, `isRunFailedError`, `asHarnessWorkflow`, `versionedHarnessWorkflow`, `loadWorkflow`, `dynamicWorkflows`, `agentWorkflow`, and their types |
 | `@little-stack/workflow/lwir` | `validateLwir`, `assertValidLwir`, `LwirValidationError`, `registerWorkflowVersion`, and the LWIR types |
 | `@little-stack/workflow/eval` | Eval-set validation, hashing and storage |
-| `@little-stack/workflow/scaffold` | The generators behind `little setup` and `little init` |
 | `@little-stack/workflow/internals` | **Unstable**, no semver guarantees: the lower-level `createLittleWorkflow`, the runtime (`runWorkflowCycle`, `executeWorkflowVersion`), world storage functions (`listEvents`, `materializeRunState`, ...), harness plumbing (`workflowHarness`, `createWorkflowHarness`, `Harness`), manifests, pricing and run reports |
 
 Imports below come from `@little-stack/workflow` unless they name another entry point.

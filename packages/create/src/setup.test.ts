@@ -1,14 +1,19 @@
 import { link, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupCommand } from "./setup-command.js";
 import { planSetup, type SetupOptions } from "./setup-plan.js";
 import { applySetupPlan, applySetupPlanWithHooks, recoverSetup, rollbackSetup } from "./setup-transaction.js";
 import { agentSource, smokeSource, liveModelSource } from "./setup-templates.js";
 
+const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 const dirs: string[] = [];
-afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
+beforeEach(() => vi.stubEnv("npm_config_user_agent", undefined));
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
 async function temp() { const dir = await mkdtemp(join(tmpdir(), "little-setup-test-")); dirs.push(dir); return dir; }
 const options = (override: Partial<SetupOptions> = {}): SetupOptions => ({ template: "node", provider: "openai", workflow: false, route: "api/little/chat", page: "little", ...override });
 
@@ -38,7 +43,7 @@ describe("setup recovery diagnostics", () => {
       files: [{ path: "owned.txt", before: "before", after: "after" }],
     }));
     await expect(planSetup(root, options())).rejects.toThrow(
-      `little setup '${root.replaceAll("'", "'\\''")}' --rollback`,
+      `npm create @little-stack@alpha '${root.replaceAll("'", "'\\''")}' -- --rollback`,
     );
     const output: string[] = [];
     const io = { cwd: parent, stdout: (s: string) => { output.push(s); } };
@@ -88,7 +93,11 @@ describe("unified setup planner", () => {
       expect((await planSetup(root, input)).files).toEqual([]);
       const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
       expect(pkg.dependencies.ai).toBe("^7.0.0");
-      expect(Boolean(pkg.dependencies["@little-stack/workflow"])).toBe(workflow);
+      expect(pkg.dependencies["@little-stack/harness"]).toBe(version);
+      expect(pkg.dependencies["@little-stack/workflow"]).toBe(workflow ? version : undefined);
+      const guide = await readFile(join(root, "LITTLE.md"), "utf8");
+      expect(guide).toContain(`Created with @little-stack/create ${version}`);
+      expect(guide).toContain("npm create @little-stack@alpha -- --here --rollback");
       expect(JSON.stringify(pkg)).not.toMatch(/workspace:|latest|littledb|little-compute/);
     });
   }
@@ -501,13 +510,15 @@ describe("transactions and command", () => {
     await writeFile(join(root, "package.json"), "{}");
     await expect(applySetupPlan(plan)).rejects.toThrow(/Changed since preview/);
   });
-  it("documents help and unavailable Compute without writes", async () => {
+  it("documents create usage and rejects the removed Compute flag without writes", async () => {
     const root = await temp(); const messages: string[] = [];
     const io = { cwd: root, stdout: (s: string) => { messages.push(s); }, stderr: (s: string) => { messages.push(s); }, isTTY: false };
     expect(await setupCommand(["--help"], io)).toBe(0);
-    expect(messages.join(" ")).toMatch(/--plan/);
-    expect(await setupCommand(["--compute"], io)).toBe(0);
-    expect(messages.join(" ")).toMatch(/not qualified/);
+    expect(messages.join(" ")).toContain("npm create @little-stack@alpha");
+    expect(messages.join(" ")).toContain("--plan");
+    expect(messages.join(" ")).not.toContain("--compute");
+    expect(await setupCommand(["--compute"], io)).toBe(1);
+    expect(messages.join(" ")).toContain("Unknown create option: --compute");
     expect(await readdir(root)).toEqual([]);
   });
   it("requires noninteractive apply consent", async () => {
@@ -549,13 +560,40 @@ describe("setup vocabulary", () => {
     });
     expect(plan.options.model.length).toBeGreaterThan(0);
   });
+  it.each([
+    ["npm/10.9.8 node/v22", "npm", "npm@10.9.8"],
+    ["pnpm/10.27.0 npm/? node/v22", "pnpm", "pnpm@10.27.0"],
+    ["yarn/1.22.22 npm/? node/v22", "yarn", "yarn@1.22.22"],
+    ["unknown/1.0.0", "npm", "npm@10.9.8"],
+  ])("uses the invoking package manager for new projects (%s)", async (userAgent, manager, declaration) => {
+    vi.stubEnv("npm_config_user_agent", userAgent);
+    const root = await temp();
+    const plan = await planSetup(root);
+    expect(plan.options.packageManager).toBe(manager);
+    await applySetupPlan(plan);
+    expect(JSON.parse(await readFile(join(root, "package.json"), "utf8")).packageManager).toBe(declaration);
+  });
+
+  it("gives persisted project settings and explicit options precedence over the launcher", async () => {
+    vi.stubEnv("npm_config_user_agent", "pnpm/10.27.0");
+    const root = await temp();
+    const plan = await planSetup(root, { packageManager: "yarn" });
+    await applySetupPlan(plan);
+    const rerun = await planSetup(root);
+    expect(rerun.options.packageManager).toBe("yarn");
+    expect(rerun.files).toEqual([]);
+
+    const existing = await next();
+    expect((await planSetup(existing, { template: "existing-next" })).options.packageManager).toBe("npm");
+    await writeFile(join(existing, "yarn.lock"), "# lockfile");
+    expect((await planSetup(existing, { template: "existing-next" })).options.packageManager).toBe("yarn");
+    await expect(planSetup(existing, { template: "existing-next", packageManager: "pnpm" })).rejects.toThrow(/conflicts with this project/);
+  });
+
   it("keeps the transaction test hooks and rollbackSetup off the public scaffold entry", async () => {
-    const scaffold = await import("../scaffold.js");
+    const scaffold = await import("./index.js");
     expect(Object.keys(scaffold).sort()).toEqual([
-      "addHarnessToWorkflowProject",
-      "addWorkflowToProject",
       "applySetupPlan",
-      "initWorkflowProject",
       "planSetup",
       "recoverSetup",
     ]);

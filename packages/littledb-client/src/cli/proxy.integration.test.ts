@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest
 import { createServer, type Server } from "node:http";
 import { connect, type Socket } from "node:net";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -269,6 +269,30 @@ test("compiled deploy uploads its bundle and source through the authenticated pr
   expect(paths.filter((path) => path === sourceRoute)).toHaveLength(2);
   expect((bodies[paths.lastIndexOf(sourceRoute)] as Buffer).toString()).toContain("Synthetic local fixture");
   expect(accepted).toBeGreaterThan(1);
+});
+test("compiled deploy ships a bounded, native-free workflow folder bundle", async () => {
+  expect((await run([...loginArgs(), "--key", key])).code).toBe(0);
+  const folder = join(homeDir, "support");
+  await cp(join(packageDir, "test/fixtures/workflow-agent"), folder, { recursive: true });
+  await symlink(join(packageDir, "node_modules"), join(homeDir, "node_modules"), "dir");
+  execFileSync("git", ["init", "-q"], { cwd: folder, stdio: "ignore" });
+
+  const result = await run(["deploy", folder, "--branch", "dev", "--verbose"]);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toContain("Deployed support v1");
+  expect(result.stdout).not.toContain("Could not inspect available resolution metadata");
+  expect(result.stdout).not.toContain("Could not load the folder");
+  const body = bodies[paths.indexOf("/v1/agents/support/deployments")] as {
+    bundle: string;
+    manifest: { workflows: string[]; source: { path: string }[] };
+  };
+  expect(body.manifest.workflows).toEqual(["echo"]);
+  expect(body.manifest.source.map(({ path }) => path)).toContain("workflows/echo.ts");
+  expect(body.bundle).toContain("fixture.echo@1");
+  expect(body.bundle).not.toMatch(/(?:\.node["']|better-sqlite3|@mongodb-js\/zstd|node-liblzma|lib-workflow\.js)/u);
+  // The fixed-plan fixture is about 2.5 MiB with portable Workflow and Bash. Leave room for
+  // patch-level SDK growth while catching a return to the original 7+ MiB bundle.
+  expect(Buffer.byteLength(body.bundle)).toBeLessThan(3 * 1024 * 1024);
 });
 test.each(["bad host:8", "127.0.0.1:999999"])("invalid proxy addresses are rejected before Node can print URL credentials", async (host) => {
   const invalid = `http://${username}:${encodeURIComponent(password)}@${host}`;

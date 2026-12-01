@@ -1,4 +1,4 @@
-import type { HarnessTurnMemory, SnapshotCapabilityContext, SnapshotMemoryInstallation, SnapshotMemoryLayer } from "@little-stack/harness";
+import type { HarnessTurnMemory, HarnessTurnMetadata, SnapshotCapabilityContext, SnapshotMemoryInstallation, SnapshotMemoryLayer } from "@little-stack/harness";
 import { posix } from "node:path";
 import { z } from "zod";
 import type { LittleDBErrorHandler } from "./exporter.js";
@@ -133,10 +133,12 @@ export type MemoryHandlerOptions = {
 type LayerTurn<TExtraBody> = { readonly session: { readonly id: string }; readonly extraBody?: TExtraBody | undefined };
 
 export type LayersMemoryOptions<TExtraBody = unknown> = {
-  readonly subject: string;
+  /** The agent whose layers to read. Defaults to the subject set by db.managedHarness turnOptions. */
+  readonly subject?: string;
   /** Return memory keys your backend has authorized for this conversation. */
   readonly keys?: (turn: LayerTurn<TExtraBody>) => Record<string, string | null | undefined>
     | null | undefined | Promise<Record<string, string | null | undefined> | null | undefined>;
+  /** The display name of the person in this turn. */
   readonly name?: (turn: LayerTurn<TExtraBody>) => string | null | undefined;
   /** Can narrow writes to read-only. LittleDB decides the permission of each layer. */
   readonly canWrite?: (turn: LayerTurn<TExtraBody>) => boolean | Promise<boolean>;
@@ -145,6 +147,8 @@ export type LayersMemoryOptions<TExtraBody = unknown> = {
 };
 
 const READ_LAYERS = Symbol.for("@little-stack/littledb/memory-layers");
+const REQUIRES_TURN_SUBJECT = Symbol.for("@little-stack/littledb/memory-layers-requires-turn-subject");
+const MISSING_LAYER_SUBJECT = Symbol("missing memory layers subject");
 
 export type LayersMemory<TExtraBody = unknown> = HarnessTurnMemory<TExtraBody> & {
   readonly [READ_LAYERS]: (turn: LayerTurn<TExtraBody>) => Promise<readonly LoadedMemory[]>;
@@ -450,6 +454,12 @@ function checkKey(value: string, what: string): string {
   return value;
 }
 
+function subjectFromTurnMetadata(metadata: HarnessTurnMetadata | undefined): string | undefined {
+  const managed = metadata?.littledb;
+  if (managed === null || typeof managed !== "object" || !("subject" in managed)) return undefined;
+  return typeof managed.subject === "string" && managed.subject.trim() ? managed.subject : undefined;
+}
+
 export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMemory {
   const attachedCache = createAttachedCache();
   const knownAttachedLayers = bounded<ReadonlySet<string>>(64);
@@ -469,9 +479,11 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     failure: unknown,
     layerId?: string,
   ) {
-    const error = operation === "memory.onStore"
-      ? new Error(`Attached memory ${layerId}: store callback failed.`)
-      : attachedRequestError(layerId === undefined ? "Could not load attached memory." : `Attached memory ${layerId}: store failed.`, failure);
+    const error = failure === MISSING_LAYER_SUBJECT
+      ? new Error("db.memory.layers has no subject. Pass subject, or put a db.managedHarness turnOptions on the same harness.")
+      : operation === "memory.onStore"
+        ? new Error(`Attached memory ${layerId}: store callback failed.`)
+        : attachedRequestError(layerId === undefined ? "Could not load attached memory." : `Attached memory ${layerId}: store failed.`, failure);
     try {
       deps.onError(error, { operation });
     } catch {
@@ -766,12 +778,24 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
   }
 
   function layers<TExtraBody>(options: LayersMemoryOptions<TExtraBody>): LayersMemory<TExtraBody> {
-    if (typeof options?.subject !== "string" || !options.subject.trim()) {
+    const subjectOption = options?.subject;
+    if (options == null || (subjectOption !== undefined && (typeof subjectOption !== "string" || !subjectOption.trim()))) {
       throw new TypeError("db.memory.layers needs a subject.");
     }
-    const { subject, keys, name, canWrite, listBytes, onStore } = options;
-    async function resolve(turn: LayerTurn<TExtraBody>, readOnly: boolean, signal?: AbortSignal): Promise<AttachedMemoryResult> {
-      if (deps.offline) return { memory: [], layers: [], attachments: undefined };
+    const { keys, name, canWrite, listBytes, onStore } = options;
+    async function resolve(
+      turn: LayerTurn<TExtraBody>,
+      readOnly: boolean,
+      signal?: AbortSignal,
+      metadata?: HarnessTurnMetadata,
+    ): Promise<AttachedMemoryResult> {
+      const none = { memory: [], layers: [], attachments: undefined };
+      const subject = subjectOption ?? subjectFromTurnMetadata(metadata);
+      if (subject === undefined) {
+        reportAttachedError("memory.attached", MISSING_LAYER_SUBJECT);
+        return none;
+      }
+      if (deps.offline) return none;
       try {
         const supplied = await keys?.(turn);
         if (supplied != null && (typeof supplied !== "object" ||
@@ -798,13 +822,14 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       } catch (failure) {
         signal?.throwIfAborted();
         reportAttachedError("memory.attached", failure);
-        return { memory: [], layers: [], attachments: undefined };
+        return none;
       }
     }
-    return {
+    const declaration = {
+      [REQUIRES_TURN_SUBJECT]: subjectOption === undefined,
       async forTurn(turn) {
         turn.abortSignal?.throwIfAborted();
-        return (await resolve({ session: turn.session, extraBody: turn.extraBody }, false, turn.abortSignal)).memory;
+        return (await resolve({ session: turn.session, extraBody: turn.extraBody }, false, turn.abortSignal, turn.metadata)).memory;
       },
       async [READ_LAYERS](turn) {
         const result = await resolve(turn, true);
@@ -816,7 +841,8 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
           return { layer: layer.personal ? "user" : "org", space: layer.slug, description: mount.description, files, snapshot };
         }));
       },
-    };
+    } satisfies LayersMemory<TExtraBody> & { readonly [REQUIRES_TURN_SUBJECT]: boolean };
+    return declaration;
   }
 
   return {
@@ -884,6 +910,12 @@ export type WorkflowMemory = {
   /** The memory as text for a step's system prompt: each space, its description, and its files. */
   note(): string;
 };
+
+export function assertWorkflowMemorySubject<TExtraBody>(memory: LayersMemory<TExtraBody> | undefined): void {
+  if (memory !== undefined && REQUIRES_TURN_SUBJECT in memory && memory[REQUIRES_TURN_SUBJECT] === true) {
+    throw new TypeError("db.managedWorkflow memory needs a subject: the agent whose layers the workflow reads.");
+  }
+}
 
 export async function readWorkflowMemory<TExtraBody>(
   memory: LayersMemory<TExtraBody> | undefined,

@@ -372,22 +372,26 @@ describe("little CLI", () => {
     }));
   });
 
-  it("routes init and add commands through the top-level little CLI", async () => {
+  it("routes the add commands through the top-level little CLI", async () => {
     const root = await tempDir("little-workflow-cli-scaffold-");
 
-    const init = await invoke(["init", "--here", "--workflow-name", "alpha"], { cwd: root });
     const addWorkflow = await invoke(["add", "workflow", "beta"], { cwd: root });
     const addHarness = await invoke(["add", "harness", "--agent", "support", "--new-workflow", "gamma"], { cwd: root });
 
-    expect(init.exitCode).toBe(0);
     expect(addWorkflow.exitCode).toBe(0);
     expect(addHarness.exitCode).toBe(0);
     const manifest = JSON.parse(await readFile(join(root, "little-workflow.json"), "utf8"));
-    expect(manifest.workflows).toMatchObject({
-      alpha: "./workflows/alpha",
+    expect(manifest.workflows).toEqual({
       beta: "./workflows/beta",
       gamma: "./workflows/gamma",
     });
+  });
+
+  it.each(["init", "setup"])("rejects the retired %s command", async (command) => {
+    const root = await tempDir("little-workflow-cli-retired-");
+    const result = await invoke([command, "my-app"], { cwd: root });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.trim()).toBe(`Unknown command: ${command}`);
   });
 
   it("rejects a locked WorkflowVersion when --input does not match the lock", async () => {

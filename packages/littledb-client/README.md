@@ -637,7 +637,7 @@ when one answers at `LITTLEDB_TEST_URL` (default `http://127.0.0.1:7340`, key
 The scoped package name must be typed in full with `npx`; the unscoped name belongs to a different package. The `littledb` command ships in `@little-stack/littledb` from `0.2.0-alpha.4`.
 
 ```sh
-npx @little-stack/workflow@alpha setup my-app --template node --littledb --yes --install --verify
+npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify
 cd my-app
 npx @little-stack/littledb@alpha login --url https://<your-littledb> --project <slug>
 npx @little-stack/littledb@alpha deploy agents --all --branch dev
@@ -651,6 +651,7 @@ Commands retain the agent tool's arguments:
 - `build [folder] [--out file]`, `deploy [folder] [--all --branch name] [--dry-run] [--no-source]`.
 - `pull <agent> [dir] [--force]` writes the production deployment's retained source to the named directory, which defaults to the agent name. With a LittleDB management key with read and deploy scopes, pull also writes the published version’s instructions and original knowledge files. Agents created with the New agent form include an `agent.ts` that keeps using the managed instructions, model, and knowledge when you add a tool and redeploy to the same agent.
 - `agents`, `status <agent>`, `versions <agent> [--branch name]`, `history <agent>`.
+- `agents code-editing <agent> [--project <slug>]` reads reviewer code-editing settings for the agent and prints JSON. It uses a LittleDB control API key with project read access.
 - `promote <agent> <branch|vN> [--to branch]`, `rollback <agent> [--branch name] [--to vN]`, `production <agent> <branch>`, `branch delete <agent> <branch>`, `url <agent> [--branch name]`.
 - `chat <agent|url> [--branch name]` reads a piped message or opens an interactive terminal.
 - `secrets set|list|rm` accepts an agent and name, or a name with `--all-agents`; secret values are read from stdin only.
@@ -679,3 +680,27 @@ littledb api GET '/v1/traces?limit=1' --project demo-project
 ```
 
 The path is relative to the signed-in LittleDB origin. You can pass a JSON request body with `--data '<json>'` or read it from a file with `--data @file`. Project selection uses `--project`, then `LITTLEDB_PROJECT`, then the saved project. LittleDB enforces the saved key's scopes. The command prints successful JSON to stdout and reports redirects and HTTP errors by status.
+
+### Manage organization skills
+
+Organization admins can list, show and archive skills after signing in with browser approval using `littledb login`. Pass a skill name or ID to `show` and `archive`.
+
+```sh
+littledb skills list
+littledb skills show handbook --version 1
+littledb skills archive handbook
+littledb skills archive handbook --yes
+```
+
+`list` prints the version, archive status and agent count for each skill. `show` prints details and the files of the latest released version by default. `archive` reports how many agents will keep their pinned versions and requires `--yes` to apply the archive.
+
+### Upload an organization skill
+
+Sign in with browser approval using `littledb login`. Run the preview with a Markdown file, a skill directory, or `-` to read Markdown from stdin.
+
+```sh
+littledb skills upload preview ./handbook
+littledb skills upload confirm <preview-id> <candidate-id>
+```
+
+The preview prints JSON with a `previewId` and a `skill` candidate ID for each skill it finds. Inspect the preview before passing those IDs to `confirm`. If a file has no front matter, confirm with `--name` and `--description`. To upload a new version of a skill created by upload, pass the existing skill ID as `--into` on both commands. The person who approved terminal sign-in must still be an organization admin for both steps.

@@ -5,7 +5,7 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.6`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.7`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
 
@@ -27,11 +27,11 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 
 | Need | Read | Use |
 | --- | --- | --- |
-| Start a project that uses LittleDB | [connect-and-trace.md](references/connect-and-trace.md) | `npx @little-stack/workflow@alpha setup my-app --template node --littledb --yes --install --verify`, then `npx @little-stack/littledb@alpha login --url <your LittleDB URL> --project <slug>` |
+| Start a project that uses LittleDB | [connect-and-trace.md](references/connect-and-trace.md) | `npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify`, then `npx @little-stack/littledb@alpha login --url <your LittleDB URL> --project <slug>` |
 | Connect an app | connect-and-trace | `createLittleDB({ url, apiKey })` or `littleDBFromEnv()` (reads `LITTLEDB_URL` and `LITTLEDB_API_KEY`; with no URL it runs offline and mounts no managed memory); `await db.shutdown()` before exit |
-| Give a Harness managed memory | connect-and-trace | Declare `db.memory.layers({ subject, keys })` once in `createHarness`. Pass verified keys for future attachments. Custom hosts can use `db.memory.attached()` for one turn. |
+| Give a Harness managed memory | connect-and-trace | Declare `db.memory.layers({ keys })` in `createHarness` with the `db.managedHarness` turn hook. Supply `subject` for a harness without that hook. Pass verified keys for future attachments. Custom hosts can use `db.memory.attached()` for one turn. |
 | Prove the connection | connect-and-trace | `await db.check()` returns `{ ok, url, ... }` or throws a `LittleDBError` naming the missing scope, a proxy, TLS or reachability problem |
-| Trace a Harness | connect-and-trace | `db.harnessTracer({ harness, resolution, userId })` → `onEvent: tracer.onEvent` on `createHarness`; `db.score({ traceId, name, value })` |
+| Trace a Harness | connect-and-trace | Use `db.harnessTracer({ harness, resolution, userIdFor })` with `onEvent`, or opt into `db.managedHarness({ trace: { userId } })` with a per-turn callback that reads backend-authenticated context. |
 | Let LittleDB hold the prompt and model | connect-and-trace | `db.managedHarness({ slug, bootstrap, schema?, models?, resolveModel? })` → `turnOptions`; `createModelResolver({ providers })` from `@little-stack/littledb/models` |
 | Trace a Workflow | connect-and-trace | `db.tracingWorld(localWorld({ dataDir }), { workflow, versionId? })` as the run's `world`; `db.managedWorkflow` and `versionedHarnessWorkflow` for LittleDB-held content |
 | Mask what is sent | connect-and-trace | `trace: { redaction: { metadataKeys } }` on the harness; `captureContent: false` sends structure only, not anonymized; use `createLittleDB({ redact })` to mask outgoing content |

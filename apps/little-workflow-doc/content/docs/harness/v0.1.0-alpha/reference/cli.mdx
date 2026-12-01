@@ -60,55 +60,7 @@ The CLI reads the same layout created by `localHost({ dataDir })`.
   </Folder>
 </Files>
 
-## `init`
-
-Create an agent-folder workspace with a guided wizard. The wizard asks for a project name, offers
-searchable AI SDK language-provider and model selection, accepts a custom provider model id, and asks
-before installing dependencies.
-
-```bash
-npx @little-stack/harness@alpha init
-```
-
-For scripted setup, pass the project name, provider, model, and confirmation flags:
-
-```bash
-little-harness init support-agents --provider openai --model gpt-5.2 --yes --no-install
-```
-
-To scaffold into the current directory instead of creating a new project folder, use `--here`:
-
-```bash
-little-harness init --here --provider anthropic --model claude-sonnet-4-6
-```
-
-`init` writes `little-harness.json` (`{ "agents": "agents" }`), creates `agents/`, and scaffolds a
-starter `support` agent, including `agent.ts`, `tools/echo.ts`, prompt-only
-`instructions.md`, and `skills/answer-clearly/SKILL.md`. The agent
-source explains that its `system` property takes precedence over the instructions file.
-
-If the target already has a `package.json`, use additive `little setup` rather
-than forcing `init`: `--template existing-next` for a Next.js App Router app,
-otherwise `--template existing-node`. The refusal names the original target
-(or `--here`) so the command applies to the right folder. Use `--force` to explicitly allow
-overwriting existing files.
-
-The generated `package.json` pins versions instead of using `latest`: `@little-stack/harness` at the CLI's own
-version (`^0.2.0-alpha.6` for this release), `ai` at `^7.0.0`, the selected provider package at an AI SDK
-7-compatible range, and a TypeScript 6 / `tsx` toolchain. The same table is exported as
-`scaffoldDependencyVersions()` from `@little-stack/harness/scaffold`.
-
-Provider packages and model ids come from AI SDK providers. If the listed models do not include the one
-you need, type the provider's model id directly. The catalog currently offers 24 provider choices: the
-official AI SDK language-model providers plus a custom OpenAI-compatible API scaffold.
-
-For OpenAI-compatible APIs, use the custom provider and set the generated URL and API-key variables:
-
-```bash
-little-harness init local-agents --provider openai-compatible --model local-model --yes --no-install
-```
-
-See [Agent Folders](/docs/harness/v0.1.0-alpha/build-agents/agent-folders) for the folder layout.
+Create a standalone agent workspace using the [Node template](/docs/get-started/setup) of `@little-stack/create`.
 
 ## `new <name>`
 
@@ -118,9 +70,7 @@ alpha) `skills/answer-clearly/SKILL.md`. Pass `--provider <provider>` and
 `--model <model>` to choose the provider and model written into the new `agent.ts`; pass
 `--force` to overwrite an existing folder.
 
-`little-harness init` and `little-harness new` default to `openai` (`gpt-5.2`),
-matching `little setup` and `little init`. Both reject unknown options and print
-usage for `--help`; `init --workflow` points to `little setup --workflow`.
+`little-harness new` defaults to `openai` and prints usage for `--help`.
 
 ```bash
 little-harness new support
@@ -128,7 +78,7 @@ little-harness new support
 
 `new` fills missing `@little-stack/harness`, `ai` and `zod`
 runtime dependencies, plus the selected provider package, using the same version
-table as `init`. Existing dependency versions (including dev/peer dependencies)
+table exposed by `@little-stack/harness/scaffold`. Existing dependency versions (including dev/peer dependencies)
 are preserved. It creates `little-harness.json` only when absent. If it changes
 `package.json`, the last line is `Next: pnpm install`; run that before testing.
 It does not print an install instruction when nothing changed or no package

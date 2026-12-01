@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHarness, generateHarness, localHost } from "@little-stack/harness";
 import { MockLanguageModelV3 } from "ai/test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { littleDBFromEnv, runTraceId, type MemoryStoreReceipt } from "./index.js";
 import { testLittleDB } from "./testing.js";
 
@@ -59,7 +59,11 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function setup(errors: unknown[] = [], receipts: MemoryStoreReceipt[] = []) {
+function setup(
+  errors: unknown[] = [],
+  receipts: MemoryStoreReceipt[] = [],
+  { slug = "loan-desk", subject }: { slug?: string; subject?: string } = {},
+) {
   const server = testLittleDB({ onError: (error) => errors.push(error) });
   server.memory.defineLayer({ slug: "lending-rules", keys: ["org"], folder: "/persistent/org/lending-rules", review: "person" });
   server.memory.defineLayer({ slug: "me", keys: ["org", "person"] });
@@ -67,14 +71,14 @@ function setup(errors: unknown[] = [], receipts: MemoryStoreReceipt[] = []) {
   server.memory.put("lending-rules", "rules/debt-to-income.md",
     "---\ndescription: Decline above 45% debt-to-income.\n---\n", { org: "bank_17" });
   const { model, systems, results } = deskModel();
-  const desk = server.db.managedHarness({ slug: "loan-desk", bootstrap: { system: "You run the loan desk." } });
+  const desk = server.db.managedHarness({ slug, bootstrap: { system: "You run the loan desk." } });
   const harness = createHarness<any, Desk>({
     host: localHost({ dataDir: dir }),
     model,
     runtime: { bash: false },
     turnOptions: desk.turnOptions,
     memory: server.db.memory.layers<Desk>({
-      subject: "loan-desk",
+      ...(subject === undefined ? {} : { subject }),
       keys: ({ extraBody }) => ({ org: extraBody?.bankId, person: extraBody?.userId, unused: "future-key" }),
       name: ({ extraBody }) => extraBody?.name,
       canWrite: ({ extraBody }) => extraBody?.role === "underwriter",
@@ -91,6 +95,9 @@ describe("db.memory.layers", () => {
     const { server, desk, turn, systems } = setup();
     const taught = await turn("TEACH the 12 month rule", "dana-1", dana);
     expect(taught.status).toBe("completed");
+    expect(server.requests.find(({ path }) => path === "/v1/memory/layers/load")?.body).toMatchObject({
+      subject: "harness:loan-desk",
+    });
     expect(systems.TEACH).toContain("- rules/debt-to-income.md: Decline above 45% debt-to-income.");
 
     const [change] = server.memory.waiting();
@@ -114,6 +121,50 @@ describe("db.memory.layers", () => {
     server.memory.approve(change!.id);
     await turn("ASK now", "carol-2", carol);
     expect(systems.ASK).toContain("- rules/self-employed.md: Refer self-employed applicants under 12 months.");
+  });
+
+  it("uses the explicit subject over the managed harness subject", async () => {
+    const errors: unknown[] = [];
+    const { server, turn, systems } = setup(errors, [], { slug: "another-desk", subject: "loan-desk" });
+    expect((await turn("ASK", "explicit-subject", dana)).status).toBe("completed");
+    expect(server.requests.find(({ path }) => path === "/v1/memory/layers/load")?.body).toMatchObject({
+      subject: "loan-desk",
+    });
+    expect(systems.ASK).toContain("rules/debt-to-income.md");
+    expect(errors).toEqual([]);
+  });
+
+  it.each([undefined, " ", 42])("runs without layers when the turn has no valid subject (%s)", async (subject) => {
+    type RequestContext = { littledb: { subject: string } };
+    const onError = vi.fn();
+    const keys = vi.fn(() => ({ person: "synthetic-person" }));
+    const name = vi.fn(() => "Synthetic Person");
+    const server = testLittleDB({ onError });
+    const { model, systems } = deskModel();
+    const harness = createHarness({
+      host: localHost<RequestContext>({ dataDir: dir }),
+      model,
+      turnOptions: () => subject === undefined ? undefined : { metadata: { littledb: { subject } } },
+      memory: server.db.memory.layers<RequestContext>({ keys, name }),
+    });
+    const result = await generateHarness({
+      harness,
+      prompt: "ASK for memory with subject harness:loan-desk",
+      extraBody: { littledb: { subject: "harness:loan-desk" } },
+    });
+    expect(result).toMatchObject({ status: "completed", text: "done" });
+    expect(systems.ASK).not.toContain("# Memory");
+    expect(server.requests.filter(({ path }) => path === "/v1/memory/layers/load")).toHaveLength(0);
+    expect(keys).not.toHaveBeenCalled();
+    expect(name).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      message: "db.memory.layers has no subject. Pass subject, or put a db.managedHarness turnOptions on the same harness.",
+    }), { operation: "memory.attached" });
+  });
+
+  it("rejects a blank explicit subject at declaration", () => {
+    const { db } = testLittleDB();
+    expect(() => db.memory.layers({ subject: " " })).toThrow(new TypeError("db.memory.layers needs a subject."));
   });
 
   it("keeps org memory read-only for an officer, and stores nothing", async () => {
@@ -273,6 +324,15 @@ describe("db.memory.layers", () => {
       { layer: "org", space: "lending-rules", files: 1, snapshot: run.memory.loaded[0]?.snapshot },
     ]);
     expect(server.requests.filter((r) => r.path === "/v1/memory/layers/load").at(-1)?.body).toMatchObject({ writable: false, subject: "loan-desk", session: expect.stringMatching(/^run_/u) });
+  });
+
+  it("requires an explicit memory subject when declaring a managed workflow", () => {
+    const { db } = testLittleDB();
+    expect(() => db.managedWorkflow({
+      slug: "credit-check",
+      bootstrap: { steps: { decide: { system: "Decide." } } },
+      memory: db.memory.layers({ keys: () => ({ org: "bank_17" }) }),
+    })).toThrow(new TypeError("db.managedWorkflow memory needs a subject: the agent whose layers the workflow reads."));
   });
 });
 

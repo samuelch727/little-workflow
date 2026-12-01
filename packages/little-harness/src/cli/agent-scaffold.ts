@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 import { renderAgentSource, resolveProvider } from "./provider-catalog.js";
 import { providerDependency, scaffoldDependencyVersions } from "./scaffold-versions.js";
 
-/** The provider every Little scaffolder (little-harness init, little setup, little init) defaults to. */
+/** The default provider for Little project and agent scaffolds. */
 export const DEFAULT_PROVIDER = "openai";
 
 const ECHO_TS = `import { tool } from "ai";
@@ -128,7 +128,7 @@ export async function scaffoldProject(
       if (pkg.dependencies?.next || pkg.devDependencies?.next) template = "existing-next";
     } catch { /* An unreadable package still must not be overwritten. */ }
     const target = opts.setupTarget ?? shellArgument(root);
-    throw new Error(`Folder already has a package.json: ${packagePath}. To add Little without overwriting it, run: npx @little-stack/workflow@alpha setup ${target} --template ${template}`);
+    throw new Error(`Folder already has a package.json: ${packagePath}. To add Little without overwriting it, run: npm create @little-stack@alpha ${target === "--here" ? "-- --here" : `${target} --`} --template ${template}`);
   }
   if (!opts.force && (await exists(marker))) {
     throw new Error(`Workspace already initialized: ${marker} (use --force to overwrite)`);

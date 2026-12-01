@@ -6,7 +6,7 @@ selects versioned content; the app still owns execution, tools and data access.
 ## Start a project
 
 ```sh
-npx @little-stack/workflow@alpha setup my-app --template node --littledb --yes --install --verify
+npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify
 cd my-app
 npx @little-stack/littledb@alpha login --url "$LITTLEDB_URL" --project <slug>
 ```
@@ -61,9 +61,10 @@ pass `{ url, apiKey }`; optional `fetch` selects your app's transport. Keep the
 API key on the backend. `ingest` permits traces/scores; `read` is also needed
 for resolution. The app preset with only `ingest` cannot resolve versions.
 
-For Harness memory, pass `db.memory.layers({ subject, keys })` to
-`createHarness`. Resolve keys from authorized backend context and attach layers
-in LittleDB. Pass every verified key your application knows so new layers can
+For Harness memory, pass `db.memory.layers({ keys })` to
+`createHarness` with the `db.managedHarness` turn hook. Supply `subject` for a
+harness without that hook. Resolve keys from authorized backend context and
+attach layers in LittleDB. Pass every verified key your application knows so new layers can
 load on the next new turn. For a custom host, call
 `db.memory.attached({ subject, session, keys })` and mount the returned memory
 for one turn. The built-in memory skill carries each
@@ -180,6 +181,11 @@ turnId)` names a specific one. Keep the id with each displayed reply for scores
 and feedback. A trigger records how it began (`kind`, `source`, optional
 `from`/`label`); avoid personal data in these fields.
 
+The `userId` field is opt-in. `db.harnessTracer` accepts a static `userId` or
+`userIdFor(sessionId)` for individually identified turns. A configured callback
+takes precedence over the static value. Use the managed turn hook below when
+the same session can run turns with different authenticated contexts.
+
 ## Managed prompt and model
 
 Use `db.managedHarness({ slug, bootstrap, schema, models, resolveModel })` and
@@ -188,6 +194,48 @@ traces the turn and supplies version metadata. Tools and data access stay in
 code. A Zod `schema` bounds accepted content; incompatible content falls back
 to bootstrap and reports an error. Bootstrap edits become proposals once a
 version is live.
+
+Return your app's own opaque ID for the person, the same value you give memory
+as `person`. Read it from your server's authenticated session. Keep emails,
+names, and browser-provided IDs out of the trace field. The backend decides
+who each turn is for and authorizes access to the Harness session and any
+parked continuation.
+
+```ts
+import { createHarness, generateHarness, resumeParked } from "@little-stack/harness";
+import type { ManagedTurnLike } from "@little-stack/littledb";
+
+type SupportContext = { userId: string };
+const support = db.managedHarness({
+  slug: "support",
+  bootstrap: { system: "Answer clearly." },
+  trace: { userId: ({ extraBody }: ManagedTurnLike<SupportContext>) => extraBody?.userId },
+});
+const harness = createHarness({ host, model, turnOptions: support.turnOptions });
+
+async function runSupport(request: Request, prompt: string) {
+  const session = await requireAuthorizedSupportSession(request);
+  return generateHarness({
+    harness, session: session.harnessSessionId, prompt,
+    extraBody: { userId: session.user.id },
+  });
+}
+
+async function continueSupport(request: Request, resumeId: string) {
+  const session = await requireAuthorizedSupportContinuation(request, resumeId);
+  return resumeParked({
+    harness, resumeId,
+    extraBody: { userId: session.user.id },
+  });
+}
+```
+
+The SDK trims callback values, caps them at 200 characters, and omits empty
+values. A nonblank callback answer applies to the continuation's new trace,
+including after a restart. The original trace keeps its original attribution.
+A continuation without `extraBody` can reuse the parked turn's ID only when
+the callback returns no ID without throwing and the same managed instance can
+verify its saved continuation.
 
 ```ts
 import { createHarness, localHost } from "@little-stack/harness";

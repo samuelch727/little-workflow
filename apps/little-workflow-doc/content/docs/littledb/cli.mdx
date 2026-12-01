@@ -131,6 +131,9 @@ npx @little-stack/littledb@alpha secrets rm support SUPPORT_TOKEN --branch dev
 printf '%s' "$SUPPORT_TOKEN" | npx @little-stack/littledb@alpha secrets set SUPPORT_TOKEN --all-agents
 npx @little-stack/littledb@alpha secrets list --all-agents
 npx @little-stack/littledb@alpha secrets rm SUPPORT_TOKEN --all-agents
+npx @little-stack/littledb@alpha settings show support --branch dev
+npx @little-stack/littledb@alpha settings set support --branch dev --memory-keys '{"project":"demo"}'
+npx @little-stack/littledb@alpha test-user support --branch dev --keys '{"team":"demo"}' --name 'Demo Tester'
 ```
 
 | Syntax | What you get |
@@ -142,8 +145,13 @@ npx @little-stack/littledb@alpha secrets rm SUPPORT_TOKEN --all-agents
 | `secrets set <NAME> --all-agents` | Sets a fallback value for all agents in the project. |
 | `secrets list --all-agents` | Lists project secret names. |
 | `secrets rm <NAME> --all-agents` | Removes the project value. |
+| `settings show <agent> [--branch <branch>]` | Prints JSON with `memoryKeys` for the production connection or selected branch. |
+| `settings set <agent> --memory-keys '<json>' [--branch <branch>]` | Sets the map of fixed memory keys for the production connection or selected branch. |
+| `test-user <agent> [--branch <branch>] [--keys '<json>'] [--name <name>]` | Prints a tester token as JSON for the production connection or selected branch, with optional keys and display name. |
 
-The next message loads the new value. A branch value wins over an agent value, and an agent value wins over a project value.
+`settings set` replaces the whole map (`'{}'` clears it), a connection’s value wins over the same key on a signed token, and `test-user` prints a ten-minute token that is a chat credential.
+
+The next message loads the new secret value. A branch secret wins over an agent secret, and an agent secret wins over a project secret.
 
 **8. Manage users and retention.** Use the ID from `users list` for export and deletion.
 
@@ -183,6 +191,7 @@ npx @little-stack/littledb@alpha users delete support example-user --branch dev 
 
 ```bash
 npx @little-stack/littledb@alpha agents
+npx @little-stack/littledb@alpha agents code-editing support
 npx @little-stack/littledb@alpha status support
 npx @little-stack/littledb@alpha versions support --branch dev
 npx @little-stack/littledb@alpha history support
@@ -192,10 +201,13 @@ npx @little-stack/littledb@alpha url support --branch dev
 | Syntax | What you get |
 | --- | --- |
 | `agents` | Lists agents in your project with their production branches and URLs. |
+| `agents code-editing <agent> [--project <slug>]` | Reads reviewer code-editing settings and prints JSON. |
 | `status <agent>` | Shows production, user mode, origins, schedules, branches and recent versions. |
 | `versions <agent> [--branch <branch>]` | Lists deployments and the branches serving them. |
 | `history <agent>` | Lists branch and release history. |
 | `url <agent> [--branch <branch>]` | Prints the production URL or the selected branch URL. |
+
+`agents code-editing` uses project read access on the LittleDB control API. The JSON includes the configured and effective settings and available options for an eligible agent. An ineligible agent returns `eligible: false` with a reason. To change the setting, use the agent’s Settings tab with an authorized sign-in.
 
 Here’s an example excerpt from `status support`.
 

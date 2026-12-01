@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 
 import { dirname, join, parse, resolve, sep } from "node:path";
 import * as esbuild from "esbuild";
 import ts from "typescript";
-import { workerdBuildOptions } from "./plugins.js";
+import { workerdBuildOptions, workerdJustBash } from "./plugins.js";
 
 /** Keep each link entry, including chained links, before following its target. */
 export class TraversalInputs {
@@ -52,7 +52,7 @@ export async function resolutionInputs(dir: string, metafile: esbuild.Metafile) 
   let resolver: esbuild.PluginBuild;
   const context = await esbuild.context({
     ...workerdBuildOptions(), absWorkingDir: dir, write: false, preserveSymlinks: true,
-    plugins: [{ name: "provenance-resolver", setup(build) { resolver = build; } }],
+    plugins: [workerdJustBash(), { name: "provenance-resolver", setup(build) { resolver = build; } }],
   });
   const routes = new Set<string>();
   let complete = true;

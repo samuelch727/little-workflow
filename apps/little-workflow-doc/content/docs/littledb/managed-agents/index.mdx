@@ -21,11 +21,17 @@ agents/
    ├─ tools/
    ├─ skills/
    │  └─ answer-clearly/SKILL.md
+   ├─ workflows/
    └─ schedules/
 ```
 
 `agent.ts` defines the Harness. Tool modules export tools; each skill has its own `SKILL.md`.
 Schedules are optional. A Next.js setup may use `src/agents`; check your generated `LITTLE.md`.
+
+Optional [workflow modules](/docs/harness/v0.1.0-alpha/build-agents/agent-folders#workflows--workflowsts)
+default-export the result of `asHarnessWorkflow(defineWorkflow(...), options)`. In a managed agent,
+Workflow uses the host's filesystem by default. If you supply a World explicitly, use
+`virtualWorld()` with a virtual filesystem. SQLite-backed `localWorld()` requires Node.js.
 
 ## 2. Inspect the build
 

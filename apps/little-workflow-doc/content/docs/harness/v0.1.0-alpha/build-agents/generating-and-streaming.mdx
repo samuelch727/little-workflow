@@ -47,26 +47,22 @@ Use `streamHarness()` for chat routes and live UI updates.
 import type { UIMessage } from "ai";
 import { streamHarness } from "@little-stack/harness";
 import { accountHarness } from "@/lib/account-harness";
+import { currentSession } from "@/lib/auth"; // Your site's session check.
 
 // Allow streaming responses up to 30 seconds.
 export const maxDuration = 30;
 
 export async function POST(req: Request) {
-  const body: {
-    messages: UIMessage[];
-    chatId: string;
-    extraBody: {
-      userId: string;
-      teamId: string;
-      role: "account_manager" | "support";
-    };
-  } = await req.json();
+  const session = await currentSession(req);
+  if (!session) return new Response("Sign in", { status: 401 });
+  const body: { messages: UIMessage[]; chatId: string } = await req.json();
 
   const result = streamHarness({
     harness: accountHarness,
     messages: body.messages,
     session: body.chatId,
-    extraBody: body.extraBody,
+    // From your own sign-in, never from the request body.
+    extraBody: { userId: session.user.id, teamId: session.teamId, role: session.role },
     abortSignal: req.signal,
   });
 
@@ -74,7 +70,13 @@ export async function POST(req: Request) {
 }
 ```
 
-The client can stay on the normal AI SDK UI path.
+Fill `extraBody` on the server from your own sign-in. Tools, memory and the
+`turnOptions` hook read it to decide whose data a turn may use, so a value
+taken from the request body would let a browser act as anyone. Check that the
+signed-in person may use `chatId` too.
+
+The client can stay on the normal AI SDK UI path. It sends the chat ID and the
+messages only.
 
 ```tsx
 "use client";
@@ -87,14 +89,7 @@ export function AccountChat({ chatId }: { chatId: string }) {
   const { messages, sendMessage, status } = useChat({
     transport: new DefaultChatTransport({
       api: "/api/account-chat",
-      body: {
-        chatId,
-        extraBody: {
-          userId: "user_123",
-          teamId: "team_456",
-          role: "account_manager",
-        },
-      },
+      body: { chatId },
     }),
   });
   const [input, setInput] = useState("");

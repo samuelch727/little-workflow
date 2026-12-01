@@ -36,28 +36,29 @@ Do not place it in browser code or a public environment variable.
 The following server-only example uses your existing authentication function:
 
 ```ts
-import { createHmac } from "node:crypto";
+import { signUserToken } from "@little-stack/littledb/agents/server";
 
 export async function GET(request: Request) {
   const session = await currentSession(request); // Your site's session check.
   if (!session) return new Response("Sign in", { status: 401 });
   const secret = process.env.LITTLEDB_USER_SECRET;
   if (!secret) throw new Error("Configure LITTLEDB_USER_SECRET on the backend.");
-  const payload = Buffer.from(JSON.stringify({
-    sub: session.user.id,
-    exp: Math.floor(Date.now() / 1000) + 300,
-  })).toString("base64url");
-  const signature = createHmac("sha256", secret).update(`lut1.${payload}`).digest("base64url");
-  return Response.json({ token: `lut1.${payload}.${signature}` }, {
-    headers: { "cache-control": "no-store" },
+  const token = await signUserToken(secret, {
+    user: session.user.id,
+    connection: "lc_example_dev", // The last part of the connection URL.
+    expiresInSeconds: 300,
   });
+  return Response.json({ token }, { headers: { "cache-control": "no-store" } });
 }
 ```
 
 Mount it at `/api/agent-token`. Replace `currentSession` with your site's authenticated session lookup.
-Derive the subject from that session; do not accept a user ID supplied by the browser.
+Derive the user from that session; do not accept a user ID supplied by the browser.
+A token works for the connection it names, so a development connection needs its own.
 The example token expires after five minutes. Fetch a fresh token when the client needs one.
-Pass it to [the website client](/docs/littledb/managed-agents/website#5-handle-errors-and-signed-users) through its `user` option.
+To give this person's chats their own memory, add `keys` and `name` to the same call.
+See [Managed website chats](/docs/littledb/memory#managed-website-chats).
+Pass it to [the website client](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server) through its `user` option.
 
 ## 3. List the users in the intended scope
 

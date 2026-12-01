@@ -45,6 +45,7 @@ jobs:
           # Build every workspace first: little-workflow's integration tests import its
           # built dist, and the kb-chatbot demo typechecks against littledb-client's dist.
           pnpm build
+          pnpm --filter @little-stack/create test
           pnpm --filter @little-stack/harness test
           pnpm --filter @little-stack/workflow test
           pnpm --filter @little-stack/littledb test
@@ -52,17 +53,20 @@ jobs:
           pnpm lint
 
 
-      - name: Qualify packed setup CLI in clean projects
+      - name: Qualify packed Create CLI in clean projects
         run: |
           pack_dir="${RUNNER_TEMP}/little-setup-packs"
           mkdir -p "${pack_dir}"
+          pnpm --filter @little-stack/create pack --pack-destination "${pack_dir}"
           pnpm --filter @little-stack/harness pack --pack-destination "${pack_dir}"
           pnpm --filter @little-stack/workflow pack --pack-destination "${pack_dir}"
           pnpm --filter @little-stack/littledb pack --pack-destination "${pack_dir}"
-          package_version="$(node -p "require('./packages/little-workflow/package.json').version")"
+          create_version="$(node -p "require('./packages/create/package.json').version")"
+          workflow_version="$(node -p "require('./packages/little-workflow/package.json').version")"
           harness_version="$(node -p "require('./packages/little-harness/package.json').version")"
           node scripts/verify-little-setup.mjs \
-            --tarball "${pack_dir}/little-stack-workflow-${package_version}.tgz" \
+            --tarball "${pack_dir}/little-stack-create-${create_version}.tgz" \
+            --workflow-tarball "${pack_dir}/little-stack-workflow-${workflow_version}.tgz" \
             --harness-tarball "${pack_dir}/little-stack-harness-${harness_version}.tgz" \
             --littledb-tarball "${pack_dir}/little-stack-littledb-$(node -p "require('./packages/littledb-client/package.json').version").tgz" \
             --managers npm,pnpm
@@ -111,6 +115,7 @@ jobs:
           pnpm --filter @little-stack/harness run build
           pnpm --filter @little-stack/workflow run build
           pnpm --filter @little-stack/littledb run build
+          pnpm --filter @little-stack/create run build
 
       - name: Publish missing alpha package versions
         run: |
@@ -157,6 +162,9 @@ jobs:
               --access public
           }
 
+          # Create's first version (alpha.7) is published manually before approval.
+          # This job then skips alpha.7 and uses trusted publishing for later versions.
           publish_if_missing @little-stack/harness packages/little-harness
           publish_if_missing @little-stack/workflow packages/little-workflow
           publish_if_missing @little-stack/littledb packages/littledb-client
+          publish_if_missing @little-stack/create packages/create

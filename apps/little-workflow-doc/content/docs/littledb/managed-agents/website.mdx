@@ -1,119 +1,295 @@
 ---
 title: Connect a website
-description: Stream a managed agent's replies and connect tools that act on your page.
+description: Put a managed agent's chat on your website, file by file. The chat in the browser, one token route on your server, and the agent's code that reads who is asking.
 ---
 
-You will have a website chat that streams replies, runs page tools, and displays connection errors.
+You will have a chat on your website that streams a managed agent's replies and
+tells the agent who is signed in.
 
-## 1. Choose the connection and allowed origin
+## How the parts connect
 
-Print the production URL, or choose the development branch:
+<Mermaid chart={`%%{init: {"sequence": {"diagramMarginX": 8, "actorMargin": 24, "width": 140, "mirrorActors": false}}}%%
+sequenceDiagram
+  participant Page as Browser page
+  participant Server as Your server
+  participant Agent as LittleDB<br/>your agent
+  Page->>Server: GET /api/agent-token
+  Server-->>Page: a token for<br/>that person
+  Page->>Agent: POST /chat on the agent's URL:<br/>message, token, context
+  Agent-->>Page: the reply, as a stream
+`} />
+
+You write three files. Each step below builds one of them.
+
+| File | Runs | What it does |
+| --- | --- | --- |
+| `components/support-chat.tsx` | In the browser | The chat. It sends each message straight to the agent's URL. |
+| `app/api/agent-token/route.ts` | On your server | Checks your own sign-in and signs a short token for that person. |
+| `agents/support/` | In LittleDB | The agent. Its code reads who is asking from `extraBody.userId`. |
+
+Your server never calls LittleDB, and it holds one secret: the agent's signing
+secret. [How your app connects](/docs/littledb/connect) compares this shape with
+an agent on your own backend.
+
+The examples use Next.js. The token route is a plain `Request` handler and the
+chat is a React component, so both move to another framework unchanged.
+[A chat without React](#a-chat-without-react) has the same chat with no framework.
+
+## Before you start
+
+- An agent deployed to a branch. The [Quickstart](/docs/littledb/quickstart)
+  deploys `support` to `dev`.
+- The packages in your website:
 
 ```bash
-npx @little-stack/littledb@alpha url support
+pnpm add @little-stack/littledb@alpha ai@^7 @ai-sdk/react
+```
+
+## 1. Get the agent's URL and allow your site
+
+Print the URL of the branch your website will use:
+
+```bash
 npx @little-stack/littledb@alpha url support --branch dev
 ```
 
-Copy the URL for the version you want your website to use.
-The examples below use an invented development connection at `https://agents.your-littledb.example/c/lc_example_dev`.
+Without `--branch` the command prints the production URL. The examples use an
+invented development URL, `https://agents.your-littledb.example/c/lc_example_dev`.
+The URL is public. Put it where your browser code can read it:
 
-A new agent allows any website (`*`) until you set a list.
-Allow your website's origin. Replace the example origin with the origin of your page:
+```text title=".env.local"
+NEXT_PUBLIC_AGENT_URL=https://agents.your-littledb.example/c/lc_example_dev
+```
+
+A new agent allows any website (`*`) until you set a list. Allow your website's
+origin:
 
 ```bash
 npx @little-stack/littledb@alpha origins support https://app.example.com
 ```
 
-To allow any website again:
+To allow any website again, pass `'*'`. You can also change allowed websites
+under **Managed agents → support → Settings**. The origin list controls which
+pages may call the agent. It does not say who a person is: step 3 does that.
 
-```bash
-npx @little-stack/littledb@alpha origins support '*'
-```
+## 2. Build the chat in the browser
 
-You can also change allowed websites under **Managed agents → support → Settings**.
-Origin filtering controls browser access; signed users provide authenticated identity.
+`littleAgent(url)` is the client for one agent URL. `agent.transport()` gives the
+AI SDK's `useChat` a transport that talks to it.
 
-## 2. Make a chat without a framework
-
-Use the browser entry point in your website's JavaScript:
-
-```ts
-import { littleAgent, LittleAgentError } from "@little-stack/littledb/agents/client";
-
-const agent = littleAgent("https://agents.your-littledb.example/c/lc_example_dev");
-const chat = agent.chat({
-  id: "support",
-  onChange(messages, status) {
-    const output = document.querySelector("output");
-    if (output) output.textContent = JSON.stringify({ messages, status });
-  },
-});
-
-document.querySelector("form")?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = document.querySelector("input");
-  if (!input?.value) return;
-  await chat.send(input.value);
-  if (chat.errorDetails instanceof LittleAgentError) {
-    const output = document.querySelector("output");
-    if (output) output.textContent = chat.errorDetails.message;
-  }
-});
-```
-
-Mount a form, text input, and output element in your page:
-
-```html
-<form><input aria-label="Message" /><button>Send</button></form>
-<output aria-live="polite"></output>
-```
-
-The output changes as the reply streams. Render the messages as text or your own components.
-Reuse a chat ID to continue that conversation; call `await chat.load()` after a reload.
-Choose a fresh ID for a new conversation. Call `chat.stop()` to stop reading the current stream.
-
-## 3. Use an AI SDK interface
-
-For a React client component, pass the transport to `useChat`:
-
-```tsx
+```tsx title="components/support-chat.tsx"
 "use client";
+
 import { useChat } from "@ai-sdk/react";
 import { littleAgent } from "@little-stack/littledb/agents/client";
+import { useState } from "react";
 
-const agent = littleAgent("https://agents.your-littledb.example/c/lc_example_dev");
+const agent = littleAgent(process.env.NEXT_PUBLIC_AGENT_URL!);
 
-export function Support() {
-  const { messages, sendMessage, status } = useChat({
-    id: "support",
-    transport: agent.transport(),
-  });
-  return <>
-    <button disabled={status === "streaming"} onClick={() => sendMessage({ text: "Hello" })}>Say hello</button>
-    {messages.map((message) => <p key={message.id}>
-      {message.parts.map((part) => part.type === "text" ? part.text : "").join("")}
-    </p>)}
-  </>;
+// `context` is what the page tells the agent with every message.
+const transport = agent.transport({ context: () => ({ page: window.location.pathname }) });
+
+export function SupportChat({ chatId }: { chatId: string }) {
+  const { messages, sendMessage, status, error } = useChat({ id: chatId, transport });
+  const [input, setInput] = useState("");
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!input.trim()) return;
+        sendMessage({ text: input });
+        setInput("");
+      }}
+    >
+      {messages.map((message) => (
+        <p key={message.id}>
+          <strong>{message.role === "user" ? "You" : "Support"}:</strong>{" "}
+          {message.parts.map((part) => (part.type === "text" ? part.text : "")).join("")}
+        </p>
+      ))}
+      {error && <p role="alert">{error.message}</p>}
+      <input value={input} onChange={(event) => setInput(event.target.value)} aria-label="Message" />
+      <button disabled={status !== "ready"}>Send</button>
+    </form>
+  );
 }
 ```
 
-The transport implements AI SDK's `ChatTransport`. Your interface owns rendering and input controls.
+Render `<SupportChat chatId="..." />` on a page and send a message. The reply
+streams in. The same chat ID continues the same conversation, and a new ID
+starts a new one. LittleDB keeps the messages, so the page sends only the newest
+one.
 
-## 4. Give the page tools
+This chat already works. With no `user` option, the client makes an anonymous ID
+and keeps it in that browser. The agent sees the visitor as `anon:<random id>`.
+A site with no accounts can stop here.
+
+## 3. Sign the person on your server
+
+For a site with accounts, your server says who is signed in. It signs that
+person's ID into a short token, and the browser passes the token on. The browser
+never names the person itself, because whoever names the person reads that
+person's chats.
+
+Read the agent's signing secret in your own terminal:
+
+```bash
+npx @little-stack/littledb@alpha user-secret support
+```
+
+Store it on your server only, next to the agent's URL:
+
+```text title=".env.local"
+NEXT_PUBLIC_AGENT_URL=https://agents.your-littledb.example/c/lc_example_dev
+LITTLEDB_USER_SECRET=<the value the command printed>
+```
+
+Add one route. `signUserToken` runs on your server and makes no network call.
+
+```ts title="app/api/agent-token/route.ts"
+import { signUserToken } from "@little-stack/littledb/agents/server";
+import { currentSession } from "@/lib/auth"; // Your site's session check.
+
+// The last part of the agent's URL names the connection: lc_example_dev.
+const connection = new URL(process.env.NEXT_PUBLIC_AGENT_URL!).pathname.split("/").pop()!;
+
+export async function GET(request: Request) {
+  const session = await currentSession(request);
+  if (!session) return new Response("Sign in", { status: 401 });
+
+  const token = await signUserToken(process.env.LITTLEDB_USER_SECRET!, {
+    user: session.user.id, // The agent reads it as extraBody.userId, "u:<this id>".
+    connection,
+    expiresInSeconds: 300,
+  });
+  return Response.json({ token }, { headers: { "cache-control": "no-store" } });
+}
+```
+
+Replace `currentSession` with your site's own session lookup. Take the user from
+that session, never from the request's body or query.
+
+Then give the browser client a `user` loader. This replaces the `littleAgent`
+line from step 2:
+
+```tsx title="components/support-chat.tsx"
+const agent = littleAgent(process.env.NEXT_PUBLIC_AGENT_URL!, {
+  // Runs before each request. Your server answers with a fresh token.
+  user: async () => {
+    const response = await fetch("/api/agent-token");
+    if (!response.ok) throw new Error("Sign in before chatting.");
+    return (await response.json()).token;
+  },
+});
+```
+
+| Fact | What it means for you |
+| --- | --- |
+| A token names one connection | The development URL and the production URL each need their own token. Taking `connection` from the URL, as above, keeps them in step. |
+| A token lasts 5 minutes by default | `expiresInSeconds` accepts up to one hour. The client asks for a fresh one before each request. |
+| An agent takes visitors until you say otherwise | To refuse anyone without a token, run `npx @little-stack/littledb@alpha users support signed`. |
+
+[Users](/docs/littledb/managed-agents/users) covers the two modes, and how to
+list, export and delete a person's data. To give each person their own memory,
+add `keys` and `name` to the same `signUserToken` call: see
+[Managed website chats](/docs/littledb/memory#managed-website-chats).
+
+## 4. Read the person in the agent
+
+LittleDB checks the token, then runs your agent with one object, `extraBody`:
+
+| Field | Set by | Value |
+| --- | --- | --- |
+| `userId` | LittleDB, after it checks the token | `u:<the id your server signed>`, or `anon:<random id>` for a visitor |
+| Your page's `context` fields, such as `page` | The browser | Whatever the page sent. Not verified, so treat it like form input. |
+| `littledb` | LittleDB | The prompt version this chat runs, when [LittleDB manages the agent's content](/docs/littledb/managed-agents#5-let-littledb-manage-content) |
+
+LittleDB sets `userId` last, so a page that sends its own `userId` in `context`
+changes nothing.
+
+Describe that object once in `agent.ts`:
+
+```ts title="agents/support/agent.ts"
+import { createHarness, localHost } from "@little-stack/harness";
+
+// What every turn receives as `extraBody`.
+export type SupportContext = {
+  userId?: string; // Set by LittleDB: "u:<your user id>" or "anon:<random id>".
+  page?: string; // Sent by the page as `context`. Not verified.
+};
+
+export default createHarness<{}, SupportContext>({ host: localHost() });
+```
+
+A tool reads it with `harnessToolContext`. This tool lists the orders of the
+person who is signed in, and of nobody else:
+
+```ts title="agents/support/tools/list_orders.ts"
+import { harnessToolContext } from "@little-stack/harness";
+import { tool } from "ai";
+import { z } from "zod";
+import type { SupportContext } from "../agent.ts";
+
+export default tool({
+  description: "List the signed-in customer's recent orders.",
+  inputSchema: z.object({}),
+  execute: async (_input, options) => {
+    const { extraBody } = harnessToolContext<SupportContext>(options);
+    const userId = extraBody?.userId;
+    if (!userId?.startsWith("u:")) return { error: "Ask the customer to sign in first." };
+
+    const customer = encodeURIComponent(userId.slice(2));
+    const response = await fetch(`https://api.example.com/orders?customer=${customer}`, {
+      headers: { authorization: `Bearer ${process.env.SHOP_API_TOKEN}` },
+    });
+    return response.ok ? await response.json() : { error: "The order service did not answer." };
+  },
+});
+```
+
+The tool takes no customer ID as input, so the model cannot ask for another
+person's orders. `SHOP_API_TOKEN` is an agent secret: set it as in
+[Secrets and settings](/docs/littledb/managed-agents/secrets). The same
+`extraBody` reaches `turnOptions` in `agent.ts`, as
+`turnOptions: ({ extraBody }) => ...`.
+
+Upload the change:
+
+```bash
+npx @little-stack/littledb@alpha deploy agents/support --branch dev -m "List the customer's orders"
+```
+
+## 5. Check the whole path
+
+1. Sign in to your website and send a message.
+2. In LittleDB, open **Traces** and select the new trace. Its label names the
+   agent, the branch and the version, such as `support@dev v2`. Its user is the
+   ID your server signed, such as `u:user_42`.
+3. Sign out and send a message. A site that takes visitors gets a trace whose
+   user starts with `anon:`. An agent set to signed users answers 401.
+
+[Try it in LittleDB](/docs/littledb/managed-agents/try) sends the same request
+your page sends, so you can test a branch, a context and a user before the page
+exists.
+
+## 6. Give the page tools
+
+An agent can call three kinds of tool:
 
 | Kind | Defined in | Runs in |
 | --- | --- | --- |
-| Server tool | Agent `tools/` module with `execute` | The agent, with its secrets |
-| Client tool | Agent `tools/` module without `execute` | A website function with the same tool name |
-| UI tool | Website `uiTool` definition | The website |
+| Server tool | An agent `tools/` module with `execute` | The agent, with its secrets |
+| Client tool | An agent `tools/` module without `execute` | A website function with the same tool name |
+| UI tool | A website `uiTool` definition | The website |
 
-Pass this option to `agent.chat` or `agent.transport`:
+Pass `tools` next to `context`, to `agent.transport` or `agent.chat`:
 
 ```ts
 import { uiTool } from "@little-stack/littledb/agents/client";
 
-const options = {
-  context: { locale: "en" },
+const transport = agent.transport({
+  context: () => ({ page: window.location.pathname }),
   tools: {
     showMessage: uiTool<{ text: string }>({
       description: "Show a message on the page.",
@@ -125,40 +301,79 @@ const options = {
       },
     }),
   },
-};
-```
-
-Use `agent.chat(options)` or `agent.transport(options)` to offer that tool.
-The model waits for its result. A client tool missing from the page is not offered to the model.
-`context` reaches the agent as `extraBody`; send public request context, never a signing secret.
-
-List earlier conversations with `agent.chats({})`. The returned page contains
-`chats` and a `cursor`. If the cursor is present, pass it as `agent.chats({ cursor })`
-to fetch the next page.
-
-## 5. Handle errors and signed users
-
-After `chat.send`, inspect `chat.status` and `chat.errorDetails`.
-An HTTP refusal is a `LittleAgentError`, with `status`, optional `code`, and optional `retryAfterSeconds`.
-Display the error and respect its retry delay. Other errors can be ordinary `Error` objects.
-
-For signed users, first [sign a token on your backend](/docs/littledb/managed-agents/users#2-sign-the-user-on-your-backend).
-Then supply a token loader to the browser client:
-
-```ts
-const agent = littleAgent("https://agents.your-littledb.example/c/lc_example_dev", {
-  user: async () => {
-    const response = await fetch("/api/agent-token");
-    if (!response.ok) throw new Error("Sign in before chatting.");
-    return (await response.json()).token;
-  },
 });
 ```
 
-That endpoint authenticates your site's session and returns only its user's short-lived token.
+The model waits for the tool's result. A client tool that the page does not
+supply is not offered to the model.
+
+## 7. Handle errors
+
+`useChat` returns `error` when a request fails, as the component in step 2
+shows. A refusal from the agent is a `LittleAgentError`:
+
+```ts
+import { LittleAgentError } from "@little-stack/littledb/agents/client";
+
+if (error instanceof LittleAgentError) {
+  console.log(error.status, error.code, error.retryAfterSeconds);
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `status` | The HTTP status: 401 for a missing or expired token, 403 for a website that is not in the allowed list, 429 for a [limit](/docs/littledb/managed-agents/secrets#5-inspect-and-set-resource-limits) |
+| `code` | A short reason, when the agent gave one |
+| `retryAfterSeconds` | How long to wait before the next try, when the agent gave a delay |
+
+Show the message, and wait for the delay before you send again. Other failures,
+such as a lost connection, are ordinary `Error` objects.
+
+## A chat without React
+
+`agent.chat` is the same chat with no framework. It calls `onChange` as the
+reply streams.
+
+```ts
+import { littleAgent, LittleAgentError } from "@little-stack/littledb/agents/client";
+
+const agent = littleAgent("https://agents.your-littledb.example/c/lc_example_dev");
+const output = document.querySelector("output")!;
+
+const chat = agent.chat({
+  id: "support",
+  onChange(messages, status) {
+    output.textContent = JSON.stringify({ messages, status });
+  },
+});
+
+document.querySelector("form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.querySelector("input");
+  if (!input?.value) return;
+  await chat.send(input.value);
+  if (chat.errorDetails instanceof LittleAgentError) output.textContent = chat.errorDetails.message;
+});
+```
+
+```html
+<form><input aria-label="Message" /><button>Send</button></form>
+<output aria-live="polite"></output>
+```
+
+`littleAgent` takes the same `user` option here, and `agent.chat` takes the same
+`context` and `tools`. Call `await chat.load()` after a reload to bring back the
+chat's messages, and `chat.stop()` to stop reading the current reply.
+
+## Earlier chats
+
+`agent.chats({})` lists the person's earlier conversations with this agent. The
+returned page holds `chats` and a `cursor`. When the cursor is present, pass it
+as `agent.chats({ cursor })` to fetch the next page.
 
 ## Next
 
-- [Users](/docs/littledb/managed-agents/users)
-- [Secrets and settings](/docs/littledb/managed-agents/secrets)
-- [Versions and branches](/docs/littledb/managed-agents/versions)
+- [Users](/docs/littledb/managed-agents/users): anonymous or signed, and a person's data.
+- [Secrets and settings](/docs/littledb/managed-agents/secrets): secrets, origins and limits.
+- [Versions and branches](/docs/littledb/managed-agents/versions): move the website from `dev` to production.
+- [Managed memory](/docs/littledb/memory): what the agent remembers for each person.

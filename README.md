@@ -65,13 +65,15 @@ pnpm add @little-stack/harness@0.2.0-alpha.6 ai@^7 zod @ai-sdk/anthropic    # th
 pnpm add @little-stack/workflow@0.2.0-alpha.6 ai@^7 zod @ai-sdk/anthropic   # adds bounded, durable workflows
 ```
 
-Or scaffold a project: `npx @little-stack/harness@alpha init` writes an agent folder, and
-`npx @little-stack/workflow@alpha init my-app` writes a starter workflow, both with pinned
-dependencies.
+Create a project with an agent and a durable example workflow:
+
+```sh
+npm create @little-stack@alpha my-app -- --template node --workflow --yes --install --allow-native-build --verify
+```
 
 Little Workflow's Local World event store uses `better-sqlite3`. pnpm 10 skips
 dependency build scripts unless they are allowed, so approve that native build at
-your app root (`little init` adds this for you):
+your app root when installing manually:
 
 ```yaml
 # pnpm-workspace.yaml

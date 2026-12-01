@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createHarness, generateHarness, localHost } from "@little-stack/harness";
 import { tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createLittleDB } from "../client.js";
 import { fakeLittleDB } from "../test/fake-littledb.js";
@@ -89,6 +89,53 @@ async function harnessWith(onEvent: Parameters<typeof createHarness>[0]["onEvent
 }
 
 describe("harnessTracer", () => {
+  it("snapshots userIdFor once for every row of a turn, including a terminal trace update", async () => {
+    const fake = fakeLittleDB();
+    const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch });
+    let userId: string | undefined = "  subject_k8v2  ";
+    const userIdFor = vi.fn(() => userId);
+    const tracer = db.harnessTracer({ harness: "support", userId: "subject_static", userIdFor });
+    const event = (type: string, turnId: string, metadata?: HarnessEventLike["metadata"]) =>
+      tracer.onEvent({ type, sessionId: "s1", turnId, timestamp: liveAt, metadata });
+    await event("harness.session.started", "t1");
+    userId = undefined;
+    await event("harness.session.started", "t2");
+    await db.flush();
+    await event("harness.model.called", "t1", {
+      request: { messages: [{ role: "user", content: { captured: false, unavailableReason: "storage_limit" } }] },
+    });
+    await event("harness.session.completed", "t1");
+    await event("harness.session.completed", "t2");
+    await db.flush();
+
+    expect(userIdFor.mock.calls).toEqual([["s1"], ["s1"]]);
+    const rows = fake.ingestBatches.flatMap((batch) => (batch as IngestBatch).traces ?? []);
+    const first = rows.filter((row) => row.id === turnTraceId("s1", "t1"));
+    expect(first.map((row) => row.userId)).toEqual(["subject_k8v2", "subject_k8v2"]);
+    expect(first[1]?.input).toEqual({ unavailable: true, reason: "storage_limit" });
+    expect(rows.find((row) => row.id === turnTraceId("s1", "t2"))).not.toHaveProperty("userId");
+  });
+
+  it("omits dynamic IDs on an unidentified turn or shared trace and sanitizes resolver errors", async () => {
+    const fake = fakeLittleDB();
+    const onError = vi.fn();
+    const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch, onError });
+    const userIdFor = vi.fn(() => { throw new Error("subject_private_h2"); });
+    const tracer = db.harnessTracer({ harness: "support", userIdFor });
+    const shared = db.harnessTracer({ harness: "support", traceId: "shared_fixture", userIdFor });
+    const started = { type: "harness.session.started", sessionId: "s1", timestamp: liveAt };
+    await tracer.onEvent(started);
+    await shared.onEvent({ ...started, turnId: "t1" });
+    await tracer.onEvent({ ...started, turnId: "t2" });
+    await db.flush();
+
+    expect(userIdFor).toHaveBeenCalledExactlyOnceWith("s1");
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("The trace userId callback failed."), { operation: "trace.userId" });
+    const rows = fake.ingestBatches.flatMap((batch) => (batch as IngestBatch).traces ?? []);
+    expect(rows).toHaveLength(3);
+    for (const row of rows) expect(row).not.toHaveProperty("userId");
+  });
+
   it.each([true, false])("streams turn and step updates in order with captureContent set to %s", async (captureContent) => {
     const { event, spans, fake } = recordLiveSpans({ captureContent });
     const request = { system: captured("System"), messages: [{ role: "user", content: captured("Question") }] };

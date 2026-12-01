@@ -265,6 +265,7 @@ export async function runGenerateHarness<
         turnId,
         extraBody: options.extraBody,
         abortSignal: options.abortSignal,
+        ...(options.turnMetadata === undefined ? {} : { metadata: options.turnMetadata }),
       }, memoryDiagnostics);
       prepared = await config.host.prepareTurn({
         session,

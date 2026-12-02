@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { HarnessWorkflowToolStepObservation } from "@little-stack/harness";
 import { getSchemaValidator as getAjv } from "./schema-validator.js";
 import { resolve as resolvePath } from "node:path";
 import type { IFileSystem } from "just-bash";
@@ -232,6 +233,7 @@ type RuntimeMcpContext = {
 };
 
 type ExecuteWorkflowVersionInternalOptions = ExecuteWorkflowVersionOptions & {
+  readonly observeToolStep?: ToolStepObserver | undefined;
   readonly resolvedMcp?: RuntimeMcpContext;
 };
 
@@ -671,10 +673,11 @@ export async function executeWorkflowVersion(
   });
 }
 
+type ToolStepObserver = (step: HarnessWorkflowToolStepObservation) => void;
+type ToolStepObservationOptions = { readonly observeToolStep?: ToolStepObserver | undefined };
+
 type RunWorkflowLegacyPlannerOptions<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget> =
-  RunWorkflowRequest<TWorkflow> & {
-    readonly planner?: PlannerAdapter;
-  };
+  RunWorkflowRequest<TWorkflow> & ToolStepObservationOptions & { readonly planner?: PlannerAdapter };
 
 /**
  * Resolves the human-readable label for a run.
@@ -685,9 +688,9 @@ export function resolveRunLabel(input: { runLabel?: string; defLabel?: string; i
 }
 
 export async function runWorkflow<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget>(
-  options: RunWorkflowRequest<TWorkflow>,
+  options: RunWorkflowRequest<TWorkflow> & ToolStepObservationOptions,
 ): Promise<RunResult<InferWorkflowOutput<TWorkflow>>> {
-  return runWorkflowInternal(options as RunWorkflowLegacyPlannerOptions<TWorkflow>, false);
+  return runWorkflowInternal(options, false);
 }
 
 export async function runWorkflowWithLegacyPlannerAdapter<
@@ -1895,6 +1898,7 @@ async function executePartialPlannerReuseReplay(options: {
   readonly bash?: BashCapabilities;
   readonly workflowVersionId: string;
   readonly progress?: (event: WorkflowRunProgressEvent) => void | Promise<void>;
+  readonly observeToolStep?: ToolStepObserver | undefined;
 }): Promise<UnplannedRunResult<unknown>> {
   const workerResolvedSkills = await resolveRoleSkillsWithWarnings(
     isRecord(options.workflow.worker) ? options.workflow.worker.skills : undefined,
@@ -1961,6 +1965,7 @@ async function executePartialPlannerReuseReplay(options: {
     signal: executionCancellation.signal,
     outerLoopId: options.outerLoopId,
     ...(options.progress === undefined ? {} : { progress: options.progress }),
+    observeToolStep: options.observeToolStep,
   }, options.runId).finally(() => executionCancellation.dispose());
 
   if (runtimeResult.status === "failed") {
@@ -2022,6 +2027,7 @@ async function runWorkflowCycleUnfenced(
     readonly tags?: readonly string[];
     readonly permissions?: ToolPermissions;
     readonly progress?: (event: WorkflowRunProgressEvent) => void | Promise<void>;
+    readonly observeToolStep?: ToolStepObserver | undefined;
   },
   runId: RunId,
   outerLoop: import("./compiler.js").WorkflowCompileOptions["outerLoop"] | undefined,
@@ -2090,6 +2096,7 @@ async function runWorkflowCycleUnfenced(
         bash: options.bash,
         workflowVersionId: partialReuseWorkflowVersionId,
         progress: options.progress,
+        observeToolStep: options.observeToolStep,
       });
     }
     if (options.planner === undefined && workflow.planner === undefined) {
@@ -2400,6 +2407,7 @@ async function runWorkflowCycleUnfenced(
         outerLoopId,
         ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
         ...(options.progress === undefined ? {} : { progress: options.progress }),
+        observeToolStep: options.observeToolStep,
       }, runId).finally(() => executionCancellation.dispose());
 
       if (runtimeResult.status === "failed") {
@@ -2507,6 +2515,7 @@ async function runWorkflowCycleUnfenced(
       outerLoopId,
       ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
       ...(options.progress === undefined ? {} : { progress: options.progress }),
+      observeToolStep: options.observeToolStep,
     }, runId).finally(() => executionCancellation.dispose());
 
     if (runtimeResult.status === "failed") {
@@ -5152,7 +5161,7 @@ async function executeStep(
 }
 
 async function finalizeStepSuccess(
-  options: ExecuteWorkflowVersionOptions,
+  options: ExecuteWorkflowVersionInternalOptions,
   runId: RunId,
   step: LwirStep,
   stepPath: string,
@@ -5225,6 +5234,7 @@ async function finalizeStepSuccess(
     }),
   } satisfies EventInput;
   currentState = await record(currentState, options.world, runId, completedEvent);
+  if (step.uses === "tool.call") observeToolStep(options, stepPath, attempt, "output", output);
   await reportStepProgress(options, step.id, completedEvent);
   return currentState;
 }
@@ -5683,7 +5693,7 @@ function repairAttemptsForStep(
 }
 
 async function executeStepAdapter(
-  options: ExecuteWorkflowVersionOptions,
+  options: ExecuteWorkflowVersionInternalOptions,
   step: LwirStep,
   context: RuntimeStepContext,
   runtimeState: RuntimeState,
@@ -5693,6 +5703,7 @@ async function executeStepAdapter(
     return executeAiStep(options, step, context, runtimeState, outputContract);
   }
   if (step.uses === "tool.call") {
+    observeToolStep(options, context.stepPath, context.attempt, "input", context.input);
     const harnessResult = await maybeExecuteDirectStepWithWorkerHarness(
       options,
       step,
@@ -7564,6 +7575,21 @@ async function executeToolStep(
     },
   });
   return { result: { output }, runtimeState: currentState };
+}
+
+function observeToolStep(
+  options: ExecuteWorkflowVersionInternalOptions,
+  stepPath: string,
+  attempt: number,
+  field: "input" | "output",
+  value: unknown,
+): void {
+  if (options.observeToolStep === undefined) return;
+  try {
+    options.observeToolStep({ stepPath, attempt, field, value: structuredClone(value) });
+  } catch {
+    // Optional trace capture cannot change execution or replay.
+  }
 }
 
 function toolDescriptorFromRegistry(

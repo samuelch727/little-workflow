@@ -1,6 +1,7 @@
 import type { ModelMessage } from "ai";
 import { expect, it, vi } from "vitest";
 import { inMemorySessionLog } from "../remote-session/session-log-store.js";
+import { structuredSummary } from "../test/context-summary.js";
 import { compactContext, inMemoryContextCheckpointStore } from "./policy.js";
 import { contextSessionLogStore } from "./log-store.js";
 
@@ -26,24 +27,25 @@ for (const [language, fixture] of Object.entries(cases)) {
     const canonical = structuredClone(source);
     const system = "Patient role only. Never disclose faculty interpretation. Disclosure state stays authoritative.";
     const model = { providerId: "scripted", modelId: "scripted", contextWindow: { tokens: 500000, source: "synthetic fixture only" }, maxOutputTokens: 2048, inputUsdPerMillion: 1, outputUsdPerMillion: 1 };
-    const common = { sessionId: language, messages: source, system, policy: { triggerTokens: 30000, keepLastTurns: 4 } };
-    const trimmed = await compactContext({ ...common, runtime: { model, store: inMemoryContextCheckpointStore() }, policy: { ...common.policy, summaryModel: false } });
+    const common = { sessionId: language, messages: source, system, policy: { compressAt: 30000, keepRecentTokens: 2000 } };
+    const trimmed = await compactContext({ ...common, runtime: { model, store: inMemoryContextCheckpointStore() }, policy: { ...common.policy, summaries: false } });
     expect(JSON.stringify(trimmed).length).toBeLessThan(JSON.stringify(source).length);
     expect(trimmed.slice(-3)).toEqual(source.slice(-3));
     const log = inMemorySessionLog();
     const summarize = vi.fn(async (request) => {
-      expect(JSON.stringify(request.messages)).not.toContain("Faculty-only:");
-      return { text: `Uncertain timeline: ${fixture.answer}`, inputTokens: 1000, outputTokens: 20 };
+      expect(request.prompt).not.toContain("Faculty-only:");
+      return { text: structuredSummary(`Uncertain timeline: ${fixture.answer}`), inputTokens: 1000, outputTokens: 20 };
     });
     const runtime = { runId: "turn-1", model, store: contextSessionLogStore({ log, sessionId: language, isCurrent: async () => true }), summarize };
-    const summarized = await compactContext({ ...common, runtime, policy: { ...common.policy, triggerTokens: 8000, maxCompactionCostUsdPerSession: 1 } });
+    const summaryPolicy = { ...common.policy, compressAt: 5000, maxSummaryCostUsdPerChat: 1 };
+    const summarized = await compactContext({ ...common, runtime, policy: summaryPolicy });
     expect(summarized.slice(-3)).toEqual(source.slice(-3));
     expect(source).toEqual(canonical);
     expect(summarize).toHaveBeenCalledTimes(1);
-    expect(await compactContext({ ...common, runtime, policy: { ...common.policy, triggerTokens: 8000, maxCompactionCostUsdPerSession: 1 } })).toEqual(summarized);
+    expect(await compactContext({ ...common, runtime, policy: summaryPolicy })).toEqual(summarized);
     expect(summarize).toHaveBeenCalledTimes(1);
     // An instruction/case change cannot reuse the old immutable checkpoint.
-    await compactContext({ ...common, system: system + " Case revision 2.", runtime: { ...runtime, runId: "turn-2" }, policy: { ...common.policy, triggerTokens: 8000, maxCompactionCostUsdPerSession: 1 } });
+    await compactContext({ ...common, system: system + " Case revision 2.", runtime: { ...runtime, runId: "turn-2" }, policy: summaryPolicy });
     expect(summarize).toHaveBeenCalledTimes(2);
   });
 }

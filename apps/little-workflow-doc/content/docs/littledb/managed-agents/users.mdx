@@ -23,6 +23,10 @@ Each user keeps separate chats and files for that agent and connection scope.
 Chat history and session files are per conversation. Persistent files are shared across that user's conversations.
 Those files survive a new agent version. A development connection has users separate from production.
 
+Each visitor and each signed user also has a personal memory of their own.
+To let everyone on one URL share a layer, such as one clinic's notes, without signing anyone in,
+[fix its key on the connection URL](/docs/littledb/memory#fix-a-key-on-a-connection-url).
+
 ## 2. Sign the user on your backend
 
 Read the agent's signing secret in your own terminal:

@@ -33,7 +33,7 @@ describe("workflowHarness", () => {
     const store = inMemoryContextCheckpointStore();
     let sent: Record<string, unknown> | undefined;
     const harness = createWorkflowHarness({
-      contextPolicy: { triggerTokens: 24000, summaryModel: false },
+      contextPolicy: { compressAt: 24000, summaries: false },
       contextCompaction: { forSession: async () => ({ store, model: { providerId: "test", modelId: "test-model", maxOutputTokens: 1024, contextWindow: { tokens: 100000, source: "fixture" } } }) },
       aiSdkModule: { Output: { text: () => ({ mode: "text" }) }, generateText: async request => {
         sent = request;
@@ -50,7 +50,7 @@ describe("workflowHarness", () => {
     let count = 0;
     const execute = vi.fn(async () => ({ id: "exact-id", status: "ok", body: "completed text ".repeat(400) }));
     const harness = createWorkflowHarness({
-      contextPolicy: { triggerTokens: 7000, keepLastTurns: 1, summaryModel: false },
+      contextPolicy: { compressAt: 1500, keepRecentTokens: 0, summaries: false },
       contextCompaction: { forSession: async ({ sessionId }) => ({
         store: contextSessionLogStore({ log, sessionId, isCurrent: async () => true }),
         model: { modelId: "test-model", providerId: "test", maxOutputTokens: 1024, contextWindow: { tokens: 100000, source: "synthetic" } },
@@ -499,12 +499,18 @@ describe("workflowHarness", () => {
 
   it("applies the context guard before active Workflow model invocation", async () => {
     const generate = vi.fn(async () => ({ text: "unexpected", output: "unexpected" }));
-    const harness = createWorkflowHarness({ contextPolicy: { triggerTokens: 100 }, aiLoop: { generate } });
+    const harness = createWorkflowHarness({
+      contextPolicy: { compressAt: 100 }, aiLoop: { generate },
+      contextCompaction: { forSession: async () => ({
+        store: inMemoryContextCheckpointStore(),
+        model: { providerId: "test", modelId: "test-model", contextWindow: { tokens: 100, source: "fixture" } },
+      }) },
+    });
     await expect(runWorkflowHarnessWithSession(harness, {
       kind: "execute_step", step: { id: "draft", uses: "ai.generate", with: { model: "worker" } },
       stepInput: { prompt: "Protected current input. ".repeat(100) },
       stepContext: { stepPath: "draft", visitIndex: 0 },
-    }, workflowHarnessTestContext({ durability: recordDurability([]) }))).rejects.toThrow();
+    }, workflowHarnessTestContext({ durability: recordDurability([]), system: "Pinned system. ".repeat(100) }))).rejects.toThrow("irreducible_context");
     expect(generate).not.toHaveBeenCalled();
   });
 

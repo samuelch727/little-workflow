@@ -5,7 +5,7 @@ description: "Use when working with the little-harness package: createHarness, s
 
 # Little Harness
 
-This release: `@little-stack/harness@0.2.0-alpha.7`.
+This release: `@little-stack/harness@0.2.0-alpha.8`.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/harness/skills/little-harness/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-harness/`; the package copy is made when the package is packed.
 
@@ -22,7 +22,7 @@ Use this skill to build, debug, or explain Little Harness runtimes. Little Harne
 
 ## Create a project
 
-Use `npm create @little-stack@alpha my-app -- --template node --yes --install --verify` for a starter agent. Choose `next` for an App Router chat UI. For an existing app, run `npm create @little-stack@alpha -- --here --template existing-next --plan` or choose `existing-node`. Add `--workflow` for the fixed-plan durable example and `--allow-native-build` with `--install` to enable the SQLite build. `--verify` uses a keyless model. To recover an interrupted transaction, inspect the journal and run `npm create @little-stack@alpha -- --here --rollback` from the target project. The `@little-stack/create` API exposes `planSetup()`, `applySetupPlan()` and `recoverSetup()`. See `packages/create/README.md`.
+Use `npm create @little-stack@alpha my-app -- --template node --yes --install --verify` for a starter agent. Choose `next` for an App Router chat UI. For an existing app, run `npm create @little-stack@alpha -- --here --template existing-next --plan` or choose `existing-node`. Add `--workflow` for the fixed-plan durable example and `--allow-native-build` with `--install` to enable the SQLite build. `--verify` uses a keyless model. To recover an interrupted transaction, inspect the journal and run `npm create @little-stack@alpha -- --here --rollback` from the target project. The `@little-stack/create` API exposes `planSetup()`, `applySetupPlan()` and `recoverSetup()`. See `packages/create/README.md`. For a LittleDB agent made in the web app, use `npm create @little-stack@alpha my-app -- --agent <name>` with a matching CLI sign-in.
 
 ## Quick Reference
 
@@ -392,16 +392,14 @@ retain legacy artifact-backed spill behavior. Storage-limited diffs retain their
 
 ## Experimental context policy
 
-The context-policy draft is SDK-off by default. Read `packages/little-harness/docs/context-policy.md`
-before enabling it. Exact-source replay and validated progressive prefix reuse are implemented; paid summaries
-require a durable run-ID admission store. `maxOutputTokens` on config/hook/call is sent to both
-the provider and context host. The companion managed draft connects developer-key session caps
-and the existing credits gateway; its default summary cap remains $0 and integration gates remain.
-Soft triggers use the last matching per-request inputTokens/byte ratio; cold start and the hard
-window retain conservative byte bounds. Short media passes unchanged; retained media is never
-summarized/checkpointed and an oversized retained view fails closed. The built-in local-host
-same-model summary adapter plus durable local store is a later item, not v1.
-Never describe this draft as complete compaction v1 or enable live paid summaries implicitly.
+The SDK enables context compression with a policy object. Use `compressAt` (default
+`"90%"` of a known model window), `keepRecentTokens`, `summaries` (default on), and
+`maxSummaryCostUsdPerChat`. An explicit `false` disables an inherited policy. The
+harness checks tokens before each model call and preserves the current request and
+latest tool round. It can trim, summarize, drop older rounds, or clip oversized text.
+Provider overflow can trigger a single retry before the failing step emits output.
+See `packages/little-harness/docs/context-policy.md` for host summary admission,
+calibration and the learned-limit store methods.
 
 `trace.redaction.values: string[]` masks known secret strings as `[redacted]` in trace previews,
 spilled content and event metadata. Values are literal and non-empty; harness and turn lists merge;

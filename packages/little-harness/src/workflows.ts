@@ -135,6 +135,14 @@ export type HarnessWorkflowParentSnapshot = {
   readonly permissions?: Readonly<Record<string, unknown>>;
 };
 
+/** Ephemeral observation of the user-facing argument or validated result of a fixed-plan tool step. */
+export type HarnessWorkflowToolStepObservation = {
+  readonly stepPath: string;
+  readonly attempt: number;
+  readonly field: "input" | "output";
+  readonly value: unknown;
+};
+
 export type HarnessWorkflowRunContext = {
   readonly protocolVersion: 1;
   readonly workflowId: string;
@@ -157,6 +165,8 @@ export type HarnessWorkflowRunContext = {
   readonly capabilities?: HarnessChildCapabilities;
   readonly observation: {
     recordProgress(progress: unknown): Promise<void>;
+    /** Optional host instrumentation. The host owns capture policy and delivery. */
+    observeToolStep?(step: HarnessWorkflowToolStepObservation): void;
   };
 };
 

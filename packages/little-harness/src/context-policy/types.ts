@@ -2,16 +2,17 @@ import type { ModelMessage } from "ai";
 
 /** Four public tuning fields. Absent/false policy preserves the existing SDK behavior. */
 export type ContextPolicy = {
-  triggerTokens: number;
-  keepLastTurns?: number;
-  summaryModel?: false | string;
-  maxCompactionCostUsdPerSession?: number;
+  compressAt?: number | `${number}%`;
+  keepRecentTokens?: number;
+  summaries?: boolean;
+  maxSummaryCostUsdPerChat?: number;
 };
 export type ContextModel = {
   providerId: string;
   modelId: string;
   contextWindow?: { tokens: number; source: string };
-  maxOutputTokens: number;
+  maxOutputTokens?: number | null;
+  paidBy?: "key" | "credits";
   inputUsdPerMillion?: number;
   outputUsdPerMillion?: number;
 };
@@ -39,11 +40,11 @@ export type ContextCheckpoint = {
   messages: ModelMessage[];
   beforeTokens: number;
   afterTokens: number;
-  estimator: "utf8-bytes-v1" | "last-input-ratio-v1";
+  estimator: "utf8-bytes-v1" | "bytes-per-token-v2" | "last-input-ratio-v1";
   beforeBytes?: number;
   afterBytes?: number;
   calibration?: ContextInputUsage;
-  prefix?: { messageCount: number; sourceHash: string; projectedMessages: ModelMessage[] };
+  prefix?: { messageCount: number; sourceHash: string; projectedMessages: ModelMessage[]; retainedUserIndex?: number };
   summary?: string;
   attemptId: string;
 };
@@ -57,11 +58,15 @@ export type ContextAttempt = {
   summaryAttempt?: boolean;
   reservedUsd: number;
   status: "reserved" | "committed" | "failed";
-  actualUsd?: number;
+  actualUsd?: number | null;
   inputTokens?: number;
   outputTokens?: number;
   reason?: string;
 };
+export type ContextLearnedLimitKey = { sessionId: string; modelId: string; providerId: string };
+export type ContextLearnedLimit = ContextLearnedLimitKey & { tokens: number };
+export type ContextSummaryUsage = { usd: number | null; inputTokens: number; outputTokens: number };
+
 /** Implementations atomically serialize claim/commit against the current source revision.
  * A duplicate attempt never permits another provider call; unknown costs remain reserved.
  */
@@ -70,18 +75,22 @@ export type ContextCheckpointStore = {
   readonly supportsTurnAdmission?: boolean;
   lastInputUsage?: (sessionId: string) => Promise<ContextInputUsage | undefined>;
   recordInputUsage?: (usage: ContextInputUsage) => Promise<void>;
+  learnedLimit?: (key: ContextLearnedLimitKey) => Promise<number | undefined>;
+  recordLearnedLimit?: (limit: ContextLearnedLimit) => Promise<void>;
   list?: () => Promise<readonly ContextCheckpoint[]>;
   load(id: string): Promise<ContextCheckpoint | undefined>;
   claim(attempt: ContextAttempt, sessionCapUsd: number): Promise<boolean>;
-  commit(checkpoint: ContextCheckpoint, actual?: { usd: number; inputTokens: number; outputTokens: number }): Promise<boolean>;
-  fail(id: string, reason: string, actual?: { usd: number; inputTokens: number; outputTokens: number }): Promise<void>;
+  commit(checkpoint: ContextCheckpoint, actual?: ContextSummaryUsage): Promise<boolean>;
+  fail(id: string, reason: string, actual?: ContextSummaryUsage): Promise<void>;
 };
 export type ContextSummaryRequest = {
   purpose: "context-compaction";
   attemptId: string;
   modelId: string;
   providerId: string;
-  messages: readonly ModelMessage[];
+  system: string;
+  prompt: string;
+  reminder?: true;
   maxOutputTokens: number;
   reservedUsd: number;
   signal?: AbortSignal;
@@ -91,6 +100,8 @@ export type ContextCompactionRuntime = {
   runId?: string;
   store: ContextCheckpointStore;
   model: ContextModel;
+  /** The SDK's caller-supplied model may summarize with an ephemeral, unpriced store. */
+  localSummary?: true;
   summarize?: (request: ContextSummaryRequest) => Promise<
     { text: string; inputTokens: number; outputTokens: number; costUsd?: number } |
     /** Admission refused before a provider call (for example, missing credits). */

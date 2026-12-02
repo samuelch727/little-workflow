@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/littledb",
-  "version": "0.2.0-alpha.7",
+  "version": "0.2.0-alpha.8",
   "description": "LittleDB client for Little Harness and Little Workflow: managed harnesses and workflows, resolve versions, trace turns and runs, review agent-made workflows, run experiments, send user feedback.",
   "license": "Apache-2.0",
   "repository": {
@@ -94,6 +94,10 @@
       "types": "./dist/cli/main.d.ts",
       "default": "./dist/cli/main.js"
     },
+    "./agents/pull": {
+      "types": "./dist/cli/pull.d.ts",
+      "default": "./dist/cli/pull.js"
+    },
     "./agents/cli/git": {
       "types": "./dist/cli/git.d.ts",
       "default": "./dist/cli/git.js"
@@ -136,8 +140,8 @@
     "tag": "alpha"
   },
   "peerDependencies": {
-    "@little-stack/harness": "^0.2.0-alpha.7",
-    "@little-stack/workflow": "^0.2.0-alpha.7",
+    "@little-stack/harness": "^0.2.0-alpha.8",
+    "@little-stack/workflow": "^0.2.0-alpha.8",
     "ai": "^7.0.126"
   },
   "peerDependenciesMeta": {

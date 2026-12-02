@@ -9,7 +9,7 @@ const source = (): ModelMessage[] => [
     { role: "tool", content: [{ type: "tool-result", toolCallId: `c${n}`, toolName: "lookup", output: { type: "json", value: { id: `record-${n}`, status: "ok", body: "資料 content ".repeat(500), decision: "retain", artifact: "/artifacts/exact" } } }] },
   ]),
 ];
-const input = () => ({ sessionId: "s", messages: source(), policy: { triggerTokens: 2000, summaryModel: false as const }, runtime: {
+const input = () => ({ sessionId: "s", messages: source(), policy: { compressAt: 2000, summaries: false as const }, runtime: {
   store: inMemoryContextCheckpointStore(), model: { modelId: "fake", providerId: "fake", maxOutputTokens: 100, contextWindow: { tokens: 100000, source: "fixture" } },
 } });
 it("projects earlier completed Workflow JSON leaves, preserving current round, protocol and canonical input", async () => {
@@ -21,8 +21,10 @@ it("projects earlier completed Workflow JSON leaves, preserving current round, p
   expect(projected[2]).toMatchObject({ content: [{ toolCallId: "c1", output: { type: "json", value: { id: "record-1", status: "ok", decision: "retain", artifact: "/artifacts/exact", body: expect.stringContaining("canonical result c1") } } }] });
   expect(i.messages).toEqual(canonical);
   expect(JSON.stringify(projected).length).toBeLessThan(JSON.stringify(canonical).length / 2);
-  // The exact same single-turn history remains protected in ordinary Harness calls.
-  expect(await compactContext(input())).toEqual(canonical);
+  // Ordinary Harness can drop whole older rounds while retaining the request and latest round.
+  const chat = await compactContext(input());
+  expect(chat[0]?.content).toBe("4 earlier messages were left out.");
+  expect(chat.slice(1)).toEqual([canonical[0], ...canonical.slice(-2)]);
 });
 it("retains approvals, pending calls, error output and semantic metadata", async () => {
   const i = input();

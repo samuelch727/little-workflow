@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { invokingPackageManager, planSetup, SETUP_DEFAULTS, type ResolvedSetupOptions, type SetupOptions } from "./setup-plan.js";
+import { AGENT_NAME_PATTERN, pullStandardAgent } from "@little-stack/littledb/agents/pull";
+import { invokingPackageManager, planSetupProject, SETUP_DEFAULTS, type ResolvedSetupOptions, type SetupOptions } from "./setup-plan.js";
 import { applySetupPlan, readText, recoverSetup } from "./setup-transaction.js";
 
 type Io = { cwd?: string; stdout?: (text: string) => void | Promise<void>; stderr?: (text: string) => void | Promise<void>; isTTY?: boolean };
@@ -12,13 +13,16 @@ Target: a directory, or --here for the current directory.
   --template <name>         node (default), next, existing-node, or existing-next
                             Existing templates add Little to the target app
   --littledb                Leave deployed model selection to the LittleDB project
+  --agent <name>            Start from an agent made in the LittleDB web app
+  --littledb-url <origin>    LittleDB sign-in origin for --agent
+  --project <slug>          LittleDB project for --agent
   --workflow                Wire a durable, keyless Workflow example into Harness
   --provider <id>           Harness catalog provider for the live model (default: openai)
   --model <id>              Provider model (defaults to its catalog choice)
   --package-manager <name>  npm, pnpm, or Yarn Classic (default: invoking package manager)
   --route <path>            Chat route (default: api/little/chat)
   --page <path>             Chat page (default: little)
-  --plan                    Preview files, dependencies, warnings and conflicts; no writes
+  --plan                    Preview files, dependencies, warnings and conflicts
   --yes                     Apply the preview without an interactive confirmation
   --install                 Install dependencies with lifecycle scripts disabled
   --no-install              Generate only (default in noninteractive mode)
@@ -37,14 +41,19 @@ Examples:
   npm create @little-stack@alpha -- --here --template existing-next --plan
 `;
 
-type Parsed = { dir?: string; options: Omit<ResolvedSetupOptions, "model" | "packageManager"> & Pick<SetupOptions, "model" | "packageManager">; plan: boolean; yes: boolean; install: boolean; verify: boolean; native: boolean; here: boolean; rollback: boolean; help: boolean; explicitTemplate: boolean; noInstall: boolean };
+type Parsed = { dir?: string; agent?: string; littledbUrl?: string; project?: string; options: Omit<ResolvedSetupOptions, "model" | "packageManager" | "agent"> & Pick<SetupOptions, "model" | "packageManager">; plan: boolean; yes: boolean; install: boolean; verify: boolean; native: boolean; here: boolean; rollback: boolean; explicitTemplate: boolean; noInstall: boolean };
 function parseArgs(args: readonly string[]): Parsed {
-  const result: Parsed = { options: { ...SETUP_DEFAULTS }, plan: false, yes: false, install: false, verify: false, native: false, here: false, rollback: false, help: false, explicitTemplate: false, noInstall: false };
+  const result: Parsed = { options: { ...SETUP_DEFAULTS }, plan: false, yes: false, install: false, verify: false, native: false, here: false, rollback: false, explicitTemplate: false, noInstall: false };
   const fields: Record<string, keyof SetupOptions> = { "--template": "template", "--provider": "provider", "--model": "model", "--package-manager": "packageManager", "--route": "route", "--page": "page" };
+  const pullFields = { "--agent": "agent", "--littledb-url": "littledbUrl", "--project": "project" } as const;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const [flag, inline] = arg.split(/=(.*)/s);
-    if (Object.hasOwn(fields, flag!)) {
+    if (Object.hasOwn(pullFields, flag!)) {
+      const value = inline ?? args[++i];
+      if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
+      result[pullFields[flag as keyof typeof pullFields]] = value;
+    } else if (Object.hasOwn(fields, flag!)) {
       const value = inline ?? args[++i];
       if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
       (result.options as unknown as Record<string, unknown>)[fields[flag!]!] = value;
@@ -59,12 +68,13 @@ function parseArgs(args: readonly string[]): Parsed {
     else if (arg === "--verify") result.verify = true;
     else if (arg === "--allow-native-build") result.native = true;
     else if (arg === "--rollback") result.rollback = true;
-    else if (arg === "--help" || arg === "-h") result.help = true;
     else if (arg.startsWith("-")) throw new Error(`Unknown create option: ${arg}`);
     else if (result.dir) throw new Error("Provide one target directory.");
     else result.dir = arg;
   }
   if (result.here && result.dir) throw new Error("Choose a directory or --here, not both.");
+  if (result.agent !== undefined && !AGENT_NAME_PATTERN.test(result.agent)) throw new Error("Invalid agent name.");
+  if (!result.agent && (result.littledbUrl !== undefined || result.project !== undefined)) throw new Error("--littledb-url and --project require --agent.");
   if (!["node", "next", "existing-next", "existing-node"].includes(result.options.template)) throw new Error("Template must be node, next, existing-next, or existing-node.");
   if (result.options.packageManager && !["npm", "pnpm", "yarn"].includes(result.options.packageManager)) throw new Error("Package manager must be npm, pnpm, or yarn.");
   return result;
@@ -74,8 +84,11 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
   const out = io.stdout ?? ((text: string) => { process.stdout.write(text); });
   const err = io.stderr ?? ((text: string) => { process.stderr.write(text); });
   try {
+    if (args.includes("--help") || args.includes("-h")) {
+      await out(setupUsage);
+      return 0;
+    }
     const parsed = parseArgs(args);
-    if (parsed.help) { await out(setupUsage); return 0; }
     const tty = io.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
     let interactiveInstall = false;
     if (tty && !parsed.yes && !parsed.plan && !parsed.rollback) {
@@ -114,7 +127,16 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
       }
       return 0;
     }
-    const plan = await planSetup(root, parsed.options);
+    const agent = parsed.agent;
+    const plan = await planSetupProject(root, parsed.options, agent ? {
+      name: agent,
+      load: () => pullStandardAgent(agent, {
+        url: parsed.littledbUrl,
+        project: parsed.project,
+        interactive: tty && !parsed.yes,
+        report: (line) => { void err(`${line}\n`); },
+      }),
+    } : undefined);
     await out(`${JSON.stringify({ root: plan.root, options: plan.options, files: plan.files.map(f => ({ path: f.path, action: f.before === null ? "create" : "merge", ...(f.path === "package.json" ? { before: f.before && JSON.parse(f.before), after: JSON.parse(f.after) } : {}) })), warnings: plan.warnings, conflicts: plan.conflicts }, null, 2)}\n`);
     if (parsed.plan) return plan.conflicts.length ? 1 : 0;
     if (plan.conflicts.length) throw new Error("No files changed. Resolve the previewed conflicts, then rerun.");

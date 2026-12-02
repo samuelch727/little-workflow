@@ -6,8 +6,8 @@ import { basename, join, resolve } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import semver from "semver";
 import { providerDependency, resolveModelChoice, resolveProvider, scaffoldAgent, scaffoldDependencyVersions } from "@little-stack/harness/scaffold";
-import { agentSource, localAgentSource, nextFiles, smokeSource, STARTER_WORKFLOW } from "./setup-templates.js";
-import { digest, readText, STATE, type SetupPlan } from "./setup-transaction.js";
+import { agentSource, demoModelSource, liveModelSource, localAgentSource, nextFiles, PULLED_MODELS_DIR, smokeSource, starterWorkflowSource, STARTER_WORKFLOW } from "./setup-templates.js";
+import { digest, readContent, readText, STATE, type SetupPlan } from "./setup-transaction.js";
 
 /** What `planSetup` takes. Every field is optional; the defaults match the create CLI. */
 export type SetupOptions = {
@@ -29,7 +29,7 @@ export type SetupOptions = {
   page?: string;
 };
 /** The options a plan was made with, defaults filled in. */
-export type ResolvedSetupOptions = Required<SetupOptions>;
+export type ResolvedSetupOptions = Required<SetupOptions> & { agent?: string };
 export const SETUP_DEFAULTS = {
   template: "node",
   provider: "openai",
@@ -81,13 +81,20 @@ async function detectPackageManager(root: string, pkg: Json, fallback: PackageMa
   return (requested ?? detected ?? fallback) as PackageManager;
 }
 
-export async function planSetup(rootInput: string, requested: SetupOptions = {}): Promise<SetupPlan & { options: ResolvedSetupOptions }> {
+type PullInput = { name: string; load: () => Promise<ReadonlyMap<string, Uint8Array>> };
+
+export async function planSetup(root: string, options: SetupOptions = {}): Promise<SetupPlan & { options: ResolvedSetupOptions }> {
+  return planSetupProject(root, options);
+}
+
+/** Internal CLI planning with a verified pull, kept out of the public scaffold entry point. */
+export async function planSetupProject(rootInput: string, requested: SetupOptions, pull?: PullInput): Promise<SetupPlan & { options: ResolvedSetupOptions }> {
   const root = resolve(rootInput);
   const input = {
     template: requested.template ?? SETUP_DEFAULTS.template,
     provider: requested.provider ?? SETUP_DEFAULTS.provider,
     workflow: requested.workflow ?? SETUP_DEFAULTS.workflow,
-    littledb: requested.littledb ?? false,
+    littledb: pull !== undefined || (requested.littledb ?? false),
     route: requested.route ?? SETUP_DEFAULTS.route,
     page: requested.page ?? SETUP_DEFAULTS.page,
     ...(requested.model === undefined ? {} : { model: requested.model }),
@@ -117,7 +124,7 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
     if (pkg[field] !== undefined && (!pkg[field] || typeof pkg[field] !== "object" || Array.isArray(pkg[field]))) throw new Error(`package.json ${field} must be an object.`);
   }
   const packageManager = await detectPackageManager(root, pkg, existing ? "npm" : invokingPackageManager(), input.packageManager);
-  const options: ResolvedSetupOptions = { template: input.template, provider: input.provider, model: resolveModelChoice(input.provider, input.model), workflow: input.workflow, littledb: input.littledb, packageManager, route: input.route, page: input.page };
+  const options: ResolvedSetupOptions = { template: input.template, provider: input.provider, model: resolveModelChoice(input.provider, input.model), workflow: input.workflow, littledb: input.littledb, packageManager, route: input.route, page: input.page, ...(pull && { agent: pull.name }) };
   // Pre-LittleDB setup states omit this flag. Preserve that representation for local mode.
   const savedOptions = (value: SetupState["options"]) => {
     const { littledb, ...rest } = value;
@@ -137,6 +144,7 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
   const provider = resolveProvider(options.provider);
   const version = ownVersion();
   const dependencies: Record<string, string> = { "@little-stack/harness": version, ai: versions.ai, zod: versions.zod };
+  if (pull) dependencies["@little-stack/littledb"] = version;
   if (options.workflow) dependencies["@little-stack/workflow"] = version;
   const providerPkg = providerDependency(provider);
   if (providerPkg) dependencies[providerPkg[0]] = providerPkg[1];
@@ -187,7 +195,7 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
         }
       }
     }
-    const files = nextFiles(app, agents, options.route, options.page, options.littledb);
+    const files = nextFiles(app, agents, options.route, options.page, options.littledb, pull?.name, options.workflow);
     if (existing) delete files["next-env.d.ts"];
     Object.assign(desired, files);
   }
@@ -203,8 +211,9 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
   for (const [name, range] of Object.entries(dev)) {
     if (!pkg.dependencies?.[name] && !pkg.devDependencies?.[name]) pkg.devDependencies = { ...pkg.devDependencies, [name]: range };
   }
+  const agentDir = `${agents}/${pull?.name ?? "support"}`;
   pkg.scripts = { ...pkg.scripts };
-  for (const [name, command] of Object.entries({ "little:smoke": "tsx scripts/little-smoke.mts", "little:agent": options.littledb ? "tsx scripts/little-agent.mts" : "little-harness test support", "little:typecheck": "tsc --noEmit -p tsconfig.little.json" })) {
+  for (const [name, command] of Object.entries({ "little:smoke": "tsx scripts/little-smoke.mts", "little:agent": options.littledb ? "tsx scripts/little-agent.mts" : "little-harness test support", "little:typecheck": "tsc --noEmit -p tsconfig.little.json", ...(pull && { "little:deploy": `littledb deploy ${agentDir}` }) })) {
     if (pkg.scripts[name] !== undefined && pkg.scripts[name] !== command) plan.conflicts.push(`Script ${name} already exists. Rename it or integrate the generated command manually.`);
     else pkg.scripts[name] = command;
   }
@@ -217,21 +226,27 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
   const harness = await readObject(root, "little-harness.json");
   if (harness?.agents !== undefined && harness.agents !== agents) plan.conflicts.push(`little-harness.json already points to ${harness.agents}; expected ${agents}.`);
   desired["little-harness.json"] = json({ ...harness, agents });
-  if (input.template === "existing-node") desired[`${agents}/support/package.json`] = json({ private: true, type: "module" });
-  const staging = await mkdtemp(join(tmpdir(), "little-setup-"));
-  try {
-    await scaffoldAgent(staging, "support", { provider: options.provider, model: options.model });
-    desired[`${agents}/support/instructions.md`] = (await readText(staging, "support/instructions.md"))!;
-    desired[`${agents}/support/skills/answer-clearly/SKILL.md`] = (await readText(staging, "support/skills/answer-clearly/SKILL.md"))!;
-    desired[`${agents}/support/tools/echo.ts`] = (await readText(staging, "support/tools/echo.ts"))!;
-  } finally { await rm(staging, { recursive: true, force: true }); }
-  for (const [path, text] of Object.entries(agentSource(options.provider, options.model, options.workflow, options.littledb))) desired[`${agents}/support/${path}`] = text;
-  desired["scripts/little-smoke.mts"] = smokeSource(agents, options.workflow, options.littledb);
-  if (options.littledb) desired["scripts/little-agent.mts"] = localAgentSource(agents);
+  if (pull) {
+    desired[`${PULLED_MODELS_DIR}/demo-model.ts`] = demoModelSource(options.workflow);
+    desired[`${PULLED_MODELS_DIR}/live-model.ts`] = liveModelSource(options.provider, options.model);
+    if (options.workflow) desired[`${agentDir}/workflows/${STARTER_WORKFLOW}/workflow.ts`] = starterWorkflowSource();
+  } else {
+    if (input.template === "existing-node") desired[`${agents}/support/package.json`] = json({ private: true, type: "module" });
+    const staging = await mkdtemp(join(tmpdir(), "little-setup-"));
+    try {
+      await scaffoldAgent(staging, "support", { provider: options.provider, model: options.model });
+      desired[`${agents}/support/instructions.md`] = (await readText(staging, "support/instructions.md"))!;
+      desired[`${agents}/support/skills/answer-clearly/SKILL.md`] = (await readText(staging, "support/skills/answer-clearly/SKILL.md"))!;
+      desired[`${agents}/support/tools/echo.ts`] = (await readText(staging, "support/tools/echo.ts"))!;
+    } finally { await rm(staging, { recursive: true, force: true }); }
+    for (const [path, text] of Object.entries(agentSource(options.provider, options.model, options.workflow, options.littledb))) desired[`${agents}/support/${path}`] = text;
+  }
+  desired["scripts/little-smoke.mts"] = smokeSource(agents, options.workflow, options.littledb, pull?.name);
+  if (options.littledb) desired["scripts/little-agent.mts"] = localAgentSource(agents, pull?.name, options.workflow);
   desired["tsconfig.little.json"] = json({
     ...(existing && isNext ? { extends: "./tsconfig.json" } : {}),
     compilerOptions: { target: "ES2022", module: input.template === "node" ? "NodeNext" : "ESNext", moduleResolution: input.template === "node" ? "NodeNext" : "Bundler", strict: true, allowImportingTsExtensions: true, types: ["node"], skipLibCheck: true, esModuleInterop: true, noEmit: true, ...(!isNext ? {} : { jsx: "react-jsx" }) },
-    include: [`${agents}/**/*.ts`, "scripts/little-smoke.mts", ...(options.littledb ? ["scripts/little-agent.mts"] : []), ...(!isNext ? [] : [`${app}/${options.route}/route.ts`, `${app}/${options.page}/**/*`, "next-env.d.ts"])], exclude: ["node_modules"],
+    include: [`${agents}/**/*.ts`, ...(pull ? [`${PULLED_MODELS_DIR}/*.ts`] : []), "scripts/little-smoke.mts", ...(options.littledb ? ["scripts/little-agent.mts"] : []), ...(!isNext ? [] : [`${app}/${options.route}/route.ts`, `${app}/${options.page}/**/*`, "next-env.d.ts"])], exclude: ["node_modules"],
   });
   if (!existing) desired["tsconfig.json"] = json({ extends: "./tsconfig.little.json", compilerOptions: { ...(input.template === "node" ? {} : { plugins: [{ name: "next" }], isolatedModules: true, resolveJsonModule: true }) }, include: ["**/*.ts", "**/*.tsx", "**/*.mts", ".next/types/**/*.ts"], exclude: ["node_modules"] });
   const ignore = await readText(root, ".gitignore") ?? "";
@@ -239,8 +254,15 @@ export async function planSetup(rootInput: string, requested: SetupOptions = {})
   desired[".gitignore"] = ignore + (ignore && !ignore.endsWith("\n") ? "\n" : "") + ignores.filter(x => !ignore.split(/\r?\n/).includes(x)).map(x => `${x}\n`).join("");
   const envVars = provider.envVars ?? [provider.apiKeyEnvVar];
   desired[".env.little.example"] = `# Keyless by default. Explicit LITTLE_DEMO=0 enables real calls and charges.\nLITTLE_DEMO=1\n${envVars.map(x => `# ${x}=`).join("\n")}\n`;
-  desired["LITTLE.md"] = `# Little project\n\nNode.js 22+, AI SDK 7. Created with @little-stack/create ${version}.\n\nRun \`${packageManager} run little:smoke\` for a deterministic keyless Harness${options.workflow ? ' + durable Workflow' : ''} test. Run \`${packageManager} run little:agent\` to chat in the terminal using the same agent module.${isNext ? ` Run \`${packageManager} run dev\` and open /${options.page} for useChatUI (an app-local wrapper over AI SDK useChat).` : ''}\n\nProvider: ${options.provider}; model: ${options.model}. Copy values from .env.little.example into your environment; setup never reads or writes credentials. Set LITTLE_DEMO=0 yourself to opt into real model calls. Next reads .env.local; terminal scripts need exported environment values.\n\nAgent definitions: ${agents}/support. Shared by CLI and web; Next's server-only initializer is outside agent.ts.${options.workflow ? ` The ${STARTER_WORKFLOW} workflow (workflows/${STARTER_WORKFLOW}) is wired into the agent as the ${STARTER_WORKFLOW} tool; the keyless model calls it, and smoke also runs it directly. It runs a fixed plan, so it needs no model. Replace the plan and its tool with your own steps, or swap \`plan\` for \`model\` to let a planner draft them. Its definition identity comes from its source files, so an edit is a new definition; there is no identity to bump by hand.` : ''}\n\nLocal persistence in .little-harness/ and .little-workflow/ assumes one local process and filesystem. This is not hosted or multi-tenant storage. The sample web API has no login, ignores browser userId/session ids, and chooses a fresh session per request. It refuses production live chat until you implement server-verified authentication and authorization. LITTLE_DEMO=1 explicitly enables keyless production smoke only. Add rate limits and a suitable durable host before deployment.\n\nExisting routes, scripts, configs, aliases, and env are preserved. Relative imports avoid alias assumptions. The server-only wrapper uses native Node loading from the project root for Little packages and shared definitions, avoiding bundling filesystem/native runtime internals. Keep the definitions present on disk. Setup does not rewrite your config.\n\nLittleDB mode lets a deployed project select the agent model. Local chat and smoke tests use the included keyless demo model. Sign-in and deployment are separate steps.\n\nRerun with identical options for a no-op. Edited generated files become conflicts. Use --plan to preview. On an interrupted generation, inspect .little/setup-transaction.json and run \`npm create @little-stack@alpha -- --here --rollback\` from the project directory; only unchanged CLI-written bytes are restored. Dependency installs can leave node_modules/cache/lockfiles, which rollback preserves.\n`;
-  desired["LITTLE.md"] += `
+  desired["LITTLE.md"] = `# Little project\n\nNode.js 22+, AI SDK 7. Created with @little-stack/create ${version}.\n\nRun \`${packageManager} run little:smoke\` for a deterministic keyless Harness${options.workflow ? ' + durable Workflow' : ''} test. Run \`${packageManager} run little:agent\` to chat in the terminal using the same agent module.${isNext ? ` Run \`${packageManager} run dev\` and open /${options.page} for useChatUI (an app-local wrapper over AI SDK useChat).` : ''}\n\nProvider: ${options.provider}; model: ${options.model}. Copy values from .env.little.example into your environment${pull ? ". CLI sign-in stays in the LittleDB CLI configuration." : "; setup never reads or writes credentials."} Set LITTLE_DEMO=0 yourself to opt into real model calls. Next reads .env.local; terminal scripts need exported environment values.\n\nAgent definitions: ${agentDir}. Shared by CLI and web; Next's server-only initializer is outside agent.ts.${options.workflow ? ` The ${STARTER_WORKFLOW} workflow (workflows/${STARTER_WORKFLOW}) is wired into ${pull ? "the local runners" : "the agent"} as the ${STARTER_WORKFLOW} tool; the keyless model calls it, and smoke also runs it directly. It runs a fixed plan, so it needs no model. Replace the plan and its tool with your own steps, or swap \`plan\` for \`model\` to let a planner draft them. Its definition identity comes from its source files, so an edit is a new definition; there is no identity to bump by hand.` : ''}\n\nLocal persistence in .little-harness/ and .little-workflow/ assumes one local process and filesystem. This is not hosted or multi-tenant storage. The sample web API has no login, ignores browser userId/session ids, and chooses a fresh session per request. It refuses production live chat until you implement server-verified authentication and authorization. LITTLE_DEMO=1 explicitly enables keyless production smoke only. Add rate limits and a suitable durable host before deployment.\n\nExisting routes, scripts, configs, aliases, and env are preserved. Relative imports avoid alias assumptions. The server-only wrapper uses native Node loading from the project root for Little packages and shared definitions, avoiding bundling filesystem/native runtime internals. Keep the definitions present on disk. Setup does not rewrite your config.\n\nLittleDB mode lets a deployed project select the agent model. Local chat and smoke tests use the included keyless demo model. ${pull ? "Deploy uses the current LittleDB CLI sign-in." : "Sign-in and deployment are separate steps."}\n\n${pull ? "Edited generated files become conflicts." : "Rerun with identical options for a no-op. Edited generated files become conflicts."} Use --plan to preview. On an interrupted generation, inspect .little/setup-transaction.json and run \`npm create @little-stack@alpha -- --here --rollback\` from the project directory; only unchanged CLI-written bytes are restored. Dependency installs can leave node_modules/cache/lockfiles, which rollback preserves.\n`;
+  if (pull) desired["LITTLE.md"] += `
+## LittleDB agent
+
+The local runner and smoke load the pulled instructions from \`${agentDir}/instructions.md\`. LittleDB chooses the deployed model.
+
+Run \`${packageManager} run little:deploy\` to deploy this folder. The deployment uses your current LittleDB CLI sign-in. To refresh production files in an existing checkout, review your local edits and run \`littledb pull ${pull.name} ${agentDir} --force\`. This can overwrite pulled files. For a standard production deployment it also restores the agent folder's \`package.json\` and \`.gitignore\`. You can delete those two files and use the project-level files. After your code becomes production, use pull to refresh this project.
+`;
+  else desired["LITTLE.md"] += `
 ## Model mode and manual migration
 
 Current mode: ${options.littledb ? "LittleDB project-selected model. agent.ts intentionally has no model. Use little:agent for local chat, not little-harness test support (which requires a model)." : "Local model selection in agent.ts; the keyless demo is the default, LITTLE_DEMO=0 opts into live-model.ts."}
@@ -264,7 +286,7 @@ instructions.md is the agent's system prompt when agent.ts omits system; write o
   if (options.workflow) {
     const manifest = await readObject(root, "little-workflow.json");
     if (manifest?.workflows !== undefined && (!manifest.workflows || typeof manifest.workflows !== "object" || Array.isArray(manifest.workflows))) throw new Error("little-workflow.json workflows must be an object.");
-    const path = `./${agents}/support/workflows/${STARTER_WORKFLOW}`;
+    const path = `./${agentDir}/workflows/${STARTER_WORKFLOW}`;
     if (manifest?.workflows?.[STARTER_WORKFLOW] && manifest.workflows[STARTER_WORKFLOW] !== path) plan.conflicts.push(`Workflow manifest already registers ${STARTER_WORKFLOW} elsewhere.`);
     desired["little-workflow.json"] = json({ ...manifest, workflows: { ...manifest?.workflows, [STARTER_WORKFLOW]: path } });
   }
@@ -282,6 +304,22 @@ instructions.md is the agent's system prompt when agent.ts omits system; write o
     if (before !== null && !mergeFiles.includes(path)) {
       plan.conflicts.push(`${path}: ${oldState?.hashes[path] ? 'generated file was edited or its template changed' : 'file already exists'}. Choose another --route/--page or move it yourself.`);
     } else plan.files.push({ path, before, after });
+  }
+  if (pull) {
+    // A name can be valid in LittleDB and still collide with a generated path.
+    const agentPath = agentDir.toLowerCase();
+    if (Object.keys(desired).some(path => agentPath === path.toLowerCase() || agentPath.startsWith(path.toLowerCase() + "/"))) {
+      plan.conflicts.push(`${agentDir}: agent directory conflicts with a scaffold file.`);
+    }
+    for (const [file, bytes] of await pull.load()) {
+      const path = `${agentDir}/${file}`;
+      const before = await readContent(root, path, "base64");
+      const after = Buffer.from(bytes).toString("base64");
+      hashes[path] = digest(bytes);
+      if (before === after) continue;
+      if (before !== null) plan.conflicts.push(`${path}: file already exists with different contents. Use littledb pull to refresh an existing project.`);
+      else plan.files.push({ path, before, after, encoding: "base64" });
+    }
   }
   const stateAfter = json({ schema: 1, options: savedOptions(options), hashes });
   const stateBefore = await readText(root, STATE);

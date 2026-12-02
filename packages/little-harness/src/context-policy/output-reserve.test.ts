@@ -31,7 +31,7 @@ it("sends the same effective output bound to the host and provider for generate/
       return { store: inMemoryContextCheckpointStore(), model: { providerId: "fixture", modelId: "fixture", maxOutputTokens: 9999 } };
     } };
     const harness = createHarness({ host, model, runtime: { bash: false }, maxOutputTokens: 1000,
-      contextPolicy: { triggerTokens: 10000, summaryModel: false }, turnOptions: () => ({ maxOutputTokens: 2000 }) });
+      contextPolicy: { compressAt: 10000, summaries: false }, turnOptions: () => ({ maxOutputTokens: 2000 }) });
     await generateHarness({ harness, prompt: "Hi", session: "generate" });
     const stream = streamHarness({ harness, prompt: "Hi", session: "stream", maxOutputTokens: 3000 });
     for await (const _ of stream.toUIMessageStream()) { /* Drain synthetic stream. */ }

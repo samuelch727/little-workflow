@@ -417,9 +417,9 @@ async function runAiGenerateStep(
     measuredInput = contextInputRequest(runtime, ctx.session.runId, { messages: facing, system, tools });
     // A direct step has only its current input/repair note: measure the real rendered
     // prompt, but never summarize either as an earlier conversation turn.
-    await compactContext({ policy: { ...options.contextPolicy, summaryModel: false }, runtime,
+    await compactContext({ policy: { ...options.contextPolicy, summaries: false }, runtime,
       sessionId: ctx.session.runId, messages: facing as unknown as import("ai").ModelMessage[],
-      system, tools, signal: ctx.abortSignal });
+      system, tools, signal: ctx.abortSignal, preserveWorkflowInput: true });
   }
   const request = {
     model: ctx.model.modelId,
@@ -574,7 +574,7 @@ async function runModelLikeTask(
     // into Workflow's durable wire format. Calls/task input and replay identities stay exact.
     const facing = contextRuntime ? toAiSdkMessages({ messages, step: "step" in task ? task.step : taskDescriptor }) : [];
     const projected = contextRuntime ? await compactContext({
-      policy: options.contextPolicy ? { ...options.contextPolicy, summaryModel: false } : false,
+      policy: options.contextPolicy ? { ...options.contextPolicy, summaries: false } : false,
       runtime: contextRuntime, sessionId: ctx.session.runId,
       messages: facing as unknown as import("ai").ModelMessage[], system, tools, signal: ctx.abortSignal,
       projectCompletedWorkflowRounds: true,

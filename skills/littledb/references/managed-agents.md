@@ -87,11 +87,16 @@ failure separately from upload success. A partial workspace failure leaves
 successful agents deployed; inspect every result and retry the failed work.
 Unchanged versions can be reused on rerun.
 
-Deploy retains the agent's source folder by default. Use `--no-source` to skip
-retaining it. `npx @little-stack/littledb@alpha pull support ./support` retrieves
-the production deployment's source and the live managed instructions available
-to the signed-in management key. The command lists local changes and requires
+Deploy retains the agent's source folder by default and excludes `.little-harness/`
+and `.little-workflow/` at any depth. Use `--no-source` to skip retaining it.
+`npx @little-stack/littledb@alpha pull support ./support` retrieves
+the production deployment's source and the live managed instructions and knowledge
+available to the signed-in management key. Stored originals and inline text files
+are written under `knowledge/`. The command lists local changes and requires
 `--force` to replace differing files.
+If pull reports local `.little-workflow` state in an older deployment, redeploy
+the production branch from the original agent folder with the updated CLI and
+retry pull.
 
 `--rotate-tracing-key` explicitly replaces the project's tracing key and
 invalidates the old copy, potentially affecting another app. Do not run it as

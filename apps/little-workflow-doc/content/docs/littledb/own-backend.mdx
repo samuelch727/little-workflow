@@ -111,6 +111,7 @@ client:
 ```ts title="lib/support-agent.ts"
 import { anthropic } from "@ai-sdk/anthropic";
 import { createHarness, localHost } from "@little-stack/harness";
+import type { ManagedTurnLike } from "@little-stack/littledb";
 import { z } from "zod";
 import { db } from "./littledb";
 import { listOrders } from "./tools";
@@ -128,6 +129,8 @@ export const support = db.managedHarness({
   bootstrap: { system: "You are the support assistant for Example Shop. Answer briefly.", model: "fast" },
   schema: z.object({ system: z.string().min(1), model: z.enum(["fast", "smart"]) }),
   models,
+  // Who each turn was for, shown on its trace. From what the chat route passed.
+  trace: { userId: ({ extraBody }: ManagedTurnLike<SupportContext>) => extraBody?.userId },
 });
 
 export const supportAgent = createHarness({
@@ -136,7 +139,6 @@ export const supportAgent = createHarness({
   tools: { listOrders },
   turnOptions: support.turnOptions, // Resolves the version and sends the trace.
   memory: db.memory.layers<SupportContext>({
-    subject: "support-desk", // The same slug. Optional from 0.2.0-alpha.7.
     keys: ({ extraBody }) => ({ person: extraBody?.userId, project: extraBody?.projectId }),
     name: ({ extraBody }) => extraBody?.name,
   }),
@@ -148,7 +150,8 @@ export const supportAgent = createHarness({
 | `slug` | The agent's name in LittleDB. The first turn creates it under **Agents & Workflows**. | |
 | `bootstrap` | The prompt and model in your code. It becomes version 1, and it runs when LittleDB cannot be reached. | [Let LittleDB manage the prompt](/docs/littledb/harness#let-littledb-manage-the-prompt) |
 | `schema` and `models` | What a version may hold, and the models a version may pick. | [The content shape](/docs/littledb/harness#the-content-shape) |
-| `SupportContext` | The type of `extraBody`. The host and the memory declaration both take it. | |
+| `SupportContext` | The type of `extraBody`. The host, the memory declaration and `trace.userId` all take it. | |
+| `trace.userId` | Names the person on each trace. Return your app's own ID for the person, the same value memory reads as `person`, and never an email or a name. From `0.2.0-alpha.7`. | [Tracer options](/docs/littledb/harness#tracer-options) |
 | `memory` | Names the keys that pick each person's and each project's memory. It does nothing until you attach a layer to the agent in LittleDB. | [Managed memory](/docs/littledb/memory) |
 
 A tool reads the same `extraBody` with `harnessToolContext`. This one lists the
@@ -277,7 +280,8 @@ a new conversation.
 3. In LittleDB, open **Agents & Workflows**. `support-desk` is there, with
    version 1 holding the prompt from your `bootstrap`.
 4. Open **Traces** and select the new trace. It shows the question, the reply,
-   each model and tool call, and the version that ran.
+   each model and tool call, and the version that ran. The **User** row shows
+   the ID of the person who is signed in.
 5. Open **Sessions**. The chat is one session, named `<user ID>:<chat ID>`.
 
 From here, a change to the prompt in LittleDB reaches the next new chat with no
@@ -318,34 +322,6 @@ await fetch("/api/feedback", {
 LittleDB stores it on the trace of that chat's latest turn.
 [User feedback](/docs/littledb/feedback) has ratings, surveys and feedback on one
 message.
-
-## 7. Name the person on each trace
-
-From `0.2.0-alpha.7`, a trace can say who the turn was for. Add a `trace.userId`
-function to `db.managedHarness` in `lib/support-agent.ts`. It receives the turn,
-with the `extraBody` your chat route filled in step 3:
-
-```ts
-import type { ManagedTurnLike } from "@little-stack/littledb";
-
-export const support = db.managedHarness({
-  slug: "support-desk",
-  bootstrap: { system: "You are the support assistant for Example Shop. Answer briefly.", model: "fast" },
-  schema: z.object({ system: z.string().min(1), model: z.enum(["fast", "smart"]) }),
-  models,
-  // Who each turn was for, from what the chat route passed.
-  trace: { userId: ({ extraBody }: ManagedTurnLike<SupportContext>) => extraBody?.userId },
-});
-```
-
-Send a message and open its trace. The **User** row now shows the person's ID.
-
-Return your app's own ID for the person, the same value memory reads as
-`person`. Never return an email or a name. When the function returns nothing,
-the trace is sent without a user.
-
-Earlier alphas take one fixed string as `trace.userId`. That suits a server
-that acts for a single person.
 
 ## Without LittleDB
 

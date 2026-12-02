@@ -2,6 +2,7 @@ export const HARNESS_EVENT_TYPES = [
   "harness.context.attempt",
   "harness.context.checkpoint",
   "harness.context.input_usage",
+  "harness.context.learned_limit",
   "harness.snapshot.catalog_presented",
   "harness.snapshot.file_opened",
   "harness.snapshot.tool_effect",

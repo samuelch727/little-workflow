@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { mkdtemp, rm, mkdir, readFile, symlink, truncate, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, rm, mkdir, readdir, readFile, symlink, truncate, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, lstat: vi.fn(fs.lstat) };
+});
 
 const bundle = (folder: string, name = "support") => ({
   name,
@@ -195,6 +200,187 @@ test("agents code-editing rejects invalid arguments before sending a request", a
   expect(requests).toEqual([]);
 });
 
+function contextCli(url: string, credentials: NodeJS.ProcessEnv = {
+  LITTLEDB_MANAGEMENT_KEY: "ldbm_synthetic_test", LITTLEDB_PROJECT: "fixture",
+}) {
+  const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+  return (...args: string[]) => promisify(execFile)(process.execPath, [cli, ...args], {
+    env: { HOME: home, LITTLEDB_URL: url, ...credentials },
+    timeout: 10_000,
+  });
+}
+
+test("the built CLI lists model limit provenance and only changes selected overrides", async () => {
+  const checkedAt = "2026-12-01";
+  const model = "fixture/Upstream/CaseSensitive";
+  const other = "fixture/Other";
+  const limits = {
+    context: { tokens: 24000, source: "you", checkedAt },
+    output: { tokens: 5000, source: "you", checkedAt },
+    fetched: {
+      context: { tokens: 32000, source: "provider", checkedAt },
+      output: { tokens: 4000, source: "models.dev", checkedAt, url: "https://models.dev/api.json" },
+    },
+  };
+  const otherLimits = { context: { tokens: 128000, source: "guess", checkedAt } };
+  const modelEntry = { id: model, paidBy: "key", sweep: false, contextTokens: 24000, outputTokens: 5000 };
+  const otherEntry = { id: other, paidBy: "key", sweep: true };
+  const { url, requests } = await service((_path, _body, method, headers) => {
+    if (headers.authorization !== "Bearer ldbm_synthetic_test" || headers["x-littledb-project"] !== "fixture") {
+      return { status: 403, body: { error: { message: "Expected the synthetic project login" } } };
+    }
+    return { body: method === "GET" ? {
+      settings: { agentModels: { default: model, newModelCheck: false, models: [modelEntry, otherEntry] } },
+      agentModels: { choices: [{ ...modelEntry, limits, label: "Fixture" }, { ...otherEntry, limits: otherLimits }] },
+    } : { ok: true } };
+  });
+  const run = contextCli(url);
+  const json = await run("models", "limits", "--json");
+  expect(json.stderr).toBe("");
+  expect(JSON.parse(json.stdout)).toEqual([{ id: model, limits }, { id: other, limits: otherLimits }]);
+  const human = (await run("models", "limits")).stdout;
+  expect(human).toContain("24000 tokens (you, checked 2026-12-01)");
+  expect(human).toContain("4000 tokens (models.dev, checked 2026-12-01, https://models.dev/api.json)");
+  expect(human).toContain("Auto context    32000 tokens (provider");
+  expect(human).toContain("Output limit    unknown");
+  await run("models", "limit", model, "--context", "64000");
+  await run("models", "limit", model, "--output", "auto");
+  const get = { path: "/v1/settings", method: "GET", body: undefined };
+  const patch = (entry: object) => ({
+    path: "/v1/settings", method: "PATCH",
+    body: { agentModels: { default: model, newModelCheck: false, models: [entry, otherEntry] } },
+  });
+  expect(requests).toEqual([get, get, get, patch({ ...modelEntry, contextTokens: 64000 }), get, patch({ ...modelEntry, outputTokens: null })]);
+});
+
+test("the built CLI keeps model limits and checks when editing the model list", async () => {
+  const old = { id: "fixture/old", paidBy: "key", sweep: false, contextTokens: 64000, outputTokens: 3000 };
+  const other = { id: "fixture/other", paidBy: "key", sweep: true, outputTokens: 8000 };
+  const { url, requests } = await service((_path, _body, method) => ({ body: method === "GET" ? {
+    settings: { agentModels: { default: other.id, newModelCheck: false } },
+    agentModels: { choices: [old, other] },
+  } : { ok: true } }));
+  const run = contextCli(url);
+  await run("models", "add", old.id);
+  await run("models", "rm", old.id);
+  expect(requests.filter(({ method }) => method === "PATCH").map(({ body }) => body)).toEqual([
+    { agentModels: { default: other.id, newModelCheck: false, models: [other, old] } },
+    { agentModels: { default: other.id, newModelCheck: false, models: [other] } },
+  ]);
+});
+
+test("the built CLI reads and updates project and agent context using the settled wire shape", async () => {
+  const project = { contextPolicy: { keepRecentTokens: 2000, summaries: true }, maxOutputTokens: 8000 };
+  const agent = {
+    agent: { contextPolicy: { summaries: false } },
+    effective: { contextPolicy: { summaries: false }, contextFrom: "agent", maxOutputTokens: 8000, maxOutputFrom: "project" },
+  };
+  const inherits = {
+    agent: {},
+    effective: { contextPolicy: {}, contextFrom: "default", maxOutputTokens: null, maxOutputFrom: "default" },
+  };
+  const { url, requests } = await service((path, _body, method, headers) => {
+    if (headers.authorization !== "Bearer ldb_synthetic_test" || headers["x-littledb-project"] !== undefined) {
+      return { status: 403, body: { error: { message: "Expected the synthetic project key" } } };
+    }
+    if (method === "GET") return { body: path === "/v1/settings" ? { settings: project } : {
+      agents: [{ slug: "support", context: agent }, { slug: "true", context: inherits }],
+    } };
+    return { body: {} };
+  });
+  const run = contextCli(url, { LITTLEDB_API_KEY: "ldb_synthetic_test", LITTLEDB_PROJECT: "ignored" });
+  expect(JSON.parse((await run("context", "--json")).stdout)).toEqual({
+    contextPolicy: project.contextPolicy, contextFrom: "project", maxOutputTokens: 8000, maxOutputFrom: "project",
+  });
+  expect(JSON.parse((await run("context", "--json", "--agent", "support")).stdout)).toEqual(agent);
+  const human = (await run("context", "--agent", "support")).stdout;
+  expect(human).toContain("Compression  on (agent)");
+  expect(human).toContain("Max output   8000 tokens (project, used where the agent's code sets none)");
+  expect((await run("context", "--agent", "true")).stdout).toContain(
+    "Compression  on (LittleDB's default, used where the agent's code sets none)",
+  );
+  await run("context", "set", "--compress-at", "92.5%", "--max-summary-cost", "0", "--summaries", "off");
+  await run("context", "set", "--max-output", "none");
+  await run("context", "set", "--inherit");
+  await run("context", "set", "--agent", "support", "--compress-at", "32000", "--keep", "1400");
+  await run("context", "set", "--agent", "support", "--off", "--max-output", "3000");
+  await run("context", "set", "--agent", "support", "--inherit");
+  const settings = "/v1/settings";
+  const agents = "/v1/agent-models";
+  const subject = "/v1/subjects/harness%3Asupport/context";
+  const get = (path: string) => ({ path, method: "GET", body: undefined });
+  const patch = (body: object) => ({ path: settings, method: "PATCH", body });
+  const put = (body: object) => ({ path: subject, method: "PUT", body });
+  expect(requests).toEqual([
+    get(settings), get(agents), get(agents), get(agents),
+    get(settings), patch({ contextPolicy: { keepRecentTokens: 2000, summaries: false, compressAt: "92.5%", maxSummaryCostUsdPerChat: 0 } }),
+    patch({ maxOutputTokens: null }),
+    patch({ contextPolicy: null, maxOutputTokens: null }),
+    get(agents), put({ contextPolicy: { summaries: false, compressAt: 32000, keepRecentTokens: 1400 } }),
+    put({ contextPolicy: false, maxOutputTokens: 3000 }),
+    put({ contextPolicy: null, maxOutputTokens: null }),
+  ]);
+}, 30_000);
+
+test("the built CLI exposes LittleDB refusals and stops on rejected reads", async () => {
+  const { url, requests } = await service((path, _body, method, headers) => {
+    const key = headers.authorization;
+    if (key === "Bearer ldb_invalid") return { status: 401, body: { error: { message: "Invalid API key." } } };
+    if (key === "Bearer ldb_read" && method !== "GET") {
+      const scope = method === "PATCH" ? "admin" : "write";
+      return { status: 403, body: { error: { message: `This needs the "${scope}" permission.` } } };
+    }
+    if (key === "Bearer ldb_write" && method === "GET") {
+      return { status: 403, body: { error: { message: 'This needs the "read" permission.' } } };
+    }
+    if (method === "PATCH") return { status: 400, body: { error: { message: "Invalid settings." } } };
+    if (path.includes("missing")) return { status: 404, body: { error: { message: "Subject not found." } } };
+    return { body: {} };
+  });
+  const run = (key: string) => contextCli(url, { LITTLEDB_API_KEY: key });
+  await expect(run("ldb_invalid")("models", "limits")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("LittleDB 401: Invalid API key.") });
+  await expect(run("ldb_read")("context", "set", "--off")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('LittleDB 403: This needs the "admin" permission.') });
+  await expect(run("ldb_read")("context", "set", "--agent", "support", "--off")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('LittleDB 403: This needs the "write" permission.') });
+  await expect(run("ldb_write")("context", "set", "--agent", "support", "--compress-at", "90%")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('LittleDB 403: This needs the "read" permission.') });
+  await run("ldb_write")("context", "set", "--agent", "support", "--max-output", "2000");
+  await expect(run("ldb_write")("context", "set", "--agent", "missing", "--off")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("LittleDB 404: Subject not found.") });
+  await expect(run("ldb_admin")("context", "set", "--off")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("LittleDB 400: Invalid settings.") });
+  expect(requests.map(({ method }) => method)).toEqual(["GET", "PATCH", "PUT", "GET", "PUT", "PUT", "PATCH"]);
+}, 30_000);
+
+test("the built CLI refuses invalid context and model flags without HTTP requests", async () => {
+  const { url, requests } = await service(() => ({ body: {} }));
+  const run = contextCli(url);
+  await expect(run("context", "set", "--agent", "support", "--max-output", "none")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Use --inherit") });
+  await expect(run("context", "set", "--off", "--agent")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("--agent needs a valid agent name.") });
+  await expect(run("context", "set", "--inherit", "--max-output", "2000")).rejects.toMatchObject({ code: 1 });
+  await expect(run("context", "set", "--off", "--compress-at", "90%")).rejects.toMatchObject({ code: 1 });
+  await expect(run("context", "set", "--compress-at", "101%")).rejects.toMatchObject({ code: 1 });
+  await expect(run("models", "limit", "fixture/model", "--context", "10000001")).rejects.toMatchObject({ code: 1 });
+  await expect(run("models", "limit", "fixture/model")).rejects.toMatchObject({ code: 1 });
+  expect(requests).toEqual([]);
+}, 30_000);
+
+test("the built CLI prints exact context and model-limit help without HTTP requests", async () => {
+  const { url, requests } = await service(() => ({ body: {} }));
+  const run = contextCli(url);
+  const usages = [
+    ["models limits [--json]", "Show each allowed model's context window, output limit, and sources.", ["models", "limits"]],
+    ["models limit <provider/model> [--context <tokens|auto>] [--output <tokens|auto>]", "Set at least one model limit. Use auto to clear that override.", ["models", "limit"]],
+    ["context [--agent <name>] [--json]", "Show the project or agent context policy, output cap, and their sources.", ["context"]],
+    ["context set [--agent <name>] [--compress-at <tokens|N%>] [--keep <tokens>] [--summaries on|off] [--max-summary-cost <usd>] [--max-output <tokens|none>] [--off|--inherit]", "Change the named settings. Use --off to turn compression off, --inherit alone to clear the policy and output cap, or --max-output none to clear only the project output cap.", ["context", "set"]],
+  ] as const;
+  const globalHelp = (await run("--help")).stdout;
+  for (const [usage, summary, args] of usages) {
+    expect(globalHelp).toContain(`  ${usage}\n`);
+    expect(await run(...args, "--help")).toMatchObject({
+      stdout: `Usage: littledb ${usage}\n${summary}\n`,
+      stderr: "",
+    });
+  }
+  expect(requests).toEqual([]);
+});
+
 function deployed(reporting: unknown) {
   return {
     deployment: { number: 3 },
@@ -213,28 +399,43 @@ function fixtureGit(cwd: string, ...args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore" });
 }
 
-test("ordinary deploy retains nested source, skips excluded files, and uploads only new bytes", async () => {
+test.each([true, false])("deploy retains nested source and skips local state with Git=%s", async (git) => {
   const folder = join(home, "support");
   await mkdir(join(folder, "tools"), { recursive: true });
-  fixtureGit(folder, "init", "-q");
+  if (git) fixtureGit(folder, "init", "-q");
   const agent = Buffer.from("synthetic agent");
   const tool = Buffer.from([1, 0, 2, 255]);
   await writeFile(join(folder, "agent.ts"), agent);
   await writeFile(join(folder, "tools", "fixture.bin"), tool);
   await writeFile(join(folder, "tools", "duplicate.bin"), tool);
   for (const path of [".env.sample", ".dev.vars", ".npmrc", "synthetic.pem"]) await writeFile(join(folder, path), "synthetic exclusion");
-  for (const dir of ["knowledge", "node_modules", "dist"]) {
-    await mkdir(join(folder, dir));
+  for (const dir of ["knowledge", "node_modules", "dist", ".little-harness", ".little-workflow", "tools/.Little-Workflow/artifacts"]) {
+    await mkdir(join(folder, dir), { recursive: true });
     await writeFile(join(folder, dir, "ignored.txt"), "synthetic exclusion");
   }
   await symlink(join(home, "outside.txt"), join(folder, "linked.txt"));
   await writeFile(join(home, "outside.txt"), "synthetic outside file");
   const previous = sourceEntry("agent.ts", agent);
+  const legacy = sourceEntry("nested/.little-workflow/events.db", tool);
   const { requests } = await service(() => ({ body: deployed(undefined) }), (_, body, method) => ({
-    body: method === "GET" ? { source: [previous] } : sourceEntry("unused", body),
+    body: method === "GET" ? { source: [previous, legacy] } : sourceEntry("unused", body),
   }));
   output();
-  await main(["deploy", folder]);
+  if (git) await main(["deploy", folder]);
+  else {
+    const { lstat: realLstat } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    // Some runners place a Git marker above the temporary fixture. Model a standalone folder.
+    const ancestorMarkers = new Set<string>();
+    for (let dir = dirname(home); ; dir = dirname(dir)) {
+      ancestorMarkers.add(join(dir, ".git"));
+      if (dir === dirname(dir)) break;
+    }
+    await vi.mocked(lstat).withImplementation(async (path) => {
+      if (typeof path === "string" && ancestorMarkers.has(path))
+        throw Object.assign(new Error("No Git marker"), { code: "ENOENT" });
+      return realLstat(path);
+    }, () => main(["deploy", folder]));
+  }
   expect(requests.filter(({ path, method }) => path.endsWith("/deployments/source") && method === "POST")
     .map(({ body }) => body)).toEqual([tool]);
   expect(requests.find(({ path }) => path.endsWith("/deployments"))?.body.manifest.source).toEqual([
@@ -257,6 +458,8 @@ test("deploy honors Git's standard excludes within a nested agent in a linked wo
   await writeFile(join(repo, agentDir, ".gitignore"), "notes/*.db\n");
   await writeFile(join(repo, agentDir, "tracked.note"), "synthetic tracked file");
   await writeFile(join(repo, agentDir, ".env.fixture"), "synthetic denied file");
+  await mkdir(join(repo, agentDir, "notes", ".little-workflow"));
+  await writeFile(join(repo, agentDir, "notes", ".little-workflow", "events.db"), "synthetic tracked workflow state");
   fixtureGit(repo, "add", "-f", "--", ".");
   fixtureGit(repo, "-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false",
     "commit", "-qm", "seed synthetic worktree");
@@ -267,7 +470,6 @@ test("deploy honors Git's standard excludes within a nested agent in a linked wo
   fixtureGit(repo, "config", "core.excludesFile", excludes);
   await writeFile(join(repo, ".git", "info", "exclude"), "locally-excluded.txt\n");
   const folder = join(checkout, agentDir);
-  await mkdir(join(folder, "notes"));
   const ignored = ["folder.cache", "untracked.note", "notes/placeholder.db", "locally-excluded.txt", "globally-excluded.txt"];
   for (const path of ignored) await writeFile(join(folder, path), "synthetic ignored content");
   await writeFile(join(checkout, "outside.txt"), "synthetic sibling file");
@@ -365,6 +567,104 @@ test("pull chooses production files and live instructions, and asks before repla
   const incomplete = join(home, "incomplete");
   await expect(main(["pull", "support", incomplete])).rejects.toThrow("Invalid knowledge export file");
   await expect(readFile(join(incomplete, "agent.ts"))).rejects.toHaveProperty("code", "ENOENT");
+});
+
+test.each([".little-workflow/events.db", "tools/.Little-Workflow/artifacts/run.txt"])(
+  "pull refuses legacy workflow state at %s before downloading or writing files",
+  async (path) => {
+    const folder = join(home, "pulled");
+    await mkdir(folder);
+    await writeFile(join(folder, "agent.ts"), "synthetic local agent");
+    const source = [sourceEntry("agent.ts", Buffer.from("synthetic remote agent")),
+      sourceEntry(path, Buffer.from("synthetic workflow state"))];
+    const { requests } = await service(() => ({ body: { deployment: "dep_fixture", managed: false, source } }));
+    output();
+
+    await expect(main(["pull", "support", folder, "--force"]))
+      .rejects.toThrow("Redeploy the production branch from the original agent folder with an updated LittleDB CLI, then retry pull.");
+    expect(requests.map(({ path }) => path)).toEqual(["/v1/agents/support/pull"]);
+    expect(await readdir(folder)).toEqual(["agent.ts"]);
+    expect(await readFile(join(folder, "agent.ts"), "utf8")).toBe("synthetic local agent");
+  },
+);
+
+test("the built CLI pulls mixed knowledge byte for byte and redeploys the folder unchanged", async () => {
+  const folder = join(home, "support");
+  const agent = Buffer.from(`import { createHarness, localHost } from "@little-stack/harness";
+export const managed = { bootstrap: {}, resolveOnly: true, knowledge: true };
+export default createHarness({ host: localHost() });\n`);
+  const instructions = "Synthetic live instructions.\r\n";
+  const stored = Buffer.from([0, 4, 255, 1]);
+  const text = "\ufeffSynthetic inline café 雪 🐈\r\n";
+  const agentFile = sourceEntry("agent.ts", agent);
+  const storedFile = sourceEntry("nested/original.dat", stored);
+  const inlineFile = { ...sourceEntry("guide.md", Buffer.from(text)), kind: "inline", text };
+  const agentPath = "/v1/agents/support";
+  const deploymentPath = `${agentPath}/deployments/dep_fixture`;
+  const sourcePath = `${deploymentPath}/source/${agentFile.sha256}`;
+  const storedPath = `${deploymentPath}/pull/ver_fixture/knowledge/${storedFile.sha256}`;
+  const { url, requests } = await service((path, _body, method) => {
+    if (path === `${agentPath}/pull`) return { body: {
+      deployment: "dep_fixture", managed: true, source: [agentFile],
+      content: { version: "ver_fixture", instructions, knowledge: [storedFile, inlineFile] },
+    } };
+    if (path === sourcePath) return { body: agent };
+    if (path === storedPath) return { body: stored };
+    if (path === `${agentPath}/deployments` && method === "POST") return { body: deployed(undefined) };
+    return { status: 404, body: {} };
+  }, (_path, body, method) => method === "GET" ? { body: { source: [agentFile] } }
+    : { body: sourceEntry("instructions.md", body) });
+  // Resolve the real local SDK dependencies without adding files to the pulled folder.
+  await symlink(fileURLToPath(new URL("../../node_modules", import.meta.url)), join(home, "node_modules"), "dir");
+  fixtureGit(home, "init", "-q");
+  const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+  const run = (...args: string[]) => promisify(execFile)(process.execPath, [cli, ...args], {
+    cwd: home, env: { PATH: process.env.PATH, HOME: home, LITTLEDB_URL: url, LITTLEDB_AGENTS_URL: url,
+      LITTLEDB_MANAGEMENT_KEY: "ldbm_synthetic_test", LITTLEDB_PROJECT: "project" }, timeout: 10_000,
+  });
+  const pull = await run("pull", "support", folder);
+  expect(pull.stdout).toContain("Pulled 4 file(s)");
+  expect(pull.stdout + pull.stderr).not.toContain("Synthetic inline");
+  expect(pull.stderr).toBe("");
+  expect(requests.map(({ path }) => path)).toEqual([`${agentPath}/pull`, sourcePath, storedPath]);
+  const readFolder = () => Promise.all(["agent.ts", "instructions.md", `knowledge/${storedFile.path}`, `knowledge/${inlineFile.path}`]
+    .map((path) => readFile(join(folder, path))));
+  const pulled = await readFolder();
+  expect(pulled).toEqual([agent, Buffer.from(instructions), stored, Buffer.from(text)]);
+
+  const redeploy = await run("deploy", folder);
+  expect(redeploy.stdout).toContain("Deployed support v3 to main.");
+  expect(redeploy.stderr).toBe("");
+  expect(requests.slice(3).map(({ method, path }) => `${method} ${path}`)).toEqual([
+    `GET ${agentPath}/deployments/source`, `POST ${agentPath}/deployments/source`, `POST ${agentPath}/deployments`,
+  ]);
+  expect(requests[4]?.body).toEqual(Buffer.from(instructions));
+  expect(requests[5]?.body.manifest).toMatchObject({ managed: true, managedKnowledge: true,
+    source: [agentFile, sourceEntry("instructions.md", Buffer.from(instructions))] });
+  expect(await readFolder()).toEqual(pulled);
+}, 30_000);
+
+test.each([
+  { fields: { kind: "future", sha256: undefined }, error: "Unknown knowledge export file kind" },
+  { fields: { kind: "inline" }, error: "Invalid inline knowledge text" },
+  { fields: { kind: "inline", text: "\ud800" }, error: "Invalid inline knowledge text" },
+  { fields: { kind: "inline", text: "different" }, error: "Inline knowledge did not match" },
+  { fields: { kind: "inline", text: "tampered" }, error: "Inline knowledge did not match" },
+  { fields: { kind: "inline", text: "original", path: "../outside.md" }, error: "Invalid knowledge export file" },
+  { fields: { kind: "inline", text: "original", path: "\ud800.md" }, error: "Invalid knowledge export file" },
+  { fields: { kind: "inline", text: "original", path: "STORED.MD" }, error: "conflicting file or directory paths" },
+])("pull rejects invalid knowledge before writing ($error)", async ({ fields, error }) => {
+  const folder = join(home, "pulled");
+  const data = Buffer.from("original");
+  const { requests } = await service(() => ({ body: {
+    deployment: "dep_fixture", managed: true, source: [sourceEntry("agent.ts", data)],
+    content: { version: "ver_fixture", instructions: null, knowledge: [
+      sourceEntry("stored.md", data), { ...sourceEntry("inline.md", data), ...fields },
+    ] },
+  } }));
+  await expect(main(["pull", "support", folder])).rejects.toThrow(error);
+  expect(requests).toHaveLength(1);
+  await expect(readFile(join(folder, "agent.ts"))).rejects.toHaveProperty("code", "ENOENT");
 });
 
 test.each([
@@ -734,6 +1034,6 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.7 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.8 status support",
   );
 });

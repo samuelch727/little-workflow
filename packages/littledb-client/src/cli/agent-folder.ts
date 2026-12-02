@@ -167,11 +167,18 @@ export async function captureAgentSource(folder: string): Promise<{ source: Capt
   }
 }
 
-type PullFile = SourceFile & { load: () => Promise<Uint8Array> };
+export type PullFile = SourceFile & { load: () => Promise<Uint8Array> };
 
 export function inlinePullFile(path: string, text: string): PullFile {
   const data = Buffer.from(text);
   return { path, bytes: data.length, sha256: fileHash(data), load: async () => data };
+}
+
+export async function readPullFile(file: PullFile): Promise<Uint8Array> {
+  const data = await file.load();
+  if (data.byteLength !== file.bytes || fileHash(data) !== file.sha256)
+    throw new CliError("A downloaded file did not match its deployment.");
+  return data;
 }
 
 export async function writeAgentFolder(
@@ -196,10 +203,7 @@ export async function writeAgentFolder(
   // Verify every file before touching the target folder.
   const verified = [];
   for (const change of changes) {
-    const data = await change.file.load();
-    if (data.byteLength !== change.file.bytes || fileHash(data) !== change.file.sha256)
-      throw new CliError("A downloaded file did not match its deployment.");
-    verified.push({ ...change, data });
+    verified.push({ ...change, data: await readPullFile(change.file) });
   }
   for (const { path, exists, data } of verified) {
     const dir = dirname(path);

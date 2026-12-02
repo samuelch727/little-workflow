@@ -10,7 +10,7 @@ it("passes short image/file input through without cloning URLs/binary data or ca
   ]) {
     const messages = [{ role: "user", content }] as ModelMessage[];
     const r = runtime();
-    const projected = await compactContext({ runtime: r, sessionId: "s", messages, policy: { triggerTokens: 24000, maxCompactionCostUsdPerSession: 1 } });
+    const projected = await compactContext({ runtime: r, sessionId: "s", messages, policy: { compressAt: 24000, maxSummaryCostUsdPerChat: 1 } });
     expect(projected).toBe(messages);
     expect(r.summarize).not.toHaveBeenCalled();
     expect(await r.store.list!()).toEqual([]);
@@ -25,11 +25,13 @@ it("reclaims old text while retaining all media, and stops if retained input exc
     media,
   ];
   const r = runtime();
-  const projected = await compactContext({ runtime: r, sessionId: "s", messages, policy: { triggerTokens: 2000, keepLastTurns: 1, maxCompactionCostUsdPerSession: 1 } });
+  const projected = await compactContext({ runtime: r, sessionId: "s", messages, policy: { compressAt: 2000, keepRecentTokens: 0, maxSummaryCostUsdPerChat: 1 } });
   expect(projected.at(-1)).toBe(media);
   expect(JSON.stringify(projected)).toContain("canonical result c");
   expect(r.summarize).not.toHaveBeenCalled();
   expect(await r.store.list!()).toEqual([]);
-  await expect(compactContext({ runtime: r, sessionId: "s", messages: [...messages, { role: "user", content: "required ".repeat(5000) }], policy: { triggerTokens: 2000, keepLastTurns: 1 } })).rejects.toThrow("unbudgeted_multimodal_input");
+  await expect(compactContext({ runtime: r, sessionId: "s", messages, system: "pinned".repeat(20_000),
+    policy: { compressAt: 2000, keepRecentTokens: 0 },
+  })).rejects.toThrow("unbudgeted_multimodal_input");
   expect((messages[2] as any).content[0].output.value).toBe("data ".repeat(1500));
 });

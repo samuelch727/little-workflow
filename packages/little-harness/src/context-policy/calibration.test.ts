@@ -12,7 +12,7 @@ const history = (value: string): ModelMessage[] => [
   { role: "tool", content: [{ type: "tool-result", toolCallId: "c", toolName: "lookup", output: { type: "text", value } }] },
   { role: "assistant", content: "done" }, { role: "user", content: "current" },
 ];
-const policy = { triggerTokens: 2400, keepLastTurns: 1, summaryModel: false as const };
+const policy = { compressAt: 2300, keepRecentTokens: 0, summaries: false as const };
 
 for (const [text, ratio] of [["English text ".repeat(450), 1 / 4], ["廣東話內容".repeat(400), 1 / 3]] as const) {
   it(`uses measured per-request input/bytes for the soft trigger (${ratio})`, async () => {
@@ -31,15 +31,18 @@ for (const [text, ratio] of [["English text ".repeat(450), 1 / 4], ["廣東話�
     expect(checkpoint.beforeTokens).toBe(Math.ceil(checkpoint.beforeBytes! * inputTokens / request.requestBytes));
   });
 }
-it("keeps cold start and the hard bound conservative; rejects invalid/cross-session/model samples", async () => {
+it("counts cold starts and hard bounds in tokens and rejects invalid/cross-session/model samples", async () => {
   const runtime = { model, store: inMemoryContextCheckpointStore() };
-  const messages = history("text ".repeat(1200));
+  const messages = history("text ".repeat(1700));
   expect(await compactContext({ runtime, sessionId: "s", messages, policy })).not.toEqual(messages);
   const request = contextInputRequest(runtime, "s", { messages });
   await recordContextInputUsage(runtime, request, { usage: { inputTokens: 100 } });
   const hardRuntime = { ...runtime, model: { ...model, contextWindow: { tokens: 7000, source: "fixture" } } };
   const required: ModelMessage[] = [{ role: "user", content: "x".repeat(9000) }];
-  await expect(compactContext({ runtime: hardRuntime, sessionId: "s", policy, messages: required })).rejects.toMatchObject({ reason: "irreducible_context", tokens: contextRequestBytes({ messages: required }) });
+  expect(await compactContext({ runtime: hardRuntime, sessionId: "s", policy, messages: required })).toBe(required);
+  await expect(compactContext({ runtime: hardRuntime, sessionId: "s", policy, messages: required,
+    system: "pinned".repeat(300_000),
+  })).rejects.toMatchObject({ reason: "irreducible_context", limit: 7000 });
   const foreign = { ...request, sessionId: "other", inputTokens: 1 };
   const foreignStore = { ...inMemoryContextCheckpointStore(), lastInputUsage: async () => foreign };
   expect(await compactContext({ runtime: { ...runtime, store: foreignStore }, sessionId: "s", messages, policy })).not.toEqual(messages);
@@ -72,7 +75,7 @@ it("ignores missing/estimated/cancelled usage and treats calibration-store failu
   for (const result of [{ totalUsage: { inputTokens: 123 } }, { usage: { inputTokens: 0 } }, { usage: { inputTokens: 10, estimated: true } }]) await recordContextInputUsage(runtime, request, result);
   await recordContextInputUsage(runtime, request, { usage: { inputTokens: 10 } }, AbortSignal.abort());
   expect(recordInputUsage).not.toHaveBeenCalled();
-  const messages = history("text ".repeat(1200));
+  const messages = history("text ".repeat(1700));
   const store = { ...runtime.store, lastInputUsage: async () => { throw new Error("unavailable"); } };
   expect(await compactContext({ runtime: { ...runtime, store }, sessionId: "s", messages, policy })).not.toEqual(messages);
 });

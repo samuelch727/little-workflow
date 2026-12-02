@@ -30,8 +30,22 @@ npm create @little-stack@alpha -- --help
 
 The generated `LITTLE.md` explains local chat, keyless smoke tests, and your model
 options. `--littledb` prepares an agent whose model is selected by a LittleDB
-project when deployed. Local verification uses the included mock model. LittleDB
-sign-in and deployment are separate from project creation.
+project when deployed. Local verification uses the included mock model.
+
+## Start from a LittleDB agent
+
+```sh
+npm create @little-stack@alpha my-app -- --agent support --littledb-url https://your-littledb.example --project my-project
+cd my-app
+npm run little:agent
+```
+
+Create reuses a matching LittleDB CLI sign-in or offers browser approval in an
+interactive terminal. In a script, sign in first, then pass `--yes`. The
+agent must still use the standard deployment created in the web app. Use
+`littledb pull` to refresh a local checkout after deploying your own code.
+All four templates support `--agent`. See `LITTLE.md` for the pull and deploy
+commands for your project.
 
 ## Programmatic use
 

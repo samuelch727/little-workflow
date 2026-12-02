@@ -1,7 +1,22 @@
+import { ApiError, configuredApi as requestAgentApi, configuredFetch } from "./service-api.js";
+import { readAgentPull } from "./pull.js";
 import { commandHint, littledbPackageVersion } from "./messages.js";
 import { cliFetch as fetch, formatCliError } from "./network.js";
 import { withEnvironmentProxy } from "./proxy.js";
 import { apiUsage, runApi } from "./api.js";
+import {
+  contextSettingsHelp,
+  contextSetUsage,
+  contextUsage,
+  isModelId,
+  modelLimitUsage,
+  modelLimitsUsage,
+  modelSetting,
+  runContext,
+  runModelLimits,
+  type ModelSetting,
+  type ModelSettingsView,
+} from "./context-settings.js";
 import { runSkills, skillUsage } from "./skills.js";
 export { CliError } from "./auth.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -18,8 +33,8 @@ import { git, GitProvenance } from "./git.js";
 import { bundleAgent } from "../agents/bundle/index.js";
 import { bundleWorkspace } from "../agents/bundle/workspace.js";
 import { littleAgent } from "../agents/client/index.js";
-import { readKnowledgeOriginals, readSourceFiles } from "../agents/source.js";
-import { captureAgentSource, inlinePullFile, writeAgentFolder } from "./agent-folder.js";
+import { readSourceFiles } from "../agents/source.js";
+import { captureAgentSource, writeAgentFolder } from "./agent-folder.js";
 import {
   NAME_PATTERN,
   parseAgentEmailSettings,
@@ -47,6 +62,10 @@ const help = (legacy: boolean) => `littledb: sign in, deploy agents and send run
   promote <agent> <branch|vN> | rollback <agent> | production <agent> <branch>
   branch delete <agent> <branch> | url <agent> [--branch <b>]
   secrets set|list|rm (values from stdin) | users | origins | models
+  ${modelLimitsUsage}
+  ${modelLimitUsage}
+  ${contextUsage}
+  ${contextSetUsage}
   settings show <agent> [--branch <b>]
   settings set <agent> --memory-keys <json> [--branch <b>]
   test-user <agent> [--branch <b>] [--keys <json>] [--name <name>]
@@ -66,6 +85,9 @@ const BOOLEAN_FLAGS = new Set([
   "all-agents",
   "yes",
   "off",
+  "inherit",
+  "json",
+  "help",
   "rotate",
   "enable",
   "disable",
@@ -79,7 +101,7 @@ const BOOLEAN_FLAGS = new Set([
   "verbose",
 ]);
 
-export function parseArgs(argv: string[]): {
+export function parseArgs(argv: string[], missingValues?: Set<string>): {
   positional: string[];
   flags: Flags;
 } {
@@ -93,11 +115,15 @@ export function parseArgs(argv: string[]): {
       const equals = arg.indexOf("=");
       const key = equals === -1 ? arg.slice(2) : arg.slice(2, equals);
       const value = equals === -1 ? undefined : arg.slice(equals + 1);
+      missingValues?.delete(key);
       if (value !== undefined) flags[key] = value;
       else if (BOOLEAN_FLAGS.has(key)) flags[key] = "true";
       else if (argv[i + 1] !== undefined && !argv[i + 1]!.startsWith("--"))
         flags[key] = argv[++i]!;
-      else flags[key] = "true";
+      else {
+        flags[key] = "true";
+        missingValues?.add(key);
+      }
     } else positional.push(arg);
   }
   return { positional, flags };
@@ -134,77 +160,14 @@ async function api<T = any>(
   );
 }
 
-class ApiError extends CliError {
-  constructor(readonly status: number, message: string) { super(message); }
-}
-
-function configuredFetch(
-  { url, key, project }: Config,
-  method: string,
-  path: string,
-  body: BodyInit | undefined,
-  headers: Record<string, string>,
-  redirect?: RequestRedirect,
-): Promise<Response> {
-  return fetch(`${url}/v1${path}`, {
-    method,
-    headers: {
-      authorization: `Bearer ${key}`,
-      // A management key says which LittleDB project; a project key is its own project.
-      ...(key.startsWith("ldbm_") && project !== undefined
-        ? { "x-littledb-project": project }
-        : {}),
-      ...headers,
-    },
-    ...(body === undefined ? {} : { body }),
-    ...(redirect === undefined ? {} : { redirect }),
-  });
-}
-
-async function configuredApi<T = any>(
+function configuredApi<T = any>(
   connection: Config,
   method: string,
   path: string,
   body?: unknown,
-  extraHeaders: Record<string, string> = {},
+  headers?: Record<string, string>,
 ): Promise<T> {
-  const response = await configuredFetch(connection, method, path, body === undefined ? undefined : JSON.stringify(body), {
-    ...(body === undefined ? {} : { "content-type": "application/json" }),
-    ...extraHeaders,
-  });
-  const text = await response.text();
-  const data =
-    text === ""
-      ? {}
-      : (JSON.parse(text) as { error?: string | { message?: string } });
-  if (!response.ok) {
-    let detail =
-      typeof data.error === "object"
-        ? data.error?.message
-        : (data.error ?? text);
-    const legacy = legacyMode.getStore() === true;
-    if (response.status === 404 && !legacy) {
-      const name = /^\/agents\/([^/?#\s]+)(?:[/?#]|$)/.exec(path)?.[1];
-      if (name !== undefined && NAME_PATTERN.test(name)) {
-        const reason = `No agent named ${name}. Deploy it first: `;
-        const deploy = `deploy <folder> --name ${name}`;
-        if (detail === reason + commandHint(deploy, true)) {
-          detail = reason + commandHint(deploy);
-        }
-      }
-    }
-    const message = safeMessage(detail);
-    const scopeRefusal =
-      response.status === 403 &&
-      /\b(?:key|token)\b.*\bscopes?\b|\bscopes?\b.*\b(?:key|token)\b|\b(?:requires?|needs?|missing|insufficient)\b.*\b(?:read|deploy|manage)\b.*\bscope/i.test(
-        message,
-      );
-    const hint = scopeRefusal
-      ? ` Run ${commandHint("login", legacy)} and ask an organization owner or admin to approve the required scope.`
-      : "";
-    throw new ApiError(response.status, `${response.status}: ${message}${hint}`);
-  }
-  return data as T;
+  return requestAgentApi<T>(connection, method, path, body, headers, legacyMode.getStore() === true);
 }
 
 /**
@@ -279,7 +242,7 @@ async function uploadAgentSource(connection: Config, agent: string, folder: stri
     if (error instanceof ApiError && error.status === 404) return { source: [] };
     throw error;
   });
-  const stored = new Map(readSourceFiles(latest.source).map(({ sha256, bytes }) => [sha256, bytes]));
+  const stored = new Map(readSourceFiles(latest.source, "reuse").map(({ sha256, bytes }) => [sha256, bytes]));
   for (const { file, data } of source) {
     if (stored.get(file.sha256) === file.bytes) continue;
     const response = await configuredFetch(connection, "POST", path, data, { "content-type": "application/octet-stream" }, "error");
@@ -295,74 +258,16 @@ async function uploadAgentSource(connection: Config, agent: string, folder: stri
   return source.map(({ file }) => file);
 }
 
-async function downloadPullFile(connection: Config, path: string, bytes: number): Promise<Uint8Array> {
-  const response = await configuredFetch(connection, "GET", path, undefined, {}, "error");
-  if (!response.ok || !response.body) {
-    await response.body?.cancel();
-    throw new CliError(`A pull file is unavailable (${response.status}).`);
-  }
-  const reader = response.body.getReader();
-  const data = new Uint8Array(bytes);
-  let length = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return data.subarray(0, length);
-      if (length + value.length > bytes) throw new CliError("A downloaded file is larger than its deployment entry.");
-      data.set(value, length);
-      length += value.length;
-    }
-  } catch (error) {
-    await reader.cancel().catch(() => {});
-    throw error;
-  } finally { reader.releaseLock(); }
-}
-
 async function pullAgent(flags: Flags, agent: string, folder: string): Promise<void> {
   const connection = await config(flags);
-  const agentPath = `/agents/${encodeURIComponent(agent)}`;
-  const snapshot = await configuredApi<{
-    deployment: string; managed: boolean; source: unknown;
-    content?: { version: string; instructions: string | null; knowledge: unknown } | null;
-  }>(connection, "GET", `${agentPath}/pull`);
-  if (!/^dep_[A-Za-z0-9_-]+$/.test(snapshot.deployment) || typeof snapshot.managed !== "boolean")
-    throw new CliError("LittleDB returned an invalid production deployment.");
-  const deploymentPath = `${agentPath}/deployments/${snapshot.deployment}`;
-  const source = snapshot.source === null ? [] : readSourceFiles(snapshot.source);
-  const files = source.map((file) => ({
-    ...file,
-    load: () => downloadPullFile(connection, `${deploymentPath}/source/${file.sha256}`, file.bytes),
-  }));
-  if (snapshot.content != null) {
-    const { version, instructions, knowledge } = snapshot.content;
-    if (!snapshot.managed || typeof version !== "string" || !/^ver_[A-Za-z0-9_-]{1,128}$/.test(version) ||
-        instructions !== null && typeof instructions !== "string") {
-      throw new CliError("LittleDB returned an invalid production content version.");
-    }
-    if (instructions !== null) {
-      const index = files.findIndex((file) => file.path === "instructions.md");
-      const file = inlinePullFile("instructions.md", instructions);
-      if (index === -1) files.push(file);
-      else files[index] = file;
-    }
-    for (const file of readKnowledgeOriginals(knowledge)) {
-      files.push({
-        ...file, path: `knowledge/${file.path}`,
-        load: () => downloadPullFile(connection, `${deploymentPath}/pull/${version}/knowledge/${file.sha256}`, file.bytes),
-      });
-    }
-  }
-  if (files.length === 0) throw new CliError("The production deployment has no retained source or instructions.");
+  const { files, sourceRetained } = await readAgentPull(connection, agent, legacyMode.getStore() === true);
   await writeAgentFolder(folder, files, flags.force === "true", out);
-  if (snapshot.source === null) out("The production deployment has no retained source.");
+  if (!sourceRetained) out("The production deployment has no retained source.");
   if (process.stdout.isTTY && !legacyMode.getStore() && !existsSync(join(folder, "node_modules")) &&
       (await stat(join(folder, "package.json")).catch(() => undefined))?.isFile()) {
     process.stdout.write("Run npm install, then littledb deploy.\n");
   }
 }
-
-/** `provider/model`, as LittleDB names a model. */
-const isModelId = (value: string) => /^[a-z0-9][a-z0-9-]*\/\S+$/i.test(value);
 
 /** A git branch as a LittleDB branch name: `feature/Case-2` becomes `feature-case-2`. */
 function branchName(raw: string): string {
@@ -376,7 +281,7 @@ function branchName(raw: string): string {
 
 const compatible = (line: string) =>
   line.replace(
-    /\blittledb(?= (?:deploy|pull|build|agents|status|versions|history|promote|rollback|production|branch|url|secrets|settings|users|test-user|origins|models|chat|schedules|credits|webhooks|email|retention|limits|user-secret|help|login))/g,
+    /\blittledb(?= (?:deploy|pull|build|agents|status|versions|history|promote|rollback|production|branch|url|secrets|settings|users|test-user|origins|models|context|chat|schedules|credits|webhooks|email|retention|limits|user-secret|help|login))/g,
     () => commandHint("", legacyMode.getStore() === true).trimEnd(),
   );
 const out = (line = ""): void => {
@@ -447,12 +352,21 @@ async function runMain(
       process.stdout.write(`${line}\n`);
     });
   }
-  const { positional, flags } = parseArgs(argv);
+  const missingValues = new Set<string>();
+  const { positional, flags } = parseArgs(argv, missingValues);
   // Global diagnostic flag: individual commands need not accept it themselves.
   const verbose = flags.verbose !== undefined;
   delete flags.verbose;
   const [command, ...args] = positional;
-  if (flags.help !== undefined) return out(help(legacy));
+  if (flags.help !== undefined) {
+    if (command === "context") {
+      return out(contextSettingsHelp(args[0] === "set" ? contextSetUsage : contextUsage));
+    }
+    if (command === "models" && (args[0] === "limit" || args[0] === "limits")) {
+      return out(contextSettingsHelp(args[0] === "limit" ? modelLimitUsage : modelLimitsUsage));
+    }
+    return out(help(legacy));
+  }
   if (
     !legacy &&
     command &&
@@ -479,6 +393,7 @@ async function runMain(
       "test-user",
       "origins",
       "models",
+      "context",
       "chat",
       "schedules",
       "credits",
@@ -1420,6 +1335,9 @@ async function runMain(
     case "models":
       return models(args, flags);
 
+    case "context":
+      return runContext(args, flags, missingValues.has("agent"), littledbApi, out);
+
     case "credits":
       return credits(args, flags);
 
@@ -1495,10 +1413,7 @@ async function chat(target: string | undefined, flags: Flags): Promise<void> {
   }
 }
 
-type ModelChoice = {
-  id: string;
-  paidBy: "key" | "credits";
-  sweep: boolean;
+type ModelChoice = ModelSetting & {
   label: string;
   keyName: string;
   credits: boolean;
@@ -1509,6 +1424,9 @@ type ModelChoice = {
 /** `models`: the list lives in LittleDB's settings; a production switch is a LittleDB version, a branch's is its secret. */
 async function models(args: string[], flags: Flags): Promise<void> {
   const [action, id] = args;
+  if (action === "limit" || action === "limits") {
+    return runModelLimits(args, flags, littledbApi, out);
+  }
   if (action === undefined || action === "list") {
     const list = await littledbApi<{
       default: string;
@@ -1552,21 +1470,15 @@ async function models(args: string[], flags: Flags): Promise<void> {
       throw new CliError(
         `Name the model as provider/model, such as deepseek/deepseek-flash.`,
       );
-    const view = await littledbApi<{
-      settings: { agentModels?: { default?: string } } | null;
-      agentModels: { choices: ModelChoice[] };
-    }>(flags, "GET", "/settings");
-    const current = view.agentModels.choices.map(({ id, paidBy, sweep }) => ({
-      id,
-      paidBy,
-      sweep,
-    }));
+    const view = await littledbApi<ModelSettingsView>(flags, "GET", "/settings");
+    const current = view.agentModels.choices.map(modelSetting);
     let next = current.filter((m) => m.id !== model);
     if (action === "add") {
       const was = current.find((m) => m.id === model);
       next = [
         ...next,
         {
+          ...was,
           id: model,
           paidBy:
             flags.credits === "true"
@@ -1584,7 +1496,7 @@ async function models(args: string[], flags: Flags): Promise<void> {
         "Agents need at least one model; add another before removing this one.",
       );
     }
-    const stored = view.settings?.agentModels?.default;
+    const { default: stored, newModelCheck } = view.settings?.agentModels ?? {};
     const defaultModel =
       flags.default === "true" && action === "add"
         ? model
@@ -1594,6 +1506,7 @@ async function models(args: string[], flags: Flags): Promise<void> {
     await littledbApi(flags, "PATCH", "/settings", {
       agentModels: {
         ...(defaultModel === undefined ? {} : { default: defaultModel }),
+        ...(newModelCheck === undefined ? {} : { newModelCheck }),
         models: next,
       },
     });
@@ -1672,7 +1585,7 @@ async function models(args: string[], flags: Flags): Promise<void> {
     );
   }
   throw new CliError(
-    "Usage: littledb models [add|rm|use] ...  (littledb help)",
+    "Usage: littledb models [list|add|rm|use|limits|limit] ...  (littledb help)",
   );
 }
 

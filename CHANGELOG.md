@@ -115,6 +115,50 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.8] - 2026-12-02
+
+### Breaking
+
+- Harness context policy v2 defaults to compression at 90% of the model window
+  and summaries on the session model when enabled with `contextPolicy: {}`.
+  Harness uses token estimates, preserves the current request and newest tool
+  round, and retries one context overflow per turn if the rejected step has
+  emitted no output.
+  - Move `triggerTokens` to `compressAt`. Keep the numeric token threshold or use
+    a percentage when the model window is known.
+  - Replace `keepLastTurns` with a recent-token budget in `keepRecentTokens`.
+  - Replace `summaryModel: false` with `summaries: false`. If you used a model
+    name, remove it and use `summaries: true` or omit the field to summarize with
+    the session model.
+  - Rename `maxCompactionCostUsdPerSession` to `maxSummaryCostUsdPerChat`.
+
+### Project creation
+
+- `npm create @little-stack@alpha -- --agent <name>` wraps a standard LittleDB
+  web agent and its production instructions and knowledge in a runnable local
+  project.
+
+### Little Harness and Little Workflow
+
+- `asHarnessWorkflow` passes each fixed-plan tool step's argument and validated
+  result to the host through the optional `observation.observeToolStep` hook
+  (`HarnessWorkflowToolStepObservation`), so a host such as LittleDB can show
+  step inputs and outputs under its own trace content policy.
+
+### LittleDB client
+
+- The client accepts the optional resolve `context` object with model limit
+  provenance, agent and project policies, and output overrides.
+- `littledb models limits` shows context windows and output limits with their
+  sources. `littledb models limit` sets or clears project overrides by model.
+  Use `littledb context` and `littledb context set` to read or update compression,
+  summaries and output caps for the project or an agent.
+- `littledb pull` now writes inline knowledge files, such as ones Ask LittleDB
+  proposed, under `knowledge/` next to stored originals.
+- `littledb deploy` no longer keeps local `.little-workflow/` run state as agent
+  source, at any depth. Pulling a deployment that an older CLI made with that
+  state stops with a message to redeploy.
+
 ## [0.2.0-alpha.7] - 2026-12-01
 
 ### Project creation

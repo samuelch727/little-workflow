@@ -34,6 +34,35 @@ app with a chat page. Run `npm create @little-stack@alpha -- --help` for all opt
 A new project defaults to the invoking package manager. For an existing app the
 project's lockfile or `packageManager` field takes precedence.
 
+## Start from a LittleDB agent
+
+Use `--agent` with `@little-stack/create` alpha.8 or later to bring a standard
+agent from the LittleDB web app into a local project with its current code,
+instructions, and stored and inline knowledge.
+
+```bash
+npm create @little-stack@alpha my-app -- --agent support --littledb-url https://your-littledb.example --project my-project --install
+cd my-app
+npm run little:agent
+npm run little:smoke
+```
+
+Create reuses your matching LittleDB CLI sign-in. In an interactive terminal it
+prints a link and code if you need to approve a new sign-in. For unattended
+setup, sign in first and pass `--yes`. Use `--plan` to preview the pulled files.
+
+All four templates support `--agent`. The project keeps its own package
+manifest and ignore rules. Local chat and smoke use the pulled instructions
+with a keyless model. LittleDB selects the deployed model. Run
+`npm run little:deploy` to deploy the agent to the project selected by your
+current LittleDB CLI sign-in.
+
+Create imports only the standard deployment made in the web app. For a later
+refresh, follow the `littledb pull … --force` command in `LITTLE.md` after
+reviewing local edits. For a standard deployment, that refresh also restores
+`package.json` and `.gitignore` in the agent folder. You can delete those two
+files and use the project-level files.
+
 ## Existing Next.js app
 
 Preview first, then apply:
@@ -61,7 +90,7 @@ provider is `openai`. Use `--provider` and `--model` to make a different choice.
 
 Setup detects `app/` or `src/app/`, places agent definitions beside the app,
 preserves routes, scripts, configuration and environment files, and rejects
-conflicts before writing. Rerunning the same choices is a no-op. It disables
+conflicts before writing. Rerunning a starter with the same choices is a no-op. It disables
 dependency lifecycle scripts and journals its writes so an interrupted run can be
 recovered.
 
@@ -75,7 +104,7 @@ recovered.
   assumptions.
 - **Replace local storage.** The generated filesystem and SQLite persistence is
   for local development.
-- **LittleDB is published.** Setup prepares a LittleDB-managed starter only with `--littledb`; sign in and deploy separately.
+- **LittleDB chooses the deployed model.** Use `--littledb` for a starter or `--agent` to import an agent. Deploy separately after checking your CLI sign-in.
 - **Workspaces beyond your machine stay outside setup.**
 
 ## Recover an interrupted setup

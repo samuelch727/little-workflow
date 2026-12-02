@@ -1,18 +1,19 @@
 import type { ModelMessage } from "ai";
 import { expect, it, vi } from "vitest";
 import { inMemorySessionLog } from "../remote-session/session-log-store.js";
+import { structuredSummary } from "../test/context-summary.js";
 import { compactContext } from "./policy.js";
 import { contextSessionLogStore } from "./log-store.js";
 
 const model = { providerId: "fake", modelId: "fake", contextWindow: { tokens: 100000, source: "synthetic" }, maxOutputTokens: 1024, inputUsdPerMillion: 1, outputUsdPerMillion: 1 };
-const policy = { triggerTokens: 4000, keepLastTurns: 1, maxCompactionCostUsdPerSession: 1 };
+const policy = { compressAt: 2500, keepRecentTokens: 0, maxSummaryCostUsdPerChat: 1 };
 const history = (): ModelMessage[] => [{ role: "user", content: "old facts ".repeat(1000) }, { role: "assistant", content: "acknowledged" }, { role: "user", content: "current" }];
 it("summarizes a reused prefix with only newly covered source and preserves cumulative session spend", async () => {
   const log = inMemorySessionLog();
   const requests: unknown[] = [];
-  const summarize = vi.fn(async (request: { messages: readonly ModelMessage[] }) => {
-    requests.push(structuredClone(request.messages));
-    return { text: `summary-${requests.length}`, inputTokens: 100, outputTokens: 10 };
+  const summarize = vi.fn(async (request: { prompt: string }) => {
+    requests.push(request.prompt);
+    return { text: structuredSummary(`summary-${requests.length}`), inputTokens: 100, outputTokens: 10 };
   });
   const runtime = (runId: string) => ({ runId, model, summarize, store: contextSessionLogStore({ log, sessionId: "s", isCurrent: async () => true }) });
   const first = history();
@@ -31,7 +32,7 @@ it("summarizes a reused prefix with only newly covered source and preserves cumu
 });
 it("reuses validated prefix after restart, appends exact suffix, and rejects rewound/divergent/fork sources", async () => {
   const log = inMemorySessionLog();
-  const summarize = vi.fn(async () => ({ text: "old facts", inputTokens: 100, outputTokens: 10 }));
+  const summarize = vi.fn(async () => ({ text: structuredSummary("old facts"), inputTokens: 100, outputTokens: 10 }));
   const runtime = (sessionId = "s", runId = "turn1") => ({ runId, model, summarize, store: contextSessionLogStore({ log, sessionId, isCurrent: async () => true }) });
   const source = history();
   const initial = await compactContext({ sessionId: "s", messages: source, policy, runtime: runtime(), system: "pins" });
@@ -56,14 +57,16 @@ it("durably blocks a second summary in the same run after unknown failure and pr
   const runtime = () => ({ runId: "same-run", model, summarize, store: contextSessionLogStore({ log, sessionId: "s", isCurrent: async () => true }) });
   const source = history();
   await compactContext({ sessionId: "s", messages: source, policy, runtime: runtime() });
-  await expect(compactContext({ sessionId: "s", messages: [...source, { role: "user", content: "more" }], policy, runtime: runtime() })).rejects.toThrow("attempt_inflight_unknown_or_budget_denied");
+  const result = await compactContext({ sessionId: "s", messages: [...source, { role: "user", content: "more" }], policy, runtime: runtime() });
+  expect(result[0]?.content).toMatch(/earlier messages were left out/);
   expect(summarize).toHaveBeenCalledTimes(1);
-  expect(log.events.at(-1)?.payload).toMatchObject({ summaryAttempt: true, runId: "same-run", status: "failed" });
+  expect(log.events.some(event => event.payload?.summaryAttempt === true && event.payload.status === "failed")).toBe(true);
 });
 it("does not trust a durable store lacking atomic turn admission", async () => {
   const log = inMemorySessionLog();
   const summarize = vi.fn();
   const store = contextSessionLogStore({ log, sessionId: "s", isCurrent: async () => true });
-  await expect(compactContext({ sessionId: "s", messages: history(), policy, runtime: { runId: "r", model, summarize, store: { ...store, supportsTurnAdmission: false } } })).rejects.toThrow("summary_admission_unavailable");
+  const result = await compactContext({ sessionId: "s", messages: history(), policy, runtime: { runId: "r", model, summarize, store: { ...store, supportsTurnAdmission: false } } });
+  expect(result[0]?.content).toMatch(/earlier messages were left out/);
   expect(summarize).not.toHaveBeenCalled();
 });

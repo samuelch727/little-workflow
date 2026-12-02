@@ -176,7 +176,7 @@ What a turn gets:
   `trace: false` turns tracing off; `trace: { userId, captureContent, ... }` passes
   tracer options. From `0.2.0-alpha.7`, `trace.userId` also takes a function of
   the turn, so each trace names the person from `extraBody`: see
-  [Name the person on each trace](/docs/littledb/own-backend#7-name-the-person-on-each-trace).
+  [Define the agent](/docs/littledb/own-backend#2-define-the-agent).
 - **The default `apply`.** A version's `system` becomes the turn's system
   prompt, its `temperature` the temperature, and its `model` slot the model from
   `models`. Without `models`, LittleDB's model changes are not applied (and

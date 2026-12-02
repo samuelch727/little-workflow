@@ -39,7 +39,7 @@ Saved keys remain bound to their saved origins: changing an address alone
 cannot send them elsewhere. Another destination needs an explicitly selected,
 separately authorized credential.
 
-`models` calls the LittleDB control API. Its destination additionally accepts
+`models` and `context` call the LittleDB control API. Its destination additionally accepts
 `--littledb-url`, ahead of `--url` and `LITTLEDB_URL`. Its key helper accepts a
 management key with a project, or `LITTLEDB_API_KEY` for that key's own project;
 an agents-service key is not a control API credential. `LITTLEDB_API_KEY`
@@ -124,6 +124,10 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha email <agent> [--enable\|--disable] [--allow <domain-or-address,...>]` | Read/change email settings; hosted inbound delivery is unavailable. |
 | `npx @little-stack/littledb@alpha user-secret <agent> [--rotate]` | Print signing secret, or replace it; keep output server-side. |
 | `npx @little-stack/littledb@alpha models [list]` | Inspect allowed models, payer and effective selection. |
+| `npx @little-stack/littledb@alpha models limits [--json]` | Inspect context and output limits, their sources, and automatic values for overridden models. |
+| `npx @little-stack/littledb@alpha models limit <provider/model> [--context <tokens\|auto>] [--output <tokens\|auto>]` | Set or clear the named project overrides for an allowed model. |
+| `npx @little-stack/littledb@alpha context [--agent <name>] [--json]` | Inspect effective context and output settings and their sources. |
+| `npx @little-stack/littledb@alpha context set [--agent <name>] [--compress-at <tokens\|N%>] [--keep <tokens>] [--summaries on\|off] [--max-summary-cost <usd>] [--max-output <tokens\|none>] [--off\|--inherit]` | Update saved context settings at the project or agent level. |
 | `npx @little-stack/littledb@alpha models add <provider/model> [--credits\|--own-key] [--default]` | Add/update choice; select payer explicitly. |
 | `npx @little-stack/littledb@alpha models rm <provider/model>` | Remove choice; cannot remove the final model. |
 | `npx @little-stack/littledb@alpha models use <provider/model-or-default> --agent <agent> [--harness <slug>] [--now\|--branch <branch>] [-m <reason>]` | Propose, switch immediately, or set branch override. |
@@ -146,6 +150,11 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
   `--branch` instead sets `LITTLEDB_MODEL` on that branch on your key; `default`
   with `--branch` removes it. Do not combine modes or assume all combinations
   are rejected by the parser.
+- In agent context output, a project setting or LittleDB's default is used
+  where the agent's code sets none. `--off` turns off compression. `--inherit`
+  clears both the saved policy and output cap. Use `--max-output none` to clear
+  only the project output cap. Agent writes require `write`, and editing
+  individual compression fields also needs `read`. Project writes need `admin`.
 - `-m` means deployment message or model-change reason. Chat never reads it:
   send text on stdin or interactively. A URL target already selects its
   connection; `--branch` applies to an agent-name target.

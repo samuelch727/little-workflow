@@ -125,6 +125,38 @@ export async function savedOrgApiConnection() {
   return { url: saved.url, key: saved.key, organization: saved.organization?.slug };
 }
 
+export type AgentPullSignIn = {
+  url?: string;
+  project?: string;
+  interactive: boolean;
+  report: (line: string) => void;
+};
+
+/** Resolve Create's terminal sign-in without using an ambient API key or agents URL. */
+export async function agentPullConnection({ url, project, interactive, report }: AgentPullSignIn): Promise<ServiceConfig> {
+  const saved = await savedLogin();
+  const address = url ?? saved?.url ?? process.env.LITTLEDB_URL;
+  const target = address === undefined ? undefined : origin(address);
+  const slug = project ?? (saved === undefined ? process.env.LITTLEDB_PROJECT : undefined);
+  if (slug !== undefined && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug))
+    throw new CliError("Choose a valid project slug with --project <slug>.");
+  const matches = (value: Login | undefined): value is Login & { project: Named } =>
+    typeof value?.url === "string" && origin(value.url) === target &&
+    typeof value.key === "string" && value.key.startsWith("ldbm_") &&
+    typeof value.project?.slug === "string" && (slug === undefined || slug === value.project.slug);
+  let active = saved;
+  if (!matches(active)) {
+    const command = `littledb login --url ${target === undefined ? "<LittleDB>" : JSON.stringify(target)}${slug ? ` --project ${slug}` : ""}`;
+    if (!interactive || target === undefined) throw new CliError(`Run ${command} to sign in to LittleDB, then retry.`);
+    await login({ url: target, ...(slug ? { project: slug } : {}) }, (line) => report(safeMessage(line)), { openBrowser: () => {} });
+    active = await savedLogin();
+    if (!matches(active)) throw new CliError(`The approved sign-in did not match the requested destination. Run ${command} and retry.`);
+  }
+  const agentsUrl = active.agentsUrl ?? (await cliServiceConfig(origin(active.url))).agentsUrl;
+  if (!agentsUrl) throw new CliError("This LittleDB has no agents service.");
+  return { url: origin(agentsUrl), key: active.key, project: active.project.slug };
+}
+
 function assertSavedAgentsDestination(savedUrl: string, targetUrl: string) {
   if (origin(savedUrl) !== origin(targetUrl))
     throw new CliError(
@@ -270,6 +302,14 @@ export async function config(
     projectName: s?.project?.name,
   };
 }
+
+async function cliServiceConfig(url: string) {
+  const response = await fetch(url + "/api/cli/config");
+  if (!response.ok)
+    throw new CliError("Could not read LittleDB configuration. Check --url and try login again.");
+  return (await response.json()) as { agentsUrl: string | null };
+}
+
 export async function login(
   flags: Flags,
   out: (s: string) => void,
@@ -286,12 +326,7 @@ export async function login(
       "Usage: littledb login --url <LittleDB> [--project <slug>].",
     );
   const url = origin(address);
-  const response = await fetch(url + "/api/cli/config");
-  if (!response.ok)
-    throw new CliError(
-      "Could not read LittleDB configuration. Check --url and try login again.",
-    );
-  const server = (await response.json()) as { agentsUrl: string | null };
+  const server = await cliServiceConfig(url);
   if (flags.key) {
     if (!flags.key.startsWith("ldbm_"))
       throw new CliError(

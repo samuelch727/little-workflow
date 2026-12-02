@@ -9,7 +9,7 @@ description: "Use when working with the little-workflow package, Little Workflow
 
 Use this skill to build, debug, or explain Little Workflow apps. Treat local docs and source as authoritative; the package is still moving and model memory is likely stale.
 
-This release: `@little-stack/workflow@0.2.0-alpha.7`. Harness and Workflow share the `@little-stack` scope and version line. It requires Node.js 22+ and **AI SDK 7**, and `ai` is a peer dependency (`^7.0.0`). Install with `pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/<provider>`. pnpm 10 apps must allow the `better-sqlite3` build (`"pnpm": { "onlyBuiltDependencies": ["better-sqlite3"] }`) when installing manually.
+This release: `@little-stack/workflow@0.2.0-alpha.8`. Harness and Workflow share the `@little-stack` scope and version line. It requires Node.js 22+ and **AI SDK 7**, and `ai` is a peer dependency (`^7.0.0`). Install with `pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/<provider>`. pnpm 10 apps must allow the `better-sqlite3` build (`"pnpm": { "onlyBuiltDependencies": ["better-sqlite3"] }`) when installing manually.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/workflow/skills/little-workflow/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-workflow/`; the package copy is made when the package is packed.
 
@@ -22,7 +22,7 @@ The npm package ships this skill. In a project that installs it, read `node_modu
 
 ## Create a project
 
-Use `npm create @little-stack@alpha my-app -- --template node --yes --install --verify` for a starter agent. Choose `next` for an App Router chat UI. For an existing app, run `npm create @little-stack@alpha -- --here --template existing-next --plan` or choose `existing-node`. Add `--workflow` for the fixed-plan durable example and `--allow-native-build` with `--install` to enable the SQLite build. `--verify` uses a keyless model. To recover an interrupted transaction, inspect the journal and run `npm create @little-stack@alpha -- --here --rollback` from the target project. The `@little-stack/create` API exposes `planSetup()`, `applySetupPlan()` and `recoverSetup()`. See `packages/create/README.md`.
+Use `npm create @little-stack@alpha my-app -- --template node --yes --install --verify` for a starter agent. Choose `next` for an App Router chat UI. For an existing app, run `npm create @little-stack@alpha -- --here --template existing-next --plan` or choose `existing-node`. Add `--workflow` for the fixed-plan durable example and `--allow-native-build` with `--install` to enable the SQLite build. `--verify` uses a keyless model. To recover an interrupted transaction, inspect the journal and run `npm create @little-stack@alpha -- --here --rollback` from the target project. The `@little-stack/create` API exposes `planSetup()`, `applySetupPlan()` and `recoverSetup()`. See `packages/create/README.md`. For a LittleDB agent made in the web app, use `npm create @little-stack@alpha my-app -- --agent <name>` with a matching CLI sign-in.
 
 ## Quick Reference
 

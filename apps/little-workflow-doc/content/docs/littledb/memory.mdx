@@ -221,6 +221,47 @@ copy of each layer it started with. Start a new conversation after a key's value
 changes to use the new copy. [Users](/docs/littledb/managed-agents/users) has
 the signing secret and the anonymous and signed modes.
 
+### Fix a key on a connection URL
+
+Some sites have no accounts. Others give each team, clinic or customer its own
+URL. Fix the key on the agent's URL, and every chat on that URL shares one copy
+of the layer, with no token to sign.
+
+In LittleDB, open the agent, then **Settings**, then **Fixed memory keys**.
+Choose the production URL or a branch's URL, add the key and its value, and
+select **Save keys**. Under each key, the page names the layers of that agent
+that use it.
+
+From a terminal, use the `settings` command, in the CLI from `0.2.0-alpha.7`:
+
+```bash
+# Every chat on the production URL shares the riverside clinic's notes
+npx @little-stack/littledb@alpha settings set support --memory-keys '{"clinic":"riverside"}'
+
+# A branch has its own keys, so a test never writes into production's copy
+npx @little-stack/littledb@alpha settings set support --branch dev --memory-keys '{"clinic":"test-clinic"}'
+
+npx @little-stack/littledb@alpha settings show support
+```
+
+Here `support`, `clinic` and both values are invented examples.
+
+- Every turn on that URL carries the fixed keys: a visitor's, a signed user's
+  and a schedule's.
+- A fixed value wins over the same key in a token. A token can add other keys,
+  but it can't move a chat to another clinic's memory.
+- Production and each branch have their own keys. A branch gets none of
+  production's.
+- A URL takes up to 8 keys. A name starts with a lowercase letter, then
+  lowercase letters, digits, `-` or `_`, up to 32 characters. A value is up to
+  200 characters with no `/`. The service sets `person`, `agent` and `scope`
+  itself, so they can't be fixed.
+- `settings set` replaces the whole set, and `'{}'` clears it. As with a token's
+  keys, a chat keeps the copies it started with: start a new conversation after
+  a change.
+- The agent's history records each change with the names of the keys, never
+  their values.
+
 ## Migrate from the alpha memory helpers
 
 If you used `db.memory.org()` or `db.memory.user()`, switch to one

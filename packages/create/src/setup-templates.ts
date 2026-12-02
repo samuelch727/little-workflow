@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { renderAgentSource } from "@little-stack/harness/scaffold";
 
 /** The starter workflow's id. It is also its Harness tool name, manifest key and folder name. */
@@ -40,7 +41,7 @@ export function liveModelSource(provider: string, model: string): string {
   return agent.slice(harnessImport.length, match.index) + `export const model = ${match[1]};\n`;
 }
 
-function demoModelSource(workflow: boolean): string {
+export function demoModelSource(workflow: boolean): string {
   return `import { MockLanguageModelV3 } from "ai/test";
 
 // Deterministic AI SDK mock; no network, key, or billable model call.
@@ -107,27 +108,33 @@ export default defineWorkflow({
 `;
 }
 
-export function smokeSource(agents: string, workflow: boolean, littledb = false): string {
+export const PULLED_MODELS_DIR = "scripts/little-models";
+
+export function smokeSource(agents: string, workflow: boolean, littledb = false, pulled?: string): string {
+  const agent = pulled ?? "support";
+  const models = pulled ? "./little-models" : `../${agents}/support`;
   return `import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm${pulled ? ", readFile" : ""} } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadHarness, localHost, streamHarness } from "@little-stack/harness";
 ${workflow ? 'import { loadWorkflow, localWorld } from "@little-stack/workflow";\n' : ""}
 ${littledb ? "// Always keyless: the local smoke injects its demo model after loading the model-free agent." : "// Keyless even when LITTLE_DEMO=0 is exported: loadHarness reads it when it imports agent.ts."}
 process.env.LITTLE_DEMO = "1";
-const agentDir = join(process.cwd(), ${JSON.stringify(`${agents}/support`)});
+const agentDir = join(process.cwd(), ${JSON.stringify(`${agents}/${agent}`)});
 const dir = await mkdtemp(join(tmpdir(), "little-smoke-"));
 try {
   const harness = await loadHarness(agentDir, { host: localHost({ dataDir: join(dir, "harness") }) });
-${littledb ? `  harness.config.model = (await import("../${agents}/support/demo-model.ts")).demoModel;\n` : ""}  assert.ok(harness.config.skills.some((skill) => typeof skill === "string" && skill.endsWith("answer-clearly")), "starter skill discovered");
-  const result = streamHarness({ harness, messages: [{ id: "smoke", role: "user", parts: [{ type: "text", text: "hello" }] }] });
+${littledb ? `  harness.config.model = (await import("${models}/demo-model.ts")).demoModel;\n` : ""}${pulled
+    ? `  const instructions = (await readFile(join(agentDir, "instructions.md"), "utf8")).trim();
+  assert.equal(harness.config.system, instructions || undefined, "pulled instructions loaded");
+${workflow ? `  const workflow = await loadWorkflow(join(agentDir, "workflows/${STARTER_WORKFLOW}"), { executionMode: "durable" });\n  harness.config.workflows = [workflow];\n` : ""}`
+    : '  assert.ok(harness.config.skills.some((skill) => typeof skill === "string" && skill.endsWith("answer-clearly")), "starter skill discovered");\n'}  const result = streamHarness({ harness, messages: [{ id: "smoke", role: "user", parts: [{ type: "text", text: "hello" }] }] });
   const body = await result.toUIMessageStreamResponse().text();
   await result.finished;
   assert.match(body, /Hello from Little/);
 ${workflow ? `  assert.match(body, /${STARTER_WORKFLOW}/);
-  const workflow = await loadWorkflow(join(agentDir, "workflows/${STARTER_WORKFLOW}"));
-  const run = await workflow.run({ value: "hello" }, { world: localWorld({ dataDir: join(dir, "workflow") }) });
+${pulled ? "" : `  const workflow = await loadWorkflow(join(agentDir, "workflows/${STARTER_WORKFLOW}"));\n`}  const run = await workflow.run({ value: "hello" }, { world: localWorld({ dataDir: join(dir, "workflow") }) });
   assert.equal(run.status, "completed");
   assert.deepEqual(run.output, { echoed: "hello" });
 ` : ''}  console.log("Little keyless smoke passed${workflow ? ' (Harness + durable Workflow)' : ''}.");
@@ -137,12 +144,15 @@ ${workflow ? `  assert.match(body, /${STARTER_WORKFLOW}/);
 `;
 }
 
-export function nextFiles(app: string, agents: string, route: string, page: string, littledb = false): Record<string, string> {
+export function nextFiles(app: string, agents: string, route: string, page: string, littledb = false, pulled?: string, workflow = false): Record<string, string> {
+  const agent = pulled ?? "support";
+  const models = pulled ? posix.relative(agents, PULLED_MODELS_DIR) : "./support";
+  const pulledWorkflow = pulled && workflow;
   // agents is a sibling of app; relative imports also work with custom tsconfig aliases.
   const upRoute = "../".repeat(route.split("/").length + 1);
   return {
     [`${agents}/server.ts`]: `import "server-only";
-${littledb ? 'import { demoModel } from "./support/demo-model.ts";\n' : ""}import * as nodeModule from "node:module";
+${littledb ? `import { demoModel } from "${models}/demo-model.ts";\n` : ""}import * as nodeModule from "node:module";
 import { join } from "node:path";
 import type { Harness, StreamHarnessOptions } from "@little-stack/harness";
 
@@ -151,12 +161,12 @@ import type { Harness, StreamHarnessOptions } from "@little-stack/harness";
 // Binding first prevents webpack from replacing this native runtime loader.
 const requirePackage = nodeModule.createRequire.bind(nodeModule)(join(process.cwd(), "package.json"));
 const { loadHarness, streamHarness } = requirePackage("@little-stack/harness") as typeof import("@little-stack/harness");
-let ready: Promise<Harness> | undefined;
+${pulledWorkflow ? 'const { loadWorkflow } = requirePackage("@little-stack/workflow") as typeof import("@little-stack/workflow");\n' : ""}let ready: Promise<Harness> | undefined;
 
 export function getAgent(): Promise<Harness> {
-  ready ??= loadHarness(join(process.cwd(), ${JSON.stringify(agents)}, "support"))${littledb ? `.then(async (harness) => {
-    harness.config.model = process.env.LITTLE_DEMO === "0" ? (await import("./support/live-model.ts")).model : demoModel;
-    return harness;
+  ready ??= loadHarness(join(process.cwd(), ${JSON.stringify(agents)}, ${JSON.stringify(agent)}))${littledb ? `.then(async (harness) => {
+    harness.config.model = process.env.LITTLE_DEMO === "0" ? (await import("${models}/live-model.ts")).model : demoModel;
+${pulledWorkflow ? `    harness.config.workflows = [await loadWorkflow(join(process.cwd(), ${JSON.stringify(`${agents}/${agent}/workflows/${STARTER_WORKFLOW}`)}), { executionMode: "durable" })];\n` : ""}    return harness;
   })` : ""}.catch((error: unknown) => {
     ready = undefined;
     throw error;
@@ -252,16 +262,18 @@ export default function LittleChat() {
 }
 
 /** Local-only runner: deployed agent modules never import the keyless test model. */
-export function localAgentSource(agents: string): string {
+export function localAgentSource(agents: string, pulled?: string, workflow = false): string {
+  const agent = pulled ?? "support";
+  const models = pulled ? "./little-models" : `../${agents}/support`;
   return `import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
 import { loadHarness, streamHarness } from "@little-stack/harness";
-const harness = await loadHarness(join(process.cwd(), ${JSON.stringify(`${agents}/support`)}));
+${pulled && workflow ? 'import { loadWorkflow } from "@little-stack/workflow";\n' : ""}const harness = await loadHarness(join(process.cwd(), ${JSON.stringify(`${agents}/${agent}`)}));
 harness.config.model = process.env.LITTLE_DEMO === "0"
-  ? (await import("../${agents}/support/live-model.ts")).model
-  : (await import("../${agents}/support/demo-model.ts")).demoModel;
-const lines = createInterface({ input: process.stdin, output: process.stdout });
-console.log("Chatting with support. Type :exit to quit.");
+  ? (await import("${models}/live-model.ts")).model
+  : (await import("${models}/demo-model.ts")).demoModel;
+${pulled && workflow ? `harness.config.workflows = [await loadWorkflow(join(process.cwd(), ${JSON.stringify(`${agents}/${agent}/workflows/${STARTER_WORKFLOW}`)}), { executionMode: "durable" })];\n` : ""}const lines = createInterface({ input: process.stdin, output: process.stdout });
+console.log("Chatting with ${agent}. Type :exit to quit.");
 try {
   for await (const line of lines) {
     if (line.trim() === ":exit") break;

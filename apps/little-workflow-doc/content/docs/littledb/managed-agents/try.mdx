@@ -39,6 +39,20 @@ A pasted token stays in that browser tab. LittleDB does not store it.
 A token names one connection, so sign it for the branch you chose.
 Changing the branch or the user starts a new chat. **New chat** starts one with the same choices.
 
+To test [memory](/docs/littledb/memory), open **Test memory with this user** in the same dialog.
+Give the test user keys, such as `team` with the value `demo`, and a name.
+LittleDB signs them into the test user's token, and the chat gets the layers that use those keys.
+The **Request** card shows the keys the token carries.
+A key that [the URL fixes](/docs/littledb/memory#fix-a-key-on-a-connection-url) keeps the URL's value.
+
+From a terminal, `test-user` prints the same kind of token, in the CLI from `0.2.0-alpha.7`:
+
+```bash
+npx @little-stack/littledb@alpha test-user support --branch dev --keys '{"team":"demo"}' --name 'Demo Tester'
+```
+
+The printed token is a chat credential for 10 minutes. Keep it out of logs and shared chats.
+
 ## 3. Set the context and page tools
 
 The **Request** card beside the chat (below it on narrower screens) holds what your website sends with every message.

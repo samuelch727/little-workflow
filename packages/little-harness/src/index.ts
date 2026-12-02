@@ -276,6 +276,7 @@ export type {
   HarnessWorkflowPrepareContext,
   HarnessWorkflowRunContext,
   HarnessWorkflowSkillPolicy,
+  HarnessWorkflowToolStepObservation,
 } from "./workflows.js";
 export {
   loadHarness,
@@ -305,7 +306,7 @@ export type {
 } from "./reviewer-code-contract.js";
 export type { HarnessExecutionSnapshot, HarnessSnapshotRegistry, SnapshotContent, SnapshotContext, SnapshotDigest, SnapshotEvent, SnapshotHookDefinition, SnapshotToolDefinition } from "./execution-snapshot.js";
 
-export type { ContextPolicy, ContextInputUsage, ContextModel, ContextCheckpoint, ContextAttempt, ContextCheckpointStore, ContextSummaryRequest, ContextCompactionRuntime, ContextCompactionHost } from "./context-policy/types.js";
+export type { ContextPolicy, ContextInputUsage, ContextLearnedLimit, ContextLearnedLimitKey, ContextModel, ContextCheckpoint, ContextAttempt, ContextCheckpointStore, ContextSummaryRequest, ContextSummaryUsage, ContextCompactionRuntime, ContextCompactionHost } from "./context-policy/types.js";
 
 export type {
   SnapshotCapabilityContext,

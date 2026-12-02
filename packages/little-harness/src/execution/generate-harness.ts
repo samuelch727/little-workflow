@@ -3,7 +3,8 @@ import { assertCodeFlowTurnSupported, codeFlowTurnPersistence, runTurnCodeFlow }
 import { HarnessCodeHookError } from "../reviewer-code-hooks.js";
 import { latestCodeHookUserText } from "./code-hook-delivery.js";
 import { contextInputRequest, recordContextInputUsage } from "../context-policy/calibration.js";
-import { contextPrepareStep, resolveContextRuntime } from "../context-policy/prepare.js";
+import { contextOverflowRecovery } from "../context-policy/overflow.js";
+import { contextLanguageModel, contextPrepareStep, resolveContextRuntime } from "../context-policy/prepare.js";
 import { listTerminalArtifacts } from "./artifact-list-outcome.js";
 import { modelStepBudget } from "./model-step-budget.js";
 import { turnToolBudget } from "./tool-budget.js";
@@ -539,23 +540,41 @@ export async function runGenerateHarness<
       const inbox = inboxPrepareStep(guardedModelPrepareStep(prepareStep, records), options.inbox);
       await inbox.restore({ stepNumber: 0, at: built.messages.length });
       const invocationGuard = budget ?? modelInvocationGuard({ beforeInvocation, requireConcrete: options.beforeInvocation !== undefined || snapshot !== undefined, ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
-      const contextPolicy = options.contextPolicy ?? config.contextPolicy;
-      const contextRuntime = contextPolicy ? await resolveContextRuntime({
-        ...(config.host.contextCompaction ? { host: config.host.contextCompaction } : {}),
-        sessionId: session.id, runId, model: config.model, fallbackScope: config.host,
-        ...(config.maxOutputTokens === undefined ? {} : { maxOutputTokens: config.maxOutputTokens }),
-      }) : undefined;
-      const contextInputs = new Map<number, ReturnType<typeof contextInputRequest>>();
-      const projectedPrepareStep = contextRuntime ? contextPrepareStep({
-        prepareStep: inbox.prepareStep, policy: contextPolicy, runtime: contextRuntime,
-        sessionId: session.id, system: built.system, tools,
-        onPrepared: (stepNumber, request) => contextInputs.set(stepNumber, contextInputRequest(contextRuntime, session.id, request)),
-        ...(options.abortSignal ? { signal: options.abortSignal } : {}),
-      }) : inbox.prepareStep;
-      const guardedPrepareStep = invocationGuard.wrapPrepareStep(projectedPrepareStep);
       const system = !snapshot && prepareStep === undefined
         ? runtimeSystem(built.system, runtime, options.activeTools)
         : built.system;
+      const contextPolicy = options.contextPolicy ?? config.contextPolicy;
+      const turnModel = contextPolicy ? contextLanguageModel(config.model) : config.model;
+      const guardedModel = contextPolicy ? invocationGuard.wrapModel(turnModel) : undefined;
+      const contextRuntime = contextPolicy ? await resolveContextRuntime({
+        ...(config.host.contextCompaction ? { host: config.host.contextCompaction } : {}),
+        sessionId: session.id, runId, model: turnModel, fallbackScope: config.host, beforeSummary: beforeInvocation,
+        ...(typeof config.model !== "string" && guardedModel ? { localSummaryModel: guardedModel } : {}),
+        ...(config.maxOutputTokens === undefined ? {} : { maxOutputTokens: config.maxOutputTokens }),
+      }) : undefined;
+      let contextStep = 0;
+      const contextInputs = new Map<number, ReturnType<typeof contextInputRequest>>();
+      const projectedPrepareStep = contextRuntime ? contextPrepareStep({
+        prepareStep: inbox.prepareStep, policy: contextPolicy, runtime: contextRuntime,
+        sessionId: session.id, system, tools,
+        onPrepared: (stepNumber, request) => {
+          contextStep = stepNumber;
+          contextInputs.set(stepNumber, contextInputRequest(contextRuntime, session.id, request));
+        },
+        ...(options.abortSignal ? { signal: options.abortSignal } : {}),
+      }) : inbox.prepareStep;
+      const guardedPrepareStep = invocationGuard.wrapPrepareStep(projectedPrepareStep);
+      const recoverContext = contextRuntime ? contextOverflowRecovery({
+        runtime: contextRuntime, policy: contextPolicy, sessionId: session.id,
+        onRetry: request => contextInputs.set(contextStep, contextInputRequest(contextRuntime, session.id, request)),
+        onLearnedLimit: limit => emitTurnEvent({
+          type: "harness.context.learned_limit", stepId: stepIdFor(contextStep), payload: limit, metadata: limit,
+        }),
+      }) : undefined;
+      const turnPrepareStep: typeof guardedPrepareStep = async event => {
+        const result = await guardedPrepareStep(event);
+        return recoverContext && result?.model ? { ...result, model: recoverContext(result.model) } : result;
+      };
       const outputSpec = options.output ?? (built.output as Output.Output<TOutput> | undefined);
       const firstModelReplay =
         options.prepareStep === undefined && !contextPolicy
@@ -602,7 +621,7 @@ export async function runGenerateHarness<
       try {
         result = await callGenerateText({
           promptCaching: config.promptCaching !== false,
-          model: invocationGuard.wrapModel(config.model),
+          model: recoverContext && guardedModel ? recoverContext(guardedModel) : invocationGuard.wrapModel(config.model),
           system,
           messages: built.messages,
           tools,
@@ -617,7 +636,7 @@ export async function runGenerateHarness<
             limits.maxSteps ?? config.workflowBudgets.maxModelSteps,
             (event) => assembled.mcpConnectRequested() || mcpConnectThisStep(turnTools, event.steps),
           ),
-          prepareStep: reasoning.prepareStep(guardedPrepareStep),
+          prepareStep: reasoning.prepareStep(turnPrepareStep),
           toolChoice: options.toolChoice,
           activeTools: options.activeTools,
           providerOptions: options.providerOptions,

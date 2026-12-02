@@ -29,7 +29,7 @@ it("pairs generate/stream usage with the effective request after prepareStep, ac
       controller.close();
     } }) }; } });
     const host = localHost({ dataDir });
-    const harness = createHarness({ host, model, runtime: { bash: false }, tools: { ping: tool({ description: "Fixture tool so the request carries a tool schema.", inputSchema: z.object({}), execute: async () => "pong" }) }, contextPolicy: { triggerTokens: 24000, summaryModel: false } });
+    const harness = createHarness({ host, model, runtime: { bash: false }, tools: { ping: tool({ description: "Fixture tool so the request carries a tool schema.", inputSchema: z.object({}), execute: async () => "pong" }) }, contextPolicy: { compressAt: 24000, summaries: false } });
     const effective = { system: "Effective instructions", messages: [{ role: "user" as const, content: "actual prepared request" }] };
     const prepareStep = async () => effective;
     await generateHarness({ harness, prompt: "caller input that was replaced", session: "s", prepareStep });

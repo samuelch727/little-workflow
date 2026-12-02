@@ -13,6 +13,7 @@ import {
 } from "./authoring.js";
 import { normalizeSchema } from "./schema.js";
 import { RunFailedError, runWorkflow as runWorkflowCore } from "./runtime.js";
+import { isFixedPlanPlanner } from "./fixed-plan.js";
 import { defaultWorldForHarness } from "./harness-default-world.js";
 
 export type HarnessWorkflowSchemaMarkerOptions = {
@@ -72,6 +73,9 @@ export function asHarnessWorkflow(
           signal: ctx.abortSignal,
           progress: withHarnessProgress(runOptions.progress, ctx),
           trigger: harnessRunTrigger(ctx),
+          ...(isFixedPlanPlanner(workflow.planner) && ctx.observation.observeToolStep !== undefined
+            ? { observeToolStep: step => ctx.observation.observeToolStep?.(step) }
+            : {}),
         });
         if (result.status === "completed") {
           return {

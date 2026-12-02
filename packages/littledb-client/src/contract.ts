@@ -187,6 +187,24 @@ export const CodeStateSchema = z.enum(["in_sync", "changed", "stale", "ignored"]
 
 export const ReasoningLevelSchema = z.enum(["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
+const ContextLimitSchema = z.object({
+  tokens: z.number().int().positive(),
+  source: z.enum(["you", "learned", "provider", "models.dev", "builtin", "guess"]),
+  url: z.string().url().optional(),
+  checkedAt: z.string(),
+});
+
+const ContextPolicyV2Schema = z.union([z.literal(false), z.strictObject({
+  compressAt: z.union([
+    z.number().int().positive(),
+    z.custom<`${number}%`>(value => typeof value === "string" && /^(?:\d+(?:\.\d+)?|\.\d+)%$/.test(value) &&
+      Number.parseFloat(value) >= 1 && Number.parseFloat(value) <= 100),
+  ]).optional(),
+  keepRecentTokens: z.number().int().nonnegative().optional(),
+  summaries: z.boolean().optional(),
+  maxSummaryCostUsdPerChat: z.number().finite().nonnegative().optional(),
+})]);
+
 /**
  * The model a harness run uses, held in LittleDB: the version's `model` (a `provider/model` id),
  * else the agent's model setting, else the project's default; and who pays for its calls, the
@@ -201,6 +219,15 @@ export const ResolvedModelSchema = z.object({
     z.strictObject({ custom: z.string().regex(/^[A-Za-z0-9-]{1,24}$/) }),
   ]).optional(),
   reasoningSource: z.enum(["version", "agent", "none"]).optional(),
+  context: z.object({
+    limits: z.object({ context: ContextLimitSchema.optional(), output: ContextLimitSchema.optional() }),
+    agent: ContextPolicyV2Schema.nullish(),
+    project: ContextPolicyV2Schema.nullish(),
+    maxOutputTokens: z.object({
+      agent: z.number().int().positive().nullish(),
+      project: z.number().int().positive().nullish(),
+    }),
+  }).optional(),
   contextWindow: z.object({ tokens: z.number().int().positive(), source: z.string().url(), checkedAt: z.string() }).optional(),
   contextPolicy: z.union([z.literal(false), z.object({
     triggerTokens: z.number().int().positive(), keepLastTurns: z.number().int().positive().optional(),

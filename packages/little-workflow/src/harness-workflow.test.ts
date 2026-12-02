@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tool } from "ai";
+import type { HarnessWorkflowToolStepObservation } from "@little-stack/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { validateHarnessWorkflowExecution } from "@little-stack/harness/internals";
@@ -406,6 +407,50 @@ describe("summarizeWorkflowOutput", () => {
 });
 
 describe("runForHarness", () => {
+  it("observes resolved fixed-plan tool arguments and validated results without changing the journal or replay", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "workflow-step-observation-"));
+    dirs.push(dataDir);
+    const world = localWorld({ dataDir });
+    const steps = [
+      { id: "find", args: { id: "synthetic-order" }, result: { days: 6 } },
+      { id: "check", args: { days: "{{ steps.find.output.days }}" }, result: { eligible: true } },
+      { id: "book", args: { eligible: "{{ steps.check.output.eligible }}" }, result: { booked: true } },
+    ];
+    const definition = defineWorkflow({
+      id: "candidate.review",
+      tools: Object.fromEntries(steps.map(({ id, result }) => [id, tool({
+        inputSchema: z.record(z.string(), z.unknown()),
+        execute: () => result,
+      })])),
+      plan: { steps: steps.map(({ id, args }, i) => ({
+        id, uses: "tool.call", needs: i === 0 ? [] : [steps[i - 1]!.id],
+        with: { tool: id, args }, output: { mode: "json", schema: true },
+      })) },
+    });
+    const adapted = asHarnessWorkflow(definition, { world, definitionIdentity: "sha256:test-candidate-review" });
+    const observations: HarnessWorkflowToolStepObservation[] = [];
+    const ctx = harnessContext({ observation: {
+      recordProgress: async () => undefined,
+      observeToolStep(step: HarnessWorkflowToolStepObservation) {
+        observations.push(step);
+        if (step.stepPath === "check") throw new Error("Synthetic observer failure");
+      },
+    } });
+    expect(await adapted.runForHarness({}, ctx as never)).toMatchObject({ status: "completed", output: { booked: true } });
+    expect(observations).toEqual(steps.flatMap(({ id, result }, i) => [
+      { stepPath: id, attempt: 1, field: "input", value: [{ id: "synthetic-order" }, { days: 6 }, { eligible: true }][i] },
+      { stepPath: id, attempt: 1, field: "output", value: result },
+    ]));
+    const events = await world.listEvents("run_test");
+    expect(events.filter(event => event.type === "harness.tool_call.started").map(event => event.payload)).toEqual(
+      steps.map(({ id }) => expect.objectContaining({ stepPath: id, toolName: id })),
+    );
+    observations.length = 0;
+    expect(await adapted.runForHarness({}, ctx as never)).toMatchObject({ status: "completed" });
+    expect(observations).toEqual([]);
+  });
+
+
   it("summarizes a completed run's output so the calling model can see the result", async () => {
     vi.resetModules();
     const runWorkflow = vi.fn(async (options: { readonly runId?: string }) => ({

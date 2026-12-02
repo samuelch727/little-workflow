@@ -8,6 +8,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 ## Setup
 
 **1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers the `alpha` tag at `0.2.0-alpha.6`.
+The model limit and context commands below are part of the unreleased client.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -65,6 +66,11 @@ To read the same JSON from a file, use `--data @demo-request.json`. The command 
 Successful JSON goes to stdout. HTTP errors report the status and include short guidance for recognized errors. The command exits unsuccessfully on HTTP errors and stops at redirects. See [HTTP API](/docs/littledb/api) for route and scope requirements.
 
 ## Deploy and run
+
+For the first local copy of an agent made in the web app, use Create alpha.8 or
+later to [wrap it in a runnable project](/docs/get-started/setup#start-from-a-littledb-agent).
+Use `littledb pull <agent> [dir]` to refresh the agent folder in an existing checkout. Review local edits before using `--force`.
+The updated CLI excludes local `.little-workflow/` run state from retained source, including in nested folders. If pull reports that an older deployment contains this state, redeploy the production branch from the original agent folder with the updated CLI and retry pull.
 
 **4. Build, preview and deploy.** Run these from the folder that contains `agents/`. See [Deploy an agent](/docs/littledb/managed-agents) for the folder layout.
 
@@ -149,7 +155,7 @@ npx @little-stack/littledb@alpha test-user support --branch dev --keys '{"team":
 | `settings set <agent> --memory-keys '<json>' [--branch <branch>]` | Sets the map of fixed memory keys for the production connection or selected branch. |
 | `test-user <agent> [--branch <branch>] [--keys '<json>'] [--name <name>]` | Prints a tester token as JSON for the production connection or selected branch, with optional keys and display name. |
 
-`settings set` replaces the whole map (`'{}'` clears it), a connection’s value wins over the same key on a signed token, and `test-user` prints a ten-minute token that is a chat credential.
+`settings set` replaces the whole map (`'{}'` clears it), a connection’s value wins over the same key on a signed token, and `test-user` prints a ten-minute token that is a chat credential. These three commands are in the CLI from `0.2.0-alpha.7`. [Fix a key on a connection URL](/docs/littledb/memory#fix-a-key-on-a-connection-url) has when to use them.
 
 The next message loads the new secret value. A branch secret wins over an agent secret, and an agent secret wins over a project secret.
 
@@ -248,22 +254,48 @@ npx @little-stack/littledb@alpha models list
 npx @little-stack/littledb@alpha models add "$MODEL_ID" --own-key
 npx @little-stack/littledb@alpha models use "$MODEL_ID" --agent support -m "Try a model on support"
 npx @little-stack/littledb@alpha models use "$MODEL_ID" --agent support --branch dev
+npx @little-stack/littledb@alpha models limits
+npx @little-stack/littledb@alpha models limit "$MODEL_ID" --context 64000 --output auto
 npx @little-stack/littledb@alpha models rm "$MODEL_ID"
 ```
 
 | Syntax | What you get |
 | --- | --- |
 | `models [list]` | Lists models and current agent choices. |
+| `models limits [--json]` | Shows the context window and output limit for each allowed agent model, their sources, and the automatic values when a project override is saved. |
+| `models limit <provider/model> [--context <tokens\|auto>] [--output <tokens\|auto>]` | Changes the named limits for a model already on the list. Use `auto` to clear an override. |
 | `models add <provider/model> [--credits or --own-key] [--default]` | Adds or updates a model choice. |
 | `models rm <provider/model>` | Removes a choice. Keep at least one model on the list. |
 | `models use <provider/model> --agent <agent> [--harness <slug>] [-m <reason>] [--now]` | Proposes a production switch for a live agent. `--now` requests an immediate switch. With nothing live, this sets the model choice for the agent. |
 | `models use <provider/model-or-default> --agent <agent> --branch <branch>` | Sets a branch override that uses your key. Use `default` to clear the override. |
 
-For model list, add, remove and production switch, the CLI uses `--littledb-url` first, then the LittleDB origin in the Setup table, then discovery. It looks for an explicit management key, `LITTLEDB_API_KEY` or a saved management key, in that order. A project API key selects its own project. Branch switches use managed-agent credentials.
+For the model and context commands, the CLI uses `--littledb-url` first, then the LittleDB origin in the Setup table, then discovery. It looks for an explicit management key, `LITTLEDB_API_KEY` or a saved management key, in that order. A project API key selects its own project. Branch model switches use managed-agent credentials.
 
-With a project API key, use `read` to list models, `admin` to add or remove model choices, and `write` to switch production. The add and remove commands update project settings.
+With a project API key, use `read` to list models and model limits, `admin` to change the list or its limits, and `write` to switch production.
 
-**12. Read or adjust credits and limits.** Use the following commands to inspect settings or adjust a specific cap or limit.
+**12. Manage context and output settings.** Use `context [--agent <name>] [--json]` to read the settings and their sources. For an agent, a project setting or LittleDB’s default is used where the agent’s code sets none.
+
+```bash
+npx @little-stack/littledb@alpha context --agent support
+npx @little-stack/littledb@alpha context set --compress-at 90% --keep 12000 --summaries on
+npx @little-stack/littledb@alpha context set --agent support --compress-at 24000 --max-output 4000
+```
+
+Use `context set` with `--agent <name>` to update an agent, or omit it to update the project. The command preserves other saved fields at that level when editing an individual setting.
+
+| Setting | Flag |
+| --- | --- |
+| When compression starts | `--compress-at <tokens\|N%>`. Use 1% to 100% with up to one decimal place for a percentage. |
+| Recent chat kept verbatim | `--keep <tokens>`. Use at least 1,000 tokens. |
+| Summaries | `--summaries on\|off`. |
+| Summary spend per chat | `--max-summary-cost <usd>`. Use a nonnegative amount. |
+| Maximum reply size | `--max-output <tokens>`. On the project, `--max-output none` clears its output cap. On an agent, use `--inherit` to clear the agent’s settings. |
+| Turn compression off | `--off`. |
+| Clear the saved policy and output cap at the selected level | `--inherit` on its own. |
+
+With a project API key, use `read` to inspect context settings and `admin` to change the project. Agent updates require `write`. Editing individual compression fields also requires `read` so the CLI can preserve the agent’s other saved fields.
+
+**13. Read or adjust credits and limits.** Use the following commands to inspect settings or adjust a specific cap or limit.
 
 ```bash
 npx @little-stack/littledb@alpha credits

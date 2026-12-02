@@ -5,9 +5,11 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.7`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.8`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
+
+Use `npm create @little-stack@alpha my-app -- --agent <name>` for the first local project around a standard agent made in the LittleDB web app. Reuse the matching LittleDB CLI sign-in. Use `littledb pull <name> <agent-directory>` to refresh an existing project.
 
 ## Overview
 
@@ -37,8 +39,8 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 | Mask what is sent | connect-and-trace | `trace: { redaction: { metadataKeys } }` on the harness; `captureContent: false` sends structure only, not anonymized; use `createLittleDB({ redact })` to mask outgoing content |
 | Sign in and inspect | [cli.md](references/cli.md) | `login --url <your LittleDB URL> --project <slug>` (browser approval; `--key` or `LITTLEDB_MANAGEMENT_KEY` + `LITTLEDB_PROJECT` for CI), `whoami`, `logout` |
 | Deploy and operate an agent | cli, [managed-agents.md](references/managed-agents.md) | `deploy agents --all --branch dev`, `agents`, `status <agent>`, `versions`, `history`, `promote <agent> <branch\|vN>`, `rollback`, `production <agent> <branch>`, `url`, `chat <agent> --branch dev` |
-| Agent settings | cli, managed-agents | `secrets set\|list\|rm`, `users`, `origins`, `schedules`, `limits`, `retention`, `webhooks`, `email`, `user-secret` |
-| Models and money | [models-and-provider-keys.md](references/models-and-provider-keys.md) | `models list\|add\|rm\|use` (`--credits` or `--own-key`), `credits`, provider keys in Settings → Model providers (project key, then organization, then the server's) |
+| Agent settings | cli, managed-agents | `secrets set\|list\|rm`, `users`, `origins`, `schedules`, `limits`, `context`, `retention`, `webhooks`, `email`, `user-secret` |
+| Models and money | [models-and-provider-keys.md](references/models-and-provider-keys.md) | `models list\|add\|rm\|use\|limits\|limit` (`--credits` or `--own-key` for `add`), `credits`, provider keys in Settings → Model providers (project key, then organization, then the server's) |
 | Improve an agent or workflow | [improve.md](references/improve.md) | datasets, proposals and experiments in the app; `db.evalWorker({ subjects, run })` and `db.workflowEvalWorker(...)` run them inside your app; the experiment page shows each failed check's reason and marks the passage; `db.feedback`, `db.feedbackHandler`, `db.outcomeSink` for what users said; `db.agentWorkflowRegistry` puts agent-made workflows behind review |
 | Guardrails and autonomy | improve | project or harness mode `review` (nothing goes live without a person) vs automatic within the policy's thresholds |
 | Private network or company proxy | [private-network.md](references/private-network.md) | key with `ingest` + `read`, `review` mode, `HTTPS_PROXY`/`NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `lastKnownFile` for restarts while LittleDB is unreachable |

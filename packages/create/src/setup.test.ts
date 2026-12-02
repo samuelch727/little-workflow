@@ -521,6 +521,16 @@ describe("transactions and command", () => {
     expect(messages.join(" ")).toContain("Unknown create option: --compute");
     expect(await readdir(root)).toEqual([]);
   });
+  it("shows agent help before validating the agent name", async () => {
+    const root = await temp();
+    const stdout = vi.fn();
+    const stderr = vi.fn();
+    const io = { cwd: root, stdout, stderr, isTTY: false };
+    expect(await setupCommand(["--agent", "--help"], io)).toBe(0);
+    expect(stdout).toHaveBeenCalledWith(expect.stringContaining("--agent <name>"));
+    expect(stderr).not.toHaveBeenCalled();
+    expect(await readdir(root)).toEqual([]);
+  });
   it("requires noninteractive apply consent", async () => {
     const root = await temp();
     expect(await setupCommand([root, "--template", "node"], { stdout: () => {}, stderr: () => {}, isTTY: false })).toBe(1);

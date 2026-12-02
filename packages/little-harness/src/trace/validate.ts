@@ -462,6 +462,8 @@ export function validateTraceEvent(event: unknown): HarnessEvent<HarnessTraceEve
 
 function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
   switch (type) {
+    case "harness.context.learned_limit":
+      return z.object({ sessionId: z.string(), modelId: z.string(), providerId: z.string(), tokens: z.number().int().positive() });
     case "harness.context.input_usage":
       return z.object({ requestHash: z.string(), requestBytes: z.number().int().positive(), inputTokens: z.number().int().positive() }).passthrough();
     case "harness.context.attempt":

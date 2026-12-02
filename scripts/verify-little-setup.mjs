@@ -1,4 +1,5 @@
 import { withNextServer } from "./verify-next-server.mjs";
+import { verifyLittleAgent } from "./verify-little-agent.mjs";
 import { writeFileSync } from "node:fs";
 // Clean consumer qualification, with no workspace dependency resolution or provider keys.
 import assert from "node:assert/strict";
@@ -17,7 +18,7 @@ const workflowTarball = candidateTarball("--workflow-tarball", "workflow");
 const harnessTarball = candidateTarball("--harness-tarball", "harness");
 const managers = args.includes("--existing-only") ? [] : args.includes("--managers") ? value("--managers").split(",") : ["npm", "pnpm"];
 const templates = args.includes("--templates") ? value("--templates").split(",") : ["node", "next"];
-const littledbTarball = value("--littledb-tarball") && resolve(value("--littledb-tarball"));
+const littledbTarball = candidateTarball("--littledb-tarball", "littledb");
 function overrideHarness(pkg, manager) {
   pkg.dependencies["@little-stack/harness"] = `file:${harnessTarball}`;
   if (manager === "pnpm") pkg.pnpm = { ...pkg.pnpm, overrides: { ...pkg.pnpm?.overrides, "@little-stack/harness": `file:${harnessTarball}` } };
@@ -41,7 +42,8 @@ assert.equal(packed.publishConfig.tag, "alpha");
 assert.deepEqual(packed.bin, { "create-little-stack": "./dist/cli.js" });
 assert(packed.exports["."]);
 assert.equal(packed.dependencies["@little-stack/workflow"], undefined);
-assert(!JSON.stringify(packed).match(/workspace:|littledb|little-compute|@little-stack\/compute/));
+assert(!JSON.stringify(packed).match(/workspace:|little-compute|@little-stack\/compute/));
+assert.equal(packed.dependencies["@little-stack/littledb"], packed.version);
 const createFiles = run("tar", ["-tzf", tarball], root).trim().split("\n");
 for (const file of ["dist/cli.js", "dist/index.d.ts", "README.md", "LICENSE"]) {
   assert(createFiles.includes(`package/${file}`), file);
@@ -70,7 +72,7 @@ await mkdir(consumer);
 const consumerPackage = { private: true, dependencies: {} };
 overrideHarness(consumerPackage, "npm");
 await writeFile(join(consumer, "package.json"), JSON.stringify(consumerPackage));
-run("npm", ["install", "--ignore-scripts", tarball, workflowTarball, ...(littledbTarball ? [littledbTarball] : []), "ai@^7"], consumer, "cli-install");
+run("npm", ["install", "--ignore-scripts", tarball, workflowTarball, littledbTarball, "ai@^7"], consumer, "cli-install");
 await readFile(join(consumer, "node_modules/@little-stack/workflow/skills/little-workflow/SKILL.md"));
 await readFile(join(consumer, "node_modules/@little-stack/harness/skills/little-harness/SKILL.md"));
 const cli = join(consumer, "node_modules/.bin/create-little-stack");
@@ -109,7 +111,7 @@ async function verifyAddCommands(dir, workflow, name) {
   if (workflow) assert.equal(packageJson.dependencies["@little-stack/workflow"], packed.version);
 }
 
-if (littledbTarball) {
+{
   const client = JSON.parse(run("tar", ["-xOf", littledbTarball, "package/package.json"], root));
   assert.equal(client.name, "@little-stack/littledb");
   assert.equal(client.version, packed.version);
@@ -152,6 +154,19 @@ if (littledbTarball) {
   `], standalone, "littledb-selection-import");
   console.log("Passed LittleDB packed metadata, bin, CLI help with/without peers, root and selection imports, and managed setup plan");
 }
+const agentEvidence = await verifyLittleAgent({
+  root, cli, version: packed.version,
+  async install(dir, template) {
+    const path = join(dir, "package.json");
+    const manifest = await readFile(path, "utf8");
+    const pkg = JSON.parse(manifest);
+    overrideHarness(pkg, "npm");
+    pkg.dependencies["@little-stack/littledb"] = `file:${littledbTarball}`;
+    await writeFile(path, JSON.stringify(pkg));
+    run("npm", ["install", "--ignore-scripts"], dir, `pulled-${template}-install`);
+    await writeFile(path, manifest);
+  },
+});
 run("npm", ["pack", "--ignore-scripts", "--pack-destination", root], join(consumer, "node_modules/@little-stack/create"), "npm-pack-outside");
 const evidence = [];
 for (const manager of managers) {
@@ -242,5 +257,5 @@ for (const src of templates.includes("next") ? [false, true] : []) {
   await verifyAddCommands(dir, true, name);
   console.log(`Passed ${name}`);
 }
-await writeFile(join(root, "evidence.json"), JSON.stringify({ version: packed.version, tarball, evidence }, null, 2));
-console.log(`All ${evidence.length} consumer cases passed. Evidence: ${join(root, "evidence.json")}`);
+await writeFile(join(root, "evidence.json"), JSON.stringify({ version: packed.version, tarball, agentEvidence, evidence }, null, 2));
+console.log(`Packed agent import and all ${evidence.length} starter consumer cases passed. Evidence: ${join(root, "evidence.json")}`);

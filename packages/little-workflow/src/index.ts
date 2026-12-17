@@ -17,6 +17,7 @@ export { localWorld, runWorkflow } from "./authoring.js";
 export { virtualWorld, type VirtualWorldOptions } from "./world.js";
 export { isRunFailedError, RunFailedError } from "./runtime.js";
 export { replayRun } from "./replay.js";
+export { emit } from "./trigger-events.js";
 export { readWorkflowVersion } from "./run-plan.js";
 export { gradeRun, listRunGrades } from "./run-grades.js";
 
@@ -35,7 +36,11 @@ export {
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 export type {
+  BeforeWorkflowStep,
+  WorkflowSuspension,
   DefinedWorkflow,
+  PausedRunResult,
+  PausableRunWorkflowOptions,
   DefineWorkflowInput,
   FailedRunResult,
   FixedPlan,
@@ -62,6 +67,7 @@ export type {
   WorkflowRunProgressEvent,
 } from "./authoring.js";
 export type { SuperviseDecision, SuperviseOuterLoopState } from "./compiler.js";
+export type { WorkflowAgentRunner } from "./workflow-agents.js";
 export type { RunFailedCauseCode } from "./runtime.js";
 export type { ReplayResult } from "./replay.js";
 export type { RunPlan, StoredWorkflowPlan } from "./run-plan.js";
@@ -88,3 +94,5 @@ export type {
   WorkflowExecutionMode,
   WorkflowSourceIdentity,
 } from "./workspace/load-workflow.js";
+
+export type { KeptWorkflowPlan, WorkflowContent, WorkflowContentTool, WorkflowFieldOrder } from "./workflow-content.js";

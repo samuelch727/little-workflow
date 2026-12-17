@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "slug": {
+      "$ref": "#/$defs/__schema1"
+    },
+    "channel": {
+      "type": "string",
+      "maxLength": 50
+    },
+    "stickyKey": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "bootstrap": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    },
+    "schema": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    },
+    "outputShapes": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "$ref": "#/$defs/__schema2"
+          },
+          "output": {
+            "$ref": "#/$defs/__schema2"
+          }
+        }
+      }
+    },
+    "currentVersionId": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "caller": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "slug": {
+          "$ref": "#/$defs/__schema1"
+        },
+        "step": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "kind",
+        "slug"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "slug"
+  ],
+  "$defs": {
+    "__schema0": {
+      "type": "string",
+      "enum": [
+        "harness",
+        "workflow"
+      ]
+    },
+    "__schema1": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema2": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  },
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/resolve-request.schema.json",
+  "title": "Resolve request"
+}

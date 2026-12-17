@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { z } from "zod";
@@ -7,10 +9,12 @@ import {
   createHarnessSnapshotRegistry,
   type CodeToolInstallation,
   type CodeToolSnapshot,
+  type ManagedCodeToolAuthority,
 } from "../execution-snapshot.js";
 import { digest, textDigest } from "../harness-contract-v1/harness.js";
 import { localHost } from "../local-host/index.js";
-import type { CodeIO, CodeRunner, CodeRunnerResult } from "../reviewer-code-contract.js";
+import type { LegacyCodeIO, CodeRunner, CodeRunnerResult } from "../reviewer-code-contract.js";
+import { legacyCodeToolSnapshot } from "../test/legacy-code-tool-snapshot.js";
 import { withTempDir } from "../test/temp.js";
 import type { HarnessEvent } from "../types.js";
 import { generateHarness } from "./generate-harness.js";
@@ -49,7 +53,7 @@ const request = {
     shapers: [],
     outputs: [],
   },
-};
+} as const;
 
 type Scenario = {
   run?: CodeRunner["run"];
@@ -153,7 +157,13 @@ async function fixture(dir: string, scenario: Scenario = {}) {
       read_item: { tool: readItem, implementationHash: hash, effect: scenario.effect ?? "read" },
     },
     code: {
-      runner: { run },
+      runner: {
+        run,
+        runFormat3: (bundle, entry, input, broker, limits) => run(bundle, entry, input, {
+          callTool: (name, args) => broker({ kind: "callTool", position: "c0", name, args }) as ReturnType<LegacyCodeIO["callTool"]>,
+        }, limits),
+      },
+      format3: { toolchain: { compilerHash: hash, compilerOptionsHash: hash, runnerAbiHash: hash, typesModuleHash: hash } },
       loadArtifacts,
       toolchain: {
         compilerHash: hash,
@@ -203,8 +213,7 @@ async function fixture(dir: string, scenario: Scenario = {}) {
     });
   const harness = makeHarness(registry);
   const context = { model, toolState: hash, memorySnapshot: hash };
-  const snapshot = await registry.codeSnapshot(
-    await registry.admitCode({
+  const snapshot = await legacyCodeToolSnapshot(registry, context, {
       ...request,
       ...(scenario.disabled ? { tools: { read_item: { enabled: false } } } : {}),
       code: {
@@ -214,9 +223,7 @@ async function fixture(dir: string, scenario: Scenario = {}) {
           ...(scenario.hidden === false ? { hides: [] } : {}),
         })),
       },
-    }),
-    context,
-  );
+  });
   return {
     registry,
     registryOptions,
@@ -252,7 +259,7 @@ async function streamText(options: Parameters<typeof streamHarness>[0]) {
 function testTurn(
   f: Fixture,
   style: "generate" | "stream",
-  executionSnapshot = f.snapshot,
+  executionSnapshot: CodeToolSnapshot = f.snapshot,
   session = style as string,
 ) {
   const options = { harness: f.harness, session, prompt: "A synthetic item", executionSnapshot };
@@ -262,9 +269,111 @@ function testTurn(
 }
 
 describe.each(["generate", "stream"] as const)("%s code snapshot", (style) => {
+  it.each([false, true])("defaults code tools to ten minutes with managed capabilities %s", managed =>
+    withTempDir(async dir => {
+      const f = await fixture(dir);
+      const { wallMs: _wall, ...resources } = f.registryOptions.code.limits;
+      const code = { ...f.registryOptions.code, limits: resources };
+      const options = { ...f.registryOptions, code,
+        ...(managed ? { capabilities: { installation: hash, authorize: () => "synthetic_scope" } } : {}) };
+      const registry = await createHarnessSnapshotRegistry(options);
+      const snapshot = await registry.codeSnapshot(await registry.admitCode({ ...request, harnessFormat: 3 }), { ...f.context, ...registry.capabilityPins });
+      if (managed) {
+        const { warnings, executionHash: _hash, ...identity } = snapshot;
+        const forged = { ...identity, pins: { ...identity.pins, code: f.snapshot.pins.code } };
+        await expect(registry.verifyCode({ ...forged, warnings, executionHash: digest(forged) }, f.context.model, style))
+          .rejects.toThrow("pin");
+      }
+      const started = Date.now();
+      expect(await testTurn({ ...f, harness: f.makeHarness(registry) }, style, snapshot)).toBe("done");
+      const deadline = f.run.mock.calls[0]![4].deadlineAtMs;
+      expect(deadline).toBeGreaterThanOrEqual(started + 600_000);
+      expect(deadline).toBeLessThanOrEqual(Date.now() + 600_000);
+      await expect(createHarnessSnapshotRegistry({ ...options, code: { ...code, limits: { ...resources, wallMs: 600_001 } } }))
+        .rejects.toThrow("/codeLimits/wallMs");
+    }));
+
+  it("verifies an archived format 2 policy and expires its runner after one second", () =>
+    withTempDir(async dir => {
+      const archived = JSON.parse(await readFile(new URL("./fixtures/legacy-format2-code-tool.json", import.meta.url), "utf8")) as CodeToolSnapshot;
+      const cancel = vi.fn();
+      const f = await fixture(dir, { cancel, run: () => new Promise(() => {}) });
+      // The historical omitted default produced the same identity as an explicit one-second wall.
+      const rebuilt = await f.registry.codeSnapshot(archived.content, f.context, archived.warnings);
+      expect(rebuilt).toEqual(archived);
+      expect(f.snapshot).toEqual(archived);
+      const { wallMs: _wall, ...limits } = f.registryOptions.code.limits;
+      const code = { ...f.registryOptions.code, limits };
+      const registry = await createHarnessSnapshotRegistry({ ...f.registryOptions, code });
+      const fresh = await registry.codeSnapshot(await registry.admitCode({ ...request, harnessFormat: 3 }), f.context);
+      expect(fresh.pins.code.policyHash).not.toBe(archived.pins.code.policyHash);
+      expect((await registry.verifyCode(fresh, f.context.model, style)).installation.limits.wallMs).toBe(600_000);
+
+      const { warnings, executionHash: _hash, ...identity } = archived;
+      for (const code of [
+        { ...archived.pins.code, policyHash: textDigest("unknown policy") },
+        { ...archived.pins.code, files: { "tools/tidy.ts": { sourceHash: textDigest(source), artifactHash: hash } } },
+      ]) {
+        const forged = { ...identity, pins: { ...identity.pins, code } };
+        await expect(registry.verifyCode({ ...forged, warnings, executionHash: digest(forged) }, f.context.model, style))
+          .rejects.toThrow(/pin|artifact/i);
+      }
+      const stricter = await createHarnessSnapshotRegistry({ ...f.registryOptions, code: { ...code, limits: { ...limits, wallMs: 500 } } });
+      await expect(stricter.verifyCode(archived, f.context.model, style)).rejects.toThrow("pin");
+
+      const verified = await registry.verifyCode(archived, f.context.model, style);
+      expect(verified.snapshot).toEqual(archived);
+      expect(verified.installation.limits.wallMs).toBe(1_000);
+      const started = Date.now();
+      expect(await testTurn({ ...f, harness: f.makeHarness(registry) }, style, archived)).toBe("done");
+      const call = f.run.mock.calls[0]!;
+      expect(call[4].deadlineAtMs).toBeGreaterThanOrEqual(started + 1_000);
+      expect(Date.now()).toBeGreaterThanOrEqual(call[4].deadlineAtMs);
+      expect(f.calls[1]).toContain(closed("deadline_exceeded"));
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(call[3]);
+      expect(f.effects).not.toHaveBeenCalled();
+
+      f.revoke();
+      await expect(registry.verifyCode(archived, f.context.model, style)).rejects.toThrow("authorization lost");
+    }));
+
+  it("uses separate managed authority phases and retains the runner deadline", () => withTempDir(async dir => {
+    const f = await fixture(dir, { wallMs: 150 });
+    const confirm = vi.fn(async ({ signal }: { signal: AbortSignal }) => { await delay(175, undefined, { signal }); });
+    const close = vi.fn();
+    const prepareRun = vi.fn<ManagedCodeToolAuthority["prepareRun"]>(async ({ tool }, io) => {
+      expect(tool).toBe("tidy");
+      await delay(175, undefined, { signal: io.signal });
+      return {
+        async run(input, broker, limits, signal) {
+          expect(limits.deadlineAtMs - Date.now()).toBeGreaterThan(0);
+          expect(limits.deadlineAtMs - Date.now()).toBeLessThanOrEqual(150);
+          signal.throwIfAborted();
+          const result = await broker.callTool("read_item", input);
+          return result.status === "ok" ? result : { status: "fallback", reason: "tool_denied" };
+        },
+        assertCurrent: confirm,
+        close,
+      };
+    });
+    const { fallbackTools: _fallback, ...code } = f.registryOptions.code;
+    const registry = await createHarnessSnapshotRegistry({ ...f.registryOptions,
+      capabilities: { installation: hash, authorize: () => "synthetic_scope" },
+      code: { ...code, managedToolAuthority: { timeoutMs: 1_000, prepareRun } },
+    });
+    const snapshot = await legacyCodeToolSnapshot(registry, { ...f.context, ...registry.capabilityPins! }, request);
+    expect(await testTurn({ ...f, harness: f.makeHarness(registry) }, style, snapshot)).toBe("done");
+    expect(f.effects).toHaveBeenCalledTimes(1);
+    expect(f.calls[1]).toContain("synthetic host result");
+    expect(f.run).not.toHaveBeenCalled();
+    expect(prepareRun).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  }));
+
   it("pins source and artifact bytes and routes hidden tools only through the authorized handle", () =>
     withTempDir(async (dir) => {
-      let retained: CodeIO | undefined;
+      let retained: LegacyCodeIO | undefined;
       const f = await fixture(dir, {
         run: async (_bundle, _entry, input, io) => {
           retained = io;
@@ -312,9 +421,9 @@ describe.each(["generate", "stream"] as const)("%s code snapshot", (style) => {
       });
       const harness = f.makeHarness(registry);
       f.loadArtifacts.mockClear();
-      await expect(registry.codeSnapshot(f.snapshot.content, f.context)).rejects.toThrow(/capability pins/i);
+      await expect(registry.codeSnapshot({ ...f.snapshot.content, harnessFormat: 3, code: { ...request.code } }, f.context)).rejects.toThrow(/capability pins/i);
       await expect(testTurn({ ...f, harness }, style)).rejects.toThrow(/capability pins/i);
-      const content = await registry.admitCode(request);
+      const content = await registry.admitCode({ ...request, harnessFormat: 3 });
       const snapshot = await registry.codeSnapshot(content, { ...f.context, ...registry.capabilityPins! });
       f.loadArtifacts.mockClear();
       await expect(testTurn(f, style, snapshot)).rejects.toThrow(/policyHash/);
@@ -370,7 +479,7 @@ describe.each(["generate", "stream"] as const)("%s code snapshot", (style) => {
 
   it("enforces the host wall window and closes a pending broker handle", () =>
     withTempDir(async (dir) => {
-      let retained: CodeIO | undefined;
+      let retained: LegacyCodeIO | undefined;
       const cancel = vi.fn();
       const f = await fixture(dir, {
         wallMs: 40,
@@ -399,7 +508,7 @@ describe.each(["generate", "stream"] as const)("%s code snapshot", (style) => {
       );
       const v2 = await f.registry.codeSnapshot(
         await f.registry.admitCode({
-          ...request,
+          ...request, harnessFormat: 3,
           code: { files: {}, tools: [], shapers: [], outputs: [] },
         }),
         f.context,
@@ -436,7 +545,7 @@ it("rejects candidate effects, collisions and hiding required tools during admis
       { ...definition, calls: [], hides: ["read_item"] },
     ])
       await expect(
-        f.registry.admitCode({ ...request, code: { ...request.code, tools: [code] } }),
+        f.registry.admitCode({ ...request, harnessFormat: 3, code: { ...request.code, tools: [code] } }),
       ).rejects.toThrow();
     expect(f.run).not.toHaveBeenCalled();
   }));
@@ -479,6 +588,38 @@ it("uses an authorized visible read fallback after a runner failure", () =>
     expect(await testTurn(f, "generate")).toBe("done");
     expect(f.calls[1]).toContain("synthetic host result");
     expect(f.effects).toHaveBeenCalledTimes(1);
+  }));
+
+it("allows an authorized raw fallback to use the remaining installed turn time", () =>
+  withTempDir(async (dir) => {
+    const f = await fixture(dir, {
+      hidden: false, wallMs: 2_500, turnDeadline: 4_000,
+      run: async () => ({ status: "fallback", reason: "cpu_limit" }),
+    });
+    f.effects.mockImplementationOnce(() => delay(1_150, { item: "synthetic slower result" }));
+    expect(await testTurn(f, "generate")).toBe("done");
+    expect(f.calls[1]).toContain("synthetic slower result");
+    expect(f.effects).toHaveBeenCalledOnce();
+  }));
+
+it.each([undefined, 300])("closes a non-cooperative raw fallback with enclosing deadline %s", turnMs =>
+  withTempDir(async (dir) => {
+    const f = await fixture(dir, {
+      hidden: false, wallMs: 3_000, run: async () => ({ status: "fallback", reason: "cpu_limit" }),
+    });
+    let finish!: (result: { item: string }) => void;
+    f.effects.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const verified = await f.registry.verifyCode(f.snapshot, f.context.model, "fallback");
+    const turnEnd = turnMs === undefined ? undefined : Date.now() + turnMs;
+    const catalog = await f.registry.codeTools(verified, async () => {}, f.harness.config.tools, () => turnEnd);
+    const started = Date.now();
+    const result = await catalog.tools.tidy!.execute!({ item: "synthetic input" }, {
+      toolCallId: "fallback", messages: [], context: undefined,
+    });
+    expect(JSON.stringify(result)).toBe(closed("cpu_limit"));
+    expect(f.effects).toHaveBeenCalledOnce();
+    expect(Date.now() - started).toBeLessThan(turnMs === undefined ? 1_600 : 800);
+    finish({ item: "late synthetic result" });
   }));
 
 it("refuses a live unknown fallback effect even when the raw tool is visible", () =>
@@ -527,7 +668,7 @@ it("reports invalid native arguments and validates results before model disclosu
 it("refuses to hide an owner-required raw tool even when it is callable", () =>
   withTempDir(async (dir) => {
     const f = await fixture(dir, { required: true, hidden: false });
-    await expect(f.registry.admitCode(request)).rejects.toThrow("owner-required");
+    await expect(f.registry.admitCode({ ...request, harnessFormat: 3 })).rejects.toThrow("owner-required");
   }));
 
 it("caps the runner's absolute deadline with the enclosing turn deadline", () =>

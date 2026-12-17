@@ -29,3 +29,35 @@ it("accepts the v2 resolve context alongside legacy keys", () => {
   }
   expect(ResolvedModelSchema.safeParse({ ...model, context: { ...model.context, project: { triggerTokens: 1000 } } }).success).toBe(false);
 });
+
+it("preserves per-level summary resolution with the agent-model connection, price, and limits shapes", () => {
+  const agent = {
+    id: "fixture/agent-summary", paidBy: "key",
+    connection: { name: "fixture", level: "project", api: "openai", version: 1 },
+    price: { input: 0.5, output: 1, cacheRead: 0.2 },
+    limits: { output: { tokens: 512, source: "you", checkedAt: "2026-12-06" } },
+  };
+  const project = { id: "fixture/project-summary", paidBy: "credits", limits: {} };
+  const model = {
+    id: "fixture/agent", paidBy: "key", source: "agent",
+    context: {
+      limits: {}, maxOutputTokens: {},
+      agent: { compressAt: "90%", prepareAt: 5000, summaryModel: agent.id, summaryInstructions: "Keep fixture labels." },
+      project: { prepareAt: false, summaryModel: project.id },
+      summaryModels: { agent, project },
+    },
+  };
+  expect(ResolvedModelSchema.parse({ ...model, summaryModel: agent })).toEqual(model);
+  expect(ResolvedModelSchema.safeParse({ ...model, context: { ...model.context, summaryModels: { agent: { id: agent.id } } } }).success).toBe(false);
+  for (const policy of [{ prepareAt: "90%" }, { compressAt: 200, prepareAt: 210 }, { prepareAt: 0 },
+    { summaryModel: " " }, { summaryInstructions: "x".repeat(4001) }]) {
+    expect(ResolvedModelSchema.safeParse({ ...model, context: { ...model.context, agent: policy } }).success).toBe(false);
+  }
+});
+
+it("preserves advertised model input capabilities and accepts an answer where they are unknown", () => {
+  const base = { id: "scripted", paidBy: "key", source: "project" };
+  expect(ResolvedModelSchema.parse(base)).toEqual(base);
+  expect(ResolvedModelSchema.parse({ ...base, input: { image: true, pdf: false } }).input)
+    .toEqual({ image: true, pdf: false });
+});

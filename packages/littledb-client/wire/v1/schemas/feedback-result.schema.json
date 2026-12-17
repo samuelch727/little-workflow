@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "traceId": {
+      "type": "string"
+    },
+    "stale": {
+      "type": "boolean"
+    },
+    "revision": {
+      "type": "number"
+    },
+    "selection": {
+      "type": "object",
+      "properties": {
+        "anchor": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "exact",
+                "loose",
+                "position",
+                "not_found",
+                "pending"
+              ]
+            },
+            "start": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "end": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "path": {
+              "type": "string",
+              "maxLength": 200,
+              "allOf": [
+                {
+                  "pattern": "^[^\\uD800-\\uDFFF]*$"
+                },
+                {
+                  "pattern": "^(?:\\/(?:[^~]|~[01])*)?$"
+                }
+              ]
+            }
+          },
+          "required": [
+            "status"
+          ]
+        }
+      },
+      "required": [
+        "anchor"
+      ]
+    },
+    "scores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      }
+    }
+  },
+  "required": [
+    "traceId",
+    "scores"
+  ],
+  "$defs": {
+    "__schema0": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/feedback-result.schema.json",
+  "title": "Feedback result"
+}

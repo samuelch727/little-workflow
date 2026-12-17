@@ -98,7 +98,6 @@ type BashTool = {
   execute(input: {
     cmd: string;
     cwd?: string;
-    timeoutMs?: number;
   }): Promise<{
     stdout: string;
     stderr: string;
@@ -106,6 +105,11 @@ type BashTool = {
   }>;
 };
 ```
+
+The standalone Workflow shell waits for the command and has a 10-minute host
+cap. In a Little Harness turn with a task ledger and a cancellable sandbox,
+the shell returns a task ID after 30 seconds if the command is still running.
+See [Shell command limits](../../../harness/v0.1.0-alpha/runtime/execution-environments#shell-command-limits).
 
 The sandbox defaults are:
 

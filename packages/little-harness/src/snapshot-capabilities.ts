@@ -2,6 +2,7 @@ import { createMCPClient } from "@ai-sdk/mcp";
 import { tool, type ToolSet } from "ai";
 import { InMemoryFs } from "just-bash";
 import { HarnessInputError } from "./errors.js";
+import type { RunCodeHookHostPhase } from "./execution/code-hook-host-phase.js";
 import type { CodeToolSnapshot, HarnessExecutionSnapshot, SnapshotDigest, SnapshotToolDefinition } from "./execution-snapshot.js";
 import { digest, hash, json, object } from "./harness-contract-v1/harness.js";
 import { createFsFileWriter } from "./files/fs-file-writer.js";
@@ -15,6 +16,8 @@ export type SnapshotCapabilityContext = Readonly<{
   sessionId: string;
   extraBody?: unknown;
   signal?: AbortSignal | undefined;
+  /** Absolute expiry of the current host phase, when a managed hook opts in. */
+  deadlineAtMs?: number;
   continuationId?: string;
 }>;
 
@@ -58,6 +61,9 @@ export type SnapshotMemoryView = Readonly<{
   receipt: string;
   files: Record<string, string>;
   index?: readonly string[];
+  pins?: readonly import("./types.js").HarnessMemoryPin[];
+  maxPinned?: number;
+  maxPinnedBytes?: number;
 }>;
 
 export type SnapshotMemoryInstallation = Readonly<{
@@ -224,8 +230,13 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
           (actual !== undefined && (actual.tool !== false || actual.deliver !== deliver)))
         fail("Snapshot installed-tool human input binding changed or is missing.");
     },
-    forTurn(context: SnapshotCapabilityContext, savedReceipts: unknown) {
+    forTurn(context: SnapshotCapabilityContext, savedReceipts: unknown, hostPhase?: RunCodeHookHostPhase) {
       Object.freeze(context);
+      function withAuthority<T>(request: SnapshotCapabilityContext, operation: (context: SnapshotCapabilityContext) => Promise<T>) {
+        return hostPhase
+          ? hostPhase(io => operation(Object.freeze({ ...request, ...io })), request.signal)
+          : operation(request);
+      }
       const memoryReceipts: Record<string, string> = Object.create(null);
       let scope: string | undefined;
       let priorMemoryReceipts: Record<string, unknown> | undefined;
@@ -238,22 +249,23 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
           fail("The parked snapshot memory receipts are missing.");
       }
       const checkUse = async (use: SnapshotCapabilityUse, request = context) => {
-        const current = await authorize(request, use);
+        const current = await withAuthority(request, bound => authorize(bound, use));
         if (scope === undefined) scope = current;
         if (current !== scope) fail("The authorized snapshot scope changed.");
       };
       const enabledOperations = catalog.filter(operation => context.snapshot.content.tools[operation.alias]?.enabled);
       const canDiscloseHumanInput = [...humanInputTools].some(name => context.snapshot.content.tools[name]?.enabled);
-      const checkCurrent = async () => {
-        await checkUse({ kind: "turn" });
-        for (const layer of layers) await checkUse({ kind: "memory", layer, phase: "disclose" });
-        for (const operation of enabledOperations) await checkUse({ kind: "mcp", operation, phase: "disclose" });
-        if (canDiscloseHumanInput) await checkUse({ kind: "human-input", phase: "disclose" });
+      const checkCurrent = async (signal?: AbortSignal) => {
+        const request = signal ? { ...context, signal } : context;
+        await checkUse({ kind: "turn" }, request);
+        for (const layer of layers) await checkUse({ kind: "memory", layer, phase: "disclose" }, request);
+        for (const operation of enabledOperations) await checkUse({ kind: "mcp", operation, phase: "disclose" }, request);
+        if (canDiscloseHumanInput) await checkUse({ kind: "human-input", phase: "disclose" }, request);
       };
       const checkCatalog = async (request: SnapshotCapabilityContext) => {
         if (currentCatalog === undefined) return;
         let actual: readonly SnapshotMcpOperation[];
-        try { actual = await currentCatalog(request); }
+        try { actual = await withAuthority(request, currentCatalog); }
         catch { fail("The managed snapshot MCP catalog is unavailable."); }
         if (digest(sortedCatalog(actual.map(installedOperation))) !== catalogHash)
           fail("The installed snapshot MCP catalog changed or is missing.");
@@ -282,6 +294,7 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
       const readOnlyDirs = layers.map(layer => layer.harnessDir);
       const files = createFsFileWriter(fs, { getReadOnlyPersistentDirs: () => readOnlyDirs });
       const indexes = new Map<string, readonly string[]>();
+      let mountedConfig = memoryConfig;
       const mountMemory = async (turnId: string, emit: (event: HarnessEventInput) => Promise<unknown>) => {
         if (loadMemory === undefined) return;
         await checkUse({ kind: "turn" });
@@ -295,6 +308,11 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
         if (priorMemoryReceipts !== undefined && views.some(view => priorMemoryReceipts?.[view.id] !== view.receipt))
           fail("The authorized parked memory view is unavailable or changed.");
 
+        mountedConfig = memoryConfig.map((config, i) => {
+          const { pins, maxPinned, maxPinnedBytes } = views[i]!;
+          return { ...config, ...(pins === undefined ? {} : { pins }),
+            ...(maxPinned === undefined ? {} : { maxPinned }), ...(maxPinnedBytes === undefined ? {} : { maxPinnedBytes }) };
+        });
         // Keep the checkout inside the authorized turn. The session filesystem and
         // the ordinary persistence/commit lifecycle never receive these bytes.
         const mount = createFsFileWriter(fs);
@@ -321,7 +339,7 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
         files,
         async renderMemory() {
           await checkCurrent();
-          return buildMemorySystemContext(memoryConfig, files, {
+          return buildMemorySystemContext(mountedConfig, files, {
             readOnlyDirs, hasMemorySkill: false, indexFor: dir => indexes.get(dir),
           });
         },
@@ -345,7 +363,7 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
         humanInput: humanInput === undefined ? undefined
           : (phase: "request" | "deliver" | "answer", question: HumanInputQuestion) =>
               checkUse({ kind: "human-input", question, phase }),
-        discloseTool: checkCurrent,
+        discloseTool: () => checkCurrent(),
         async executeMcp(alias: string, input: unknown, onDispatch: () => void, signal?: AbortSignal, checkAccess?: () => Promise<void>) {
           const operation = operations.get(alias);
           if (operation === undefined) fail("Snapshot MCP operation is unavailable.");

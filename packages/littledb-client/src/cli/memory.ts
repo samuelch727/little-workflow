@@ -1,0 +1,402 @@
+import { parseArgs } from "node:util";
+import { NAME_PATTERN } from "../agents/protocol.js";
+import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "../memory-environment.js";
+import type { MemoryPurgeStatus } from "../memory.js";
+import { apiUrl, requestApi } from "./api.js";
+import { memoryApprovalUsage } from "./approvals.js";
+import { CliError, memoryApiConnection } from "./auth.js";
+import { accessEdits, layerAccess, waitingChanges, type LayerAccessCommand } from "./memory-access.js";
+import { showTidy, showTidyRound, tidyClaimReceipt, tidyUndoReceipt } from "./memory-tidy.js";
+
+export const memoryUsage = [
+  "memory people [--layer <id>] [--q <text>] [--env <name>]",
+  "memory people open <user> [--org <org>] [--layer <id>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]",
+  "memory people forget <user> [--org <org>] [--env <name>] --yes",
+  "memory people forget <user> --agent <slug> [--scope <scope>] [--org <org>] [--env <name>] --yes",
+  "memory list <layer> [--key name=value ...] [--env <name>]",
+  "memory pin <file> [--env <name>]",
+  "memory unpin <file> [--env <name>]",
+  "memory roles",
+  "memory layers starter",
+  "memory changes [--waiting] [--env <name>]",
+  "memory layer access <layer>",
+  "memory layer set <layer> [--role name=level ...] [--remove-role name ...] [--signed-in <level>] [--anyone <level>]",
+  "memory layer set <layer> --learn off|daily|weekly",
+  "memory layer set <layer> --tidy off|weekly",
+  "memory tidy <layer> [--person <user>] [--key name=value ...] [--env <name>]",
+  "memory tidy list <layer> [--key name=value ...] [--env <name>]",
+  "memory tidy show <tidy> [--env <name>]",
+  "memory tidy show <round> --round",
+  "memory tidy undo <tidy> [--env <name>]",
+  "memory tidy undo <round> --round",
+  "memory env list",
+  "memory env create <name>",
+  "memory env use <name> --agent <slug> --branch <branch>",
+  "memory env unassign --agent <slug> --branch <branch>",
+  "memory env layer <name> <layer> (--own | --reads-production)",
+  "memory env clear <name> --yes",
+];
+
+type MemoryRequest = {
+  method: string; path: string; body?: object; audited?: boolean;
+  agentLookup?: { slug: string; scope: string };
+  showTidyConflict?: boolean;
+  formatResult?: (json: string) => string;
+  notice?: string;
+  purge?: keyof typeof purgeMessages;
+};
+type ManagedForget = { org: string; user: string; keys: { agent: string; scope: string }; env: string };
+type MemorySelection = { project?: string | undefined; verifyEnvironments?: boolean };
+type MemoryCommand = MemorySelection & (
+  | { request: MemoryRequest }
+  | { access: LayerAccessCommand }
+  | { forget: ManagedForget; confirmed: boolean }
+);
+type MemoryConnection = Awaited<ReturnType<typeof memoryApiConnection>>;
+const environmentsPath = "/v1/memory/environments";
+const purgeMessages = {
+  forget: "Their memory can no longer be opened. The rest of its history is being removed now.",
+  clear: "Its memories can no longer be opened. The rest of their history is being removed now.",
+};
+
+function checkEnvironment(name: string, testOnly = false): string {
+  if (!isMemoryEnvironmentName(name)) {
+    throw new CliError(`Memory environment must match ${MEMORY_ENVIRONMENT_PATTERN}.`);
+  }
+  if (testOnly && name === "production") {
+    throw new CliError("Choose a test memory environment. Production is built in.");
+  }
+  return name;
+}
+
+function resolveManagedMemorySelection(scope: string | undefined, env: string | undefined) {
+  const branchScope = "branch:";
+  const branch = scope?.startsWith(branchScope) ? scope.slice(branchScope.length) : undefined;
+  if (scope !== undefined && scope !== "production" && !isMemoryEnvironmentName(branch)) {
+    throw new CliError("Use production or branch:<name> for --scope.");
+  }
+  const environment = env ?? branch ?? "production";
+  const expectedScope = environment === "production" ? "production" : `${branchScope}${environment}`;
+  if (scope !== undefined && scope !== expectedScope) {
+    throw new CliError("--scope must match the selected memory environment.");
+  }
+  return { env: environment, scope: expectedScope, verifyEnvironments: env !== undefined && env !== "production" };
+}
+
+function checkLayer(id: string): string {
+  if (!/^msp_[A-Za-z0-9_-]+$/.test(id)) throw new CliError("Supply a layer ID from LittleDB.");
+  return id;
+}
+
+function withQuery(path: string, values: Record<string, string | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(values)) {
+    if (value !== undefined) query.set(name, value);
+  }
+  return query.size ? `${path}?${query}` : path;
+}
+
+function copyKeys(entries: string[]) {
+  const keys = new Map<string, string>();
+  for (const entry of entries) {
+    const equals = entry.indexOf("=");
+    const name = entry.slice(0, equals);
+    const value = entry.slice(equals + 1);
+    if (equals < 1 || !/^[a-z][a-z0-9_-]{0,31}$/.test(name) || !value || keys.has(name)) {
+      throw new CliError("Use one --key name=value per distinct copy key.");
+    }
+    keys.set(name, value);
+  }
+  return keys;
+}
+
+function copySelector(entries: string[]) {
+  const keys = copyKeys(entries);
+  const org = keys.get("org");
+  keys.delete("org");
+  return { org, keys: keys.size ? Object.fromEntries(keys) : undefined };
+}
+
+function checkTidyId(id: string): string {
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new CliError("Supply a tidy or round ID from LittleDB.");
+  return id;
+}
+
+function parseMemory(argv: string[]): MemoryCommand | undefined {
+  const usage = () => new CliError("Use littledb memory --help for memory commands.");
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv, allowPositionals: true, tokens: true,
+      options: {
+        layer: { type: "string" }, q: { type: "string" }, org: { type: "string" },
+        agent: { type: "string" }, scope: { type: "string" }, project: { type: "string" },
+        env: { type: "string" }, branch: { type: "string" }, learn: { type: "string" },
+        tidy: { type: "string" }, person: { type: "string" }, round: { type: "boolean" },
+        own: { type: "boolean" }, "reads-production": { type: "boolean" },
+        key: { type: "string", multiple: true }, yes: { type: "boolean" },
+        role: { type: "string", multiple: true }, "remove-role": { type: "string", multiple: true },
+        "signed-in": { type: "string" }, anyone: { type: "string" }, waiting: { type: "boolean" },
+        help: { type: "boolean" }, verbose: { type: "boolean" },
+      },
+    });
+  } catch {
+    // Node's invalid-argument diagnostics can contain selectors and values.
+    throw usage();
+  }
+  const { values, positionals, tokens } = parsed;
+  if (values.help) return;
+  const singular = new Set<string>();
+  for (const token of tokens) {
+    if (token.kind !== "option" || ["key", "role", "remove-role"].includes(token.name)) continue;
+    if (singular.has(token.name)) throw usage();
+    singular.add(token.name);
+  }
+  const [command, action, ...operands] = positionals;
+  const { layer, q, org, agent, scope, key, yes, project, env, branch } = values;
+  const accepts = (flags: readonly string[]) =>
+    Object.keys(values).every(flag => ["project", "verbose", ...flags].includes(flag));
+
+  if (command === "roles" && action === undefined && accepts([])) {
+    return { project, request: { method: "GET", path: "/v1/memory/roles" } };
+  }
+  if (command === "layers" && action === "starter" && operands.length === 0 && accepts([])) {
+    return { project, request: { method: "POST", path: "/v1/memory/layers/starter" } };
+  }
+  if (command === "layer" && action === "access" && operands.length === 1 && accepts([])) {
+    return { project, access: { id: checkLayer(operands[0]!) } };
+  }
+  if (command === "layer" && action === "set" && operands.length === 1 &&
+    accepts(["role", "remove-role", "signed-in", "anyone"])) {
+    if (accepts([])) throw usage();
+    const edits = accessEdits(values.role ?? [], values["remove-role"] ?? [], values["signed-in"], values.anyone);
+    return { project, access: { id: checkLayer(operands[0]!), edits } };
+  }
+  if (command === "layer" && action === "set" && operands.length === 1 && accepts(["learn"])) {
+    const { learn } = values;
+    if (learn !== "off" && learn !== "daily" && learn !== "weekly") {
+      throw new CliError("Use --learn off, --learn daily, or --learn weekly.");
+    }
+    const path = `/v1/memory/layers/${checkLayer(operands[0]!)}`;
+    return { project, request: { method: "PATCH", path, body: { learn } } };
+  }
+  if (command === "layer" && action === "set" && operands.length === 1 && accepts(["tidy"])) {
+    const { tidy } = values;
+    if (tidy !== "off" && tidy !== "weekly") throw new CliError("Use --tidy off or --tidy weekly.");
+    const path = `/v1/memory/layers/${checkLayer(operands[0]!)}`;
+    return { project, request: { method: "PATCH", path, body: { tidy } } };
+  }
+
+  if (command === "env") {
+    const [name, layerId] = operands;
+    if (action === "list" && operands.length === 0 && accepts([])) {
+      return { project, request: { method: "GET", path: environmentsPath } };
+    }
+    if (action === "create" && name !== undefined && operands.length === 1 && accepts([])) {
+      return { project, request: { method: "POST", path: environmentsPath, body: { name: checkEnvironment(name, true) } } };
+    }
+    if (accepts(["agent", "branch"]) &&
+      (action === "use" && operands.length === 1 || action === "unassign" && operands.length === 0)) {
+      if (!agent || !branch || !NAME_PATTERN.test(agent) || !NAME_PATTERN.test(branch)) {
+        throw new CliError("Supply a valid --agent slug and --branch name.");
+      }
+      const path = `${environmentsPath}/branches/${agent}/${branch}`;
+      return { project, request: { method: "PUT", path, body: { env: name === undefined ? null : checkEnvironment(name, true) } } };
+    }
+    if (action === "layer" && name !== undefined && layerId !== undefined && operands.length === 2 && accepts(["own", "reads-production"])) {
+      const own = values.own === true;
+      if (own === (values["reads-production"] === true)) throw new CliError("Choose exactly one of --own and --reads-production.");
+      const path = `${environmentsPath}/${checkEnvironment(name, true)}/layers/${checkLayer(layerId)}`;
+      return { project, request: { method: "PUT", path, body: { mode: own ? "own" : "reads-production" } } };
+    }
+    if (action === "clear" && name !== undefined && operands.length === 1 && accepts(["yes"])) {
+      const path = `${environmentsPath}/${checkEnvironment(name, true)}/clear`;
+      if (yes !== true) throw new CliError("Add --yes to confirm clearing this memory environment.");
+      return { project, request: { method: "POST", path, purge: "clear" } };
+    }
+    throw usage();
+  }
+
+  if (env !== undefined) checkEnvironment(env);
+  const verifyEnvironments = env !== undefined;
+  if (command === "changes" && action === undefined && accepts(["waiting", "env"])) {
+    const path = withQuery("/v1/memory/changes", { status: "waiting", env });
+    return { project, request: { method: "GET", path, formatResult: waitingChanges } };
+  }
+  if (command === "tidy") {
+    const [operand] = operands;
+    const { person, round } = values;
+    if (action === "list" && operand && operands.length === 1 && accepts(["key", "env"])) {
+      const { org, keys } = copySelector(key ?? []);
+      if (keys?.person !== undefined) throw new CliError("Tidy list is available for shared copies only.");
+      const path = withQuery(`/v1/memory/spaces/${checkLayer(operand)}/tidies`, {
+        org, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
+      });
+      return { project, verifyEnvironments, request: { method: "GET", path } };
+    }
+    if ((action === "show" || action === "undo") && operand && operands.length === 1 && accepts(round ? ["round"] : ["env"])) {
+      const id = checkTidyId(operand);
+      if (action === "show") {
+        return { project, verifyEnvironments, request: round
+          ? { method: "GET", path: "/v1/memory/layers", formatResult: json => showTidyRound(json, id) }
+          : { method: "GET", path: withQuery(`/v1/memory/tidy/${id}`, { env }), formatResult: showTidy } };
+      }
+      const path = `/v1/memory/tidy/${round ? `rounds/${id}` : id}/undo`;
+      const show = round ? "littledb memory tidy show <round> --round for the layer's latest round"
+        : "littledb memory tidy show <tidy> in the same environment";
+      return { project, verifyEnvironments, request: {
+        method: "POST", path: withQuery(path, { env }), formatResult: json => tidyUndoReceipt(json, round === true),
+        notice: `Undo counts may be interim. Use ${show} to check progress.`,
+      } };
+    }
+    if (action && operands.length === 0 && accepts(["person", "key", "env"])) {
+      const id = checkLayer(action);
+      const { org, keys } = copySelector(key ?? []);
+      if (person === "" || keys?.person !== undefined) throw new CliError("Use --person <user> to select a person's copy.");
+      return { project, verifyEnvironments, request: {
+        method: "POST", path: withQuery(`/v1/memory/spaces/${id}/tidy`, { env }),
+        body: { org: org ?? "default", user: person, keys }, showTidyConflict: true, formatResult: tidyClaimReceipt,
+      } };
+    }
+    throw usage();
+  }
+  if (command === "people" && positionals.length === 1 && accepts(["layer", "q", "env"])) {
+    return { project, verifyEnvironments, request: { method: "GET", path: withQuery("/v1/memory/people", { layer, q, env }) } };
+  }
+  if ((command === "pin" || command === "unpin") && action && positionals.length === 2 && accepts(["env"])) {
+    if (!/^mfile_[A-Za-z0-9_-]+$/.test(action)) throw new CliError("Supply a memory file ID from LittleDB.");
+    const path = withQuery(`/v1/memory/files/${action}/pin`, { env });
+    return { project, request: { method: "POST", path, body: { pinned: command === "pin" } } };
+  }
+  if (command === "list" && action && positionals.length === 2 && accepts(["key", "env"])) {
+    const id = checkLayer(action);
+    const { org: copyOrg, keys } = copySelector(key ?? []);
+    const path = withQuery(`/v1/memory/spaces/${id}/files`, {
+      org: copyOrg, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
+    });
+    return { project, verifyEnvironments, request: { method: "GET", path } };
+  }
+  const [user] = operands;
+  if (command !== "people" || !user || operands.length !== 1) throw usage();
+  if (action === "open" && accepts(["org", "layer", "agent", "scope", "env"])) {
+    const request = { method: "POST", path: "/v1/memory/people/open", audited: true };
+    if (agent === undefined && scope === undefined) {
+      return { project, verifyEnvironments, request: { ...request, body: { user, org, layer, env } } };
+    }
+    if (!agent) throw new CliError("Supply --agent for managed People Open.");
+    const managed = resolveManagedMemorySelection(scope, env);
+    // Public IDs use the agt_ prefix. Preserve the direct route for existing ID callers.
+    const agentLookup = !agent.startsWith("agt_") && NAME_PATTERN.test(agent)
+      ? { slug: agent, scope: managed.scope }
+      : undefined;
+    return { project, verifyEnvironments: managed.verifyEnvironments, request: {
+      ...request, body: { user, org, layer, keys: { agent, scope: managed.scope }, env: managed.env },
+      ...(agentLookup === undefined ? {} : { agentLookup }),
+    } };
+  }
+  if (action === "forget" && accepts(["org", "agent", "scope", "yes", "env"])) {
+    if (agent !== undefined) {
+      if (!NAME_PATTERN.test(agent)) throw new CliError("Supply a managed agent slug with --agent.");
+      const managed = resolveManagedMemorySelection(scope, env);
+      const memoryOrg = org ?? "default";
+      if (user.length > 256 || !memoryOrg || memoryOrg.length > 200 || /[\p{Cc}/]/u.test(user + memoryOrg)) {
+        throw new CliError("Supply a valid person ID and memory organization.");
+      }
+      return {
+        project, verifyEnvironments: managed.verifyEnvironments, confirmed: yes === true,
+        forget: { org: memoryOrg, user, keys: { agent, scope: managed.scope }, env: managed.env },
+      };
+    }
+    if (scope !== undefined) throw new CliError("Supply --agent when using --scope.");
+    if (yes !== true) throw new CliError("Add --yes to confirm forgetting this person's memory.");
+    if (env !== undefined) {
+      return { project, verifyEnvironments, request: {
+        method: "POST", path: "/v1/memory/people/forget", body: { org: org ?? "default", user, env }, purge: "forget",
+      } };
+    }
+    return { project, request: { method: "DELETE", path: withQuery("/v1/memory/person", { user, org }), purge: "forget" } };
+  }
+  throw usage();
+}
+
+async function resolveMemoryAgentId(connection: MemoryConnection, slug: string): Promise<string> {
+  const url = apiUrl(connection.url, `/v1/agents/${slug}`);
+  const json = await requestApi(connection, "GET", url);
+  const agent = json === undefined ? undefined : (JSON.parse(json) as { agent?: { name?: unknown; id?: unknown } } | null)?.agent;
+  if (agent?.name !== slug || typeof agent.id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(agent.id)) {
+    throw new CliError("Could not resolve the managed agent in the selected project.");
+  }
+  return agent.id;
+}
+
+async function requireMemoryEnvironments(connection: MemoryConnection) {
+  // Older servers may silently ignore env on an existing route.
+  const catalog = await requestApi(connection, "GET", apiUrl(connection.url, environmentsPath));
+  if (catalog === undefined || !Array.isArray(JSON.parse(catalog)?.environments)) {
+    throw new CliError("LittleDB did not return a memory environment catalog.");
+  }
+}
+
+function reportPendingPurge(json: string, purge: keyof typeof purgeMessages, notice: (line: string) => void) {
+  const result = JSON.parse(json) as MemoryPurgeStatus | null;
+  if (result?.purgePending === true) notice(purgeMessages[purge]);
+}
+
+export async function runMemory(argv: string[], write: (line: string) => void, notice: (line: string) => void) {
+  const parsed = parseMemory(argv);
+  if (!parsed) {
+    return write([
+      ...memoryUsage.map(line => `littledb ${line}`),
+      `littledb ${memoryApprovalUsage}`,
+      "",
+      "Memory environment names match [a-z0-9][a-z0-9._-]{0,62}. Production is the default.",
+      "Environment changes require project admin access. Unassign restores the branch default.",
+      "Use none, read, suggest or write. Personal layers cannot accept suggestions.",
+      "Project admins can edit access rows and create Personal, Team and Company drafts with layers starter.",
+      "Use memory roles for names seen in production and memory changes for waiting items. Decide them in Memory → Review.",
+      "Setting --learn on a shared layer requires project admin access. Finds wait for approval.",
+      "Tidy settings, manual tidy and undo require project admin access. Use --key org=<org> for a specific memory organization.",
+      "Tidy list is for shared copies. Use --round for production round IDs. Show can read the latest round of each layer.",
+      "For scoped app-memory Forget, use a signed-in project admin session.",
+      "For managed People Open and Forget, --env <name> selects the environment and --scope branch:<name> is the older spelling.",
+      "Managed Forget requires --yes. Run without --yes to preview the target.",
+      "Use an organization management key with manage scope, or a signed-in admin session.",
+    ].join("\n"));
+  }
+  if ("forget" in parsed) {
+    const { forget, project, verifyEnvironments } = parsed;
+    if (!parsed.confirmed) {
+      const selectedProject = project ?? (process.env.LITTLEDB_PROJECT || (await memoryApiConnection(undefined).catch(() => undefined))?.project);
+      const target = { project: selectedProject ?? "(select a project)", user: forget.user, agent: forget.keys.agent, scope: forget.keys.scope, org: forget.org, env: forget.env };
+      return write(`Would forget managed personal memory for ${JSON.stringify(target)}. Add --yes to confirm.`);
+    }
+    const connection = await memoryApiConnection(project);
+    if (connection.key.startsWith("ldb_")) throw new CliError("Managed Forget needs an organization management key with manage scope or a signed-in admin session.");
+    if (verifyEnvironments) await requireMemoryEnvironments(connection);
+    const agentId = await resolveMemoryAgentId(connection, forget.keys.agent);
+    const target = apiUrl(connection.url, "/v1/memory/people/forget");
+    const json = await requestApi(connection, "POST", target, JSON.stringify({ ...forget, keys: { ...forget.keys, agent: agentId } }));
+    if (json === undefined) throw new CliError("LittleDB API returned no memory response.");
+    write("This managed memory forget is recorded in the audit log.");
+    write(json);
+    return reportPendingPurge(json, "forget", notice);
+  }
+  const { project, verifyEnvironments } = parsed;
+  const connection = await memoryApiConnection(project);
+  if ("access" in parsed) return write(await layerAccess(connection, parsed.access, notice));
+  const { request } = parsed;
+  const target = apiUrl(connection.url, request.path);
+  if (verifyEnvironments) await requireMemoryEnvironments(connection);
+  const body = request.agentLookup === undefined ? request.body : {
+    ...request.body,
+    keys: { agent: await resolveMemoryAgentId(connection, request.agentLookup.slug), scope: request.agentLookup.scope },
+  };
+  const json = await requestApi(connection, request.method, target, body === undefined ? undefined : JSON.stringify(body), {
+    showTidyConflict: request.showTidyConflict ?? false,
+  });
+  if (json === undefined) throw new CliError("LittleDB API returned no memory response.");
+  if (request.audited) write("This memory open is recorded in the audit log.");
+  write(request.formatResult ? request.formatResult(json) : json);
+  if (request.purge) reportPendingPurge(json, request.purge, notice);
+  if (request.notice) notice(request.notice);
+}

@@ -1,6 +1,6 @@
 import {
-  CompleteRunSchema, FeedbackRequestSchema, ScoreSchema, SpanSchema, TraceSchema,
-  type CompleteRun, type FeedbackRequest, type ScoreInput, type SpanInput, type TraceInput,
+  CompleteRunSchema, FeedbackRequestSchema, OutcomeRequestSchema, ScoreSchema, SpanSchema, TraceSchema,
+  type CompleteRun, type FeedbackRequest, type OutcomeRequest, type ScoreInput, type SpanInput, type TraceInput,
 } from "./contract.js";
 
 export type RedactItem =
@@ -8,6 +8,7 @@ export type RedactItem =
   | { readonly kind: "span"; readonly value: SpanInput }
   | { readonly kind: "score"; readonly value: ScoreInput }
   | { readonly kind: "feedback"; readonly value: FeedbackRequest }
+  | { readonly kind: "outcome"; readonly value: OutcomeRequest }
   | { readonly kind: "run"; readonly value: CompleteRun };
 /** Synchronous, content-only masking. Receives owned JSON; return the value to send. */
 export type Redact = (item: RedactItem) => RedactItem["value"];
@@ -49,10 +50,15 @@ export const REDACTION_FIELDS = {
     selection: { quote: "content", prefix: "content", suffix: "content", start: "structure", end: "structure", path: "structure", ref: "structure" },
     tags: "structure", expected: "content", role: "structure", metadata: "content",
   },
-  run: { workerId: "structure", attempt: "structure", traceId: "structure", output: "content", error: "content", scores: [{ name: "structure", value: "structure", label: "structure", comment: "content" }] },
+  outcome: {
+    sessionId: "structure", traceId: "structure", id: "structure", revision: "structure", name: "structure",
+    value: "structure", label: "content", amount: "structure", currency: "structure",
+    occurredAt: "structure", final: "structure", metadata: "content",
+  },
+  run: { workerId: "structure", attempt: "structure", traceId: "structure", output: "content", error: "content", scores: [{ name: "structure", value: "structure", label: "structure", comment: "content" }], toolStubs: { stubbedToolCalls: "structure", unmarkedTools: "structure" } },
 } as const satisfies Record<RedactItem["kind"], Rule>;
 
-const schemas = { trace: TraceSchema, span: SpanSchema, score: ScoreSchema, feedback: FeedbackRequestSchema, run: CompleteRunSchema };
+const schemas = { trace: TraceSchema, span: SpanSchema, score: ScoreSchema, feedback: FeedbackRequestSchema, outcome: OutcomeRequestSchema, run: CompleteRunSchema };
 type Value<K extends RedactItem["kind"]> = Extract<RedactItem, { kind: K }>["value"];
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 const own = (value: object, key: PropertyKey) => Object.prototype.hasOwnProperty.call(value, key);

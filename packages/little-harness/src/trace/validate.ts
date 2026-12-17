@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { reasoningLevels } from "../reasoning.js";
 import { HARNESS_EVENT_TYPES, HARNESS_SIDE_CHANNEL_EVENT_TYPES } from "../events/names.js";
 import type { HarnessEvent } from "../types.js";
 
@@ -172,6 +173,21 @@ const modelRespondedMetadataSchema = z
     warnings: z.array(z.unknown()).optional(),
   })
   .passthrough();
+const protectedModelRequestedMetadataSchema = z.strictObject({
+  contentProtected: z.literal(true),
+  stepNumber: z.number().int().positive(),
+  model: modelSchema,
+});
+const tokenCount = z.number().int().nonnegative().optional();
+const protectedModelRespondedMetadataSchema = protectedModelRequestedMetadataSchema.extend({
+  finishReason: z.string().min(1).optional(),
+  usage: z.strictObject({
+    inputTokens: tokenCount,
+    outputTokens: tokenCount,
+    inputTokenDetails: z.strictObject({ noCacheTokens: tokenCount, cacheReadTokens: tokenCount, cacheWriteTokens: tokenCount }),
+    outputTokenDetails: z.strictObject({ reasoningTokens: tokenCount }),
+  }),
+});
 const modelFailedMetadataSchema = z
   .object({
     stepNumber: z.number().int().positive(),
@@ -185,7 +201,10 @@ const toolBaseMetadataSchema = z
   .object({
     toolName: z.string().min(1),
     toolCallId: z.string().min(1),
-    caller: z.enum(["model", "code", "runtime", "host"]),
+    caller: z.enum(["model", "code", "runtime", "host", "workflow"]),
+    effect: z.enum(["read", "write", "unknown"]).optional(),
+    stubbed: z.literal(true).optional(),
+    stubReason: z.string().optional(),
     input: traceContentRefSchema.optional(),
     output: traceContentRefSchema.optional(),
     contentRef: z.string().refine((value) => value.startsWith("/artifacts/trace/") || value.startsWith("/.little-harness/trace/")).optional(),
@@ -454,9 +473,54 @@ const codeRunMetadataSchema = z.discriminatedUnion("outcome", [
   }).strict(),
 ]);
 
+const subAgentDigest = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
+const subAgentCount = z.number().int().nonnegative();
+const subAgentMetadataSchema = z.strictObject({
+  runId: z.string().min(1), kind: z.enum(["run", "generate"]), agent: z.string().min(1).nullable(),
+  specHash: subAgentDigest,
+  callSite: z.strictObject({
+    door: z.enum(["developer", "code_tool", "code_flow", "workflow_step", "agent_tool"]),
+    call: z.string().regex(/^c\d+(?:\/i\d+\/c\d+)*$/u),
+    code: z.strictObject({
+      file: z.string().min(1), export: z.string().min(1), versionId: z.string().min(1),
+      bundleHash: subAgentDigest, executionHash: subAgentDigest,
+    }).optional(),
+  }),
+  label: z.string().optional(), phase: z.string().optional(),
+  modelId: z.string().min(1), modelFrom: z.enum(["call", "agent", "inherit", "role"]),
+  modelRole: z.string().min(1).optional(), modelSelectedBy: z.enum(["call", "agent"]).optional(),
+  effort: z.union([z.enum(reasoningLevels), z.strictObject({ custom: z.string().regex(/^[A-Za-z0-9-]{1,24}$/u) })]),
+  effortFrom: z.enum(["call", "agent", "default"]),
+  toolsGranted: z.array(z.string().min(1)), toolsUsed: z.array(z.string().min(1)),
+  outputMode: z.enum(["text", "object", "array", "json", "choice"]),
+  outputSchemaHash: subAgentDigest.nullable(), repairAttempts: z.literal(0),
+  usage: z.strictObject({
+    inputTokens: subAgentCount, outputTokens: subAgentCount, modelCalls: subAgentCount, toolCalls: subAgentCount,
+    costUsd: z.number().nonnegative().nullable(), durationMs: z.number().nonnegative(),
+  }),
+  status: z.enum(["ok", "stopped", "error"]),
+  reason: z.enum(["budget", "cancelled", "watcher", "invalid_output", "refused", "not_allowed", "unavailable"]).optional(),
+  instructions: traceContentRefSchema, result: traceContentRefSchema.optional(),
+}).refine(meta => {
+  const roleFields = meta.modelRole !== undefined && meta.modelSelectedBy !== undefined;
+  if (meta.modelFrom === "role" ? !roleFields : meta.modelRole !== undefined || meta.modelSelectedBy !== undefined) return false;
+  if ((meta.kind === "generate") !== (meta.agent === null)) return false;
+  if ([meta.toolsGranted, meta.toolsUsed].some(names =>
+    names.some((name, index) => index > 0 && names[index - 1]! >= name))) return false;
+  if (meta.toolsUsed.some(name => !meta.toolsGranted.includes(name))) return false;
+  if (meta.outputMode === "text" && meta.outputSchemaHash !== null) return false;
+  if (["array", "object", "choice"].includes(meta.outputMode) && meta.outputSchemaHash === null) return false;
+  if (meta.status === "ok") return meta.reason === undefined;
+  if (meta.result !== undefined || meta.reason === undefined) return false;
+  return ["budget", "cancelled", "watcher"].includes(meta.reason) === (meta.status === "stopped");
+}, "Invalid sub-agent terminal metadata.");
+
 export function validateTraceEvent(event: unknown): HarnessEvent<HarnessTraceEventType> {
   const parsed = traceEventSchema.parse(event);
   const metadata = metadataSchemaFor(parsed.type).parse(parsed.metadata);
+  if (parsed.type === "harness.sub_agent.completed" && ((metadata as { runId: string }).runId !== parsed.occurrenceId || !parsed.parentEventId)) {
+    throw new Error("A sub-agent terminal event requires its occurrence and parent event IDs.");
+  }
   return { ...parsed, metadata } as HarnessEvent<HarnessTraceEventType>;
 }
 
@@ -477,6 +541,8 @@ function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
     case "harness.snapshot.hook":
     case "harness.snapshot.warning":
       return z.object({ executionHash: z.string().regex(/^sha256:[a-f0-9]{64}$/) }).passthrough();
+    case "harness.sub_agent.completed":
+      return subAgentMetadataSchema;
     case "harness.code_flow.step":
       return z.object({
         executionHash: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
@@ -492,9 +558,9 @@ function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
     case "harness.session.failed":
       return sessionMetadataSchema;
     case "harness.model.called":
-      return modelRequestedMetadataSchema;
+      return modelRequestedMetadataSchema.or(protectedModelRequestedMetadataSchema);
     case "harness.model.responded":
-      return modelRespondedMetadataSchema;
+      return modelRespondedMetadataSchema.or(protectedModelRespondedMetadataSchema);
     case "harness.model.failed":
       return modelFailedMetadataSchema;
     case "harness.tool_call.started":

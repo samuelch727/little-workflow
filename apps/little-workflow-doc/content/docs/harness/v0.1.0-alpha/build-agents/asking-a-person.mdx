@@ -62,7 +62,7 @@ who answered.
 | Field | Meaning |
 | --- | --- |
 | `question` | The question, with what the person needs to answer it. |
-| `options` | Choices, as `{ id, label }`. The answer comes back as the chosen `id`. At most 20. |
+| `options` | Choices as `{ id, label }` with distinct IDs. The answer comes back as the chosen `id`. |
 | `allowFreeform` | Also accept a written answer when `options` are given. |
 | `to` | Who should answer, if the instructions name someone. Passed to `deliver`; the harness does not route on it. |
 | `answerSchema` | A JSON Schema for a structured answer, returned as `value`. |

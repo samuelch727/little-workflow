@@ -2,9 +2,15 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { watch } from "node:fs";
 import { join, resolve } from "node:path";
 import type { CliIo } from "../cli-core.js";
+import { isLocalHost } from "../local-host/local-host.js";
+import { TRIGGER_ID } from "../triggers/definition.js";
+import { checkContext, runTriggerCase } from "../triggers/check.js";
+import { decideLocalTriggerApproval, localTriggerDatabase } from "../triggers/local.js";
+import { discoverTriggers, loadTriggerSource, triggerSourcePath } from "../triggers/source.js";
 import { createScheduleRunner } from "../schedules/runner.js";
 import { discoverSchedules } from "../schedules/schedule.js";
 import { startAgentServer } from "../server/agent-server.js";
+import { localTriggerEventInput, localTriggerEventPath } from "../server/local-trigger-event.js";
 import { loadHarness, loadWorkspace } from "../workspace/index.js";
 import { parseKnownOptions, readLineFromStdin } from "./agent-commands.js";
 
@@ -12,7 +18,7 @@ const DEFAULT_PORT = 3000;
 
 /** `little-harness start <name>`: serve one agent until the process is stopped. */
 export async function startCommand(args: readonly string[], dataDir: string, io: CliIo): Promise<number> {
-  const parsed = parseKnownOptions(args, new Set(["port", "host", "token", "resume"]), new Set(["dev"]));
+  const parsed = parseKnownOptions(args, new Set(["port", "host", "token", "resume"]), new Set(["dev", "trigger-events"]));
   const agent = await findAgent(parsed.positionals[0], io, "start <name> [--port <n>] [--host <address>] [--token <token>] [--resume timer|caller]");
   if (agent === undefined) return 1;
   const resume = parsed.options.resume;
@@ -27,6 +33,7 @@ export async function startCommand(args: readonly string[], dataDir: string, io:
     port: port(parsed.options.port),
     ...(parsed.options.host === undefined ? {} : { hostname: parsed.options.host }),
     ...(token === undefined || token === "" ? {} : { token }),
+    ...(parsed.flags.has("trigger-events") ? { localEventIngress: true } : {}),
     ...(resume === undefined ? {} : { resume }),
     dataDir: resolve(cwdOf(io), dataDir),
     log: (line) => void write(io, `${line}\n`),
@@ -46,9 +53,11 @@ export async function startCommand(args: readonly string[], dataDir: string, io:
  * changes, with a terminal chat against it.
  */
 export async function devCommand(args: readonly string[], dataDir: string, io: CliIo): Promise<number> {
-  const parsed = parseKnownOptions(args, new Set(["port"]));
+  const parsed = parseKnownOptions(args, new Set(["port"]), new Set(["trigger-events"]));
   const agent = await findAgent(parsed.positionals[0], io, "dev <name> [--port <n>]");
   if (agent === undefined) return 1;
+  const token = process.env.LITTLE_HARNESS_TOKEN;
+  if (parsed.flags.has("trigger-events") && !token) throw new Error("Set LITTLE_HARNESS_TOKEN to enable local trigger events.");
   const listenPort = port(parsed.options.port);
   const childArgs = [
     ...process.execArgv,
@@ -60,6 +69,7 @@ export async function devCommand(args: readonly string[], dataDir: string, io: C
     "--port",
     String(listenPort),
     "--dev",
+    ...(parsed.flags.has("trigger-events") ? ["--trigger-events"] : []),
   ];
   const server = superviseChild(
     () => spawn(process.execPath, childArgs, { cwd: cwdOf(io), stdio: ["ignore", "inherit", "inherit"] }),
@@ -78,7 +88,6 @@ export async function devCommand(args: readonly string[], dataDir: string, io: C
     }, 300);
   });
   // The child `start` reads LITTLE_HARNESS_TOKEN too, and then wants it on every API request.
-  const token = process.env.LITTLE_HARNESS_TOKEN;
   try {
     await runDevRepl({
       url: `http://127.0.0.1:${listenPort}`,
@@ -91,6 +100,30 @@ export async function devCommand(args: readonly string[], dataDir: string, io: C
     clearTimeout(pending);
     await server.close();
   }
+  return 0;
+}
+
+/** Send a new event to a running local CLI server. */
+export async function emitCommand(args: readonly string[], io: CliIo): Promise<number> {
+  const parsed = parseKnownOptions(args, new Set(["port", "session"]));
+  const [name, json] = parsed.positionals;
+  if (name === undefined || json === undefined || parsed.positionals.length !== 2) {
+    throw new Error("Usage: little-harness emit <name> <json> [--port <n>] [--session <id>]");
+  }
+  let data: unknown;
+  try { data = JSON.parse(json); } catch { throw new Error("Event data must be valid JSON."); }
+  const event = localTriggerEventInput.safeParse({ name, data, session: parsed.options.session });
+  if (!event.success) throw new Error("Provide a nonempty event name, JSON data and optionally a local session.");
+  const token = process.env.LITTLE_HARNESS_TOKEN;
+  if (!token) throw new Error("Set LITTLE_HARNESS_TOKEN to the local server token.");
+  const response = await fetch(`http://127.0.0.1:${port(parsed.options.port)}${localTriggerEventPath}`, {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(event.data),
+  });
+  if (!response.ok) throw new Error(`The local server rejected the event (${response.status}).`);
+  await write(io, "Local event sent.\n");
   return 0;
 }
 
@@ -182,6 +215,89 @@ export async function schedulesCommand(args: readonly string[], dataDir: string,
     );
   }
   return 0;
+}
+
+/** List local triggers, or run the recorded cases for a developer or session script. */
+export async function triggersCommand(args: readonly string[], dataDir: string, io: CliIo): Promise<number> {
+  const parsed = parseKnownOptions(args, new Set(["session"]));
+  const [command, second, third] = parsed.positionals;
+  const subcommand = parsed.positionals.length > 1 ? command : undefined;
+  const testing = subcommand === "test";
+  const approval = subcommand === "approve" || subcommand === "decline" ? subcommand : undefined;
+  const sessionId = parsed.options.session;
+  const usage = "triggers <name> | triggers test <name> <id or script> [--session <id>] | triggers approve|decline <name> <id> --session <id>";
+  if (parsed.positionals.length !== (testing || approval ? 3 : 1) ||
+      (approval && (sessionId === undefined || !TRIGGER_ID.test(third!))) ||
+      (!testing && !approval && sessionId !== undefined)) {
+    await write(io, `Usage: little-harness ${usage}\n`, "stderr");
+    return 1;
+  }
+  const agent = await findAgent(testing || approval ? second : command, io, usage);
+  if (!agent) return 1;
+  const harness = await loadHarness(agent.dir, { dataDir: resolve(cwdOf(io), dataDir) });
+  const root = harness.config.host.dataDir ?? resolve(cwdOf(io), dataDir);
+  const database = localTriggerDatabase(root, agent.name);
+  if (approval) {
+    if (!isLocalHost(harness.config.host) || !harness.config.triggers) {
+      throw new Error("Trigger approvals require the explicitly enabled built-in local host.");
+    }
+    const session = await harness.sessions.get(sessionId!);
+    if (!session) throw new Error("Unknown local session.");
+    if (!await decideLocalTriggerApproval(database, session.id, third!, approval)) throw new Error("No matching pending trigger in that session.");
+    await write(io, approval === "approve"
+      ? `Approved '${third}' for '${session.id}'. Its local server will apply the approval.\n`
+      : `Declined '${third}' for '${session.id}'.\n`);
+    return 0;
+  }
+  const developer = await discoverTriggers(agent.dir);
+  const entries = await database.read();
+  if (!testing) {
+    const listed = [
+      ...developer.map(item => ({
+        owner: null, spec: item.spec, status: entries.find(entry => entry.owner === null && entry.spec.id === item.spec.id)?.status ??
+          (item.python ? "requires Python runner" : "defined"),
+      })),
+      ...entries.filter(item => item.owner !== null),
+    ];
+    if (listed.length === 0) await write(io, `No triggers for '${agent.name}'. Add one at agents/${agent.name}/triggers/<id>.ts.\n`);
+    for (const item of listed) {
+      const entry = entries.find(entry => entry.owner === item.owner && entry.spec.id === item.spec.id);
+      await write(io, `${item.spec.id}  ${item.owner ?? "developer"}  ${item.status}  ${item.spec.when.kind}` +
+        (entry?.next === undefined ? "" : `  next ${new Date(entry.next).toISOString()}`) +
+        (entry?.lastRun === undefined ? "" : `  last ${entry.lastRun.status} ${entry.lastRun.at}`) +
+        (entry?.lastFiredAt === undefined ? "" : `  last fire ${entry.lastFiredAt}`) +
+        `  fires ${entry?.fires ?? 0}\n`);
+    }
+    return 0;
+  }
+
+  const target = third!;
+  const definition = sessionId === undefined ? developer.find(item => item.spec.id === target) : undefined;
+  if (definition?.python) throw new Error("Python trigger checks require the machine runner (02d).");
+  let source = definition?.source;
+  if (!definition) {
+    const session = sessionId === undefined ? undefined : await harness.sessions.get(sessionId);
+    if (sessionId !== undefined && !session) throw new Error("Unknown local session.");
+    const saved = entries.find(item => item.owner === sessionId && item.spec.id === target);
+    if (saved) source = saved.source;
+    else {
+      const path = sessionId === undefined && !target.startsWith("agent:") ? `agent:${target}` : target;
+      const location = triggerSourcePath(path, agent.dir, session?.dataDir === undefined ? undefined : {
+        dataDir: root, persistent: join(session.dataDir, "persistent"),
+      });
+      source = await loadTriggerSource(agent.dir, location.entry, location.read);
+    }
+  }
+  const context = checkContext(target, new Date().toISOString());
+  let passed = 0;
+  for (const item of source?.cases ?? []) {
+    const result = await runTriggerCase(source!, item, context);
+    if (result.passed) passed++;
+    await write(io, `${result.passed ? "PASS" : "FAIL"} ${item.name}${result.record.error ? `: ${result.record.error.message}` : ""}\n`);
+  }
+  const failed = (source?.cases.length ?? 0) - passed;
+  await write(io, `${passed} passed, ${failed} failed\n`);
+  return failed === 0 ? 0 : 1;
 }
 
 /**

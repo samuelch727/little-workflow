@@ -49,6 +49,18 @@ Set `runtime.executionLimits` in your Harness config to pass interpreter budgets
 
 Set `virtualHost({ maxTotalBytes: 8 * 1024 * 1024 })` to cap retained file-content bytes per default session filesystem. The ceiling covers files written through the shell and the session file API. A caller-supplied filesystem has its own limits.
 
+## Workspace file tools
+
+Custom just-bash sandboxes can offer `read`, `write`, and `edit` alongside `bash`. Import `createWorkspaceFileTools` from `@little-stack/harness/sandbox` and pass the same scoped `IFileSystem` instance and initial working directory you give bash. Add the returned definitions to your tool set to opt in. Relative paths use that initial directory. The filesystem enforces mount permissions.
+
+| Tool | Input | Behavior |
+| --- | --- | --- |
+| `read` | `path`, optional `startLine` and `endLine` | Reads UTF-8 text. Ranges are 1-based and inclusive, preserve line endings, and must fit within the file. Omitted bounds use the start or end of the file. |
+| `write` | `path`, `content` | Creates or replaces a UTF-8 file in an existing directory. |
+| `edit` | `path`, `oldText`, `newText` | Replaces one literal match. Zero or multiple matches, including overlaps, fail. Empty `newText` deletes the match. |
+
+The tools refuse symbolic links. Use the usual AI SDK `needsApproval` field when adding a definition that requires approval. File-tool mutations to the same path on the same filesystem run in order. If shell commands also mutate that path concurrently, the host is responsible for coordinating them.
+
 ## Runtime Tool Bridge
 
 When JavaScript is enabled, the default just-bash runtime exposes configured

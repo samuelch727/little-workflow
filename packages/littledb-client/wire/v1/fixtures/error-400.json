@@ -1,0 +1,59 @@
+{
+  "name": "error-400",
+  "description": "An ingest HTTP 400 drops the batch and reports bad_request after one attempt.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/ingest",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "traces": [
+        {
+          "id": "trace_test_1",
+          "startTime": "2026-01-02T03:04:05.000Z"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "code": "bad_request",
+        "message": "Invalid test batch.",
+        "details": {
+          "field": "traces"
+        }
+      }
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "error": {
+        "status": 400,
+        "code": "bad_request",
+        "retryable": false,
+        "message": "LittleDB POST /ingest → HTTP 400: Invalid test batch.",
+        "details": {
+          "field": "traces"
+        }
+      },
+      "info": {
+        "operation": "ingest",
+        "dropped": 1,
+        "attempts": 1
+      },
+      "stats": {
+        "queued": 0,
+        "sent": 0,
+        "dropped": 1
+      }
+    }
+  }
+}

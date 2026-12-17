@@ -14,6 +14,8 @@ import {
   emitHarnessOccurrence,
 } from "../events/occurrence.js";
 import { toolRefsForDurableRequest } from "../execution/model-events.js";
+import { turnReasoning } from "../execution/turn-reasoning.js";
+import type { HarnessReasoning } from "../reasoning.js";
 import type { JsonObject } from "../types.js";
 import {
   WORKFLOW_HARNESS_ID,
@@ -79,7 +81,6 @@ export type CreateWorkflowHarnessOptions = {
   readonly contextCompaction?: ContextCompactionHost;
   readonly aiLoop?: AiLoopAdapter;
   readonly aiSdkModule?: AiSdkModuleLike;
-  readonly modelCallTimeoutMs?: number;
   readonly modelCallMaxRetries?: number;
   readonly modelCallRetryDelayMs?: number;
   readonly conversationCompaction?: Partial<{
@@ -1171,8 +1172,14 @@ function aiLoopFromAiSdkModule(aiSdkModule: AiSdkModuleLike | undefined): AiLoop
   return {
     async generate(options): Promise<AiLoopResult> {
       const outputSpec = aiSdkOutputSpec(aiSdkModule, outputSpecForAiSdkStep(options.step));
+      const effort = isRecord(options.step) && options.step.uses === "ai.generate" && isRecord(options.step.with)
+        ? options.step.with.effort as HarnessReasoning | undefined
+        : undefined;
       const request = stripUndefined({
         model: options.model,
+        ...(effort === undefined ? {} : {
+          prepareStep: turnReasoning(effort, undefined).prepareStep(async () => undefined),
+        }),
         // An ai.generate step with no with.system and no harness system has "" here; Anthropic
         // rejects an empty system block, so leave it out.
         instructions: options.system?.trim() ? options.system : undefined,

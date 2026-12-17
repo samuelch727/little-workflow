@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/create",
-  "version": "0.2.0-alpha.8",
+  "version": "0.2.0-alpha.9",
   "description": "Create a Little Harness agent project for Node.js or Next.js, with optional Little Workflow.",
   "license": "Apache-2.0",
   "repository": {

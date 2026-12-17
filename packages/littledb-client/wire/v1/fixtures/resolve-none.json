@@ -1,0 +1,46 @@
+{
+  "name": "resolve-none",
+  "description": "Resolve a workflow with no deployed version.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/resolve",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "kind": "workflow",
+      "slug": "test-none",
+      "channel": "production"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "subjectId": "subject_test_none",
+      "versionId": null,
+      "number": null,
+      "status": null,
+      "mode": "none",
+      "content": null,
+      "channel": "production"
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "kind": "workflow",
+      "slug": "test-none",
+      "subjectId": "subject_test_none",
+      "versionId": null,
+      "number": null,
+      "status": null,
+      "mode": "none",
+      "content": null,
+      "channel": "production"
+    }
+  }
+}

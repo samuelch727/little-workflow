@@ -20,6 +20,77 @@ export const WorkflowOriginSchema = z.enum(["code", "agent", "planner"]);
 export const SpanTypeSchema = z.enum(["agent", "llm", "tool", "step", "workflow", "retrieval", "event", "wait", "custom"]);
 export const StatusSchema = z.enum(["running", "ok", "error"]);
 export const SubjectKindSchema = z.enum(["harness", "workflow"]);
+export const ShapeHashSchema = z.templateLiteral(["sha256:", z.string().regex(/^[0-9a-f]{64}$/)]);
+
+export type ShapeHash = z.infer<typeof ShapeHashSchema>;
+export type ShapeKey = string;
+export type OutputShape = boolean | Readonly<Record<string, unknown>>;
+export type ShapeSides = { readonly input?: OutputShape | undefined; readonly output?: OutputShape | undefined };
+export type DeclaredShapes = Readonly<Record<ShapeKey, ShapeSides>>;
+
+export const ShapeUploadReceiptSchema = z.object({ hash: ShapeHashSchema });
+
+export type ShapeCheckRequest = {
+  readonly subjects: readonly {
+    readonly subject: `harness:${string}` | `workflow:${string}`;
+    readonly shapes: DeclaredShapes;
+  }[];
+};
+
+const ShapeDifferenceSchema = z.object({
+  path: z.string(),
+  change: z.enum([
+    "added_optional", "added_required", "removed", "type_changed", "required_changed",
+    "choices_changed", "limit_changed", "description_changed", "unknown",
+  ]),
+});
+
+const ShapeImpactSchema = z.object({
+  affectedTests: z.array(z.object({ datasetId: z.string(), itemId: z.string() })),
+  affectedEvals: z.array(z.object({ evaluatorId: z.string(), removedPaths: z.array(z.string()) })),
+});
+
+export const ShapeCheckResponseSchema = z.object({
+  results: z.array(z.object({
+    subject: z.string(),
+    key: z.string(),
+    side: z.enum(["input", "output"]),
+    localHash: ShapeHashSchema.nullable(),
+    productionHash: ShapeHashSchema.nullable(),
+    kind: z.enum(["same", "compatible", "breaking", "unknown"]),
+    differences: z.array(ShapeDifferenceSchema),
+    ...ShapeImpactSchema.shape,
+    reason: z.enum(["subject_unknown", "production_shape_unknown", "production_schema_unavailable"]).optional(),
+  })),
+});
+
+const ShapeSlotSchema = z.object({ key: z.string(), side: z.enum(["input", "output"]) });
+
+export const ShapeHistoryResponseSchema = z.object({
+  heads: z.array(ShapeSlotSchema.extend({
+    hash: z.string(),
+    seenAt: z.number(),
+    managed: z.literal(true).optional(),
+    branch: z.string().optional(),
+    schema: z.unknown(),
+  })),
+  revisions: z.array(ShapeSlotSchema.extend({
+    hash: z.string(),
+    firstSeenAt: z.number(),
+    firstSource: z.enum(["deploy", "resolve", "trace", "version"]),
+  })),
+  changes: z.array(ShapeSlotSchema.extend({
+    id: z.string(),
+    kind: z.enum(["pending", "compatible", "breaking"]),
+    before: z.string(),
+    after: z.string(),
+    differences: z.array(ShapeDifferenceSchema),
+    at: z.number(),
+    production: z.boolean(),
+    impact: ShapeImpactSchema.optional(),
+  })),
+  cursor: z.string().optional(),
+});
 
 /**
  * Token counts for one model call. `inputTokens` EXCLUDES cache reads and writes (the Anthropic
@@ -127,7 +198,7 @@ export const SpanSchema = z.object({
   costUsd: z.number().min(0).optional(),
 });
 
-export const ScoreSourceSchema = z.enum(["app", "human", "judge", "code", "workflow", "pushback"]);
+export const ScoreSourceSchema = z.enum(["app", "human", "judge", "code", "workflow", "pushback", "user"]);
 
 export const ScoreSchema = z
   .object({
@@ -174,6 +245,11 @@ export const ResolveRequestSchema = z.object({
   bootstrap: z.record(z.string(), z.unknown()).optional(),
   /** A JSON Schema of the content your app can run. LittleDB checks every candidate against it. */
   schema: z.record(z.string(), z.unknown()).optional(),
+  /** Hashes of the declared input and output shapes, keyed by input type or `workflow`. */
+  outputShapes: z.record(z.string(), z.object({
+    input: ShapeHashSchema.optional(),
+    output: ShapeHashSchema.optional(),
+  })).optional(),
   /** The version this sticky key runs now. The answer then says whether it was rolled back. */
   currentVersionId: z.string().max(200).optional(),
   caller: CallerSchema.optional(),
@@ -194,16 +270,37 @@ const ContextLimitSchema = z.object({
   checkedAt: z.string(),
 });
 
+const ContextPointSchema = z.union([
+  z.number().int().positive(),
+  z.custom<`${number}%`>(value => typeof value === "string" && /^(?:\d+(?:\.\d+)?|\.\d+)%$/.test(value) &&
+    Number.parseFloat(value) >= 1 && Number.parseFloat(value) <= 100),
+]);
 const ContextPolicyV2Schema = z.union([z.literal(false), z.strictObject({
-  compressAt: z.union([
-    z.number().int().positive(),
-    z.custom<`${number}%`>(value => typeof value === "string" && /^(?:\d+(?:\.\d+)?|\.\d+)%$/.test(value) &&
-      Number.parseFloat(value) >= 1 && Number.parseFloat(value) <= 100),
-  ]).optional(),
+  compressAt: ContextPointSchema.optional(),
+  prepareAt: z.union([z.literal(false), ContextPointSchema]).optional(),
   keepRecentTokens: z.number().int().nonnegative().optional(),
   summaries: z.boolean().optional(),
+  summaryModel: z.string().refine(id => id.trim().length > 0).optional(),
+  summaryInstructions: z.string().max(4000).optional(),
   maxSummaryCostUsdPerChat: z.number().finite().nonnegative().optional(),
-})]);
+}).refine(({ compressAt = "90%", prepareAt }) => prepareAt === undefined || prepareAt === false ||
+  typeof prepareAt !== typeof compressAt || parseFloat(String(prepareAt)) < parseFloat(String(compressAt)),
+{ path: ["prepareAt"], message: "prepareAt must be below compressAt" })]);
+
+const ModelLimitsSchema = z.object({ context: ContextLimitSchema.optional(), output: ContextLimitSchema.optional() });
+const ModelPriceSchema = z.number().finite().nonnegative();
+export const ResolvedSummaryModelSchema = z.object({
+  id: z.string(),
+  paidBy: z.enum(["key", "credits"]),
+  connection: z.object({
+    name: z.string(), level: z.enum(["project", "org"]), api: z.enum(["openai", "anthropic"]), version: z.number().int().positive(),
+  }).optional(),
+  price: z.object({
+    input: ModelPriceSchema, output: ModelPriceSchema, cacheRead: ModelPriceSchema.optional(), cacheWrite: ModelPriceSchema.optional(),
+  }).optional(),
+  limits: ModelLimitsSchema,
+});
+export type ResolvedSummaryModel = z.infer<typeof ResolvedSummaryModelSchema>;
 
 /**
  * The model a harness run uses, held in LittleDB: the version's `model` (a `provider/model` id),
@@ -212,6 +309,8 @@ const ContextPolicyV2Schema = z.union([z.literal(false), z.strictObject({
  */
 export const ResolvedModelSchema = z.object({
   id: z.string(),
+  /** Capabilities reported by the model catalog. Omission means unknown. */
+  input: z.object({ image: z.boolean(), pdf: z.boolean() }).optional(),
   paidBy: z.enum(["key", "credits"]),
   source: z.enum(["version", "agent", "project"]),
   reasoning: z.union([
@@ -220,9 +319,10 @@ export const ResolvedModelSchema = z.object({
   ]).optional(),
   reasoningSource: z.enum(["version", "agent", "none"]).optional(),
   context: z.object({
-    limits: z.object({ context: ContextLimitSchema.optional(), output: ContextLimitSchema.optional() }),
+    limits: ModelLimitsSchema,
     agent: ContextPolicyV2Schema.nullish(),
     project: ContextPolicyV2Schema.nullish(),
+    summaryModels: z.object({ agent: ResolvedSummaryModelSchema.optional(), project: ResolvedSummaryModelSchema.optional() }).optional(),
     maxOutputTokens: z.object({
       agent: z.number().int().positive().nullish(),
       project: z.number().int().positive().nullish(),
@@ -256,6 +356,8 @@ export const ResolveResponseSchema = z.object({
     .optional(),
   /** A harness's model for this run. */
   model: ResolvedModelSchema.optional(),
+  /** Declared shape hashes LittleDB has not seen. An omitted field means unknown. */
+  unknownShapes: z.array(ShapeHashSchema).optional(),
 });
 
 /** `POST /v1/agent-workflows`. */
@@ -362,6 +464,7 @@ export const ClaimedRunSchema = z.object({
   itemId: z.string().optional(),
   versionId: z.string().optional(),
   repetition: z.number(),
+  tools: z.enum(["safe", "live"]).optional(),
   /** Which claim of the run this is; heartbeats and the completion send it back. Older servers leave it out. */
   attempt: z.number().int().optional(),
   leaseUntil: z.string(),
@@ -389,6 +492,11 @@ export const ClaimedRunSchema = z.object({
 
 export const ClaimResponseSchema = z.object({ runs: z.array(ClaimedRunSchema) });
 
+const ToolStubsSchema = z.object({
+  stubbedToolCalls: z.number().int().nonnegative(),
+  unmarkedTools: z.array(z.string()),
+});
+
 /** `POST /v1/worker/runs/:runId/complete`. `workerId` and `attempt` name the claim it reports for. */
 export const CompleteRunSchema = z.object({
   workerId: z.string().optional(),
@@ -396,6 +504,7 @@ export const CompleteRunSchema = z.object({
   traceId: z.string().optional(),
   output: z.unknown().optional(),
   error: z.string().max(10_000).optional(),
+  toolStubs: ToolStubsSchema.optional(),
   scores: z
     .array(
       z.object({
@@ -430,19 +539,19 @@ export const FeedbackRatingSchema = z
 
 const FeedbackOffset = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 // Unicode mode treats a valid surrogate pair as one code point, so only lone surrogates fail.
-const FeedbackText = z.string().regex(/^[^\uD800-\uDFFF]*$/u, "Must not contain lone UTF-16 surrogates.");
-const FeedbackPath = FeedbackText.max(200).regex(/^(?:\/(?:[^~]|~[01])*)?$/u, "Expected a JSON pointer.");
+const WellFormedText = z.string().regex(/^[^\uD800-\uDFFF]*$/u, "Must not contain lone UTF-16 surrogates.");
+const FeedbackPath = WellFormedText.max(200).regex(/^(?:\/(?:[^~]|~[01])*)?$/u, "Expected a JSON pointer.");
 
 /** Part of a reply; offsets are JavaScript (UTF-16) string indexes in the displayed text. */
 export const FeedbackSelectionSchema = z
   .strictObject({
-    quote: FeedbackText.min(1).max(2000).optional(),
-    prefix: FeedbackText.max(64).optional(),
-    suffix: FeedbackText.max(64).optional(),
+    quote: WellFormedText.min(1).max(2000).optional(),
+    prefix: WellFormedText.max(64).optional(),
+    suffix: WellFormedText.max(64).optional(),
     start: FeedbackOffset.optional(),
     end: FeedbackOffset.optional(),
     path: FeedbackPath.optional(),
-    ref: FeedbackText.min(1).max(200).optional(),
+    ref: WellFormedText.min(1).max(200).optional(),
   })
   .refine((selection) => selection.quote !== undefined || selection.path !== undefined || selection.ref !== undefined, {
     message: "A selection needs a quote, path or ref.",
@@ -530,6 +639,79 @@ export const FeedbackResultSchema = z.object({
  */
 export const FeedbackRetractedSchema = z.object({ removed: z.number(), stale: z.boolean().optional(), revision: z.number().optional() });
 
+// The engine accepts current and historical ISO 4217 codes, including for late reports.
+// Keep this list aligned with engine/src/littledb/session_outcomes.rs.
+const OutcomeCurrency = z.enum(`
+ADP AED AFA AFN ALK ALL AMD ANG AOA AOK AON AOR ARA ARP ARS ARY ATS AUD AWG AYM
+AZM AZN BAD BAM BBD BDT BEC BEF BEL BGJ BGK BGL BGN BHD BIF BMD BND BOB BOP BOV
+BRB BRC BRE BRL BRN BRR BSD BTN BUK BWP BYB BYN BYR BZD CAD CDF CHC CHE CHF CHW
+CLF CLP CNY COP COU CRC CSD CSJ CSK CUC CUP CVE CYP CZK DDM DEM DJF DKK DOP DZD
+ECS ECV EEK EGP ERN ESA ESB ESP ETB EUR FIM FJD FKP FRF GBP GEK GEL GHC GHP GHS
+GIP GMD GNE GNF GNS GQE GRD GTQ GWE GWP GYD HKD HNL HRD HRK HTG HUF IDR IEP ILP
+ILR ILS INR IQD IRR ISJ ISK ITL JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT
+LAJ LAK LBP LKR LRD LSL LSM LTL LTT LUC LUF LUL LVL LVR LYD MAD MDL MGA MGF MKD
+MLF MMK MNT MOP MRO MRU MTL MTP MUR MVQ MVR MWK MXN MXP MXV MYR MZE MZM MZN NAD
+NGN NIC NIO NLG NOK NPR NZD OMR PAB PEH PEI PEN PES PGK PHP PKR PLN PLZ PTE PYG
+QAR RHD ROK ROL RON RSD RUB RUR RWF SAR SBD SCR SDD SDG SDP SEK SGD SHP SIT SKK
+SLE SLL SOS SRD SRG SSP STD STN SUR SVC SYP SZL THB TJR TJS TMM TMT TND TOP TPE
+TRL TRY TTD TWD TZS UAH UAK UGS UGW UGX USD USN USS UYI UYN UYP UYU UYW UZS VEB
+VED VEF VES VNC VND VUV WST XAD XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XEU XFO
+XFU XOF XPD XPF XPT XRE XSU XTS XUA XXX YDD YER YUD YUM YUN ZAL ZAR ZMK ZMW ZRN
+ZRZ ZWC ZWD ZWG ZWL ZWN ZWR
+`.trim().split(/\s+/u));
+
+const OutcomeRevision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const OutcomeDate = z.iso.date();
+const OutcomeTimestamp = z.string()
+  .regex(/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60)(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$(?!\s)/u, "Expected an RFC 3339 timestamp with an offset.")
+  .refine(value => OutcomeDate.safeParse(value.slice(0, 10)).success, "Expected a valid calendar date.");
+
+/** One backend-reported result for an entire session. */
+export const OutcomeRequestSchema = z.object({
+  sessionId: WellFormedText.min(1).max(200).nullish(),
+  traceId: WellFormedText.min(1).max(200).nullish(),
+  name: WellFormedText.min(1).max(200),
+  value: z.number().nullish(),
+  label: WellFormedText.max(200).nullish(),
+  amount: z.number().nullish(),
+  currency: OutcomeCurrency.nullish(),
+  occurredAt: z.union([OutcomeTimestamp, z.number().min(-8.64e15).max(8.64e15)]).nullish(),
+  final: z.boolean().nullish(),
+  id: WellFormedText.max(200).nullish(),
+  revision: OutcomeRevision.nullish(),
+  metadata: z.record(WellFormedText, z.json()).nullish(),
+})
+  .refine(outcome => (outcome.sessionId == null) !== (outcome.traceId == null), {
+    message: "An outcome needs exactly one of sessionId or traceId.",
+  })
+  .refine(outcome => outcome.value != null || outcome.label != null, {
+    message: "An outcome needs a value or a label.",
+  })
+  .refine(outcome => outcome.amount == null || outcome.currency != null, {
+    message: "An outcome with an amount needs a currency.",
+    path: ["currency"],
+  });
+
+/** `POST /v1/outcomes` stores the entire batch in one transaction. */
+export const OutcomeBatchSchema = z.object({ outcomes: z.array(OutcomeRequestSchema).min(1) });
+
+export const OutcomeReceiptSchema = z.object({
+  id: z.string(),
+  sessionKey: z.string(),
+  revision: OutcomeRevision.nullable(),
+  stale: z.literal(true).optional(),
+});
+
+/** The response is 201 if anything was stored, or 200 if all reports were stale. */
+export const OutcomeResponseSchema = z.object({ outcomes: z.array(OutcomeReceiptSchema).min(1) });
+
+/** `DELETE /v1/outcomes/:id` reports whether it withdrew a visible outcome. */
+export const OutcomeRetractedSchema = z.object({
+  removed: z.literal([0, 1]),
+  stale: z.literal(true).optional(),
+  revision: OutcomeRevision.optional(),
+});
+
 export type Environment = z.infer<typeof EnvironmentSchema>;
 export type WorkflowOrigin = z.infer<typeof WorkflowOriginSchema>;
 export type SpanType = z.infer<typeof SpanTypeSchema>;
@@ -539,10 +721,23 @@ export type Usage = z.infer<typeof UsageSchema>;
 export type Trigger = z.infer<typeof TriggerSchema>;
 export type TraceInput = z.infer<typeof TraceSchema>;
 export type ComputeUsage = z.infer<typeof ComputeUsageSchema>;
-export type SpanInput = z.infer<typeof SpanSchema>;
+/** Shape evidence reserved for the Harness turn span or the workflow run's root span. */
+export type SpanShapeAttributes = {
+  /** Output schema in effect on this turn or run, including a per-call override. */
+  outputShapeHash?: ShapeHash | undefined;
+  /** Input schema declared by the workflow, when present. */
+  inputShapeHash?: ShapeHash | undefined;
+  /** Declared input-type name or `workflow`. Absent for a per-call output override. */
+  shapeKey?: ShapeKey | undefined;
+  /** Identifies a per-call output separately from declared revisions. */
+  outputShapeOverride?: true | undefined;
+};
+export type SpanInput = Omit<z.infer<typeof SpanSchema>, "attributes"> & {
+  attributes?: (Record<string, unknown> & SpanShapeAttributes) | undefined;
+};
 export type ScoreInput = z.infer<typeof ScoreSchema>;
 export type ScoreSource = z.infer<typeof ScoreSourceSchema>;
-export type IngestBatch = z.infer<typeof IngestBatchSchema>;
+export type IngestBatch = Omit<z.infer<typeof IngestBatchSchema>, "spans"> & { spans?: SpanInput[] | undefined };
 export type ResolveRequest = z.infer<typeof ResolveRequestSchema>;
 export type ResolvedModel = z.infer<typeof ResolvedModelSchema>;
 export type ResolveResponse = z.infer<typeof ResolveResponseSchema>;
@@ -560,6 +755,9 @@ export type FeedbackSelection = z.infer<typeof FeedbackSelectionSchema>;
 export type FeedbackAnchor = z.infer<typeof FeedbackAnchorSchema>;
 export type FeedbackResult = z.infer<typeof FeedbackResultSchema>;
 export type FeedbackRetracted = z.infer<typeof FeedbackRetractedSchema>;
+export type OutcomeRequest = z.infer<typeof OutcomeRequestSchema>;
+export type OutcomeReceipt = z.infer<typeof OutcomeReceiptSchema>;
+export type OutcomeRetracted = z.infer<typeof OutcomeRetractedSchema>;
 
 /** Plans can be structurally projected; they need not contain executable inputs or schemas. */
 export const WorkflowPlanSchema = z.object({

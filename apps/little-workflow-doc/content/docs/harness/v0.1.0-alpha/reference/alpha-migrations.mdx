@@ -196,13 +196,15 @@ Compute share Harness code, and its names can change in any release.
 
 ### Agent Group launchers
 
+The Agent Groups launch option is now `agentGroups`. Rename the retired `agents` key in your `createHarness` options to continue using the launcher.
+
 Agent Groups ship in `0.2.0-alpha.2`. If you wrote a launcher or a
 task ledger against an earlier source preview:
 
 - The launcher port, its request and result types, the `HarnessAgentGroup*Error`
   classes and the 22 task-ledger projection types moved from the root to the
   experimental `@little-stack/harness/agents` entry. Only
-  `HarnessAgentGroupsOptions` (the `createHarness({ agents })` option type)
+  `HarnessAgentGroupsOptions` (the `createHarness({ agentGroups })` option type)
   stays on the root.
 - The protocol versions are exported as `HARNESS_AGENT_GROUPS_PROTOCOL_VERSION`
   (`"little-harness.agent-groups.v1"`) and

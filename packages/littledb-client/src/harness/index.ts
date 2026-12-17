@@ -2,6 +2,7 @@
 // the transport themselves. Most apps use `createLittleDB(...).harnessTracer`,
 // `.agentWorkflowRegistry` and `.outcomeSink` from the package root instead.
 export { createTransport, type Transport } from "../http.js";
+export { evalToolGate } from "./eval-tool-gate.js";
 export { createManagedMemory, createMemoryLinks, type ManagedMemoryDependencies, type MemoryLinks } from "../memory.js";
 export {
   createHarnessTracer,

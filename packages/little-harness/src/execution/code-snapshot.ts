@@ -6,10 +6,15 @@ import type {
   CodeEntryPoint,
   CodeSnapshotPins,
   CodeToolDefinition,
+  CodeSchema,
   HarnessCodeBlock,
+  LegacyHarnessCodeBlock,
 } from "../reviewer-code-contract.js";
 
-type CodeBlock = HarnessCodeBlock<Record<string, never>>;
+import { admitCodeAgentSpec, admitCodeSpawnDeclarations } from "./code-agent-admission.js";
+
+type LegacyCodeBlock = LegacyHarnessCodeBlock<Record<string, never>>;
+type CodeBlock = LegacyCodeBlock | HarnessCodeBlock;
 type Toolchain = Record<
   "compilerHash" | "compilerOptionsHash" | "runnerAbiHash" | "typesModuleHash",
   SnapshotDigest
@@ -25,12 +30,12 @@ export function codeSnapshotError(message: string): never {
   throw new HarnessInputError(message);
 }
 
-export function codeContentParts(value: unknown) {
+export function codeContentParts(value: unknown, expectedFormat?: 2 | 3) {
   const raw = contract.object(contract.json(value), "/content");
   const { harnessFormat, code, ...legacy } = raw;
-  if (harnessFormat !== 2 || code === undefined)
-    codeSnapshotError("Expected harness format 2 code content.");
-  return { legacy: { ...legacy, harnessFormat: 1 }, code };
+  if ((harnessFormat !== 2 && harnessFormat !== 3) || (expectedFormat !== undefined && harnessFormat !== expectedFormat) || code === undefined)
+    codeSnapshotError(expectedFormat === undefined ? "Expected format 2 or 3 code content." : `Expected harness format ${expectedFormat} code content.`);
+  return { legacy: { ...legacy, harnessFormat: 1 }, code, format: harnessFormat as 2 | 3 };
 }
 
 export function codeFileLimits(requested?: Partial<typeof FILE_LIMITS>) {
@@ -70,8 +75,12 @@ export function admitCodeTools(
   callable: ReadonlySet<string>,
   required: readonly string[],
   installed: ReadonlySet<string>,
-): CodeBlock {
-  const raw = contract.object(input, "/code", ["files", "tools", "shapers", "outputs"]);
+  compileAgentSchema?: (schema: CodeSchema) => unknown,
+): HarnessCodeBlock {
+  const format3 = compileAgentSchema !== undefined;
+  const raw = contract.object(input, "/code", [
+    "files", "tools", "shapers", "outputs", ...(format3 ? ["agents", "flow"] : []),
+  ]);
   const source = contract.object(raw.files, "/code/files");
   const paths = Object.keys(source);
   if (paths.length > limits.files) codeSnapshotError("Too many code source files.");
@@ -104,6 +113,28 @@ export function admitCodeTools(
       "The installed code-tool surface requires bounded tools and empty shapers and outputs.",
     );
 
+  const agents = Object.fromEntries(Object.entries(raw.agents === undefined ? {} : contract.object(raw.agents, "/code/agents"))
+    .map(([name, value]) => {
+      if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/.test(name)) codeSnapshotError("Invalid declared code agent name.");
+      const spec = admitCodeAgentSpec(value, compileAgentSchema!);
+      if (spec.tools?.some((tool) => !callable.has(tool) || !Object.hasOwn(content.tools, tool) || !content.tools[tool]?.enabled))
+        codeSnapshotError("Code agent tools must be enabled in the installed owner grant.");
+      return [name, spec];
+    }));
+  const entries = new Set<string>();
+  const checkedEntry = (entry: Record<string, unknown>, path: string) => {
+    const file = contract.text(entry.file, path, 512);
+    const exported = contract.text(entry.export, path, 128);
+    const key = `${file}#${exported}`;
+    if (!Object.hasOwn(files, file) || !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(exported) || (format3 && entries.has(key)))
+      codeSnapshotError("Code entries must name distinct exports in version source files.");
+    entries.add(key);
+    const calls = names(entry.calls, `${path}/calls`);
+    if (calls.some((target) => !callable.has(target) || !Object.hasOwn(content.tools, target) ||
+      (format3 && !content.tools[target]?.enabled)))
+      codeSnapshotError("Code calls must be within the installed owner grant.");
+    return { file, export: exported, calls };
+  };
   const toolNames = new Set<string>();
   const tools = raw.tools.map((value): CodeToolDefinition => {
     const entry = contract.object(value, "/code/tools", [
@@ -115,19 +146,14 @@ export function admitCodeTools(
       "outputSchema",
       "calls",
       "hides",
+      ...(format3 ? ["spawns", "spawnsInline"] : []),
     ]);
     const name = contract.text(entry.name, "/code/tools/name", 64);
     if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(name) || toolNames.has(name) || installed.has(name))
       codeSnapshotError("Invalid, duplicate or installed code tool name.");
     toolNames.add(name);
-    const file = contract.text(entry.file, "/code/tools/file", 512);
-    const exported = contract.text(entry.export, "/code/tools/export", 128);
-    if (!Object.hasOwn(files, file) || !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(exported))
-      codeSnapshotError("Code tool entry must name an export in a version source file.");
-    const calls = names(entry.calls, "/code/tools/calls");
+    const { file, export: exported, calls } = checkedEntry(entry, "/code/tools");
     const hides = entry.hides === undefined ? undefined : names(entry.hides, "/code/tools/hides");
-    if (calls.some((target) => !callable.has(target) || !Object.hasOwn(content.tools, target)))
-      codeSnapshotError("Code tool calls must be within the installed owner grant.");
     if (hides?.some((target) => !calls.includes(target) || required.includes(target)))
       codeSnapshotError("Hidden tools must be declared calls and cannot be owner-required tools.");
     const schema = (input: unknown) =>
@@ -141,9 +167,19 @@ export function admitCodeTools(
       ...(entry.outputSchema === undefined ? {} : { outputSchema: schema(entry.outputSchema) }),
       calls,
       ...(hides === undefined ? {} : { hides }),
+      ...admitCodeSpawnDeclarations(entry, agents, calls),
     };
   });
-  return { files, tools, shapers: [], outputs: [] };
+  const flow = raw.flow === undefined ? undefined : (() => {
+    const rawFlow = contract.object(raw.flow, "/code/flow", ["file", "export", "calls", "spawns", "spawnsInline"]);
+    const entry = checkedEntry(rawFlow, "/code/flow");
+    return { ...entry, ...admitCodeSpawnDeclarations(rawFlow, agents, entry.calls) };
+  })();
+  return {
+    files, tools, shapers: [], outputs: [],
+    ...(raw.agents === undefined ? {} : { agents }),
+    ...(flow === undefined ? {} : { flow }),
+  };
 }
 
 export function hiddenCodeTools(code: CodeBlock): Set<string> {
@@ -170,9 +206,10 @@ export function codeToolCatalogBudget(
 export type CodeArtifactLoader = (
   files: CodeBlock["files"],
   entries: readonly CodeEntryPoint[],
+  profile?: Readonly<{ format: 3; toolchainHash: SnapshotDigest }>,
 ) => CodeBundle["modules"] | Promise<CodeBundle["modules"]>;
 
-export function codeInstallationPins(toolchain: Toolchain, policy: Policy) {
+export function codeInstallationPins(toolchain: Toolchain, policy: Policy, format: 2 | 3 = 2) {
   const toolchainKeys = [
     "compilerHash",
     "compilerOptionsHash",
@@ -190,22 +227,26 @@ export function codeInstallationPins(toolchain: Toolchain, policy: Policy) {
   for (const key of toolchainKeys) contract.hash(toolchain[key], `/codeInstallation/toolchain/${key}`);
   for (const key of policyKeys) contract.hash(policy[key], `/codeInstallation/policy/${key}`);
   return {
-    toolchainHash: contract.digest({ ...toolchain }),
+    toolchainHash: contract.digest(format === 2 ? toolchain : { ...toolchain, format }),
     policyHash: contract.digest({ ...policy }),
     declaredOutputsHash: contract.digest({}),
   };
 }
 
 export async function resolveCodeBundle(
-  code: CodeBlock,
+  code: HarnessCodeBlock,
   loadArtifacts: CodeArtifactLoader,
   installation: ReturnType<typeof codeInstallationPins>,
+  format: 2 | 3,
 ): Promise<{ pins: CodeSnapshotPins; bundle: CodeBundle }> {
   const sources = Object.freeze({ ...code.files });
-  const entries = code.tools.map(({ file, export: exported }) => ({ file, export: exported }));
+  const entries = [...code.tools, ...(code.flow === undefined ? [] : [code.flow])]
+    .map(({ file, export: exported }) => ({ file, export: exported }));
   let loaded: unknown;
   try {
-    loaded = await loadArtifacts(sources, entries);
+    loaded = format === 2
+      ? await loadArtifacts(sources, entries)
+      : await loadArtifacts(sources, entries, { format, toolchainHash: installation.toolchainHash });
   } catch {
     codeSnapshotError("The pinned code artifacts or their entry exports are unavailable.");
   }

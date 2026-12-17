@@ -7,6 +7,7 @@ export type HarnessTaskStatus = "queued" | "running" | "completed" | "failed" | 
 export type HarnessAsyncToolTaskKind = "tool" | "bash" | "code" | "mcp";
 /** `input` is a question waiting for a person (`ask_person`). */
 export type HarnessTaskKind = "workflow" | "agent" | "input" | HarnessAsyncToolTaskKind;
+export const SHELL_TASK_PURPOSE = "Shell command continued after check-in";
 export type HarnessTaskFailureCauseCode = HarnessFailureCauseCode;
 
 export type HarnessTerminalDiagnostic = {

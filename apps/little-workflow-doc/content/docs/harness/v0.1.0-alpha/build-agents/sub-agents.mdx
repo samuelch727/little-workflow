@@ -1,0 +1,86 @@
+---
+title: Sub-agents
+description: Run a named or inline sub-agent from a developer tool with its own instructions, model, and validated output.
+---
+
+Use `harnessToolContext(options).agents` inside a developer tool executed by
+`generateHarness` or `streamHarness`. Define reusable agents with `defineAgent(name, spec)`
+and register them in `createHarness({ subAgents })`. A registered agent can be passed by
+name or as its definition. You can also pass an inline spec.
+
+```ts
+import { createHarness, defineAgent, harnessToolContext, localHost } from "@little-stack/harness";
+import { tool } from "ai";
+import { z } from "zod";
+
+const categorize = defineAgent("categorize", {
+  instructions: "Classify the request by topic.",
+  model: "fast",
+  effort: "low",
+  output: { mode: "choice", values: ["billing", "product", "other"] },
+});
+
+const categorizeRequest = tool({
+  description: "Classify the topic of a support request.",
+  inputSchema: z.object({ request: z.string() }),
+  async execute({ request }, options) {
+    const { agents } = harnessToolContext(options);
+    if (!agents) throw new Error("Sub-agents require a Harness developer tool invocation.");
+    const result = await agents.run({ agent: "categorize", prompt: request });
+    return result.status === "ok" ? { topic: result.output } : { status: result.status, reason: result.reason };
+  },
+});
+
+const harness = createHarness({
+  host: localHost(),
+  model: mainModel, // Application-provided concrete AI SDK model.
+  models: { fast: fastModel },
+  subAgents: [categorize],
+  tools: { categorizeRequest },
+});
+```
+
+`run` gives the child a separate model context and its declared tool subset. The call can
+narrow that subset. Install each tool on the parent and keep it active at the calling step.
+The in-process runner accepts executable developer tools that can run without an additional
+approval. Tools that need approval and nested agent launches are refused. On managed or
+pinned surfaces, the host supplies authority and capabilities for that surface.
+
+Use `generate` for a single tool-free model attempt. Both calls accept a JSON prompt. The output
+mode can be `text`, `object`, `array`, `json`, or `choice`. Structured outputs are validated
+against the effective schema, including Boolean schemas. Handle `invalid_output` as a returned
+error. Your tool decides whether it wants to make another call.
+
+The calling code's model and effort choices take precedence over the agent's defaults.
+`inherit` selects the parent step's concrete model. Any other model choice resolves first
+as a role in `models`, then as an exact installed model ID. An advanced binding may specify
+`{ model, revision, efforts, supports }`. Use `revision` for a credential-free identity when
+the installed provider configuration changes. `agents.models()` returns catalog descriptions
+without model handles.
+
+Use `agents.parallel(items, each, { concurrency })` for independent calls. The optional
+concurrency preference controls scheduling. Results keep input order and phase names set
+with `agents.phase()` stay local to each branch. The journal associates results with the original
+invocation and branch positions. On a supported continuation, a changed request at a recorded
+position returns `unavailable` with detail `journal_diverged`. The tool must await its work before
+returning. Local Host persists the journal across process restarts. Virtual Host uses its
+configured storage, which defaults to instance memory.
+
+`agents.budget()` returns the available dollars for an active ceiling, or `null` without one.
+Every child model attempt under a dollar ceiling needs the host's shared logical-turn budget
+and a trusted `turnLimits.subAgentMaxCostUsd` bound for the exact request, as well as `turnLimits.price`
+for settlement. If those are unavailable, the attempt returns `unavailable`. A proven shortage
+returns `stopped/budget`. Child attempts use turn dollars while the parent retains its own step count.
+A capped child waits for an in-progress write of its parent stream's observed usage.
+Cancellation stops the wait, and the host still records the observed spend. An unresolved
+reservation with no usage receipt in progress remains unavailable. The turn's cancellation
+and owner deadline apply to child dispatches. Child tool calls also
+share the developer's turn tool budget, concurrency gate, and tool deadline. Their start and
+result records use the parent turn's tool event log. An unacknowledged effect remains fenced.
+
+To let the parent model choose when to call a registered agent, install
+`tools: { categorize: asTool(categorize) }`. Optionally pass
+`{ expose: { model: ["fast"], effort: ["low", "medium"] } }` to allow exact overrides for that tool.
+Every admitted occurrence records `harness.sub_agent.completed` with the branch position,
+model and effort sources, tool names, outcome, and usage. Instructions and output use the
+turn's trace capture settings.

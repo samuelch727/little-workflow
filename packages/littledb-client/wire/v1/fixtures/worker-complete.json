@@ -1,0 +1,49 @@
+{
+  "name": "worker-complete",
+  "description": "Send the callback output and scores with the claim identity, and report the successful run in runOnce.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/worker/runs/run_test%2F1/complete",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "workerId": "worker_test_1",
+      "attempt": 2,
+      "traceId": "trace_test_worker",
+      "output": "Test answer",
+      "toolStubs": {
+        "stubbedToolCalls": 1,
+        "unmarkedTools": ["mock_write"]
+      },
+      "scores": [
+        {
+          "name": "quality",
+          "value": 1
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "run": {
+        "id": "run_test/1",
+        "status": "done",
+        "traceId": "trace_test_worker"
+      }
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "claimed": 1,
+      "completed": 1,
+      "failed": 0
+    }
+  }
+}

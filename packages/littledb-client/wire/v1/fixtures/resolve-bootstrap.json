@@ -1,0 +1,107 @@
+{
+  "name": "resolve-bootstrap",
+  "description": "Send bootstrap content, its schema and a caller. The server reports the code state with its normal resolution.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/resolve",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "kind": "harness",
+      "slug": "test-bootstrap",
+      "channel": "production",
+      "bootstrap": {
+        "instructions": "Test bootstrap."
+      },
+      "schema": {
+        "type": "object",
+        "required": [
+          "instructions"
+        ],
+        "properties": {
+          "instructions": {
+            "type": "string"
+          }
+        }
+      },
+      "caller": {
+        "kind": "workflow",
+        "slug": "test-caller",
+        "step": "respond"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "subjectId": "subject_test_bootstrap",
+      "versionId": "ver_test_bootstrap",
+      "number": 1,
+      "status": "approved",
+      "mode": "live",
+      "content": {
+        "instructions": "Test bootstrap."
+      },
+      "channel": "production",
+      "code": {
+        "state": "in_sync",
+        "versionId": "ver_test_bootstrap",
+        "proposalId": null
+      },
+      "model": {
+        "id": "test-provider/test-model",
+        "paidBy": "key",
+        "source": "version",
+        "context": {
+          "limits": {},
+          "agent": {
+            "compressAt": "90%",
+            "prepareAt": "80%",
+            "summaryModel": "test-provider/test-summary"
+          },
+          "maxOutputTokens": {}
+        }
+      }
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "kind": "harness",
+      "slug": "test-bootstrap",
+      "subjectId": "subject_test_bootstrap",
+      "versionId": "ver_test_bootstrap",
+      "number": 1,
+      "status": "approved",
+      "mode": "live",
+      "content": {
+        "instructions": "Test bootstrap."
+      },
+      "channel": "production",
+      "code": {
+        "state": "in_sync",
+        "versionId": "ver_test_bootstrap",
+        "proposalId": null
+      },
+      "model": {
+        "id": "test-provider/test-model",
+        "paidBy": "key",
+        "source": "version",
+        "context": {
+          "limits": {},
+          "agent": {
+            "compressAt": "90%",
+            "prepareAt": "80%",
+            "summaryModel": "test-provider/test-summary"
+          },
+          "maxOutputTokens": {}
+        }
+      }
+    }
+  }
+}

@@ -7,7 +7,7 @@ import { materializeRunStateFromEvents } from "./run-state.js";
 import { stripUndefined } from "./strip-undefined.js";
 import type { World } from "./world-port.js";
 import type { EventStorage } from "./event-storage.js";
-import { sqliteEventStorage } from "./event-storage-sqlite.js";
+import { closeSQLiteEventStoresForTest, sqliteEventStorage } from "#workflow-sqlite";
 import { filesystemEventStorage } from "./event-storage-filesystem.js";
 import { runFilesFor } from "./run-files.js";
 import { readWorkflowVersion } from "./run-plan.js";
@@ -46,6 +46,7 @@ export type EventType =
   | "ParallelBranchFailed"
   | "ParallelGroupCompleted"
   | "ParallelGroupFailed"
+  | "RunPaused"
   | "RunCompleted"
   | "RunFailed"
   | "OuterLoopCycleCompleted"
@@ -221,7 +222,7 @@ function eventChainKey(world: LocalWorld, runId: string): string {
 }
 
 /** Close the disk adapter's cached connections; filesystem Worlds have no cache. */
-export { closeSQLiteEventStoresForTest as closeEventStoresForTest } from "./event-storage-sqlite.js";
+export function closeEventStoresForTest(): void { closeSQLiteEventStoresForTest(); }
 
 export async function appendEvent(
   world: LocalWorld,

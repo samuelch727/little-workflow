@@ -158,7 +158,7 @@ Some tool names are reserved because Little Harness injects or protects them.
 Agent Group tools (`start_agent_group`, `spawn_agent`, `watch_agent_group`,
 `join_agent_group`, `cancel_agent_group`) are reserved.
 
-These names stay reserved even when `checkpoints` or `agents` is not
+These names stay reserved even when `checkpoints` or `agentGroups` is not
 configured. Rename configured or discovered tools that use them. See
 [Broader reserved tool names](/docs/harness/v0.1.0-alpha/reference/alpha-migrations#broader-reserved-tool-names).
 
@@ -501,19 +501,27 @@ choose where the turn's commands run: in-process just-bash only when `python`
 and `javascript` are both `false` and `network` is off, the subprocess sandbox
 otherwise. See
 [Execution Environments](/docs/harness/v0.1.0-alpha/runtime/execution-environments).
-### `agents`
+
+### `subAgents` and `models`
+
+Register named agents with `subAgents` and put concrete model handles or bindings in `models`
+under application-chosen role names. Developer tools call them through `harnessToolContext(options).agents`.
+Use `asTool` to expose a particular named agent to the parent model.
+See [Sub-agents](/docs/harness/v0.1.0-alpha/build-agents/sub-agents).
+
+### `agentGroups`
 
 `HarnessAgentGroupsOptions`
 
 Optional neutral launcher port for ordered fan-out into isolated agents. It injects
 `start_agent_group`, `spawn_agent`, `watch_agent_group`, `join_agent_group`, and
-`cancel_agent_group`. When `agents` is absent, none of these tools exist.
+`cancel_agent_group`. When `agentGroups` is absent, none of these tools exist.
 
 ```ts
 const harness = createHarness({
   host: localHost(),
   model,
-  agents: {
+  agentGroups: {
     launcher,
     profiles: [{
       handle: "repo-worker",
@@ -586,6 +594,8 @@ verification. Those fields are deliberately absent from model input, so an agent
 A replayed tool call carries the same deterministic `callIdentity`; writers should use it as their idempotency key
 and return the original milestone result.
 
+The tool reports any shortened label, rationale, or evidence list in `truncated`.
+
 The result disposition is `created`, `replayed`, or `coalesced`. Coalescing can return an existing milestone id
 for a different call that adds no semantic state; the response still binds the current call's identity and
 does not move the original milestone's session position. Little Compute's Direction-v2 local profile compares
@@ -602,12 +612,13 @@ historical node. The retained advanced profile keeps its existing non-coalescing
 nonempty. Set it to `true` to offer the group explicitly or `false` to withhold it.
 
 `taskTools` offers `list_tasks`, `get_task`, `task_result`, `await_tasks`, and
-`set_task_wakeup`. When omitted, the group is offered on a host with durable
-services only when `workflows` is nonempty, `agents` is configured, or `humanInput`
-is configured. A host that reserves tasks itself sets `taskTools: true`.
-The default never inspects stored tasks or workflow runs. `dynamicWorkflows` alone
-enables neither group: ad hoc and agent-defined runs do not create task records,
-and the workflow inspection tools cannot read their authored-plan history.
+`set_task_wakeup`. When omitted, the general group is offered on a host with
+durable services when `workflows` is nonempty, `agentGroups` is configured, or
+`humanInput` is configured. A host that reserves tasks itself sets `taskTools: true`.
+On a durable host with Bash enabled, the model can use `check_task`,
+`await_tasks`, `set_task_wakeup`, and `cancel_task` for shell runs by default.
+`taskTools: false` makes the shell wait for completion or its host cap.
+`dynamicWorkflows` does not enable general task or workflow inspection tools.
 
 `taskTools: true` requires durable services; the turn fails with an input error
 on a host without them. `taskTools: false` with model-facing `humanInput`
@@ -617,7 +628,7 @@ Hidden human input still enables task tools by default. A configured workflow ca
 workflow tools while withholding the task group.
 
 This changes the previous always-offered defaults. On a durable host, set
-`taskTools: true, workflowTools: true` to restore them. The nine tool names stay
+`taskTools: true, workflowTools: true` to offer both groups. The tool names stay
 reserved even when the groups are not offered; configured tools, MCP tools and
 workflow handles cannot use those names.
 Snapshot v1 uses owner-installed tools; explicit built-in groups require further
@@ -685,7 +696,7 @@ the ceiling or tune the caps with options:
 | Field | Default |
 |---|---|
 | `limits.maxSteps` | `8` |
-| `limits.maxRuntimeMs` | `120000` |
+| `limits.maxRuntimeMs` | Unset. The developer can set a wall-clock budget for a one-shot run. |
 | `exclude` | `[]` |
 | `models` | none: plan steps use `default`, the agent's own model |
 | `define` | `true`: the agent gets `define_workflow` |
@@ -769,13 +780,17 @@ Limits on every turn, unless a call or `turnOptions` passes its own:
 | `accounting` | `"run"` (default) starts step/cost counts again on continuation. `"logical-turn"` persists actual provider attempts and known cost across parks, resumes and process restarts. |
 | `maxSteps` | The most model steps a run may take (actual provider invocations in logical-turn mode). A run whose last allowed step still calls tools stops with `StepLimitExceeded`; one that answers on it completes. |
 | `maxCostUsd` | The most a run's model calls may cost, in US dollars, by `price`. Checked after each step, so the step that crosses it finishes; then `CostLimitExceeded`. |
-| `deadlineMs` | How long a run may take from when it starts. Then its model call and tools are aborted and it stops with `Interrupted`. |
+| `deadlineMs` | Optional developer setting for how long a run may take. When it expires, the model call and tools are aborted and the run stops with `Interrupted`. |
 | `price` | `({ model, usage }) => number`: what one model call cost. Little Harness has no price table, so a cost limit needs one. |
 | `refusedBeforeEffect` | Logical-turn mode only. `(error, { provider, modelId }) => boolean`: the host's word that a provider call it rejected had no effect and costs nothing. Unset by default. |
 
 ```ts
 turnLimits: { maxSteps: 24, maxCostUsd: 3, deadlineMs: 300_000, price: ({ model, usage }) => priceOf(model, usage) }
 ```
+
+An installed snapshot `turnLimits` hook may tighten `maxSteps` and `maxCostUsd`.
+Harness ignores legacy `deadlineMs` fields returned by these hooks.
+The developer sets any deadline in the installed registry's `turnLimits`.
 
 A run stopped by a limit throws `HarnessTurnLimitError` (for `streamHarness`,
 `finished` rejects with it). Its `reason` is also its `name`, and the turn's
@@ -797,15 +812,38 @@ one step but does not block another attempt. SDK retries therefore remain bounde
 by the same cumulative step allowance, including after restart. Unknown receipts
 keep their unknown usage; they are never settled as free calls.
 
-With a cost ceiling, unknown/incomplete usage or pricing and interrupted reservations
-stop with `BudgetStateUnavailable`; they never grant fresh allowance or claim the
-cost threshold was reached. HTTP status codes and `isRetryable` do not establish
+With a cost ceiling, a retry sharing the same ledger instance waits for a priced
+response already being recorded for that turn. This includes a write that outlives
+a cancelled stream. The ledger then checks the updated balance. Missing usage,
+unknown pricing or an interrupted reservation without that write still stops
+the turn with `BudgetStateUnavailable`. HTTP status codes and `isRetryable` do not establish
 zero usage, including after transport errors, aborts or partial streams. Missing or
 corrupt required accounting stops both step-only and cost-limited budgets. Completed approved tools may
 replay at an exhausted budget, but another provider invocation is refused. The cost
 limit is a threshold after known response usage: the call crossing it can finish,
 so it is not a hard prepaid cap. Provider-internal billing/retries are opaque.
 `deadlineMs` remains per run.
+
+With a logical dollar ceiling, a trusted host can return a fresh billing scope
+from `host.modelBilling(model)` for a recognized handle. The gateway calls the
+scope's reservation callback with the full customer debit bound in micro-USD
+before dispatch. The ledger checks that bound under the same lock as prior
+spend and step limits. A successful response counts the greater of the configured
+price and the confirmed debit. A complete initial rejection charged at the full
+bound can settle with `estimated: true` and the exact `debitMicros`. Only token
+usage is estimated. Missing acknowledgement, conflicting evidence and
+interrupted streams leave spend unresolved. After a confirmed debit, further
+parent calls require a bound. The host cannot infer a debit from an HTTP status
+or a caller-supplied amount.
+
+A trusted transport can scope evidence with
+`host.withModelAttempt({ occurrenceId, provider, modelId }, invoke)`. Call
+`invoke(verify)` once and propagate its result or error. The synchronous verifier
+receives only the initial rejection. Return `true` only with proof of zero
+billable effect for that exact occurrence. Return `false` to keep the reservation
+held, or `undefined` to defer to `turnLimits.refusedBeforeEffect` for other
+transports. A verifier exception keeps the reservation held. A refusal still
+consumes a step and leaves the configured retry policy unchanged.
 
 A host that knows its provider can say which rejections cost nothing with
 `refusedBeforeEffect`. Harness asks it only when the provider call itself rejects,
@@ -1065,10 +1103,18 @@ exact pinned bundle bytes, without arbitrary filesystem reads or truncation.
 Generate and stream get independent per-turn tools, descriptions, files and hook
 parameters. Selected `prepareStep` and `compaction` handlers may prune an ordered
 subset of existing messages and restrict optional tools; they cannot change the
-model or protected system text. `stopWhen` adds a stop; `turnLimits` can only
-lower installed numeric ceilings, preserving the installed accounting callbacks.
+model or protected system text. `stopWhen` adds a stop. `turnLimits` hooks can
+tighten step and cost ceilings. Harness ignores a legacy `deadlineMs` in hook
+output and uses any deadline in the installed registry's `turnLimits`.
 Per-call loop overrides and tool subsets are refused; put those decisions in the
 admitted content/registered hooks before calculating the execution hash.
+
+On format 1, 2 and 3 model turns, `triggers: true` and a session-bound
+`PreparedTurn.triggerStore` add four host tools to the presented catalog.
+The model can call `list_triggers` and `test_trigger` (reads) and, on live
+turns, `set_trigger` and `remove_trigger` (writes). A test or shadow host
+sets `triggerMode: "test"` to refuse both writes with `test_run`. These tools
+stay outside the versioned tool selection and the reviewer code broker.
 
 The managed SDK registry can install three optional capabilities. Pass its
 `capabilityPins` as the `toolState` and `memorySnapshot` inputs to

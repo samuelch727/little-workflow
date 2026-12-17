@@ -1,0 +1,27 @@
+{
+  "name": "outcome-retract",
+  "description": "Withdraw an outcome using its encoded id and revision.",
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/outcomes/out_test%2Forder%201?revision=1",
+    "headers": {
+      "authorization": "Bearer ldb_test_key"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "removed": 1
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "removed": 1
+    }
+  }
+}

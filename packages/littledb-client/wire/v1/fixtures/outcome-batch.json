@@ -1,0 +1,73 @@
+{
+  "name": "outcome-batch",
+  "description": "One stale report and one stored report return ordered receipts in a 201 response.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/outcomes",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "outcomes": [
+        {
+          "sessionId": "sess-1",
+          "name": "resolved",
+          "value": 1,
+          "revision": 2
+        },
+        {
+          "traceId": "trace_test_1",
+          "name": "order",
+          "label": "won",
+          "amount": 129.5,
+          "currency": "USD",
+          "occurredAt": "2026-01-02T04:04:05.123+01:00",
+          "final": false,
+          "id": "out_test/order 1",
+          "revision": 1,
+          "metadata": {
+            "source": "fixture"
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "outcomes": [
+        {
+          "id": "out_0a4c2b627b3e110f480c3b70d39e7056",
+          "sessionKey": "sess-1",
+          "revision": 3,
+          "stale": true
+        },
+        {
+          "id": "out_test/order 1",
+          "sessionKey": "sess-1",
+          "revision": 1
+        }
+      ]
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": [
+      {
+        "id": "out_0a4c2b627b3e110f480c3b70d39e7056",
+        "sessionKey": "sess-1",
+        "revision": 3,
+        "stale": true
+      },
+      {
+        "id": "out_test/order 1",
+        "sessionKey": "sess-1",
+        "revision": 1
+      }
+    ]
+  }
+}

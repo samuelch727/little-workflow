@@ -1,5 +1,6 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import { withEffect } from "../tool-effects.js";
 import type { HarnessSession } from "../types.js";
 import { HarnessInputError } from "../errors.js";
 import { createParkedToolResult } from "../execution/park-resume.js";
@@ -32,7 +33,6 @@ const askInput = z.object({
   question: z.string().min(1).describe("The question, with what the person needs to answer it."),
   options: z
     .array(z.object({ id: z.string().min(1), label: z.string().min(1) }))
-    .max(20)
     .optional()
     .describe("Choices to offer; the answer comes back as the chosen id."),
   allowFreeform: z.boolean().optional().describe("Also accept a written answer when options are given."),
@@ -105,7 +105,7 @@ export function createHumanInputTurn(config: {
   const tools: ToolSet = config.options.tool === false
     ? {}
     : {
-        [config.options.toolName ?? DEFAULT_ASK_PERSON_TOOL_NAME]: tool({
+        [config.options.toolName ?? DEFAULT_ASK_PERSON_TOOL_NAME]: withEffect(tool({
           description: config.options.description ?? DEFAULT_DESCRIPTION,
           inputSchema: askInput,
           execute: async (input, executeOptions) => {
@@ -124,7 +124,7 @@ export function createHumanInputTurn(config: {
                 : { delivery: "failed", message: `The question is recorded, but sending it failed: ${deliveryError}` }),
             };
           },
-        }),
+        }), "write"),
       };
   // A tool asking again in a later turn, after the answer came, gets the same question back.
   const askFor = (call: AskCall | undefined): HumanInputAsk => async (question, options = {}) => {

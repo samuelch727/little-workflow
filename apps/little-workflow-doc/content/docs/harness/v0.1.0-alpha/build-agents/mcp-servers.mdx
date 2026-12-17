@@ -21,6 +21,20 @@ const harness = createHarness({
 
 The model discovers capabilities with `mcp_list_tools` and invokes a server tool with `mcp_call_tool`. Set `mcp.gateway.aliases` to expose names such as `catalog_search` directly. A server can also have a guide skill that explains when to use its tools.
 
+## Mark individual tool effects
+
+Use a server's `tools.effects` map to declare `"read"` or `"write"` by the
+original tool name on that server.
+
+```ts
+tools: { effects: { search_docs: "read", create_ticket: "write" } }
+```
+
+A mark takes precedence over the server's annotations and applies to gateway
+calls and aliases, including renamed tools. Unmarked tools follow the server's
+existing annotation policy. Names absent from the server's tool list are ignored.
+The gateway's connect tool has a `write` effect.
+
 ## Choose a sign-in mode
 
 | Mode | Server configuration |

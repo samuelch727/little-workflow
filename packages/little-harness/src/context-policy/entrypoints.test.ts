@@ -1,6 +1,6 @@
-import { tool, type ModelMessage, type UIMessage } from "ai";
+import { tool, type Experimental_DownloadFunction, type ModelMessage, type UIMessage } from "ai";
 import type { TraceContentRef } from "../trace/types.js";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV3, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createHarness } from "../create-harness.js";
@@ -30,9 +30,13 @@ const overflow = (limit = 1200) => Object.assign(
   { statusCode: 413 },
 );
 
-function scriptedStream(...parts: Array<{ type: "error"; error: unknown } | { type: "text-start"; id: string } |
-  { type: "text-delta"; id: string; delta: string } | { type: "text-end"; id: string }>) {
-  return { stream: new ReadableStream({
+type ScriptedPart = { type: "error"; error: unknown } | { type: "text-start"; id: string } |
+  { type: "text-delta"; id: string; delta: string } | { type: "text-end"; id: string };
+type ScriptedStreamPart = ScriptedPart | { type: "stream-start"; warnings: [] } |
+  { type: "finish"; usage: typeof usage; finishReason: typeof stop };
+
+function scriptedStream(...parts: ScriptedPart[]) {
+  return { stream: new ReadableStream<ScriptedStreamPart>({
     start(controller) {
       controller.enqueue({ type: "stream-start", warnings: [] });
       for (const part of parts) controller.enqueue(part);
@@ -107,20 +111,48 @@ describe("context policy through the Harness entry points", () => {
     });
   });
 
+  it("summarizes a historical attachment as a media-type note without downloading it", async () => {
+    await withTempDir(async dataDir => {
+      const oldUrl = `littledb-file:${"a".repeat(64)}`;
+      const currentUrl = `littledb-file:${"b".repeat(64)}`;
+      const summarize = vi.fn(async (_request: ContextSummaryRequest) => ({
+        text: structuredSummary("The user attached a PDF."), inputTokens: 100, outputTokens: 25,
+      }));
+      const downloadFile = vi.fn<Experimental_DownloadFunction>(async () => [
+        { data: new TextEncoder().encode("%PDF-1.0"), mediaType: "application/pdf" },
+      ]);
+      const { harness } = fixture({ dataDir, summarize, contextPolicy: { compressAt: 4200, keepRecentTokens: 500 } });
+      const messages = [...history(28, "z".repeat(1000)), ui(28, "user", current)];
+      messages[0]!.parts.push({ type: "file", url: oldUrl, filename: "fixture-private.pdf", mediaType: "application/pdf" });
+      messages.at(-1)!.parts.push({ type: "file", url: currentUrl, mediaType: "application/pdf" });
+      expect((await generateHarness({ harness, messages, downloadFile, session: "s" })).status).toBe("completed");
+
+      expect(summarize).toHaveBeenCalledOnce();
+      const prompt = summarize.mock.calls[0]![0].prompt;
+      expect(prompt).toContain('"type":"text","text":"[attached file: application/pdf]"');
+      expect(prompt).not.toMatch(/"type":"file"|littledb-file:|fixture-private|%PDF-/);
+      expect(downloadFile).toHaveBeenCalledExactlyOnceWith([{ url: new URL(currentUrl), isUrlSupportedByModel: false }]);
+    });
+  });
+
   it("uses the caller's own concrete model for an enabled plain SDK summary", async () => {
     await withTempDir(async dataDir => {
-      const streamModel = vi.fn<Stream>().mockResolvedValue(scriptedStream(
-        { type: "text-start", id: "summary" },
-        { type: "text-delta", id: "summary", delta: structuredSummary("local fixture") },
-        { type: "text-end", id: "summary" },
-      ));
-      const model = new MockLanguageModelV3({ provider: "fixture", modelId: "local-scripted", doGenerate: async () => reply,
+      const streamModel = vi.fn<MockLanguageModelV4["doStream"]>().mockImplementation(async options =>
+        options.reasoning === "none" ? scriptedStream(
+          { type: "text-start", id: "summary" },
+          { type: "text-delta", id: "summary", delta: structuredSummary("local fixture") },
+          { type: "text-end", id: "summary" },
+        ) : scriptedStream());
+      const model = new MockLanguageModelV4({ provider: "deepseek.chat", modelId: "deepseek-flash", doGenerate: async () => reply,
         doStream: async options => {
           const result = await streamModel(options);
           return { ...result, stream: result.stream.pipeThrough(new TransformStream({
             transform(part, controller) {
               controller.enqueue(part.type === "finish" ? { ...part, usage: { ...usage,
-                inputTokens: { ...usage.inputTokens, total: 100 } } } : part);
+                inputTokens: { ...usage.inputTokens, total: 100 },
+                outputTokens: options.reasoning === "none" ? usage.outputTokens : {
+                  total: options.maxOutputTokens, reasoning: options.maxOutputTokens, text: 0,
+                } } } : part);
             },
           })) };
         },
@@ -132,7 +164,8 @@ describe("context policy through the Harness entry points", () => {
       const result = await generateHarness({ harness, session: "s", messages: [...history(10, "x".repeat(700)), ui(99, "user", current)] });
       expect(result.status).toBe("completed");
       expect(streamModel).toHaveBeenCalledOnce();
-      expect(streamModel.mock.calls[0]![0]).toMatchObject({ maxOutputTokens: 8000 });
+      expect(streamModel.mock.calls[0]![0]).toMatchObject({ maxOutputTokens: expect.any(Number), reasoning: "none" });
+      expect(streamModel.mock.calls[0]![0].maxOutputTokens).toBeLessThan(2000);
       expect(streamModel.mock.calls[0]![0].tools ?? []).toEqual([]);
       expect(JSON.stringify(model.doGenerateCalls[0]!.prompt)).toContain("local fixture");
     });

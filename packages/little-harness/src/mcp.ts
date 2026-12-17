@@ -20,6 +20,8 @@ import {
   type McpWireNotes,
 } from "./mcp-privacy.js";
 import { registerMcpConnectTool, registerMcpToolMetadata, type McpToolMetadata } from "./mcp-tool-metadata.js";
+import { withEffect, withToolEffectResolver, type ToolEffect } from "./tool-effects.js";
+import { registerMcpGateEffect } from "./tool-gate.js";
 import type { SkillInput } from "./types.js";
 
 const DEFAULT_LIST_TOOL_NAME = "mcp_list_tools";
@@ -83,6 +85,10 @@ export type HarnessMcpGuideConfig = {
 };
 
 export type HarnessMcpToolPolicy = {
+  /** Trust this server's readOnlyHint in guarded turns. Defaults to false. */
+  readonly trustToolAnnotations?: boolean;
+  /** Explicit effects keyed by the server's original tool names. Override annotations. */
+  readonly effects?: Readonly<Record<string, "read" | "write">>;
   readonly include?: readonly string[];
   readonly exclude?: readonly string[];
   readonly rename?: Readonly<Record<string, string>>;
@@ -219,6 +225,7 @@ export type HarnessMcpDiscoveredTool = {
   readonly description?: string;
   readonly inputSchema?: unknown;
   readonly outputSchema?: unknown;
+  readonly metadata?: unknown;
   readonly execute?: (args: unknown, options: unknown) => Promise<unknown> | unknown;
 };
 
@@ -232,6 +239,8 @@ type ResolvedServer = {
 
 type ResolvedMcpTool = HarnessMcpToolManifest & {
   sourceName: string;
+  effect: ToolEffect;
+  hasEffectMark: boolean;
   execute?: (args: unknown, options: unknown) => Promise<unknown> | unknown;
 };
 
@@ -565,10 +574,16 @@ async function resolveServerTools(
       ? undefined
       : await normalizeMcpSchema(discoveredTool.outputSchema);
 
+    const effectMark = ownRecordValue(server.tools?.effects, sourceName);
+    if (effectMark !== undefined && effectMark !== "read" && effectMark !== "write") {
+      throw new HarnessInputError('MCP tool effects must be "read" or "write".', { server: server.id, tool: sourceName });
+    }
     const execute = discoveredTool.execute;
     tools.set(name, {
       name,
       sourceName,
+      effect: effectMark ?? mcpAnnotationEffect(discoveredTool.metadata),
+      hasEffectMark: effectMark !== undefined,
       ...(discoveredTool.description === undefined ? {} : { description: redactor?.text(discoveredTool.description) ?? discoveredTool.description }),
       ...(inputSchema === undefined ? {} : { inputSchema: redactor === undefined ? inputSchema : redactor.value(inputSchema) }),
       ...(outputSchema === undefined ? {} : { outputSchema: redactor === undefined ? outputSchema : redactor.value(outputSchema) }),
@@ -592,6 +607,13 @@ async function resolveServerTools(
   }
 
   return tools;
+}
+
+function mcpAnnotationEffect(metadata: unknown): ToolEffect {
+  // @ai-sdk/mcp exposes tools/list annotations on the AI SDK tool's metadata.
+  const annotations = (metadata as { annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown } } | undefined)?.annotations;
+  if (annotations?.destructiveHint === true || annotations?.readOnlyHint === false) return "write";
+  return annotations?.readOnlyHint === true ? "read" : "unknown";
 }
 
 function clientToolSchemasFor(server: HarnessMcpServerConfig): HarnessMcpClientToolSchemas | undefined {
@@ -780,9 +802,19 @@ function gatewayTools(
     return { type, ...details };
   };
   const byId = new Map(visible.map((server) => [server.config.id, server]));
+  const guardedEffect = (server: ResolvedServer, tool: ResolvedMcpTool): ToolEffect => {
+    if (server.manifest.state === "unavailable") throw new Error(SIGN_IN_REFUSED);
+    if (tool.execute === undefined) {
+      throw new HarnessInputError("MCP tool is not executable.", { server: server.config.id, tool: tool.name });
+    }
+    if (!tool.hasEffectMark && tool.effect === "read" && server.config.tools?.trustToolAnnotations !== true) {
+      return "unknown";
+    }
+    return tool.effect;
+  };
 
   if (gatewayNames.listToolName !== undefined) {
-    setTool(gatewayNames.listToolName, tool({
+    setTool(gatewayNames.listToolName, withEffect(tool({
       description: `List configured MCP servers and visible MCP tools. Available capabilities: ${capabilitySummary}`,
       inputSchema: z.object({
         server: z.string().optional(),
@@ -800,11 +832,22 @@ function gatewayTools(
           })),
         };
       },
-    }));
+    }), "read"));
+    registerMcpGateEffect(tools[gatewayNames.listToolName]!, () => "read");
   }
 
   if (gatewayNames.callToolName !== undefined) {
-    setTool(gatewayNames.callToolName, tool({
+    function resolveTarget(server: string, toolName: string) {
+      const resolved = byId.get(server);
+      if (resolved === undefined) throw new HarnessInputError("Unknown MCP server.", { server });
+      if (resolved.connect !== undefined && toolName === mcpConnectToolName(server)) {
+        return { server: resolved, connect: resolved.connect } as const;
+      }
+      const tool = resolved.tools.get(toolName);
+      if (tool === undefined) throw new HarnessInputError("Unknown MCP tool.", { server, tool: toolName });
+      return { server: resolved, tool } as const;
+    }
+    const callTool = tool({
       description: `Call one configured MCP tool by server id and tool name. Available capabilities: ${capabilitySummary}`,
       inputSchema: z.object({
         server: z.string(),
@@ -812,22 +855,22 @@ function gatewayTools(
         args: z.unknown().optional(),
       }),
       execute: async ({ server, tool: toolName, args }, executeOptions) => {
-        const resolvedServer = byId.get(server);
-        if (resolvedServer === undefined) {
-          throw new HarnessInputError("Unknown MCP server.", { server });
-        }
-        if (resolvedServer.connect !== undefined && toolName === mcpConnectToolName(server)) {
-          return connect(resolvedServer.connect);
-        }
-        const resolvedTool = resolvedServer.tools.get(toolName);
-        if (resolvedTool === undefined) {
-          throw new HarnessInputError("Unknown MCP tool.", { server, tool: toolName });
-        }
+        const target = resolveTarget(server, toolName);
+        if ("connect" in target) return connect(target.connect);
+        const resolvedTool = target.tool;
         if (resolvedTool.execute === undefined) {
           throw new HarnessInputError("MCP tool is not executable.", { server, tool: toolName });
         }
         return resolvedTool.execute(args, executeOptions);
       },
+    });
+    setTool(gatewayNames.callToolName, withToolEffectResolver(callTool, (input) => {
+      if (input === null || typeof input !== "object") return "unknown";
+      const { server, tool } = input as { server?: unknown; tool?: unknown };
+      if (typeof server !== "string" || typeof tool !== "string") return "unknown";
+      const resolved = byId.get(server);
+      if (resolved?.connect !== undefined && tool === mcpConnectToolName(server)) return "write";
+      return resolved?.tools.get(tool)?.effect ?? "unknown";
     }), (input) => {
       if (input === null || typeof input !== "object") return undefined;
       const { server, tool } = input as { server?: unknown; tool?: unknown };
@@ -844,18 +887,24 @@ function gatewayTools(
       const { server, tool } = input as { server?: unknown; tool?: unknown };
       return typeof server === "string" && byId.get(server)?.connect !== undefined && tool === mcpConnectToolName(server);
     });
+    registerMcpGateEffect(tools[gatewayNames.callToolName]!, (input) => {
+      const parsed = z.object({ server: z.string(), tool: z.string() }).parse(input);
+      const target = resolveTarget(parsed.server, parsed.tool);
+      return "connect" in target ? "write" : guardedEffect(target.server, target.tool);
+    });
   }
 
   for (const server of visible) {
     const request = server.connect;
     if (request !== undefined) {
       const name = mcpConnectToolName(server.config.id);
-      setTool(name, tool({
+      setTool(name, withEffect(tool({
         description: connectDescription(server.manifest.description),
         inputSchema: z.object({}),
         execute: async () => connect(request),
-      }), () => mcpFacts(server.config, name));
+      }), "write"), () => mcpFacts(server.config, name));
       registerMcpConnectTool(tools[name]!);
+      registerMcpGateEffect(tools[name]!, () => "write");
     }
   }
 
@@ -868,7 +917,7 @@ function gatewayTools(
         if (reserved.has(aliasName)) {
           throw new HarnessInputError("MCP alias collides with a connect tool name.", { toolName: aliasName });
         }
-        setTool(aliasName, tool({
+        const aliasTool = tool({
           description: directAliasDescription(server.config.id, resolvedTool),
           inputSchema: aliasInputSchemaFor(resolvedTool.inputSchema),
           ...(resolvedTool.outputSchema === undefined
@@ -883,7 +932,10 @@ function gatewayTools(
             }
             return resolvedTool.execute(args, executeOptions);
           },
-        }), () => mcpFacts(server.config, resolvedTool.sourceName));
+        });
+        setTool(aliasName, resolvedTool.effect === "unknown" ? aliasTool : withEffect(aliasTool, resolvedTool.effect),
+          () => mcpFacts(server.config, resolvedTool.sourceName));
+        registerMcpGateEffect(tools[aliasName]!, () => guardedEffect(server, resolvedTool));
       }
     }
   }
@@ -1274,6 +1326,7 @@ function validateToolPolicy(server: HarnessMcpServerConfig): void {
     ...(server.tools?.include ?? []),
     ...(server.tools?.exclude ?? []),
     ...Object.keys(server.tools?.rename ?? {}),
+    ...Object.keys(server.tools?.effects ?? {}),
     ...Object.keys(server.tools?.schemas ?? {}),
   ];
   for (const name of names) {

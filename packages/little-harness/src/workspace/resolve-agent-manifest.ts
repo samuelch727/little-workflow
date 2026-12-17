@@ -47,6 +47,7 @@ export type ResolveAgentManifestOptions = {
 export const HARNESS_TASK_CONTROL_TOOL_NAMES = [
   "list_tasks",
   "get_task",
+  "check_task",
   "task_result",
   "await_tasks",
   "set_task_wakeup",

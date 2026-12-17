@@ -1,0 +1,93 @@
+---
+title: Triggers
+description: Run a check before starting an agent turn.
+---
+
+A trigger has a time or event, an optional check, and a prompt for the turn it starts. A check runs without calling the model.
+
+## Define a trigger in an agent folder
+
+Default-export a trigger from `agents/<name>/triggers/<id>.ts`. The file name supplies its ID.
+
+```ts
+import { defineTrigger, every, script } from "@little-stack/harness";
+
+export default defineTrigger({
+  when: every("1m"),
+  check: script("checks/stock.ts", { shelf: 1 }),
+  then: { prompt: "Review the stock count." },
+});
+```
+
+Use `cron("0 9 * * 1-5", { timezone: "UTC" })` for a recurring clock time, `at("2027-01-01T09:00:00Z")` for a single time, or `on("stock.updated")` for an event. Repeating timed checks fire when their result goes from false to true. An `at` trigger evaluates its check at the scheduled time and fires once if it matches. Set `fire: "every"` to fire on each true result. `once: true` disarms after the first fire.
+
+## Send an event to a local agent
+
+Set `LITTLE_HARNESS_TOKEN` in both terminals. In one terminal, run `little-harness dev inventory --trigger-events` or `little-harness start inventory --trigger-events`. In the other terminal, send an event to that server.
+
+```bash
+little-harness emit stock.updated '{"count":3}'
+little-harness emit stock.updated '{"count":3}' --session stock-room
+```
+
+Use `--port` on both commands if you changed the server port. Without `--session`, developer definitions can start a turn in `trigger:<id>`. Address an existing local session to reach developer definitions and triggers created by that session. A developer trigger keeps separate check state and pending turns for each addressed session. The CLI reports delivery to the local runtime. A turn starts only if a matching trigger fires.
+
+A developer tool can call `await harnessToolContext(options).emit?.("stock.updated", { count: 3 })` in a live run with event delivery enabled. A developer workflow running through `asHarnessWorkflow` can use `await emit("stock.updated", { count: 3 })` from `@little-stack/workflow` in a tool step. The event inherits the run's owner and cause. A trigger skips events caused by that trigger, including through a chain of other triggers.
+
+For a managed connection with event ingress enabled, use `sendAgentEvent(connectionUrl, webhookSecret, { id, event, data, userToken? })` from `@little-stack/littledb/agents/server`. It signs and posts once and returns the response. For addressed delivery, sign a chat token for that connection with `signUserToken`.
+
+- `202` acknowledges the event, including an identical retry.
+- `409` stops automatic retries. The response's `error` distinguishes disabled ingress (`This agent does not take events yet.`) from a different payload for the same ID (`The event ID already has a different payload.`).
+- `503` indicates a temporary delivery refusal. Retry with the same ID and payload and honor `Retry-After` when present.
+
+## Write and test a check
+
+Install TypeScript in the agent project to compile and test local checks. The script default export receives the arguments, previous state, event if present, and an invocation-bound tool bridge. Return a boolean or an object with `fire`, optional JSON `data` and `state`, and an optional `note`. Omit `state` to keep it or return `state: null` to clear it.
+
+```ts
+// checks/stock.ts
+import type { TriggerCheck } from "@little-stack/harness";
+
+const check: TriggerCheck<{ shelf: number }> = async ({ tools, args, log }) => {
+  const count = await tools.read_stock({ shelf: args.shelf });
+  log(count);
+  return { fire: typeof count === "number" && count < 5, data: { count } };
+};
+
+export default check;
+```
+
+A developer definition can also supply an inline function as `check`. Its relative imports are pinned with the definition. Local checks run in QuickJS with JSON inputs and outputs and no access to Node, the network, or the host filesystem. Mark only side-effect-free tools with `withEffect(tool, "read")`. If the actual call is a write or has an unknown effect, the check fails.
+
+Save cases in `checks/stock.cases.json` beside the script. Cases use only the recordings in the file. They can assert a subset of the returned data or effective state.
+
+```json
+[
+  {
+    "name": "low stock",
+    "args": { "shelf": 1 },
+    "state": { "checked": true },
+    "tools": [{ "tool": "read_stock", "input": { "shelf": 1 }, "output": 3 }],
+    "expect": { "fire": true, "data": { "count": 3 }, "state": { "checked": true } }
+  }
+]
+```
+
+`little-harness triggers <name>` lists local triggers. Run `little-harness triggers test <name> <id or script>` to test a developer check. Use `--session <id>` to test a script in that session's persistent checkout or the pinned cases of a trigger it set. The command exits with an error when a case fails. `little-harness dev` and `start` run timed triggers in the built-in local host.
+
+## Let the agent set triggers
+
+A session gets the trigger tools when its harness declares `triggers: true` and its host supplies a trigger store bound to that session. In the built-in local server, agent-authored triggers are available on its loopback message interface. The default approval mode is `auto`. With `triggers: { approval: "ask" }`, a trigger waits for host approval.
+
+| Tool | Effect | Purpose |
+| --- | --- | --- |
+| `set_trigger` | Write | Arm or replace a trigger with an existing script path. Pass `agent:<path>` for a developer script or a path under `/persistent` for the session’s own script. |
+| `test_trigger` | Read | Test a script once. Pass `case` to use a saved recording. |
+| `list_triggers` | Read | Show the session’s triggers and their last check and fire. |
+| `remove_trigger` | Write | Remove one trigger owned by this session. |
+
+Setting a trigger pins its check and relative imports. Failing saved cases prevent arming. The first live timed check initializes state without waking a turn. Experiments, shadows, and test replays can run saved or host-recorded cases. In a live trial the verified host can set the prepared turn's `triggerMode: "live"` and let its tool gate decide whether writes run. Resuming an ordinary live turn keeps its live policy.
+
+Pinned check files require Linux with procfs or macOS 11 or later. Python checks require the machine runner. The built-in local host refuses live tool calls when `turnOptions` or `executionRegistry` supplies per-turn policy it cannot reconstruct.
+
+A local operator can decide a pending request with `little-harness triggers approve <name> <id> --session <session-id>` or the matching `decline` command. The running local server applies an approval to that pending trigger's pinned source and initializes any timed check in the owning session.

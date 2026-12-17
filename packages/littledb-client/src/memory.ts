@@ -3,6 +3,8 @@ import { posix } from "node:path";
 import { z } from "zod";
 import type { LittleDBErrorHandler } from "./exporter.js";
 import { LittleDBError, type Transport } from "./http.js";
+import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "./memory-environment.js";
+import { parseMemoryRoles } from "./memory-roles.js";
 import { clipText, memoryTurnKey, sha256Hex } from "./util.js";
 
 /** person: an agent's change waits for a person. after: it goes live at once and is listed. none: it goes live. */
@@ -74,10 +76,14 @@ export type AttachedMemoryOptions = {
   readonly session: string;
   /** The authorized values from your backend, including person and org when applicable. */
   readonly keys: Readonly<Record<string, string>>;
+  /** Verified backend roles for this turn. Managed loads also require a runner proof. */
+  readonly roles?: readonly string[];
   readonly userLabel?: string;
   readonly managed?: ManagedMemoryIdentity;
   readonly writable?: boolean;
   readonly listBytes?: number;
+  /** Opt in using the reserved Harness turn and the tracer's ID for that exact turn. */
+  readonly scanTurn?: { readonly turnId: string; readonly traceId: string };
   readonly onStore?: (receipt: MemoryStoreReceipt) => void | Promise<void>;
 };
 
@@ -105,7 +111,11 @@ export type AttachedMemoryOption = {
   readonly harnessDir: string;
   readonly description?: string;
   readonly canWrite: (context: { extraBody?: unknown }) => boolean | Promise<boolean>;
+  readonly savePolicy?: { readonly waits: boolean; readonly pinsWait: boolean };
   readonly maxIndexBytes?: number;
+  readonly maxPinned?: number;
+  readonly maxPinnedBytes?: number;
+  readonly pins?: readonly { path: string; by?: string | undefined; at?: number | undefined }[];
   readonly guide?: string;
   readonly backend: {
     readonly includeTurnId: true;
@@ -114,6 +124,7 @@ export type AttachedMemoryOption = {
       cursor: object;
       index?: readonly string[];
     }>;
+    readonly checkPins?: (options: StoreOptionsLike<unknown>) => Promise<string | undefined>;
     readonly store: (options: StoreOptionsLike<unknown>) => Promise<void>;
   };
 };
@@ -123,6 +134,8 @@ export type AttachedMemoryResult = {
   readonly layers: readonly AttachedMemoryLayer[];
   /** The current attachment count. Undefined when the load failed or the server omitted it. */
   readonly attachments: number | undefined;
+  /** Call after the successful turn is committed and its trace has been flushed. */
+  readonly completeScanTurn?: (traceId: string, signal?: AbortSignal, stillCurrent?: () => boolean) => Promise<"accepted" | "pending" | "refused">;
 };
 
 export type MemoryHandlerOptions = {
@@ -130,14 +143,21 @@ export type MemoryHandlerOptions = {
   readonly authorize: (request: Request) => { readonly user: string; readonly org?: string | undefined } | null | undefined | Promise<{ readonly user: string; readonly org?: string | undefined } | null | undefined>;
 };
 
+export type MemoryPurgeStatus = { purgePending?: true };
+type MemoryForgetResult = MemoryPurgeStatus & { files: number };
+
 type LayerTurn<TExtraBody> = { readonly session: { readonly id: string }; readonly extraBody?: TExtraBody | undefined };
 
 export type LayersMemoryOptions<TExtraBody = unknown> = {
   /** The agent whose layers to read. Defaults to the subject set by db.managedHarness turnOptions. */
   readonly subject?: string;
+  /** Overrides LITTLEDB_MEMORY_ENV for these layers. Omit both to use production. */
+  readonly environment?: string | undefined;
   /** Return memory keys your backend has authorized for this conversation. */
   readonly keys?: (turn: LayerTurn<TExtraBody>) => Record<string, string | null | undefined>
     | null | undefined | Promise<Record<string, string | null | undefined> | null | undefined>;
+  /** Resolve roles from authenticated backend state each turn. Return [] for no roles. */
+  readonly roles?: (turn: LayerTurn<TExtraBody>) => readonly string[] | Promise<readonly string[]>;
   /** The display name of the person in this turn. */
   readonly name?: (turn: LayerTurn<TExtraBody>) => string | null | undefined;
   /** Can narrow writes to read-only. LittleDB decides the permission of each layer. */
@@ -151,7 +171,10 @@ const REQUIRES_TURN_SUBJECT = Symbol.for("@little-stack/littledb/memory-layers-r
 const MISSING_LAYER_SUBJECT = Symbol("missing memory layers subject");
 
 export type LayersMemory<TExtraBody = unknown> = HarnessTurnMemory<TExtraBody> & {
-  readonly [READ_LAYERS]: (turn: LayerTurn<TExtraBody>) => Promise<readonly LoadedMemory[]>;
+  readonly [READ_LAYERS]: (turn: LayerTurn<TExtraBody>) => Promise<{
+    loaded: readonly LoadedMemory[];
+    warnings?: readonly string[] | undefined;
+  }>;
 };
 
 export type ManagedMemory = {
@@ -164,10 +187,14 @@ export type ManagedMemory = {
   /**
    * A Fetch handler for your backend, so a person sees and forgets their own memory without the
    * key: `GET` lists it, `DELETE ?space=&path=` forgets a file, `DELETE ?all=true` forgets everything.
+   * Forget-all returns `202` with `purgePending: true` while history is still being removed.
    */
   handler(options: MemoryHandlerOptions): (request: Request) => Promise<Response>;
-  /** Forget everything a person's memory holds, in every person space (when they delete their account). */
-  forgetUser(options: { readonly user: string; readonly org?: string | undefined }): Promise<{ files: number }>;
+  /**
+   * Forget everything a person's memory holds, in every person space (when they delete their account).
+   * `purgePending` means its history is still being removed.
+   */
+  forgetUser(options: { readonly user: string; readonly org?: string | undefined }): Promise<MemoryForgetResult>;
 };
 
 // --- What the tracer and the memory share -------------------------------------------------------
@@ -176,6 +203,7 @@ export type MemoryLoadLink = {
   readonly layer: "org" | "user";
   readonly space: string;
   readonly spaceId?: string | undefined;
+  readonly memoryEnv?: string | undefined;
   readonly snapshot?: string | undefined;
   readonly review?: MemoryReview | undefined;
   readonly writable: boolean;
@@ -213,6 +241,8 @@ export type MemoryLinks = {
   wrote(session: MemoryLinkSession, harnessDir: string, path: string, spanId: string): void;
   /** The steps that changed this memory's files since its last store, by path; taking them clears them. */
   takeSteps(session: MemoryLinkSession, harnessDir: string): Record<string, string>;
+  warn?(turn: MemoryLinkSession, warnings: readonly string[]): void;
+  warningsOf?(turn: MemoryLinkSession): readonly string[] | undefined;
 };
 
 const MAX_LINKS = 10_000;
@@ -239,6 +269,7 @@ export function createMemoryLinks(): MemoryLinks {
   const stores = bounded<MemoryStoreLink>();
   const dirs = bounded<string[]>();
   const steps = bounded<Record<string, string>>();
+  const warnings = bounded<readonly string[]>();
   const key = (session: MemoryLinkSession, harnessDir: string) => JSON.stringify([session, harnessDir]);
   return {
     turn(session, turn) {
@@ -270,6 +301,11 @@ export function createMemoryLinks(): MemoryLinks {
       steps.set(id, {});
       return taken;
     },
+    warn(turn, messages) {
+      const id = JSON.stringify(turn);
+      warnings.set(id, [...new Set([...(warnings.get(id) ?? []), ...messages])].slice(0, MAX_ATTACHED_LAYERS));
+    },
+    warningsOf: (turn) => warnings.get(JSON.stringify(turn)),
   };
 }
 
@@ -283,6 +319,7 @@ export type ManagedMemoryDependencies = {
   readonly onError: LittleDBErrorHandler;
   readonly links: MemoryLinks;
   readonly offline?: boolean;
+  readonly memoryEnvironment?: string | undefined;
 };
 
 type StoreAnswer = {
@@ -318,12 +355,35 @@ function completeFiles(
 }
 
 const MAX_ATTACHED_LAYERS = 8;
+const MAX_SCAN_LEASE_LENGTH = 8_000;
+const SCAN_RETRY_DELAYS = [2_000, 10_000];
+
+function waitForScanRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    if (signal?.aborted) finish();
+    else signal?.addEventListener("abort", finish, { once: true });
+  });
+}
 const MAX_ATTACHED_CACHE_BYTES = 16 * 1024 * 1024;
 const ATTACHED_COPY_REFERENCE = /^[A-Za-z0-9_-]{1,200}$/u;
 const ATTACHED_HTTP_ERROR_CODES = new Set([
   "bad_request", "bad_lease", "invalid", "unauthenticated", "unauthorized", "forbidden", "not_found",
   "conflict", "lease_expired", "unprocessable", "rate_limited", "internal", "unavailable",
 ]);
+
+const PIN_CAPACITY_MESSAGE = "This layer keeps at most eight memories and 4,000 bytes always in view, and this would pass it. Unpin another memory first, or save this one without `pinned: true`.";
+
+function isPinCapacityRefusal(failure: unknown): boolean {
+  return failure instanceof LittleDBError && failure.status === 409 && failure.code === "conflict" &&
+    Array.isArray(failure.details) && failure.details.some(detail =>
+      detail?.path === "pinned" && detail?.message === "pin_capacity");
+}
 
 function attachedRequestError(message: string, failure: unknown): LittleDBError {
   // The transport's error can carry response text and an arbitrary code or cause.
@@ -346,6 +406,8 @@ const relativeMemoryPath = z.string().refine((file) =>
 const strings = z.record(relativeMemoryPath, z.string());
 const attachedAnswer = z.object({
   attachments: z.number().int().min(0).max(MAX_ATTACHED_LAYERS).optional(),
+  memoryEnv: z.unknown().optional(),
+  skipped: z.unknown().optional(),
   layers: z.array(z.object({
     layer: z.object({
       id: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/u),
@@ -357,6 +419,9 @@ const attachedAnswer = z.object({
         posix.normalize(folder) === folder && !/[\\\p{Cc}]/u.test(folder),
       ),
       writable: z.boolean(),
+      level: z.enum(["read", "suggest", "write"]).optional(),
+      waits: z.boolean().optional(),
+      pinsWait: z.boolean().optional(),
       review: z.enum(["person", "after", "none"]).optional(),
       sharedBy: z.string().optional(),
       belongs: z.string().max(2000).optional(),
@@ -365,17 +430,32 @@ const attachedAnswer = z.object({
       notForShort: z.string().optional(),
       examples: z.array(z.object({ text: z.string(), belongs: z.boolean() })).optional(),
       copy: z.unknown().optional(),
-    }),
+      receipt: z.unknown().optional(),
+    }).refine(layer => layer.level !== "read" || !layer.writable),
     // A misplaced reference must not be mistaken for a legacy response.
     copy: z.unknown().optional(),
     files: strings,
     revisions: strings,
     snapshot: z.string().min(1),
     lease: z.string().min(1),
+    leaseExpiresAt: z.string().optional(),
     since: z.string().optional(),
     listing: z.object({ order: z.array(z.string()), bytes: z.number().int().positive() }).optional(),
+    pins: z.object({
+      maxPinned: z.number().int().nonnegative(),
+      maxPinnedBytes: z.number().int().nonnegative(),
+      files: z.array(z.object({ path: relativeMemoryPath, by: z.string().optional(), at: z.number().optional() })),
+    }).optional(),
   })).max(MAX_ATTACHED_LAYERS),
 });
+
+// Match the managed memory warning projection, including the exact public ID shape.
+const refusedProductionRead = z.object({
+  layer: z.string().regex(/^msp_[0-9abcdefghjkmnpqrstvwxyz]{26}$/u),
+  reason: z.literal("production_read_refused"),
+});
+
+type LayerLoadResult = AttachedMemoryResult & { warnings?: readonly string[] | undefined };
 
 type AttachedAnswer = z.infer<typeof attachedAnswer>;
 type AttachedLoad = AttachedAnswer["layers"][number];
@@ -496,10 +576,16 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     options: AttachedMemoryOptions,
     pinnedLayers?: readonly SnapshotMemoryLayer[],
     signal?: AbortSignal,
-  ): Promise<AttachedMemoryResult> {
+    environment?: string,
+  ): Promise<LayerLoadResult> {
     const none = { memory: [], layers: [], attachments: undefined };
     if (deps.offline) return none;
     const { subject, session, userLabel, onStore } = options;
+    const roles = parseMemoryRoles(options);
+    if (roles === null) {
+      reportAttachedError("memory.attached", new TypeError("Invalid memory roles."));
+      return none;
+    }
     const managed = options.managed === undefined ? undefined : {
       agent: options.managed.agent, scope: options.managed.scope, person: options.managed.person,
     };
@@ -509,7 +595,9 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       : undefined;
     const listBytes = options.listBytes ?? DEFAULT_MEMORY_MAX_INDEX_BYTES;
     const writable = options.writable ?? true;
-    const scope = sha256Hex(JSON.stringify([subject, managed?.agent, managed?.scope]));
+    const scanTurn = pinnedLayers === undefined && writable && (environment === undefined || environment === "production") ? options.scanTurn : undefined;
+    // A change of roles must never offer a previous turn's snapshots.
+    const scope = sha256Hex(JSON.stringify([subject, managed?.agent, managed?.scope, environment, roles]));
     const partition = attachedCachePartition(scope, keys);
     const cacheKey = (id: string) => `${partition}:${id}`;
     // Keep the exact entries that went on the wire, even if another load finishes while this
@@ -521,6 +609,9 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     }
     const input = {
       subject, session, keys, writable,
+      ...(roles === undefined ? {} : { roles }),
+      ...(scanTurn === undefined ? {} : { traceId: scanTurn.traceId }),
+      ...(environment === undefined ? {} : { environment }),
       ...(userLabel === undefined ? {} : { userLabel }),
       ...(managed === undefined ? {} : { managed }),
       ...(by === undefined ? {} : { by }),
@@ -533,7 +624,10 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       }, signal);
       const parsed = attachedAnswer.safeParse(json);
       if (!parsed.success) throw new Error("Invalid attached memory response.");
-      const { layers, attachments } = parsed.data;
+      const { layers, attachments, memoryEnv, skipped } = parsed.data;
+      if (environment !== undefined && memoryEnv !== environment) {
+        throw new Error("LittleDB did not confirm the requested memory environment.");
+      }
       if (pinnedLayers !== undefined && (layers.length !== pinnedLayers.length ||
           layers.some(({ layer }, i) => layer.id !== pinnedLayers[i]?.id || layer.folder !== pinnedLayers[i]?.harnessDir || layer.writable))) {
         throw new Error("The authorized attached memory layers changed or were not read-only.");
@@ -545,6 +639,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
         ))) throw new Error("Invalid attached memory layers.");
       return {
         attachments,
+        skipped,
         layers: layers.map((entry) => {
           const { copy: reference } = entry.layer;
           const misplaced = entry.copy !== undefined;
@@ -574,9 +669,10 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       const memory: AttachedMemoryOption[] = [];
       const layers: AttachedMemoryLayer[] = [];
       const loadedIds = new Set<string>();
+      const scanLeases = new Map<string, number>();
       let mountedTurn: { id: string | undefined } | undefined;
       for (const { entry, copy, cacheable, files } of answer.layers) {
-        const { layer, listing, revisions, snapshot, lease } = entry;
+        const { layer, listing, revisions, snapshot, lease, pins } = entry;
         const { id, slug, name, personal, folder } = layer;
         const canWrite = writable && layer.writable;
         const content = files!;
@@ -596,12 +692,20 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
         const cursor = {};
         let loaded = false;
         const belongsToTurn = ({ session: mounted, turnId }: LoadOptionsLike<unknown>) =>
-          mounted.id === session && (mountedTurn === undefined || mountedTurn.id === turnId);
+          mounted.id === session && (scanTurn === undefined || scanTurn.turnId === turnId) &&
+          (mountedTurn === undefined || mountedTurn.id === turnId);
         memory.push({
           harnessDir: folder,
           description,
           canWrite: () => canWrite,
+          // Only the current load describes review. Older loads have review and personal.
+          ...(canWrite ? { savePolicy: {
+            waits: layer.level === "suggest" || (layer.waits ?? (!personal && layer.review === "person")),
+            pinsWait: layer.pinsWait ?? !personal,
+          } } : {}),
           maxIndexBytes: listing?.bytes ?? listBytes,
+          pins: pins?.files ?? [],
+          ...(pins === undefined ? {} : { maxPinned: pins.maxPinned, maxPinnedBytes: pins.maxPinnedBytes }),
           ...(guide === "" ? {} : { guide }),
           backend: {
             includeTurnId: true,
@@ -609,14 +713,31 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
               if (!belongsToTurn(context) || loaded) throw new Error("An attached memory option is for one turn.");
               mountedTurn = { id: context.turnId };
               loaded = true;
+              if (scanTurn && layer.receipt === true && canWrite && !personal && copy !== undefined && lease.length <= MAX_SCAN_LEASE_LENGTH) {
+                scanLeases.set(lease, entry.leaseExpiresAt === undefined ? NaN : Date.parse(entry.leaseExpiresAt));
+              }
               if (context.turnId !== undefined) {
                 deps.links.loaded(memoryTurnKey(session, context.turnId), folder, {
                   layer: spec.layer, space: slug, spaceId: id, snapshot, review: layer.review,
+                  ...(environment === undefined ? {} : { memoryEnv: environment }),
                   writable: canWrite, files: Object.keys(content).length, revisions,
                 });
               }
               return { files: { ...content }, cursor, ...(listing === undefined ? {} : { index: [...listing.order] }) };
             },
+            ...(canWrite && pins !== undefined ? {
+              async checkPins(context: StoreOptionsLike<unknown>) {
+                if (!belongsToTurn(context) || !loaded || context.cursor !== cursor || context.harnessDir !== folder) {
+                  throw new Error("An attached memory check needs its own turn and cursor.");
+                }
+                try {
+                  await sendStore(spec, context, { lease, revisions }, [], undefined, true);
+                } catch (failure) {
+                  if (isPinCapacityRefusal(failure)) return PIN_CAPACITY_MESSAGE;
+                  // All other store failures take the existing end-of-turn path.
+                }
+              },
+            } : {}),
             async store(context) {
               if (!canWrite) return;
               if (!belongsToTurn(context) || !loaded || context.cursor !== cursor ||
@@ -644,7 +765,41 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
         }
       }
       knownAttachedLayers.set(scope, loadedIds);
-      return { memory, layers, attachments: answer.attachments };
+      const warnings = environment === undefined || !Array.isArray(answer.skipped) || answer.skipped.length > MAX_ATTACHED_LAYERS
+        ? [] : answer.skipped.flatMap((entry) => {
+          const parsed = refusedProductionRead.safeParse(entry);
+          return parsed.success
+            ? [`Memory layer ${parsed.data.layer} could not read production in environment ${environment}.`]
+            : [];
+        });
+      let submitted: ReturnType<NonNullable<AttachedMemoryResult["completeScanTurn"]>> | undefined;
+      const completeScanTurn: AttachedMemoryResult["completeScanTurn"] = scanTurn === undefined ? undefined :
+        (traceId, signal, stillCurrent) => {
+          if (traceId !== scanTurn.traceId || mountedTurn?.id !== scanTurn.turnId || scanLeases.size === 0 || signal?.aborted) {
+            return Promise.resolve("refused");
+          }
+          return submitted ??= (async () => {
+            const leases = [...scanLeases.keys()];
+            const deadlines = [...scanLeases.values()];
+            const expiry = Math.min(...deadlines.filter(Number.isFinite));
+            const retryKnown = deadlines.every(Number.isFinite);
+            for (let attempt = 0; ; attempt++) {
+              if (signal?.aborted || stillCurrent?.() === false || Date.now() >= expiry) return "refused";
+              let result: { status?: unknown };
+              try {
+                result = await deps.transport.request("POST", "/memory/turn", { leases }, {
+                  ...(signal === undefined ? {} : { signal }), timeoutMs: Math.min(5_000, expiry - Date.now()),
+                });
+              } catch { return "refused"; }
+              if (result?.status !== "pending") return result?.status === "accepted" ? "accepted" : "refused";
+              const delay = SCAN_RETRY_DELAYS[attempt];
+              if (delay === undefined || !retryKnown || Date.now() + delay >= expiry) return "pending";
+              await waitForScanRetry(delay, signal);
+            }
+          })();
+        };
+      return { memory, layers, attachments: answer.attachments, ...(warnings.length === 0 ? {} : { warnings: [...new Set(warnings)] }),
+        ...(completeScanTurn === undefined ? {} : { completeScanTurn }) };
     } catch (error) {
       if (pinnedLayers !== undefined) throw new Error("The authorized attached memory view is unavailable.");
       reportAttachedError("memory.attached", error);
@@ -683,6 +838,9 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
             receipt: sha256Hex(JSON.stringify([link.snapshot, Object.entries(link.revisions ?? {}).sort(), index])),
             files,
             ...(index === undefined ? {} : { index }),
+            ...(mount.pins === undefined ? {} : { pins: mount.pins }),
+            ...(mount.maxPinned === undefined ? {} : { maxPinned: mount.maxPinned }),
+            ...(mount.maxPinnedBytes === undefined ? {} : { maxPinnedBytes: mount.maxPinnedBytes }),
           };
         }));
       },
@@ -751,6 +909,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     cursor: Cursor,
     paths: readonly string[],
     linkSession: MemoryLinkSession | undefined,
+    checkPins?: true,
   ): Promise<StoreAnswer> {
     const created = Object.fromEntries(Object.entries(options.changes.created).map(([p, bytes]) => [p, decoder.decode(bytes)]));
     const updated = Object.fromEntries(Object.entries(options.changes.updated).map(([p, bytes]) => [p, decoder.decode(bytes)]));
@@ -766,6 +925,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     const steps = Object.fromEntries(paths.flatMap((path) => (wrote[path] === undefined ? [] : [[path, wrote[path]]])));
     return await request<StoreAnswer>("POST", "/memory/store", {
       lease: cursor.lease,
+      ...(checkPins ? { checkPins } : {}),
       created,
       updated,
       deleted,
@@ -782,13 +942,17 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     if (options == null || (subjectOption !== undefined && (typeof subjectOption !== "string" || !subjectOption.trim()))) {
       throw new TypeError("db.memory.layers needs a subject.");
     }
-    const { keys, name, canWrite, listBytes, onStore } = options;
+    const { environment: environmentOption, keys, roles, name, canWrite, listBytes, onStore } = options;
+    if (environmentOption !== undefined && !isMemoryEnvironmentName(environmentOption)) {
+      throw new TypeError(`db.memory.layers environment must match ${MEMORY_ENVIRONMENT_PATTERN}.`);
+    }
+    const environment = environmentOption ?? deps.memoryEnvironment;
     async function resolve(
       turn: LayerTurn<TExtraBody>,
       readOnly: boolean,
       signal?: AbortSignal,
       metadata?: HarnessTurnMetadata,
-    ): Promise<AttachedMemoryResult> {
+    ): Promise<LayerLoadResult> {
       const none = { memory: [], layers: [], attachments: undefined };
       const subject = subjectOption ?? subjectFromTurnMetadata(metadata);
       if (subject === undefined) {
@@ -811,14 +975,17 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
         const userLabel = name?.(turn);
         if (userLabel != null && typeof userLabel !== "string") throw new TypeError("Memory name must be a string.");
         const writable = !readOnly && (canWrite === undefined || (await canWrite(turn)) === true);
+        const authorizedRoles = await roles?.(turn);
+        if (roles !== undefined && authorizedRoles === undefined) throw new TypeError("Memory roles must be an array.");
         signal?.throwIfAborted();
         return await attached({
           subject, session: turn.session.id, keys: Object.fromEntries(entries),
+          ...(authorizedRoles === undefined ? {} : { roles: authorizedRoles }),
           writable,
           ...(userLabel == null ? {} : { userLabel }),
           ...(listBytes === undefined ? {} : { listBytes }),
           ...(onStore === undefined ? {} : { onStore }),
-        }, undefined, signal);
+        }, undefined, signal, environment);
       } catch (failure) {
         signal?.throwIfAborted();
         reportAttachedError("memory.attached", failure);
@@ -829,17 +996,20 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       [REQUIRES_TURN_SUBJECT]: subjectOption === undefined,
       async forTurn(turn) {
         turn.abortSignal?.throwIfAborted();
-        return (await resolve({ session: turn.session, extraBody: turn.extraBody }, false, turn.abortSignal, turn.metadata)).memory;
+        const { memory, warnings } = await resolve({ session: turn.session, extraBody: turn.extraBody }, false, turn.abortSignal, turn.metadata);
+        if (warnings !== undefined) deps.links.warn?.(memoryTurnKey(turn.session.id, turn.turnId), warnings);
+        return memory;
       },
       async [READ_LAYERS](turn) {
         const result = await resolve(turn, true);
         const turnId = turn.session.id;
-        return Promise.all(result.memory.map(async (mount, i) => {
+        const loaded = await Promise.all(result.memory.map(async (mount, i): Promise<LoadedMemory> => {
           const layer = result.layers[i]!;
           const { files } = await mount.backend.load({ session: turn.session, turnId });
           const snapshot = deps.links.loadOf(memoryTurnKey(turn.session.id, turnId), layer.folder)?.snapshot;
           return { layer: layer.personal ? "user" : "org", space: layer.slug, description: mount.description, files, snapshot };
         }));
+        return { loaded, warnings: result.warnings };
       },
     } satisfies LayersMemory<TExtraBody> & { readonly [REQUIRES_TURN_SUBJECT]: boolean };
     return declaration;
@@ -882,8 +1052,11 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
             return reply(200, { forgotten: path });
           }
           if (url.searchParams.get("all") !== "true") return problem(400, "bad_request", "Say what to forget: ?space=&path= for one file, or ?all=true for everything.");
-          const result = await deps.transport.request<{ files: number }>("DELETE", `/memory/person?${query}`);
-          return reply(200, { forgotten: "all", files: result.files });
+          const result = await deps.transport.request<MemoryForgetResult>("DELETE", `/memory/person?${query}`);
+          const purgePending = result.purgePending === true;
+          return reply(purgePending ? 202 : 200, {
+            forgotten: "all", files: result.files, ...(purgePending ? { purgePending: true } : {}),
+          });
         } catch (error) {
           if (error instanceof LittleDBError && error.status === 404) return problem(404, "not_found", "There is no such memory.");
           deps.onError(error, { operation: "memory.handler" });
@@ -894,7 +1067,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
 
     async forgetUser(options) {
       const query = new URLSearchParams({ user: checkKey(options.user, "user"), ...(options.org === undefined ? {} : { org: options.org }) });
-      return await deps.transport.request<{ files: number }>("DELETE", `/memory/person?${query}`);
+      return await deps.transport.request<MemoryForgetResult>("DELETE", `/memory/person?${query}`);
     },
   };
 
@@ -920,9 +1093,9 @@ export function assertWorkflowMemorySubject<TExtraBody>(memory: LayersMemory<TEx
 export async function readWorkflowMemory<TExtraBody>(
   memory: LayersMemory<TExtraBody> | undefined,
   context: LayerTurn<TExtraBody>,
-): Promise<WorkflowMemory> {
-  const loaded = memory === undefined ? [] : await memory[READ_LAYERS](context);
-  return {
+): Promise<{ memory: WorkflowMemory; warnings?: readonly string[] | undefined }> {
+  const { loaded, warnings } = memory === undefined ? { loaded: [] } : await memory[READ_LAYERS](context);
+  const workflowMemory: WorkflowMemory = {
     loaded,
     note() {
       const parts = ["# Memory", "Read-only layers kept in LittleDB."];
@@ -938,4 +1111,5 @@ export async function readWorkflowMemory<TExtraBody>(
       return bytes <= NOTE_MAX_BYTES ? text : `${Buffer.from(text).subarray(0, NOTE_MAX_BYTES).toString("utf8")}\n\n(Cut at ${NOTE_MAX_BYTES / 1024} KB.)`;
     },
   };
+  return { warnings, memory: workflowMemory };
 }

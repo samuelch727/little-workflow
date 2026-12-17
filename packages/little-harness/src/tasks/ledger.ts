@@ -565,11 +565,11 @@ export type HarnessTaskLedger = {
   reserveAgentGroupTaskBatch?(
     input: HarnessAgentGroupTaskBatchReservation,
   ): Promise<HarnessAgentGroupTaskBatchReservationResult>;
-  /** Optional capability required only when `createHarness({ agents })` is enabled. */
+  /** Optional capability required only when `createHarness({ agentGroups })` is enabled. */
   bindAgentGroupStart?(
     input: HarnessAgentGroupStartBinding,
   ): Promise<HarnessAgentGroupStartBindingResult>;
-  /** Optional capability required only when `createHarness({ agents })` is enabled. */
+  /** Optional capability required only when `createHarness({ agentGroups })` is enabled. */
   projectAgentGroupObservation?(
     input: HarnessAgentGroupObservationProjection,
   ): Promise<HarnessAgentGroupObservationProjectionResult>;

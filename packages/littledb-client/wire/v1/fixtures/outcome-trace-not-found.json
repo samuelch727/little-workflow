@@ -1,0 +1,42 @@
+{
+  "name": "outcome-trace-not-found",
+  "description": "A missing trace is a 404 trace_not_found error.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/outcomes",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "outcomes": [
+        {
+          "traceId": "trace_test_missing",
+          "name": "resolved",
+          "value": 1
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "code": "trace_not_found",
+        "message": "Trace not found"
+      }
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "status": 404,
+      "code": "trace_not_found",
+      "retryable": false,
+      "message": "LittleDB POST /outcomes → HTTP 404: Trace not found"
+    }
+  }
+}

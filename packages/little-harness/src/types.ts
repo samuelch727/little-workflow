@@ -170,6 +170,18 @@ export type HarnessEvent<TEventType extends string = HarnessEventType> = {
   metadata?: JsonObject;
 };
 
+/** Local, in-memory context passed to event handlers, outside the durable event. */
+export type HarnessEventContext = {
+  readonly turnShape?: {
+    readonly inputType?: string | undefined;
+    readonly inputDefinition?: Pick<HarnessInputType, "inputSchema" | "output"> | undefined;
+    readonly outputOverride?: Output.Output | undefined;
+  } | undefined;
+  readonly parsedOutput?: { readonly value?: unknown } | undefined;
+};
+
+export type HarnessEventHandler = (event: HarnessEvent, context?: HarnessEventContext) => void | Promise<void>;
+
 export type HarnessEventInput<TEventType extends string = HarnessEventType> = {
   type: TEventType;
   occurrenceId?: string;
@@ -275,6 +287,8 @@ export type HarnessRuntimeOptions = {
   toolBridge?: boolean;
   /** Interpreter budgets used by the built-in just-bash adapters. */
   executionLimits?: NonNullable<import("just-bash").BashOptions["executionLimits"]>;
+  /** Developer-owned wall-clock limits for shell commands. */
+  codeRuns?: import("./runtime/code-run-limits.js").CodeRunLimits;
 };
 
 export type HarnessWorkflowBudgets = {
@@ -361,12 +375,22 @@ export type HarnessToolExecutionContext<TExtraBody = unknown> = {
   session: HarnessSession;
   files: FileWriter;
   artifacts: HarnessArtifactAccessor;
+  /** Invocation-local sub-agent capability on Harness model-facing developer tools. */
+  agents?: import("./sub-agents/contract.js").Agents | undefined;
   connector?: HarnessActiveConnector | undefined;
   extraBody?: TExtraBody | undefined;
   abortSignal?: AbortSignal | undefined;
   /** Trusted effect-boundary guard; failure prevents actual tool execution. */
   beforeInvocation?: () => void | Promise<void>;
+  /** Send an event as this live run's owner, when the host supplies event delivery. */
+  emit?: import("./triggers/contract.js").TriggerEmitter;
+  /** @internal Used to keep a workflow step's repeated emissions idempotent. */
+  emitTriggerEvent?: import("./triggers/contract.js").TriggerEventSink;
   toolResultSpooling?: HarnessToolResultSpoolingOptions | undefined;
+  /** @internal The policy and its call observations for the current turn. */
+  turnToolGate?: import("./tool-gate.js").TurnToolGate | undefined;
+  /** @internal Allows nested workflow and plan steps to record their own tool calls. */
+  emitStepTool?: import("./execution/tool-events.js").StepToolEmitter | undefined;
   toolReplay?: {
     get(toolCallId: string | undefined): { replay: ToolReplay; callId?: string } | undefined;
   } | undefined;
@@ -416,7 +440,9 @@ export type HarnessTrigger = {
   readonly from?: string;
   /** A short label for people, such as the schedule's description or the email's subject. */
   readonly label?: string;
-};
+  /** The event occurrence that caused a trigger-started turn. */
+  readonly eventId?: string;
+} & Readonly<Partial<import("./triggers/contract.js").TriggerWakeContext>>;
 
 type HarnessPrepareStepResult = Omit<NonNullable<PrepareStepResult<any>>, "reasoning"> & {
   reasoning?: HarnessReasoning | "provider-default" | undefined;
@@ -428,7 +454,11 @@ export type HarnessPrepareStepFunction = (options: Parameters<PrepareStepFunctio
   | PromiseLike<HarnessPrepareStepResult | undefined>;
 
 export type HarnessAgentOptions = {
+  /** Optional policy for admitted tool calls in this turn. */
+  toolGate?: import("./tool-gate.js").ToolGate;
   contextPolicy?: false | import("./context-policy/types.js").ContextPolicy;
+  /** A concrete model handle for local context summaries. */
+  contextSummaryModel?: LanguageModel;
   /** Immutable, admitted per-turn content. Requires an owner-installed executionRegistry. */
   executionSnapshot?: import("./execution-snapshot.js").HarnessExecutionSnapshot | import("./execution-snapshot.js").CodeToolSnapshot;
   /** Host-admitted format 2 flow for this inline turn. */
@@ -461,8 +491,12 @@ export type HarnessTurnMetadata = { readonly [key: string]: JSONValue };
 export type HarnessTurnContext<TExtraBody = unknown> = {
   readonly sessionId: string;
   readonly session: HarnessSession;
+  /** The Harness declarations available before managed content resolves. */
+  readonly harness?: { readonly config: Pick<CreateHarnessOptions<ToolSet, TExtraBody>, "inputTypes"> } | undefined;
   /** The turn's `extraBody`: who is asking, as your app names them. */
   readonly extraBody?: TExtraBody | undefined;
+  /** The gate supplied by the caller, if any. */
+  readonly toolGate?: import("./tool-gate.js").ToolGate | undefined;
   /** How the turn started; a connector's turn names the channel and the sender in `source` and `from`. */
   readonly trigger?: HarnessTrigger | undefined;
   /**
@@ -479,7 +513,7 @@ export type HarnessTurnContext<TExtraBody = unknown> = {
 
 /** What a `turnOptions` hook may set for one turn: the per-run options, and an `onEvent` for this turn's events. */
 export type HarnessTurnOverrides = HarnessAgentOptions & {
-  onEvent?: (event: HarnessEvent) => void | Promise<void>;
+  onEvent?: HarnessEventHandler;
   /**
    * What the turn's caller is told about it. `onTurnStart` gets it, and the agent server sends it
    * on `turn.finished`, `turn.parked` and `turn.failed` and in `GET /sessions/:id/turn`. A continued
@@ -524,10 +558,15 @@ export type HarnessMemorySource<TExtraBody = unknown> =
  * what the turn changed (`changes.created`, `changes.updated`, `changes.deleted`, as paths
  * relative to the memory's `harnessDir`). A file the model deleted is a memory it forgot.
  */
+/** Pins selected by the backing store for this turn's exact view of a copy. */
+export type HarnessMemoryPin = { path: string; by?: string | undefined; at?: number | undefined };
+
 export type HarnessMemoryBackend<TExtraBody = unknown> = {
   /** Ask the host to pass the prepared turn's ID to load and store. */
   includeTurnId?: true;
   load: (options: PersistentDirLoadOptions<TExtraBody>) => Promise<PersistentDirLoadResult> | PersistentDirLoadResult;
+  /** Check the proposed diff with the store while a file tool can still return a refusal. */
+  checkPins?: (options: PersistentDirStoreOptions<TExtraBody>) => Promise<string | undefined>;
   store?: (options: PersistentDirStoreOptions<TExtraBody>) => Promise<void> | void;
 };
 
@@ -547,12 +586,20 @@ export type HarnessMemoryOptions<TExtraBody = unknown> = {
    * stored. Default: anyone.
    */
   canWrite?: (options: { extraBody?: TExtraBody | undefined }) => boolean | Promise<boolean>;
+  /** Tell the model when edits or pin requests need a person's approval. The backend handles review. */
+  savePolicy?: { readonly waits: boolean; readonly pinsWait: boolean };
   /** Guidance shown with this memory every turn, up to 4096 characters. */
   instructions?: string;
   /** Guidance shown when the built-in memory skill is read, up to 6000 characters. */
   guide?: string;
   /** Most bytes of the file list shown every turn. Default: 8000. */
   maxIndexBytes?: number;
+  /** Maximum number of files always in view. Default: 8. */
+  maxPinned?: number | undefined;
+  /** Maximum UTF-8 bytes of pinned body text always in view. Default: 4000. */
+  maxPinnedBytes?: number | undefined;
+  /** A managed backend's authoritative approved pins. Locally, frontmatter selects the pins. */
+  pins?: readonly HarnessMemoryPin[] | undefined;
   /**
    * `false` leaves the built-in `memory` skill out for this memory. A skill named `memory` in
    * `skills` replaces the built-in one.
@@ -575,10 +622,14 @@ export type HarnessTurnMemory<TExtraBody = unknown> = {
 export type ResolvedHarnessMemoryConfig = {
   harnessDir: string;
   commit: "after-turn" | "manual" | "read-only";
+  savePolicy?: NonNullable<HarnessMemoryOptions["savePolicy"]>;
   description?: string;
   instructions?: string;
   guide?: string;
   maxIndexBytes: number;
+  maxPinned?: number;
+  maxPinnedBytes?: number;
+  pins?: readonly HarnessMemoryPin[];
   /** Whether this memory points the model at the `memory` skill. */
   skill: boolean;
 };
@@ -613,14 +664,20 @@ export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = 
   /** Workflows exposed to the agent as callable tools (one named tool per workflow). */
   workflows?: readonly import("./workflows.js").HarnessWorkflow[];
   workflowBudgets?: Partial<HarnessWorkflowBudgets>;
-  /** Offer task controls. Defaults to configured workflows, agents or humanInput on a durable host. */
+  /** Offer general task controls. With bash and a ledger, shell-only controls are available by default. */
   taskTools?: boolean;
+  /** Enable agent-authored triggers when the prepared turn supplies a session-bound store. */
+  triggers?: boolean | import("./triggers/contract.js").TriggerOptions;
   /** Offer workflow inspection tools. Defaults to at least one configured workflow. */
   workflowTools?: boolean;
   /** Enable model-authored one-shot plans. Inject via little-workflow's `dynamicWorkflows()`. */
   dynamicWorkflows?: import("./dynamic-workflows/types.js").DynamicWorkflowsConfig;
+  /** Named agents installed for the developer tool context. */
+  subAgents?: readonly import("./sub-agents/contract.js").NamedAgent[];
+  /** Installed concrete model handles indexed by role. */
+  models?: import("./sub-agents/definitions.js").AgentModels;
   /** Optional neutral Agent Group launcher; no agent tools are injected when absent. */
-  agents?: HarnessAgentGroupsOptions;
+  agentGroups?: HarnessAgentGroupsOptions;
   /** Optional durable environment milestone writer; injects `checkpoint`. */
   checkpoints?: import("./checkpoints/types.js").HarnessCheckpointsOptions;
   /**
@@ -638,6 +695,8 @@ export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = 
   chat?: HarnessChatOptions<TExtraBody>;
   runtime?: HarnessRuntimeOptions;
   contextPolicy?: false | import("./context-policy/types.js").ContextPolicy;
+  /** A concrete model handle for local context summaries. */
+  contextSummaryModel?: LanguageModel;
   toolResultSpooling?: HarnessToolResultSpoolingOptions;
   /**
    * Anthropic prompt caching on the agent's model calls: the tools and system prompt are cached
@@ -663,7 +722,7 @@ export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = 
    */
   sessionLog?: HarnessSessionLog;
   onTraceError?: (error: unknown, event: TraceHarnessEventInput) => Promise<void> | void;
-  onEvent?: (event: HarnessEvent) => void | Promise<void>;
+  onEvent?: HarnessEventHandler;
   onPersistenceError?: (error: PersistenceError) => void | Promise<void>;
 };
 
@@ -672,7 +731,7 @@ export type ResolvedHarnessConfig<TTools extends ToolSet = ToolSet, TExtraBody =
     Pick<CreateHarnessOptions<TTools, TExtraBody>, "model"> &
     Omit<
       CreateHarnessOptions<TTools, TExtraBody>,
-      "host" | "model" | "memory" | "workflowBudgets" | "dynamicWorkflows" | "agents" | "checkpoints" | "humanInput"
+      "host" | "model" | "memory" | "workflowBudgets" | "dynamicWorkflows" | "agentGroups" | "subAgents" | "models" | "checkpoints" | "humanInput" | "triggers"
     > & {
       tools: TTools;
       skills: SkillInput[];
@@ -681,8 +740,11 @@ export type ResolvedHarnessConfig<TTools extends ToolSet = ToolSet, TExtraBody =
       turnMemory?: readonly HarnessTurnMemory<TExtraBody>[];
       trace: ResolvedHarnessTraceOptions;
       workflowBudgets: HarnessWorkflowBudgets;
+      triggers?: Readonly<{ approval: "auto" | "ask" }>;
       dynamicWorkflows?: import("./dynamic-workflows/config.js").ResolvedDynamicWorkflows;
-      agents?: ResolvedHarnessAgentGroups;
+      agentGroups?: ResolvedHarnessAgentGroups;
+      subAgents?: ReadonlyMap<string, import("./sub-agents/contract.js").NamedAgent>;
+      models?: ReadonlyMap<string, import("./sub-agents/definitions.js").AgentModelBinding>;
       checkpoints?: import("./checkpoints/types.js").ResolvedHarnessCheckpoints;
       humanInput?: import("./human-input/types.js").HumanInputOptions;
     };
@@ -690,6 +752,8 @@ export type ResolvedHarnessConfig<TTools extends ToolSet = ToolSet, TExtraBody =
 export type Harness<TTools extends ToolSet = ToolSet, TExtraBody = unknown> = {
   sessions: HarnessSessionManager<TExtraBody>;
   config: ResolvedHarnessConfig<TTools, TExtraBody>;
+  prepareContext: (options: Omit<import("./execution/generate-harness.js").PrepareContextOptions<unknown, TExtraBody>, "harness">) =>
+    Promise<import("./context-policy/types.js").ContextPreparationResult>;
 };
 
 /**
@@ -699,6 +763,7 @@ export type Harness<TTools extends ToolSet = ToolSet, TExtraBody = unknown> = {
  */
 export type HarnessOrchestrationServices = {
   /** Optional; logical-turn limits fail closed when unavailable. */
+  readonly agentJournal?: import("./sub-agents/journal.js").AgentJournal;
   readonly turnBudgets?: import("./execution/turn-budget.js").HarnessTurnBudgetLedger;
   readonly tasks: HarnessTaskLedger;
   readonly continuations: HarnessContinuationLedger;
@@ -721,6 +786,26 @@ export type HarnessHost<TExtraBody = unknown> = {
   sessions: HarnessSessionManager<TExtraBody>;
   durable?: HarnessOrchestrationServices;
   /**
+   * A fresh trusted billing scope for an exact installed model handle. The host
+   * must await reserve with its worst-case customer debit before dispatch.
+   * Return undefined for transports that cannot enforce this contract.
+   */
+  modelBilling?(model: object): {
+    run<T>(reserve: (upperMicros: number) => Promise<string>, send: () => Promise<T>): Promise<T>;
+    rejection(error: unknown): "refused" | { estimated: true; debitMicros: number; inputTokens: number; outputTokens: number } | undefined;
+    confirmedDebit(): Promise<number>;
+  } | undefined;
+  /**
+   * Run one reserved provider call in the host's transport scope. The optional
+   * verifier must prove zero billable effect for this exact invocation. It sees
+   * only an initial provider rejection, never an error after stream admission.
+   * Return false to veto a refusal or undefined to defer to the owner hook.
+   */
+  withModelAttempt?<T>(
+    attempt: { readonly occurrenceId: string; readonly provider: string; readonly modelId: string },
+    invoke: (refusedBeforeEffect?: (error: unknown) => boolean | undefined) => Promise<T>,
+  ): Promise<T>;
+  /**
    * Absolute directory for data every session on this host shares, when the host has one.
    * `localHost` sets it to its `dataDir`; `little-harness start` keeps schedule state there.
    */
@@ -728,10 +813,12 @@ export type HarnessHost<TExtraBody = unknown> = {
   /**
    * Per-session turn exclusivity. `rejectIfBusy` must reject with a concurrency error when the
    * session already has a running turn instead of queueing behind it.
+   * `queueIfBusy` lets background request rebuilding queue on hosts configured to reject
+   * concurrent user turns by default.
    */
   runExclusive<T>(
     session: HarnessSession,
-    options: { turnId: string; rejectIfBusy?: boolean },
+    options: { turnId: string; rejectIfBusy?: boolean; queueIfBusy?: true },
     fn: () => Promise<T>,
   ): Promise<T>;
   prepareTurn(options: {
@@ -743,6 +830,17 @@ export type HarnessHost<TExtraBody = unknown> = {
 };
 
 export type PreparedTurn<TExtraBody = unknown> = {
+  /** Scoped by the host to this turn's verified owner and session. */
+  triggerStore?: import("./triggers/contract.js").HarnessTriggerStore;
+  /** Host-owned event publisher scoped to this turn's owner and cause. */
+  emitTriggerEvent?: import("./triggers/contract.js").TriggerEventSink;
+  /**
+   * For hosts with a custom tool gate, live access requires a per-turn host decision.
+   * Test and shadow hosts use "test", including replays that are deliberate test runs.
+   */
+  triggerMode?: "live" | "test";
+  /** Host-selected recording for test turns that do not request a named case. */
+  triggerTestSource?: Exclude<import("./triggers/contract.js").TriggerTestSource, { kind: "live" }>;
   files: FileWriter;
   trace: TraceRef;
   /**
@@ -759,11 +857,15 @@ export type PreparedTurn<TExtraBody = unknown> = {
    * loops fall back to `host.durable` for compatibility.
    */
   orchestration?: HarnessOrchestrationServices;
+  /** Hosts without a resume consumer can offer turn-local shell controls or keep shell synchronous. */
+  taskControlMode?: "in-turn" | "off" | undefined;
   emit(event: Omit<HarnessEvent, "timestamp" | "sessionId">): Promise<HarnessEvent>;
   stageSkills(skills: ResolvedSkill[]): Promise<void>;
   loadPersistentDirs(options?: PersistentDirEventOptions): Promise<void>;
   /** Relative file order supplied by this turn's load, if the backend provides one. */
   persistentDirIndex?(harnessDir: string): readonly string[] | undefined;
+  /** Run an existing file tool and surface a managed pin refusal before returning to the model. */
+  checkMemoryTool?(run: () => PromiseLike<unknown> | unknown): Promise<unknown>;
   /** Commit this turn's directories. Flush any sandbox writes into the turn's view before taking the diff. */
   commitPersistentDirs(options?: PersistentDirCommitOptions): Promise<PersistenceStatus>;
   /** Release the host's turn-scoped resources after sandbox disposal, on completion, failure or cancellation. */
@@ -800,7 +902,7 @@ export type HarnessSandboxSystemHintsOptions = {
  */
 export type HarnessSandbox = {
   systemHints(options?: HarnessSandboxSystemHintsOptions): string[];
-  shellTool(): Tool;
+  shellTool(tasks?: import("./runtime/shell-tasks.js").ShellTaskScope): Tool;
   /** Releases environment resources (child processes, remote sandboxes). Loops call it when the turn ends. */
   dispose?(): Promise<void>;
   /**
@@ -970,6 +1072,7 @@ export type PersistentDir<TExtraBody = unknown> = {
    */
   canWrite?: (options: { extraBody?: TExtraBody | undefined }) => boolean | Promise<boolean>;
   load?: (options: PersistentDirLoadOptions<TExtraBody>) => Promise<PersistentDirLoadResult> | PersistentDirLoadResult;
+  checkPins?: HarnessMemoryBackend<TExtraBody>["checkPins"];
   store?: (options: PersistentDirStoreOptions<TExtraBody>) => Promise<void> | void;
   list?: (options: PersistentDirListOptions<TExtraBody>) => Promise<PersistentDirEntry[]> | PersistentDirEntry[];
   read?: (options: PersistentDirReadOptions<TExtraBody>) => Promise<FileContent> | FileContent;

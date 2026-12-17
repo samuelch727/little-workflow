@@ -5,6 +5,15 @@ import { LittleDBError, type Transport } from "./http.js";
 /** Something went wrong off the app's path: a dropped batch, a full queue, an unreachable server. */
 export type LittleDBErrorHandler = (error: unknown, context: { readonly operation: string; readonly dropped?: number; readonly attempts?: number }) => void;
 
+export const EXPORTER_FLUSH_INTERVAL_MS = 1_000;
+export const EXPORTER_MAX_ATTEMPTS = 5;
+export const EXPORTER_RETRY_BASE_MS = 500;
+
+/** The upper end of the exporter's retry jitter, for a one-based failed attempt. */
+export function exporterRetryDelayMs(attempt: number, baseMs = EXPORTER_RETRY_BASE_MS): number {
+  return baseMs * 2 ** (attempt - 1);
+}
+
 export type ExporterOptions = {
   readonly redact?: Redact | undefined;
   readonly transport: Transport;
@@ -53,11 +62,11 @@ type Item =
  * duplicating anything; that is what makes retrying safe.
  */
 export function createExporter(options: ExporterOptions): Exporter {
-  const flushIntervalMs = options.flushIntervalMs ?? 1_000;
+  const flushIntervalMs = options.flushIntervalMs ?? EXPORTER_FLUSH_INTERVAL_MS;
   const maxBatch = Math.max(1, options.maxBatch ?? 500);
   const maxQueue = Math.max(maxBatch, options.maxQueue ?? 10_000);
-  const maxAttempts = Math.max(1, options.maxAttempts ?? 5);
-  const retryBaseMs = options.retryBaseMs ?? 500;
+  const maxAttempts = Math.max(1, options.maxAttempts ?? EXPORTER_MAX_ATTEMPTS);
+  const retryBaseMs = options.retryBaseMs ?? EXPORTER_RETRY_BASE_MS;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   const queue: Item[] = [];
@@ -159,7 +168,7 @@ export function createExporter(options: ExporterOptions): Exporter {
           options.onError(error, { operation: "ingest", dropped: items.length, attempts: attempt });
           return;
         }
-        const delay = retryBaseMs * 2 ** (attempt - 1);
+        const delay = exporterRetryDelayMs(attempt, retryBaseMs);
         await sleep(delay / 2 + Math.random() * (delay / 2));
       }
     }

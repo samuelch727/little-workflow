@@ -1,6 +1,6 @@
 /**
  * Builds a Little Harness agent folder into one module the LittleDB runtime loads: `agent.ts`,
- * `instructions.md`, `tools/`, `skills/`, `workflows/` and `schedules/`, discovered the way
+ * `instructions.md`, `tools/`, `skills/`, `workflows/`, `schedules/` and `triggers/`, discovered the way
  * `loadHarness` discovers them, but at build time, since a deployment has no filesystem to
  * discover from. Little Harness, the LittleDB client, AI SDK and Zod are not bundled: the
  * runtime provides them, so a deployment is mostly the developer's own code.
@@ -12,8 +12,11 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { HarnessMcpConfig } from "@little-stack/harness";
+import type { HarnessMcpConfig, HarnessWorkflow } from "@little-stack/harness";
+import type { ToolSet } from "ai";
 import * as esbuild from "esbuild";
+import { declaredShapes, type HarnessShapeSource } from "../../output-shape.js";
+import type { ShapeSides } from "../../contract.js";
 import { manifestMcpDiagnostic, parseManifestMcp, parseSandboxSpec, type AgentManifest, type JsonSchema, type ManifestMcpServer, type ManifestTool, type SandboxSpec, type ScheduleSpec } from "../protocol.js";
 import { agentEntry, compileAgentBundle } from "./compiler.js";
 import { privateSourceName } from "../source.js";
@@ -50,12 +53,15 @@ export async function bundleAgent(folder: string, options: { name?: string | und
   const tools = await sourceFiles(join(dir, "tools"));
   const workflows = await sourceFiles(join(dir, "workflows"));
   const schedules = await sourceFiles(join(dir, "schedules"));
+  const triggerFiles = await sourceFiles(join(dir, "triggers"));
+  const triggers = triggerFiles.length === 0 ? [] : await loadDeveloperTriggers(dir);
   const skills = await discoverSkills(join(dir, "skills"), warnings);
   const { entry, instructions } = await agentEntry({
     agent: agentFile,
     tools: tools.map((file) => ({ name: stem(file), file })),
     workflows,
     schedules: schedules.map((file) => ({ name: stem(file), file })),
+    ...(triggers.length === 0 ? {} : { triggers: Object.fromEntries(triggers.map(({ files: _files, ...trigger }) => [trigger.spec.id, trigger])) }),
     skills: skills.map(({ name, module, files }) => module === undefined ? { name, files: files ?? {} } : { name, module }),
     instructions: join(dir, "instructions.md"),
   }, readText);
@@ -68,6 +74,7 @@ export async function bundleAgent(folder: string, options: { name?: string | und
   const codeInputs = Object.keys(built.metafile!.inputs).map((file) => resolve(graphDir, file)).filter(existsSync);
   const textInputs = [
     ...(instructions === undefined ? [] : [join(dir, "instructions.md")]),
+    ...triggers.flatMap(trigger => trigger.files.map(file => join(dir, file))),
     ...skills.flatMap((skill) => Object.keys(skill.files ?? {}).map((file) => join(dir, "skills", skill.name, file))),
   ];
   const compiler = compilerInputs([join(graphDir, "little-agent-entry.js"), ...codeInputs]);
@@ -83,7 +90,9 @@ export async function bundleAgent(folder: string, options: { name?: string | und
     ...(inspected.mcp === undefined ? {} : { mcp: inspected.mcp }),
     skills: skills.map((skill) => skill.name),
     schedules: inspected.schedules,
+    ...(triggers.length === 0 ? {} : { triggers: triggers.map(trigger => trigger.manifest) }),
     workflows: workflows.map(stem),
+    ...(inspected.shapes === undefined ? {} : { shapes: inspected.shapes }),
     instructions: instructions !== undefined,
     ...(inspected.managed ? { managed: true } : {}),
     ...(inspected.managedKnowledge ? { managedKnowledge: true } : {}),
@@ -97,6 +106,13 @@ export async function bundleAgent(folder: string, options: { name?: string | und
   return { name: options.name ?? basename(dir).toLowerCase(), bundle, manifest, warnings, inputs, traversals, searchPaths, provenanceInspected };
 }
 
+async function loadDeveloperTriggers(dir: string) {
+  const require = createRequire(join(dir, "package.json"));
+  const compiler = await import(pathToFileURL(require.resolve("@little-stack/harness/compiler")).href) as typeof import("@little-stack/harness/compiler");
+  if (typeof compiler.discoverTriggers !== "function") throw new Error("Update Little Harness to bundle developer trigger files.");
+  return compiler.discoverTriggers(dir);
+}
+
 /**
  * The tools as the model sees them (name, description and JSON Schema), whether the agent has
  * managed settings, and the container it asks for. Read by loading the folder in Node once (as
@@ -108,7 +124,7 @@ async function inspectFolder(
   entry: string,
   scheduleFiles: readonly string[],
   warnings: string[],
-): Promise<{ tools: ManifestTool[]; managed: boolean; managedKnowledge?: boolean; sandbox: SandboxSpec | undefined; schedules: ScheduleSpec[]; mcp?: readonly ManifestMcpServer[] }> {
+): Promise<{ tools: ManifestTool[]; managed: boolean; managedKnowledge?: boolean; sandbox: SandboxSpec | undefined; schedules: ScheduleSpec[]; mcp?: readonly ManifestMcpServer[]; shapes?: AgentManifest["shapes"] }> {
   // Timer errors must refuse deployment even when the agent cannot load to describe its tools.
   const schedules = await inspectSchedules(dir, scheduleFiles);
   const scratch = await mkdtemp(join(tmpdir(), "little-agent-"));
@@ -127,7 +143,13 @@ async function inspectFolder(
     // Write next to the folder so its bare imports resolve from its node_modules.
     const file = join(dir, `.little-agent-inspect-${randomUUID()}.mjs`);
     await writeFile(file, built.outputFiles[0]!.text);
-    let definition: { default: { harness: { config?: { tools?: Record<string, unknown>; mcp?: HarnessMcpConfig } }; tools: Record<string, unknown>; managed?: unknown; sandbox?: unknown } };
+    let definition: { default: {
+      harness: { config?: HarnessShapeSource["config"] & { tools?: Record<string, unknown>; mcp?: HarnessMcpConfig; workflows?: readonly HarnessWorkflow[] } };
+      tools: Record<string, unknown>;
+      workflows: readonly HarnessWorkflow[];
+      managed?: unknown;
+      sandbox?: unknown;
+    } };
     try {
       definition = await import(pathToFileURL(file).href);
     } finally {
@@ -144,7 +166,27 @@ async function inspectFolder(
     }
     const sandbox = sandboxSpec(definition.default.sandbox);
     const mcp = inspectMcp(definition.default.harness.config.mcp, warnings);
-    const { asSchema } = (await import(pathToFileURL(createRequire(join(dir, "package.json")).resolve("ai")).href)) as typeof import("ai");
+    const requireFromFolder = createRequire(join(dir, "package.json"));
+    const { asSchema } = (await import(pathToFileURL(requireFromFolder.resolve("ai")).href)) as typeof import("ai");
+    const toolEffect = await folderToolEffect(requireFromFolder);
+    const config = definition.default.harness.config;
+    const harness = await declaredShapes({ config });
+    const workflowShapes: Record<string, ShapeSides> = Object.create(null);
+    const loadWorkflow: () => Promise<typeof import("@little-stack/workflow/internals")> = () =>
+      import(pathToFileURL(requireFromFolder.resolve("@little-stack/workflow/internals")).href);
+    for (const workflow of [...(config.workflows ?? []), ...definition.default.workflows]) {
+      if (workflow.shapeDefinition === undefined) continue;
+      try {
+        const sides = (await declaredShapes(workflow.shapeDefinition, loadWorkflow)).workflow;
+        if (sides !== undefined) workflowShapes[workflow.id] = sides;
+      } catch {
+        warnings.push(`Could not read ${workflow.id}'s input and output shapes.`);
+      }
+    }
+    const shapes = {
+      ...(Object.keys(harness).length === 0 ? {} : { harness }),
+      ...(Object.keys(workflowShapes).length === 0 ? {} : { workflows: workflowShapes }),
+    };
     const out: ManifestTool[] = [];
     for (const [name, value] of Object.entries(all)) {
       const tool = value as { description?: string; inputSchema?: unknown; execute?: unknown };
@@ -154,11 +196,19 @@ async function inspectFolder(
       } catch {
         warnings.push(`Could not read ${name}'s input schema.`);
       }
-      out.push({ name, kind: typeof tool.execute === "function" ? "server" : "client", ...(tool.description === undefined ? {} : { description: tool.description }), ...(inputSchema === undefined ? {} : { inputSchema }) });
+      const effect = toolEffect?.(all as ToolSet, name);
+      out.push({
+        name,
+        kind: typeof tool.execute === "function" ? "server" : "client",
+        ...(tool.description === undefined ? {} : { description: tool.description }),
+        ...(inputSchema === undefined ? {} : { inputSchema }),
+        ...(effect === "read" || effect === "write" ? { effect } : {}),
+      });
     }
     return {
       tools: out, managed: managed !== undefined, managedKnowledge: managed?.resolveOnly === true && managed.knowledge === true,
       sandbox, schedules, ...(mcp === undefined ? {} : { mcp }),
+      ...(Object.keys(shapes).length === 0 ? {} : { shapes }),
     };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("agent.ts")) throw error;
@@ -178,6 +228,19 @@ async function inspectFolder(
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+}
+
+async function folderToolEffect(requireFromFolder: NodeJS.Require): Promise<typeof import("@little-stack/harness").toolEffect | undefined> {
+  let path: string;
+  try {
+    path = requireFromFolder.resolve("@little-stack/harness");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "MODULE_NOT_FOUND") return undefined;
+    throw error;
+  }
+  // The harness is an optional peer of the CLI. Older agent folders may lack this export.
+  const { toolEffect } = (await import(pathToFileURL(path).href)) as Partial<Pick<typeof import("@little-stack/harness"), "toolEffect">>;
+  return toolEffect;
 }
 
 function inspectMcp(config: HarnessMcpConfig | undefined, warnings: string[]): readonly ManifestMcpServer[] | undefined {

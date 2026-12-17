@@ -152,7 +152,8 @@ unavailable; a partial preview must not be treated as full evidence.
 
 The client hook covers trace input/output/metadata/trigger sender/label;
 span input/output/attributes/error message; score comment/metadata; feedback
-text/expected/metadata/selection text; and eval output/error/score comments.
+text/expected/metadata/selection text; outcome label/metadata; and eval
+output/error/score comments.
 It cannot change structural ids, parent links, score values, usage or roles.
 `redactStrings` visits content strings and object keys, not numbers/booleans.
 Keep masked keys distinct or the item is withheld. Return valid owned JSON
@@ -160,7 +161,7 @@ synchronously, including after an in-place edit; returning nothing is a failure.
 
 Throwing, async, invalid JSON/schema, structural changes and key collisions
 fail closed. Queued items increment `dropped` and reach `onError` with
-`operation: "redact"`; feedback rejects; eval completion reports a fixed
+`operation: "redact"`; feedback and outcome calls reject; eval completion reports a fixed
 withheld-output failure. Other valid items can still send. Fixed diagnostics
 contain no content or hook exception. Keep hooks small: they run on the app path.
 

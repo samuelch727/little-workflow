@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "removed": {
+      "type": "number"
+    },
+    "stale": {
+      "type": "boolean"
+    },
+    "revision": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "removed"
+  ],
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/feedback-retracted.schema.json",
+  "title": "Feedback retracted"
+}

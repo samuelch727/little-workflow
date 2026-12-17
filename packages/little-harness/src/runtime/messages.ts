@@ -4,6 +4,7 @@ import { buildMemorySystemContext } from "../memory/memory.js";
 import { MEMORY_SKILL_NAME } from "../memory/skill.js";
 import { LOAD_SKILL_TOOL_NAME } from "../skills/load-skill-tool.js";
 import { resolveSkillsWithWarnings } from "../skills/skill.js";
+import { isAttachmentReference } from "./attachments.js";
 import type {
   FileWriter,
   Harness,
@@ -79,15 +80,7 @@ export async function buildModelMessages<TExtraBody>(
   }
 
   if (options.messages) {
-    const messages = await convertToModelMessages(
-      options.stripStagedFileParts ? stripFileParts(options.messages) : options.messages,
-    );
-    if (options.stagingNotices?.length) {
-      messages.push({
-        role: "user",
-        content: `Files staged into the harness filesystem:\n${options.stagingNotices.join("\n")}`,
-      });
-    }
+    const messages = await buildChatModelMessages(options.messages, options);
     return { system: systemParts.join("\n\n"), messages, warnings };
   }
 
@@ -143,20 +136,44 @@ export async function buildModelMessages<TExtraBody>(
   return result;
 }
 
+/** The chat-message portion of the request builder, also used with an already mounted turn. */
+export async function buildChatModelMessages(messages: UIMessage[], staging: {
+  stripStagedFileParts?: boolean;
+  stagingNotices?: readonly string[];
+}): Promise<ModelMessage[]> {
+  const converted = await convertToModelMessages(staging.stripStagedFileParts ? stripFileParts(messages) : messages);
+  for (const message of converted) {
+    if (message.role !== "user" || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (part.type !== "file" || !part.data || typeof part.data !== "object" ||
+          !("type" in part.data) || part.data.type !== "url" || !isAttachmentReference(part.data.url.href)) continue;
+      // AI SDK accepts the URL as a string, which also keeps checkpoint and trace
+      // representations serializable. The filename stays in the original UI message.
+      part.data = part.data.url.href;
+      delete part.filename;
+      delete part.providerOptions;
+    }
+  }
+  if (staging.stagingNotices?.length) {
+    converted.push({
+      role: "user",
+      content: `Files staged into the harness filesystem:\n${staging.stagingNotices.join("\n")}`,
+    });
+  }
+  return converted;
+}
+
 function stripFileParts(messages: UIMessage[]): UIMessage[] {
   return messages.map((message) => {
-    const parts = Array.isArray((message as any).parts)
-      ? ((message as any).parts as Array<{ type?: string }>)
-      : undefined;
-    if (!parts) {
-      return message;
-    }
-
-    const filteredParts = parts.filter((part) => part?.type !== "file");
-    return {
-      ...message,
-      parts: filteredParts,
-    } as UIMessage;
+    if (!Array.isArray(message.parts)) return message;
+    const parts = message.parts.filter(part => {
+      if (part?.type !== "file") return true;
+      const { url, data, file, content } = part as typeof part & { data?: unknown; file?: unknown; content?: unknown };
+      // A separate staged file must not remove an opaque URL-only attachment.
+      return data === undefined && file === undefined && content === undefined &&
+        typeof url === "string" && /^[a-z][a-z0-9+.-]*:/i.test(url) && !/^(data|https?):/i.test(url);
+    });
+    return { ...message, parts };
   });
 }
 

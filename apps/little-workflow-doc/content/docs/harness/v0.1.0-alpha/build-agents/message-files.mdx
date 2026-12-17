@@ -1,6 +1,6 @@
 ---
 title: Message Files
-description: Staging user-uploaded files from UIMessage input into the harness filesystem.
+description: Stage uploaded files and resolve stored attachments at the model call.
 ---
 
 Chat messages are still the normal AI SDK path. When a user sends a message
@@ -57,6 +57,20 @@ const result = streamHarness({
 
 return result.toUIMessageStreamResponse();
 ```
+
+## Resolve a file at the model call
+
+`generateHarness` and `streamHarness` accept a per-turn `downloadFile` callback
+with AI SDK's `Experimental_DownloadFunction` type. Pass a file part with an
+opaque URL such as `littledb-file:<sha256>` and resolve it against storage scoped
+to the authenticated user and chat. A URL-only part stays in the model messages
+and carries no content for `chat.stageMessage` to stage.
+
+The callback returns bytes in the same order as the URLs it receives. Harness
+uses the bytes for the model call and keeps the reference in the model request
+trace. Context summaries use a media-type note. The callback is available for
+ordinary model turns. Execution snapshots refuse LittleDB attachment references
+and a per-turn `downloadFile` override.
 
 ## Why Stage Files
 

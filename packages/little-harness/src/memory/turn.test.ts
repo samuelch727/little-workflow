@@ -108,7 +108,8 @@ describe("memory in a turn", () => {
           backend: {
             load: (options) => {
               loads.push(options);
-              return { files: { "a.md": "First sample", "z.md": "Last sample" }, ...(index === undefined ? {} : { index }) };
+              return { files: { "a.md": "First sample", "z.md": "Last sample",
+                "rule.md": "---\ndescription: Unused header\npinned: true\n---\nFull rule.\nSecond line." }, ...(index === undefined ? {} : { index }) };
             },
           },
         },
@@ -120,7 +121,9 @@ describe("memory in a turn", () => {
         await turn.finished;
         if (systems.length === 2) index = undefined;
       }
-      expect(systems[0]).toBe(systems[1]);
+      expect(Buffer.from(systems[0]!)).toEqual(Buffer.from(systems[1]!));
+      expect(systems[0]).toContain("Always in view (in full):\n- rule.md\nFull rule.\nSecond line.\nFiles (one line each):");
+      expect(systems[0]).not.toContain("Unused header");
       expect(systems[0]).toContain("- z.md: Last sample\n- a.md: First sample");
       expect(systems[2]).toContain("- a.md: First sample\n- z.md: Last sample");
       expect(loads).toHaveLength(3);

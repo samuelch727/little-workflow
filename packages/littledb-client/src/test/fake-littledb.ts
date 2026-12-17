@@ -1,3 +1,4 @@
+import { createTestShapeStore } from "../testing-shapes.js";
 import { createTestPlanStore } from "../testing-plans.js";
 import { testFeedbackSelection } from "../testing-feedback.js";
 // An in-memory stand-in for the LittleDB `/v1` API, served through a `fetch` function. It checks
@@ -107,6 +108,7 @@ type AgentWorkflowVersion = {
 
 export function fakeLittleDB(options: { readonly apiKey?: string; readonly scopes?: readonly ("read" | "ingest")[] } = {}) {
   const planStore = createTestPlanStore();
+  const shapeStore = createTestShapeStore();
   const apiKey = options.apiKey ?? "ldb_test_key";
   const requests: FakeRequest[] = [];
   const traces = new Map<string, TraceInput>();
@@ -136,10 +138,13 @@ export function fakeLittleDB(options: { readonly apiKey?: string; readonly scope
     }
     const { method, path, body } = request;
     if (request.authorization !== `Bearer ${apiKey}`) return error(401, "unauthorized", "Bad API key.");
-    const scope = path === "/v1/ingest" ? "ingest" : path === "/v1/subjects" ? "read" : undefined;
+    const scope = path === "/v1/ingest" || (method === "PUT" && path.startsWith("/v1/output-shapes/"))
+      ? "ingest" : path === "/v1/subjects" ? "read" : undefined;
     if (scope !== undefined && options.scopes !== undefined && !options.scopes.includes(scope))
       return error(403, "forbidden", `This needs the "${scope}" permission.`);
     if (method === "GET" && path === "/v1/subjects") return json(200, { subjects: [] });
+    const shapeResponse = shapeStore.route(method, path, body);
+    if (shapeResponse) return shapeResponse;
     const planResponse = planStore.route(method, path, body);
     if (planResponse) return planResponse;
     if (method === "POST" && path === "/v1/ingest") {
@@ -175,6 +180,7 @@ export function fakeLittleDB(options: { readonly apiKey?: string; readonly scope
         mode: input.bootstrap === undefined ? "none" : "live",
         content: input.bootstrap ?? null,
         channel: input.channel ?? "production",
+        ...(input.outputShapes === undefined ? {} : { unknownShapes: shapeStore.unknown(input.outputShapes) }),
       });
     }
     if (method === "POST" && path === "/v1/agent-workflows") {
@@ -327,6 +333,7 @@ export function fakeLittleDB(options: { readonly apiKey?: string; readonly scope
     fetch: fetchImpl,
     requests,
     plans: planStore.plans,
+    shapes: shapeStore.shapes,
     traces,
     spans,
     scores,

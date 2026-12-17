@@ -1,3 +1,5 @@
+import type { NamedAgent } from "@little-stack/harness";
+import { isWorkflowAgentRunner, workflowAgentDefinitions, type WorkflowAgentRunner } from "./workflow-agents.js";
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { sha256Digest } from "./canonical.js";
@@ -31,6 +33,7 @@ export type WorkflowDefinitionSnapshot = {
   readonly id: string;
   readonly description: string;
   readonly policy?: string;
+  readonly agents?: readonly NamedAgent[];
   readonly inputSchemaHash: string;
   readonly outputSchemaHash: string;
   readonly modelSlots: readonly WorkflowDefinitionModelSlotSnapshot[];
@@ -67,6 +70,8 @@ export type PlanningDefinitionSnapshot = {
   readonly id: string;
   readonly description: string;
   readonly policy?: string;
+  readonly agentRunner?: true;
+  readonly agents?: readonly NamedAgent[];
   readonly inputSchema: {
     readonly hash: string;
     readonly summary: PlanningSchemaSummary;
@@ -111,6 +116,7 @@ export type WorkflowDefinitionSnapshotInput = {
   readonly id: string;
   readonly description?: string;
   readonly policy?: string;
+  readonly agents?: readonly NamedAgent[];
   readonly inputSchema?: unknown;
   readonly suggestedInputSchema?: unknown;
   readonly output?: unknown;
@@ -124,6 +130,7 @@ export type WorkflowDefinitionSnapshotInput = {
   };
   readonly worker?: {
     readonly harness?: unknown;
+    readonly agentRunner?: WorkflowAgentRunner;
     readonly skills?: readonly Skill[];
   };
   readonly globalTools?: readonly string[];
@@ -148,6 +155,7 @@ export function getWorkflowDefinitionSnapshot(
     description: workflow.description ?? "",
     // Only when set, so a workflow without a policy keeps its hashes.
     ...(workflow.policy === undefined ? {} : { policy: workflow.policy }),
+    ...(workflow.agents?.length ? { agents: workflowAgentDefinitions(workflow.agents) } : {}),
     inputSchemaHash: sha256Digest(normalizeSchema(workflow.inputSchema ?? true)),
     outputSchemaHash: sha256Digest(outputContractFor(workflow)),
     modelSlots: modelSlotSnapshots(workflow.models ?? [], plannerSlot),
@@ -191,11 +199,14 @@ export function getPlanningDefinitionSnapshot(
   const requestedOutput = outputContractFor(workflow);
   const plannerVisibleTools = globalToolSnapshots(sortedStrings(workflow.globalTools ?? []), tools);
 
+  const canRunAgents = isWorkflowAgentRunner(workflow.worker?.agentRunner);
   return {
     id: workflow.id,
     description: workflow.description ?? "",
     // Only when set, so a workflow without a policy keeps its hashes.
     ...(workflow.policy === undefined ? {} : { policy: workflow.policy }),
+    ...(canRunAgents ? { agentRunner: true as const } : {}),
+    ...(canRunAgents && workflow.agents?.length ? { agents: workflowAgentDefinitions(workflow.agents) } : {}),
     inputSchema: {
       hash: sha256Digest(inputSchema),
       summary: schemaSummary(inputSchema),

@@ -37,6 +37,18 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Keep the Node.js path writable only by its owners
+        # Hosted runners make /opt world-writable. littledb migrate check refuses to
+        # launch a Node.js binary that another local user could replace.
+        run: |
+          node_path="$(realpath "$(command -v node)")"
+          path="${node_path}"
+          while [ "${path}" != / ]; do
+            sudo chmod go-w "${path}"
+            path="$(dirname "${path}")"
+          done
+          namei -l "${node_path}"
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 

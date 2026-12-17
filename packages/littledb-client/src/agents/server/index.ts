@@ -1,11 +1,44 @@
+import { parseMemoryRoles } from "../../memory-roles.js";
+
 const encoder = new TextEncoder();
 const connectionPattern = /^[A-Za-z0-9_-]{1,100}$/;
 const identifierPattern = /^[A-Za-z0-9_-]{8,100}$/;
 const memoryKeyPattern = /^[a-z][a-z0-9_-]{0,31}$/u;
 const reservedMemoryKeys = new Set(["person", "agent", "scope"]);
-// Matches the managed service's lut3 verifier. HMAC-SHA256 takes 43 base64url characters.
+// Matches the managed service's lut4 verifier. HMAC-SHA384 takes 64 base64url characters.
 const maxTokenLength = 24_000;
-const invalidClaims = "Invalid lut3 token claims.";
+const invalidClaims = "Invalid lut4 token claims.";
+
+export type AgentEventData = null | boolean | number | string | readonly AgentEventData[] | { readonly [key: string]: AgentEventData };
+
+export type AgentEvent = {
+  readonly id: string;
+  readonly event: string;
+  readonly data: AgentEventData;
+  readonly userToken?: string;
+};
+
+/** Sign and send one event from a server. Reuse the same ID and payload when retrying. */
+export async function sendAgentEvent(
+  connectionUrl: string | URL,
+  secret: string,
+  event: AgentEvent,
+  options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<Response> {
+  if (!secret) throw new TypeError("A non-empty WEBHOOK_SECRET is required.");
+  const url = new URL(connectionUrl);
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new TypeError("Use an HTTP or HTTPS connection URL.");
+  if (url.username || url.password || url.search || url.hash) throw new TypeError("Use the connection URL without credentials, query or fragment.");
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}/webhooks/http`;
+  const body = JSON.stringify({ id: event.id, event: event.event, data: event.data, userToken: event.userToken });
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-384" }, false, ["sign"]);
+  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`${timestamp}.${body}`)));
+  const signature = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+  return (options.fetch ?? fetch)(url, { method: "POST", redirect: "error", body,
+    headers: { "content-type": "application/json", "x-littledb-timestamp": timestamp, "x-littledb-signature": `sha384=${signature}` },
+    ...(options.signal === undefined ? {} : { signal: options.signal }) });
+}
 
 export type SignUserTokenOptions = {
   user: string;
@@ -16,6 +49,8 @@ export type SignUserTokenOptions = {
   op?: string;
   /** Layer keys from the application's authenticated backend. */
   keys?: Readonly<Record<string, string>> | undefined;
+  /** Memory roles verified by your backend. Token holders can read these names. */
+  roles?: readonly string[] | undefined;
   /**
    * Display name the person is known by, 1 to 200 characters without control characters.
    * Never use a private name. The SDK signs the token without encrypting it, so anyone
@@ -60,14 +95,16 @@ export async function signUserToken(
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<string> {
   if (typeof secret !== "string" || secret.length === 0) {
-    throw new Error("A non-empty lut3 secret is required.");
+    throw new Error("A non-empty lut4 secret is required.");
   }
 
   if (options === null || typeof options !== "object" || Array.isArray(options)) {
     throw new Error(invalidClaims);
   }
   const { user, connection, expiresInSeconds = 300, jti, use = "chat", op, name } = options;
+  const roles = parseMemoryRoles(options);
   if (
+    roles === null ||
     typeof user !== "string" || user.length < 1 || user.length > 200 ||
     typeof connection !== "string" || !connectionPattern.test(connection) ||
     Object.hasOwn(options, "chat") || Object.hasOwn(options, "sealed") ||
@@ -95,20 +132,21 @@ export async function signUserToken(
     op,
     keys: checkedMemoryKeys(options.keys),
     name,
+    roles,
   })));
-  const message = `lut3.${payload}`;
-  if (message.length + 44 > maxTokenLength) throw new Error(invalidClaims);
+  const message = `lut4.${payload}`;
+  if (message.length + 65 > maxTokenLength) throw new Error(invalidClaims);
   const subtle = globalThis.crypto.subtle;
   const material = await subtle.importKey("raw", encoder.encode(secret), "HKDF", false, ["deriveKey"]);
   const key = await subtle.deriveKey(
     {
       name: "HKDF",
-      hash: "SHA-256",
+      hash: "SHA-384",
       salt: new Uint8Array(0),
-      info: encoder.encode("littledb/user-token/lut3/v1"),
+      info: encoder.encode("littledb/user-token/lut4/v1"),
     },
     material,
-    { name: "HMAC", hash: "SHA-256", length: 256 },
+    { name: "HMAC", hash: "SHA-384", length: 384 },
     false,
     ["sign"],
   );

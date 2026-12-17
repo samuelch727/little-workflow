@@ -1,0 +1,384 @@
+import { hkdfSync, createHmac, timingSafeEqual } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { afterEach, expect, test, vi } from "vitest";
+import { createLittleDB, littleDBFromEnv, scoreId, type LittleDB, type LittleDBOptions } from "./client.js";
+import * as contract from "./contract.js";
+import { feedbackId } from "./feedback.js";
+import { LittleDBError } from "./http.js";
+import { checkOutcome, outcomeId, type OutcomeInput } from "./index.js";
+import { signUserToken, type SignUserTokenOptions } from "./agents/server/index.js";
+import { generateWireRedaction } from "./test/wire-redaction.js";
+import { generateWireSchemas, schemaDirectory, wireSchemas } from "./test/wire-schemas.js";
+
+const wire = new URL("../wire/v1/", import.meta.url);
+const fixtures = new URL("fixtures/", wire);
+const invalid = new URL("invalid/", fixtures);
+const schemas = wireSchemas(contract);
+type SchemaName = keyof typeof schemas;
+
+type ExchangeRequest = { method: string; path: string; headers: Record<string, string>; body: unknown };
+type Fixture = {
+  name: string;
+  description: string;
+  request: ExchangeRequest;
+  response: { status: number; headers: Record<string, string>; body: unknown };
+  expect: { attempts: number; result: unknown; retryDelaysMs?: readonly number[] };
+};
+type InvalidFixture = { schema: SchemaName; body: unknown };
+
+const readJSON = <T>(name: string, from: URL): T => JSON.parse(readFileSync(new URL(name, from), "utf8")) as T;
+const fixtureFiles = (dir: URL) => readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
+const url = "https://littledb.test";
+const apiKey = "ldb_test_key";
+
+const ingestCases = ["ingest-start", "ingest-finish", "score-write", "score-rewrite"] as const;
+const feedbackCases = ["feedback-create", "feedback-revise", "feedback-stale", "feedback-retract"] as const;
+const outcomeCases = [
+  "outcome-create", "outcome-repeat", "outcome-revise", "outcome-stale",
+  "outcome-batch", "outcome-retract", "outcome-trace-not-found",
+] as const;
+const resolveInputs = [
+  ["resolve-live", { kind: "harness", slug: "test-live" }],
+  ["resolve-trial", { kind: "harness", slug: "test-trial", stickyKey: "test-session" }],
+  ["resolve-holdout", { kind: "harness", slug: "test-holdout", stickyKey: "test-session" }],
+  ["resolve-none", { kind: "workflow", slug: "test-none" }],
+  ["resolve-bootstrap", {
+    kind: "harness", slug: "test-bootstrap", bootstrap: { instructions: "Test bootstrap." },
+    jsonSchema: { type: "object", required: ["instructions"], properties: { instructions: { type: "string" } } },
+    caller: { kind: "workflow", slug: "test-caller", step: "respond" },
+  }],
+] as const;
+const workerCases = ["worker-claim", "worker-heartbeat", "worker-complete", "worker-empty"] as const;
+const ingestErrorCases = ["error-400", "error-401", "error-429", "error-503"] as const;
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function relevantHeaders(headers: Headers): Record<string, string> {
+  const captured: Record<string, string> = {};
+  for (const name of ["authorization", "content-type", "retry-after"]) {
+    const value = headers.get(name);
+    if (value !== null) captured[name] = value;
+  }
+  return captured;
+}
+
+function validateBodies({ name, request, response }: Fixture): void {
+  let pair: readonly [SchemaName | null, SchemaName];
+  if (request.path === "/v1/ingest") {
+    pair = ["ingest-batch", "ingest-result"];
+    const batch = contract.IngestBatchSchema.parse(request.body);
+    for (const trace of batch.traces ?? []) expect(schemas.trace.schema.safeParse(trace).success).toBe(true);
+    for (const span of batch.spans ?? []) expect(schemas.span.schema.safeParse(span).success).toBe(true);
+    for (const score of batch.scores ?? []) expect(schemas.score.schema.safeParse(score).success).toBe(true);
+  } else if (request.path === "/v1/resolve") pair = ["resolve-request", "resolve-response"];
+  else if (request.path === "/v1/feedback") pair = ["feedback-request", "feedback-result"];
+  else if (request.path.startsWith("/v1/feedback/")) pair = [null, "feedback-retracted"];
+  else if (request.path === "/v1/outcomes") pair = ["outcome-batch", "outcome-response"];
+  else if (request.path.startsWith("/v1/outcomes/")) pair = [null, "outcome-retracted"];
+  else if (request.path === "/v1/worker/claim") pair = ["claim-request", "claim-response"];
+  else if (request.path.endsWith("/heartbeat")) pair = ["heartbeat-request", "heartbeat-result"];
+  else if (request.path.endsWith("/complete")) pair = ["complete-run", "complete-result"];
+  else throw new Error(`Missing wire schemas for ${request.path}`);
+  const [requestSchema, successSchema] = pair;
+  if (requestSchema === null) expect(request.body, name).toBeNull();
+  else expect(() => schemas[requestSchema].schema.parse(request.body), name).not.toThrow();
+  const responseSchema = response.status >= 400 ? "error" : successSchema;
+  expect(() => schemas[responseSchema].schema.parse(response.body), name).not.toThrow();
+  if (requestSchema === "outcome-batch") {
+    for (const report of contract.OutcomeBatchSchema.parse(request.body).outcomes) {
+      expect(schemas["outcome-request"].schema.safeParse(report).success).toBe(true);
+    }
+  }
+  if (responseSchema === "outcome-response") {
+    for (const receipt of contract.OutcomeResponseSchema.parse(response.body).outcomes) {
+      expect(schemas["outcome-receipt"].schema.safeParse(receipt).success).toBe(true);
+    }
+  }
+}
+
+async function play(
+  names: readonly string[],
+  drive: (db: LittleDB, errors: Parameters<NonNullable<LittleDBOptions["onError"]>>[]) => Promise<readonly unknown[]>,
+  errorCount = 0,
+): Promise<void> {
+  const unexpectedFetch = vi.fn(() => { throw new Error("Wire conformance requires a fetch stub."); });
+  vi.stubGlobal("fetch", unexpectedFetch);
+  const cases = names.map((name) => readJSON<Fixture>(`${name}.json`, fixtures));
+  const replies = cases.flatMap((fixture) => Array.from({ length: fixture.expect.attempts }, () => fixture.response));
+  const requests: ExchangeRequest[] = [];
+  const requestTimes: number[] = [];
+  const fetchStub: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const target = new URL(request.url);
+    expect(target.origin).toBe(url);
+    const time = Date.now();
+    const body = await request.text();
+    const reply = replies[requests.length];
+    requests.push({
+      method: request.method, path: target.pathname + target.search,
+      headers: relevantHeaders(request.headers), body: body === "" ? null : JSON.parse(body),
+    });
+    requestTimes.push(time);
+    if (reply === undefined) throw new Error(`Unexpected request to ${target.pathname}`);
+    return new Response(JSON.stringify(reply.body), { status: reply.status, headers: reply.headers });
+  };
+  const errors: Parameters<NonNullable<LittleDBOptions["onError"]>>[] = [];
+  const db = createLittleDB({ url, apiKey, fetch: fetchStub, onError: (...error) => errors.push(error) });
+  let results: readonly unknown[];
+  try {
+    results = await drive(db, errors);
+  } finally {
+    await db.shutdown();
+  }
+  expect(unexpectedFetch).not.toHaveBeenCalled();
+  expect(errors).toHaveLength(errorCount);
+  expect(results).toHaveLength(cases.length);
+  expect(requests).toHaveLength(replies.length);
+  let offset = 0;
+  for (const [index, fixture] of cases.entries()) {
+    const end = offset + fixture.expect.attempts;
+    expect(fixture.name).toBe(names[index]);
+    for (const request of requests.slice(offset, end)) expect(request, fixture.name).toStrictEqual(fixture.request);
+    if (fixture.expect.retryDelaysMs !== undefined) {
+      const times = requestTimes.slice(offset, end);
+      const delays = times.slice(1).map((time, index) => time - times[index]!);
+      expect(delays, fixture.name).toEqual(fixture.expect.retryDelaysMs);
+    }
+    expect(results[index] ?? null, fixture.name).toEqual(fixture.expect.result);
+    validateBodies(fixture);
+    offset = end;
+  }
+}
+
+test("matches the generated redaction table and vectors (pnpm wire:update)", () => {
+  expect(readFileSync(new URL("redaction.json", wire), "utf8"), "Run pnpm wire:update").toBe(generateWireRedaction());
+});
+
+test("matches the generated JSON Schemas (pnpm wire:update)", () => {
+  const generated = generateWireSchemas(contract);
+  expect(readdirSync(schemaDirectory).sort(), "Run pnpm wire:update").toEqual([...generated.keys()].sort());
+  for (const [name, json] of generated) {
+    expect(readFileSync(new URL(name, schemaDirectory), "utf8"), `${name} drifted. Run pnpm wire:update.`).toBe(json);
+  }
+});
+
+test("covers every exchange fixture", () => {
+  const names = [...ingestCases, ...feedbackCases, ...outcomeCases, ...resolveInputs.map(([name]) => name),
+    ...workerCases, ...ingestErrorCases, "error-404"];
+  expect(fixtureFiles(fixtures)).toEqual(names.map((name) => `${name}.json`).sort());
+});
+
+const startTime = "2026-01-02T03:04:05.000Z";
+const endTime = "2026-01-02T03:04:06.000Z";
+const traceId = "trace_test_1";
+
+test("records trace start and finish, and upserts a user score with one derived id", async () => {
+  await play(ingestCases, async (db) => {
+    db.ingest({
+      traces: [{ id: traceId, name: "Test turn", status: "running", sessionId: "session_test_1", startTime }],
+      spans: [
+        { traceId, id: "span_test_root", name: "Test agent", type: "agent", startTime },
+        { traceId, id: "span_test_child", parentId: "span_test_root", name: "Test lookup", type: "tool", startTime, endTime },
+      ],
+      scores: [{ id: "score_test_initial", traceId, name: "ready", value: 1, source: "app" }],
+    });
+    await db.flush();
+    const started = db.stats();
+    db.ingest({ traces: [{ id: traceId, startTime, endTime, status: "ok", output: "Test reply." }] });
+    await db.flush();
+    const finished = db.stats();
+
+    const score = { traceId, spanId: "span_test_child", name: "helpful", source: "user" } as const;
+    const first = db.score({ ...score, value: 0 });
+    await db.flush();
+    const written = { id: first, stats: db.stats() };
+    const second = db.score({ ...score, value: 1 });
+    await db.flush();
+    expect(second).toBe(first);
+    return [started, finished, written, { id: second, stats: db.stats() }];
+  });
+});
+
+test("creates, revises, receives stale feedback and retracts it by encoded id", async () => {
+  await play(feedbackCases, async (db) => {
+    const id = "fb_test/reply 1";
+    const target = { traceId, id, userId: "user_test_1" };
+    return [
+      await db.feedback({ ...target, revision: 2, thumbs: "up", tags: [" useful ", "useful", " fast"] }),
+      await db.feedback({ ...target, revision: 4, thumbs: "down", comment: "Test revision." }),
+      await db.feedback({ ...target, revision: 3, thumbs: "up" }),
+      await db.retractFeedback(id, { revision: 5 }),
+    ];
+  });
+});
+
+test("sends, repeats, corrects, batches and retracts outcomes, preserving receipts and errors", async () => {
+  await play(outcomeCases, async (db) => {
+    const resolved = { sessionId: "sess-1", name: "resolved", value: 1 };
+    const order = {
+      traceId, id: "out_test/order 1", name: "order", label: "won", amount: 129.5, currency: "USD",
+      occurredAt: "2026-01-02T04:04:05.123+01:00", final: false, revision: 1,
+      metadata: { source: "fixture" },
+    };
+    const stale = { ...resolved, revision: 2 };
+    return [
+      await db.outcome(resolved),
+      await db.outcome(resolved),
+      await db.outcome({ ...resolved, value: 0, revision: 3 }),
+      await db.outcome(stale),
+      await db.outcomes([stale, order]),
+      await db.retractOutcome(order.id, { revision: 1 }),
+      await db.outcome({ traceId: "trace_test_missing", name: "resolved", value: 1 }).catch(publicError),
+    ];
+  });
+});
+
+test.each(resolveInputs)("%s returns the public resolution", async (name, input) => {
+  await play([name], async (db) => [await db.resolve(input)]);
+});
+
+test("claims a run, heartbeats during it, completes it and reports an empty claim", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(startTime));
+  await play(workerCases, async (db) => {
+    let claimed: unknown;
+    let heartbeat: unknown;
+    const worker = db.evalWorker({
+      subjects: [{ kind: "harness", slug: "test-agent" }],
+      workerId: "worker_test_1",
+      leaseMs: 12_000,
+      safeRuns: true,
+      async run({ signal, ...run }) {
+        claimed = run;
+        await new Promise<void>((resolve) => setTimeout(resolve, 4_500));
+        heartbeat = { aborted: signal.aborted };
+        return { output: "Test answer", scores: [{ name: "quality", value: 1 }], toolStubs: { stubbedToolCalls: 1, unmarkedTools: ["mock_write"] } };
+      },
+    });
+    const completed = worker.runOnce();
+    await vi.advanceTimersByTimeAsync(4_500);
+    return [claimed, heartbeat, await completed, await worker.runOnce()];
+  });
+});
+
+function publicError(error: unknown) {
+  expect(error).toBeInstanceOf(LittleDBError);
+  if (!(error instanceof LittleDBError)) throw error;
+  return { status: error.status, code: error.code, retryable: error.retryable, message: error.message, details: error.details };
+}
+
+test.each(ingestErrorCases)("%s applies ingest retry and drop behavior", async (name) => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  await play([name], async (db, errors) => {
+    db.ingest({ traces: [{ id: traceId, startTime }] });
+    const flushed = db.flush();
+    await vi.runAllTimersAsync();
+    await flushed;
+    const [error, info] = errors[0] ?? [];
+    return [{ error: publicError(error), info, stats: db.stats() }];
+  }, 1);
+});
+
+test("error-404 for a missing feedback session rejects without retrying", async () => {
+  await play(["error-404"], async (db) => [
+    await db.feedback({ sessionId: "session_test_missing", thumbs: "down" }).catch(publicError),
+  ]);
+});
+
+test.each(fixtureFiles(invalid))("rejects the invalid body in %s", (filename) => {
+  const { schema, body } = readJSON<InvalidFixture>(filename, invalid);
+  expect(schemas[schema].schema.safeParse(body).success).toBe(false);
+});
+
+test.each(fixtureFiles(invalid).filter(name => name.startsWith("outcome-")))(
+  "refuses %s before making any request",
+  async filename => {
+    const { schema, body } = readJSON<InvalidFixture>(filename, invalid);
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const db = createLittleDB({ url, apiKey, fetch });
+    try {
+      if (schema === "outcome-batch") {
+        await expect(db.outcomes((body as { outcomes: OutcomeInput[] }).outcomes)).rejects
+          .toMatchObject({ name: "LittleDBError", status: 400, code: "bad_request" });
+      } else {
+        expect(checkOutcome(body)).toMatchObject({ ok: false, error: expect.stringMatching(/^[^\n]+$/u) });
+        await expect(db.outcome(body as OutcomeInput)).rejects
+          .toMatchObject({ name: "LittleDBError", status: 400, code: "bad_request" });
+        await expect(db.outcomes([{ sessionId: "sess-1", name: "resolved", value: 1 }, body as OutcomeInput]))
+          .rejects.toMatchObject({ code: "bad_request" });
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      await db.shutdown();
+    }
+  },
+);
+
+test("names both sources of a project API key", () => {
+  expect(() => littleDBFromEnv({}, { LITTLEDB_URL: url })).toThrow(
+    /project settings in LittleDB, or use the tracing key printed by `littledb deploy`/,
+  );
+});
+
+type TokenVector = {
+  name: string;
+  options: SignUserTokenOptions;
+  issuedAtSeconds: number;
+  verifyAtSeconds: number;
+  token: string;
+  expect: "accept" | "expired" | "invalid_signature";
+  changedPayload?: { sub: string } | { roles: string[] };
+};
+const vectors = readJSON<{
+  scoreId: Array<{ traceId: string; spanId: string | null; name: string; source: contract.ScoreSource; id: string }>;
+  feedbackId: Array<{ userId: string; messageId: string; selection?: contract.FeedbackSelection; id: string }>;
+  outcomeId: Array<{ sessionKey: string; name: string; id: string }>;
+  signUserToken: { publicTestKey: string; cases: TokenVector[] };
+}>("vectors.json", wire);
+
+test.each(vectors.scoreId)("scoreId for $traceId / $spanId / $name / $source is $id", (vector) => {
+  expect(scoreId(vector.traceId, vector.spanId ?? undefined, vector.name, vector.source)).toBe(vector.id);
+});
+
+test.each(vectors.feedbackId)("feedbackId for $messageId is $id", (vector) => {
+  expect(feedbackId(vector.userId, vector.messageId, vector.selection)).toBe(vector.id);
+});
+
+test.each(vectors.outcomeId)("outcomeId for $sessionKey / $name is $id", (vector) => {
+  expect(outcomeId(vector.sessionKey, vector.name)).toBe(vector.id);
+});
+
+test.each(vectors.signUserToken.cases)("lut4 $name reproduces its token and verification outcome", async (vector) => {
+  const { publicTestKey } = vectors.signUserToken;
+  const signed = await signUserToken(publicTestKey, vector.options, vector.issuedAtSeconds);
+  const [signedPrefix, signedPayload, signedMac] = signed.split(".");
+  expect(signedPrefix).toBe("lut4");
+  const claims = JSON.parse(Buffer.from(signedPayload!, "base64url").toString("utf8")) as {
+    sub: string; aud: string; iat: number; exp: number; roles?: string[];
+  };
+  expect(claims.roles).toEqual(vector.options.roles);
+  const reproduced = vector.changedPayload === undefined
+    ? signed
+    : `lut4.${Buffer.from(JSON.stringify({ ...claims, ...vector.changedPayload }), "utf8").toString("base64url")}.${signedMac}`;
+  expect(reproduced).toBe(vector.token);
+
+  // Independently check the fixture signature and expiration. The service verifier lives
+  // outside this SDK, and the key and every identity here are public test values.
+  const [prefix, payload, mac] = vector.token.split(".");
+  const key = hkdfSync("sha384", publicTestKey, "", "littledb/user-token/lut4/v1", 48);
+  const expected = createHmac("sha384", Buffer.from(key)).update(`${prefix}.${payload}`).digest();
+  const actual = Buffer.from(mac!, "base64url");
+  expect(claims).toMatchObject({
+    sub: vector.options.user, aud: vector.options.connection, iat: vector.issuedAtSeconds,
+    exp: vector.issuedAtSeconds + (vector.options.expiresInSeconds ?? 300),
+  });
+  const verified = timingSafeEqual(actual, expected)
+    ? claims.exp <= vector.verifyAtSeconds ? "expired" : "accept"
+    : "invalid_signature";
+  expect(verified).toBe(vector.expect);
+});

@@ -3,7 +3,8 @@ import type { HarnessWorkflow } from "../workflows.js";
 
 export type DynamicWorkflowLimits = {
   readonly maxSteps: number;
-  readonly maxRuntimeMs: number;
+  /** Optional developer-set wall-clock limit for a one-shot run. */
+  readonly maxRuntimeMs?: number;
 };
 
 export type DynamicAllowedCapabilities = {

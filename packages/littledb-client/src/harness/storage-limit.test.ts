@@ -44,12 +44,16 @@ describe("declared trace storage limits", () => {
     expect(spans.at(-1)).not.toHaveProperty("input");
     // A later known segment cannot make an omitted part of this turn complete.
     await event("harness.model.responded", { text: { captured: true, preview: "Known final segment" } }, "current", "step2");
-    await event("harness.session.completed");
+    await tracer.onEvent(
+      { type: "harness.session.completed", sessionId: "s", turnId: "current", timestamp: "2026-11-01T00:00:00.000Z" },
+      { parsedOutput: { value: { final: "Known final segment" } } },
+    );
     const turn = spans.filter(span => span.type === "agent" && span.attributes?.turnId === "current").at(-1)!;
     expect(turn.input).toEqual(missing);
     expect(turn.output).toEqual(missing);
     expect(turn.output).not.toHaveProperty("preview");
     expect(turn.output).not.toHaveProperty("contentRef");
+    expect(turn.attributes?.contentPreview).toEqual({ input: omitted.preview, output: omitted.preview });
     expect(traces.at(-1)?.output).toEqual(missing);
     expect(traces.at(-1)?.input).toEqual(traceId ? "Prior known question" : missing);
     expect(spans.filter(span => span.type === "llm").at(-1)?.output).toEqual({ text: "Known final segment" });

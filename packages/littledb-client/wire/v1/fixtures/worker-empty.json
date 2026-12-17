@@ -1,0 +1,37 @@
+{
+  "name": "worker-empty",
+  "description": "An empty claim runs no callback and makes no completion request.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/worker/claim",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "workerId": "worker_test_1",
+      "subjects": [
+        "harness:test-agent"
+      ],
+      "limit": 1,
+      "leaseMs": 12000
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "runs": []
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "claimed": 0,
+      "completed": 0,
+      "failed": 0
+    }
+  }
+}

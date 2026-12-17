@@ -34,6 +34,29 @@ lives:
   active. Custom-loop authors can build one with
   `createRuntimeToolBridge`.
 
+## Shell command limits
+
+The shell tool takes a command and an optional working directory. Developers
+can set `runtime.codeRuns.capMs` and `runtime.codeRuns.checkInMs` when
+configuring the harness. The defaults are 600,000 ms and 30,000 ms. When the
+command reaches the host cap, it returns exit code `124` with the cap in stderr.
+
+With a session task ledger and a sandbox that supports per-command aborts, a
+command that is still running at check-in returns
+`{ status: "running", taskId, elapsedMs, outputTail }`. Sandboxes that buffer
+output return an empty tail. The model can use `check_task`, `await_tasks`,
+`set_task_wakeup`, and `cancel_task`. Terminal tasks make the usual `stdout`,
+`stderr`, and `exitCode` available. The harness keeps the turn's workspace open
+until its shell tasks settle, then saves writes and disposes the sandbox.
+
+Fast commands return the usual result directly. Without a ledger, with
+`taskTools: false`, or with a sandbox that lacks per-command abort support, the
+call waits for completion or the host cap. Custom
+sandboxes built with `createShellRuntime` can opt in with
+`supportsCommandAbort: true` when their executor stops the active command on
+`context.abortSignal`. Executors that stream bounded output can feed
+`context.onOutput` for the check-in tail.
+
 ## Choosing a mode
 
 `localHost({ sandbox })` takes a mode (`HarnessSandboxMode`) or a factory:

@@ -45,7 +45,7 @@ it("runs a real fixed plan with decisions, looping branches and failure; a new c
   const first = await runWorkflow(wf, { items: [{ id: "good" }, { id: "bad" }] }, { world: db.tracingWorld(inner, { workflow: "graph-runtime" }), runId: "run_graph_1", maxAttempts: 1 });
   await db.flush();
   expect(first.status).toBe("completed");
-  const put = fake.requests.filter((r) => r.method === "PUT");
+  const put = fake.requests.filter((r) => r.method === "PUT" && r.path.startsWith("/v1/workflow-plans/"));
   expect(put).toHaveLength(1);
   const body = put[0]!.body as { plan: Record<string, unknown>; complete: boolean };
   expect(body.complete).toBe(true);
@@ -70,7 +70,7 @@ it("runs a real fixed plan with decisions, looping branches and failure; a new c
   expect(second.status).toBe("completed");
   const events = await inner.listEvents("run_graph_2");
   expect(events.some((e) => e.type === "PlannerDraftedWorkflow")).toBe(false);
-  const puts = fake.requests.filter((r) => r.method === "PUT");
+  const puts = fake.requests.filter((r) => r.method === "PUT" && r.path.startsWith("/v1/workflow-plans/"));
   expect(puts).toHaveLength(2);
   expect(puts[1]!.body).toMatchObject({ complete: false, plan: projected });
   const secondSpans = [...fake.spans.values()].filter((s) => s.traceId === "lw_run_graph_2");
@@ -93,7 +93,7 @@ it("runs a real fixed plan with decisions, looping branches and failure; a new c
   } });
   await runWorkflow(wf, { items: [{ id: "good" }, { id: "bad" }] }, { world: oldClient.tracingWorld(legacy, { workflow: "graph-runtime" }), runId: "run_graph_3", maxAttempts: 1 });
   await oldClient.shutdown();
-  expect(fake.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
+  expect(fake.requests.filter((r) => r.method === "PUT" && r.path.startsWith("/v1/workflow-plans/"))).toHaveLength(2);
 });
 
 it.each(["unreachable", "413"])("plan upload %s cannot fail a real run, even with a throwing onError", async (failure) => {
@@ -114,7 +114,7 @@ it.each(["unreachable", "413"])("plan upload %s cannot fail a real run, even wit
   expect(error.mock.calls[0]).toEqual([expect.any(Error), { operation: "plan" }]);
   expect((await runWorkflow(wf, { items: [{ id: "good" }] }, { world, runId: "run_failure_2", maxAttempts: 1 })).status).toBe("completed");
   await db.shutdown();
-  expect(fake.requests.filter((r) => r.method === "PUT")).toHaveLength(failure === "413" ? 1 : 2);
+  expect(fake.requests.filter((r) => r.method === "PUT" && r.path.startsWith("/v1/workflow-plans/"))).toHaveLength(failure === "413" ? 1 : 2);
 });
 
 

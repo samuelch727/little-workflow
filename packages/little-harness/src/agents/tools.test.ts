@@ -72,8 +72,7 @@ function agents(
     maxMembers: number;
     maxPromptBytes: number;
     maxGroupPromptBytes: number;
-    maxDeadlineMs: number;
-    maxJoinWaitMs: number;
+    joinWaitMs: number;
   }> = {},
 ) {
   return resolveAgentGroupsOptions({
@@ -109,8 +108,6 @@ function agents(
       maxMembers: 4,
       maxPromptBytes: 256,
       maxGroupPromptBytes: 1_024,
-      maxDeadlineMs: 60_000,
-      maxJoinWaitMs: 5_000,
       ...limitOverrides,
     },
   });
@@ -148,6 +145,51 @@ async function execute(
 }
 
 describe("Agent Group tools", () => {
+  it("rejects model deadlines and reports the applied member limit", async () => {
+    const startAgentGroup = vi.fn(async (request: HarnessStartAgentGroupRequest) => started(request));
+    const { tools: groupTools } = tools(launcher({ startAgentGroup }), createInMemoryTaskLedger(), { maxMembers: 1 });
+    const member = { prompt: "Review", profileHandle: "reviewer", purpose: "x".repeat(2_049) };
+    const input = { members: [member, member] };
+    const schema = groupTools.start_agent_group!.inputSchema as z.ZodType;
+    expect(schema.safeParse({ ...input, deadlineMs: 30_000 }).success).toBe(false);
+    expect(schema.safeParse({ ...input, onDeadline: "cancel_pending" }).success).toBe(false);
+    await expect(execute(groupTools.start_agent_group, schema.parse(input))).resolves.toMatchObject({
+      memberLimitApplied: 1, members: [{ memberId: "member_1" }],
+    });
+    expect(startAgentGroup.mock.calls[0]![0].members).toHaveLength(1);
+    expect(startAgentGroup.mock.calls[0]![0].members[0]?.purpose).toBe(member.purpose);
+  });
+
+  it.each([
+    { limits: {}, defaultWait: 300_000 },
+    { limits: { joinWaitMs: 12_000 }, defaultWait: 12_000 },
+  ])("uses a $defaultWait ms join default and leaves cancellation to a separate call", async ({ limits, defaultWait }) => {
+    const joinAgentGroup = vi.fn<HarnessAgentGroupLauncher["joinAgentGroup"]>(async (request) => ({
+      groupRef: request.groupRef,
+      groupRevision: 1,
+      status: "running",
+      disposition: "deadline",
+      members: [{ memberId: "member_1", memberIndex: 0, taskRef: taskRef(0), revision: 1, status: "running", updatedAt: acceptedAt }],
+      observedAt: acceptedAt,
+      resultRefs: [],
+    }));
+    const cancelAgentGroup = vi.fn(launcher().cancelAgentGroup);
+    const { ledger, tools: groupTools } = tools(
+      launcher({ joinAgentGroup, cancelAgentGroup }), createInMemoryTaskLedger(), limits,
+    );
+    await execute(groupTools.spawn_agent, { prompt: "Review", profileHandle: "reviewer" });
+    const schema = groupTools.join_agent_group!.inputSchema as z.ZodType;
+    await expect(execute(groupTools.join_agent_group, schema.parse({ groupRef, maxWaitMs: 400_000 })))
+      .resolves.toMatchObject({ status: "running" });
+    await execute(groupTools.join_agent_group, schema.parse({ groupRef }), { ...executionOptions, toolCallId: "recheck" });
+    await execute(groupTools.join_agent_group, schema.parse({ groupRef, maxWaitMs: 0 }), {
+      ...executionOptions, toolCallId: "check-now",
+    });
+    expect(joinAgentGroup.mock.calls.map(([request]) => request.maxWaitMs)).toEqual([400_000, defaultWait, 0]);
+    expect(cancelAgentGroup).not.toHaveBeenCalled();
+    expect(await ledger.listTasks({ sessionId: "session-1" })).toMatchObject([{ status: "running" }]);
+  });
+
   it("atomically launches immutable ordered members with Harness identities and trusted profiles", async () => {
     const startAgentGroup = vi.fn(async (request: HarnessStartAgentGroupRequest) => started(request));
     const { ledger, tools: groupTools } = tools(launcher({ startAgentGroup }));
@@ -159,8 +201,6 @@ describe("Agent Group tools", () => {
       ],
       joinPolicyHandle: "verified",
       reductionPolicyHandle: "concise",
-      deadlineMs: 30_000,
-      onDeadline: "cancel_pending",
     });
 
     expect(output).toMatchObject({
@@ -174,6 +214,9 @@ describe("Agent Group tools", () => {
     });
     expect(output.members.every((member: Record<string, unknown>) => !("taskRef" in member))).toBe(true);
     const request = startAgentGroup.mock.calls[0]![0];
+    expect(output).not.toHaveProperty("deadlineAt");
+    expect(request).not.toHaveProperty("deadlineAt");
+    expect(request).not.toHaveProperty("onDeadline");
     expect(Object.isFrozen(request.members)).toBe(true);
     expect(request.members.map((member) => member.memberId)).toEqual(["member_1", "member_2"]);
     expect(request.members.map((member) => member.harnessTaskId)).toEqual(["task_1", "task_2"]);
@@ -341,7 +384,6 @@ describe("Agent Group tools", () => {
     expect(requests).toHaveLength(2);
     expect(requests[1]!.callIdentity).toBe(requests[0]!.callIdentity);
     expect(requests[1]!.scopeIdentity).toBe(requests[0]!.scopeIdentity);
-    expect(requests[1]!.deadlineAt).toBe(requests[0]!.deadlineAt);
     expect(requests[1]!.members[0]!.callIdentity).toBe(requests[0]!.members[0]!.callIdentity);
     expect(await ledger.listTasks({ sessionId: "session-1" })).toHaveLength(1);
   });

@@ -5,7 +5,10 @@ import { posix } from "node:path";
 import type {
   CodeBundle,
   CodeEntryPoint,
-  CodeIO,
+  LegacyCodeIO,
+  CodeInvocationBroker,
+  CodeInvocationInputs,
+  CodeInvocationTiming,
   CodeRunner,
   CodeRunnerResult,
   CodeRunLimits,
@@ -14,6 +17,7 @@ import {
   boundedCodeJson,
   CODE_WORKER_FALLBACK_REASONS,
   codeToolReply,
+  codeInvocationOperation,
   deadlineFailure,
   MAX_CODE_FRAME_BYTES,
   MAX_CODE_RESULT_BYTES,
@@ -26,7 +30,9 @@ import {
   type CodeWorkerRequest,
   type CodeWorkerToolReply,
 } from "./code-runner-protocol.js";
+import type { Json } from "../../harness-contract-v1/harness.js";
 import { compiledSubprocessWorkerCandidates } from "./worker-path.js";
+import { checkedCodeInvocationInputs } from "../../execution/code-invocation-inputs.js";
 
 const MAX_MODULES = 32;
 const MAX_MODULE_BYTES = 256 * 1024;
@@ -41,13 +47,16 @@ const unavailable = Object.freeze({ status: "fallback", reason: "runner_unavaila
  * checkpoints. Use a different adapter for hard whole-process CPU or RSS limits.
  */
 export function createSubprocessCodeRunner(): CodeRunner {
-  return {
-    async run(bundle, entry, input, io, limits) {
+  async function run(
+    bundle: CodeBundle, entry: CodeEntryPoint, input: Json,
+    io: LegacyCodeIO | CodeInvocationBroker, limits: Readonly<CodeRunLimits>, timing?: CodeInvocationTiming,
+    inputs?: CodeInvocationInputs,
+  ): Promise<CodeRunnerResult> {
       if (!validCodeLimits(limits)) return { status: "fallback", reason: "invalid_input" };
       const { deadlineAtMs, outputBytes } = limits;
       const deadline = performance.now() + Math.max(0, deadlineAtMs - Date.now());
-      const remaining = () => Math.min(deadlineAtMs - Date.now(), deadline - performance.now());
-      if (remaining() <= 0) return deadlineFailure("confirmed");
+      const remaining = timing?.remainingMs ?? (() => Math.min(deadlineAtMs - Date.now(), deadline - performance.now()));
+      if (timing?.signal.aborted || remaining() <= 0) return deadlineFailure("confirmed");
       if (limits.memoryBytes > MAX_GUEST_HEAP_BYTES || limits.outputBytes > MAX_CODE_RESULT_BYTES) {
         return unavailable;
       }
@@ -56,10 +65,21 @@ export function createSubprocessCodeRunner(): CodeRunner {
       if (modules === undefined || inputJson.status !== "ok") {
         return { status: "fallback", reason: "invalid_input" };
       }
+      let deterministicInputs: CodeInvocationInputs | undefined;
+      if (typeof io === "function") {
+        try {
+          if (!inputs) return { status: "fallback", reason: "invalid_input" };
+          deterministicInputs = checkedCodeInvocationInputs(inputs);
+        } catch {
+          return { status: "fallback", reason: "invalid_input" };
+        }
+      }
       const request: CodeWorkerRequest = {
         entry: { file: entry.file, export: entry.export },
         modules,
         inputJson: inputJson.json,
+        ...(deterministicInputs === undefined ? {} : { format: 3, inputs: deterministicInputs }),
+        ...(timing === undefined ? {} : { trackWaits: true }),
         limits: { ...limits },
       };
       const wire = JSON.stringify(request);
@@ -69,16 +89,16 @@ export function createSubprocessCodeRunner(): CodeRunner {
       } catch {
         return unavailable;
       }
-      if (remaining() <= 0) return deadlineFailure("confirmed");
+      if (timing?.signal.aborted || remaining() <= 0) return deadlineFailure("confirmed");
       if (workerPath === undefined) return unavailable;
       try {
         const child = spawn(process.execPath, [workerPath], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
-        return await superviseWorker(child, wire, io, outputBytes, remaining);
+        return await superviseWorker(child, wire, io, outputBytes, remaining, timing);
       } catch {
         return unavailable;
       }
-    },
-  };
+  }
+  return { run, runFormat3: run };
 }
 
 function validatedModules(bundle: CodeBundle, entry: CodeEntryPoint): Record<string, string> | undefined {
@@ -102,22 +122,27 @@ function validatedModules(bundle: CodeBundle, entry: CodeEntryPoint): Record<str
 function superviseWorker(
   child: ChildProcessWithoutNullStreams,
   wire: string,
-  io: CodeIO,
+  io: LegacyCodeIO | CodeInvocationBroker,
   outputBytes: number,
   remaining: () => number,
+  timing?: CodeInvocationTiming,
 ): Promise<CodeRunnerResult> {
   return new Promise((resolve) => {
     let open = true;
     let toolCalls = 0;
+    let messageId = 0;
     let exited = false;
     let timer: ReturnType<typeof setTimeout>;
     let parts: Buffer[] = [];
+    const pending = new Set<string>();
     let frameBytes = 0;
 
     function finish(result: CodeRunnerResult): void {
       if (!open) return;
       open = false;
       clearTimeout(timer);
+      timing?.signal.removeEventListener("abort", expire);
+      timing?.waitForAgents([]);
       parts = [];
       child.stdin.destroy();
       if (!exited) child.kill("SIGKILL");
@@ -125,7 +150,7 @@ function superviseWorker(
     }
 
     function expire(): boolean {
-      if (remaining() > 0) return false;
+      if (!timing?.signal.aborted && remaining() > 0) return false;
       finish(deadlineFailure(exited || child.pid === undefined ? "confirmed" : "unconfirmed"));
       return true;
     }
@@ -135,7 +160,7 @@ function superviseWorker(
     }
 
     async function handleTool(message: Extract<CodeWorkerMessage, { type: "tool" }>): Promise<void> {
-      if (!open || expire()) return;
+      if (!open || expire() || typeof io === "function") return;
       const args = settleCodeJson(message.argsJson, MAX_CODE_VALUE_BYTES);
       let json = '{"status":"error","reason":"invalid_args"}';
       if (validCodeToolName(message.name) && args.status === "ok") {
@@ -152,6 +177,24 @@ function superviseWorker(
         const reply: CodeWorkerToolReply = { id: message.id, json };
         child.stdin.write(`${JSON.stringify(reply)}\n`);
       }
+    }
+
+    async function handleInvocation(message: Extract<CodeWorkerMessage, { type: "invoke" }>): Promise<void> {
+      if (!open || expire() || typeof io !== "function") return;
+      const decoded = settleCodeJson(message.operationJson, MAX_CODE_VALUE_BYTES);
+      if (decoded.status !== "ok") throw new Error();
+      const operation = codeInvocationOperation(decoded.value);
+      if (operation.kind === "callTool" && ++toolCalls > MAX_CODE_TOOL_CALLS) throw new Error();
+      if (pending.has(operation.position)) throw new Error();
+      pending.add(operation.position);
+      const result = await io(operation);
+      pending.delete(operation.position);
+      timing?.waitForAgents([]);
+      if (!open || expire()) return;
+      const encoded = boundedCodeJson(result, MAX_CODE_VALUE_BYTES);
+      if (encoded.status !== "ok") throw new Error();
+      const reply: CodeWorkerToolReply = { id: message.id, json: encoded.json };
+      child.stdin.write(`${JSON.stringify(reply)}\n`);
     }
 
     function handleFrame(frame: Buffer): void {
@@ -171,12 +214,26 @@ function superviseWorker(
             });
             break;
           case "tool":
-            if (++toolCalls > MAX_CODE_TOOL_CALLS || message.id !== toolCalls) {
+            if (typeof io === "function" || ++toolCalls > MAX_CODE_TOOL_CALLS || message.id !== toolCalls) {
               finish({ status: "fallback", reason: "resource_limit" });
             } else {
               void handleTool(message).catch(() => finish({ status: "fallback", reason: "execution_failed" }));
             }
             break;
+          case "invoke":
+            if (typeof io !== "function" || message.id !== ++messageId) {
+              finish({ status: "fallback", reason: "execution_failed" });
+            } else {
+              void handleInvocation(message).catch(() => finish({ status: "fallback", reason: "execution_failed" }));
+            }
+            break;
+          case "waiting": {
+            if (!timing || !Array.isArray(message.positions)) break;
+            const positions = new Set(message.positions);
+            if (positions.size === pending.size && [...positions].every(position => pending.has(position)))
+              timing.waitForAgents([...positions]);
+            break;
+          }
           default:
             finish({ status: "fallback", reason: "execution_failed" });
         }
@@ -216,7 +273,10 @@ function superviseWorker(
         start = newline + 1;
       }
     });
-    scheduleDeadline();
+    if (timing) {
+      timing.signal.addEventListener("abort", expire, { once: true });
+      expire();
+    } else scheduleDeadline();
     if (open) child.stdin.write(`${wire}\n`);
   });
 }

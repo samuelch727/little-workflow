@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { tool, type LanguageModel } from "ai";
 import { MockLanguageModelV3, MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { inMemorySessionLog } from "../remote-session/session-log-store.js";
 import { recordKey } from "../local-host/durable-store.js";
@@ -16,6 +16,8 @@ import { localHost, createInMemoryDurableStore, createInMemoryOrchestrationServi
 import { withTempDir } from "../test/temp.js";
 import { generateHarness } from "./generate-harness.js";
 import { streamHarness } from "./stream-harness.js";
+import { HarnessTurnLimitError } from "./turn-limits.js";
+import { virtualHost } from "../virtual-host/virtual-host.js";
 import { resumeParked } from "./resume-parked.js";
 import type { Harness } from "../types.js";
 
@@ -177,16 +179,120 @@ it.each(["missing", "malformed", "mode", "caps"] as const)("refuses %s accountin
   });
 });
 
-it("a repeated settlement is idempotent and a different receipt cannot overwrite it", async () => {
+function latch() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { resolve, promise };
+}
+
+it.each([
+  { retry: "generate", outcome: "settled" },
+  { retry: "stream", outcome: "settled" },
+  { retry: "stream", outcome: "cap reached" },
+  { retry: "generate", outcome: "write failed" },
+  { retry: "generate", outcome: "authority revoked" },
+  { retry: "stream", outcome: "retry cancelled" },
+])("waits for priced usage after stream cancellation before a $retry retry ($outcome)", async ({ retry, outcome }) => {
+  const host = virtualHost();
+  const ledger = host.durable!.turnBudgets!;
+  const reserve = vi.spyOn(ledger, "reserve");
+  const settle = ledger.settle.bind(ledger);
+  const writing = latch();
+  const release = latch();
+  const written = latch();
+  vi.spyOn(ledger, "settle").mockImplementationOnce(async (ref, receipt) => {
+    writing.resolve();
+    try {
+      await release.promise;
+      if (outcome === "write failed") throw new HarnessTurnLimitError("BudgetStateUnavailable", "Synthetic write failure");
+      await settle(ref, receipt);
+    } finally {
+      written.resolve();
+    }
+  });
+  const model = scripted(0);
+  const harness = createHarness({
+    host, model: model.model, runtime: { bash: false },
+    turnLimits: { accounting: "logical-turn", maxCostUsd: outcome === "cap reached" ? .25 : 1, price: () => .25 },
+  });
+  const options = { harness, session: "s", runId: "root", prompt: "Go", maxRetries: 0 };
+  const first = new AbortController();
+  const stream = streamHarness({ ...options, abortSignal: first.signal });
+  await writing.promise;
+  first.abort();
+  await expect(stream.finished).rejects.toThrow();
+
+  // The cancelled caller is gone, but a priced finish is still being committed.
+  const next = new AbortController();
+  const entered = latch();
+  let revoked = false;
+  const again = { ...options, abortSignal: next.signal, beforeInvocation: () => {
+    if (revoked) throw new Error("Synthetic revocation");
+    entered.resolve();
+  } };
+  const result = retry === "stream" ? streamHarness(again).finished : generateHarness(again);
+  void result.catch(() => {});
+  try {
+    await entered.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(model.calls()).toBe(1);
+    revoked = outcome === "authority revoked";
+    if (outcome === "retry cancelled") {
+      next.abort();
+      await expect(result).rejects.toThrow();
+    }
+  } finally {
+    release.resolve();
+    await written.promise;
+  }
+  if (outcome === "settled") expect((await result).status).toBe("completed");
+  if (outcome === "cap reached") await expect(result).rejects.toMatchObject({ reason: "CostLimitExceeded" });
+  if (outcome === "write failed") await expect(result).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+  if (revoked) await expect(result).rejects.toThrow("Synthetic revocation");
+  const state = await ledger.inspect({ version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" });
+  expect(state.receipts.map(receipt => receipt.state)).toEqual(
+    outcome === "settled" ? ["settled", "settled"] : [outcome === "write failed" ? "reserved" : "settled"]);
+  expect(state.costUsd).toBe(outcome === "settled" ? .5 : outcome === "write failed" ? 0 : .25);
+  expect(model.calls()).toBe(outcome === "settled" ? 2 : 1);
+});
+
+it("charges delayed usage once and rejects a conflicting receipt without granting an extra step", async () => {
   const services = createInMemoryOrchestrationServices();
   const ref = { version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" } as const;
   await services.turnBudgets!.open(ref, { maxSteps: 3, maxCostUsd: 3 }, { create: true });
   const occurrenceId = await services.turnBudgets!.reserve(ref, { runId: "run", model: "test/priced" });
+  await expect(services.turnBudgets!.reserve(ref, { runId: "retry", model: "test/priced" }))
+    .rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
   const normalized = { inputTokens: 1, outputTokens: 1, totalTokens: 2, inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 1, reasoningTokens: 0 } };
   const response = { occurrenceId, usage: normalized, pricedModel: "priced", costUsd: .5, responseDigest: sha256Digest({ known: true }) };
   await services.turnBudgets!.settle(ref, response); await services.turnBudgets!.settle(ref, response);
   expect(await services.turnBudgets!.inspect(ref)).toMatchObject({ steps: 1, costUsd: .5 });
   await expect(services.turnBudgets!.settle(ref, { ...response, costUsd: 0 })).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+  expect(await services.turnBudgets!.reserve(ref, { runId: "retry", model: "test/priced" })).toBe("root:model:2");
+  expect(await services.turnBudgets!.inspect(ref)).toMatchObject({ steps: 2, costUsd: .5 });
+});
+
+it("counts live child bounds against the cap but never treats uncertain spend as a safe bound", async () => {
+  const ledger = createInMemoryOrchestrationServices().turnBudgets!;
+  const ref = { version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" } as const;
+  await ledger.open(ref, { maxSteps: 3, maxCostUsd: 1 }, { create: true });
+  const agents = ledger.agents!;
+  const first = { runId: "first", index: 0, upperUsd: .75, callUsd: null };
+  const next = { ...first, runId: "next", upperUsd: .25 };
+  await agents.reserve(ref, first);
+  expect(await agents.available(ref)).toBe(.25);
+  await expect(agents.reserve(ref, { ...next, upperUsd: .26 })).rejects.toMatchObject({ reason: "CostLimitExceeded" });
+  await agents.reserve(ref, next);
+  expect(await agents.available(ref)).toBe(0);
+  await agents.close(ref, next, "refused");
+  await agents.close(ref, first, "uncertain");
+  // The same state can also mean that actual pricing exceeded the supplied bound.
+  await expect(agents.reserve(ref, { ...next, runId: "retry" })).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+  await expect(ledger.reserve(ref, { runId: "root", model: "test/priced" })).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+  expect(await ledger.inspect(ref)).toMatchObject({
+    steps: 0, costUsd: 0, agentAttempts: [{ state: "uncertain", upperUsd: .75 }, { state: "refused" }],
+  });
 });
 
 

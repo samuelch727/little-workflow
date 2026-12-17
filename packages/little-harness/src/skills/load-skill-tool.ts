@@ -1,5 +1,6 @@
 import { tool, zodSchema, type ToolSet } from "ai";
 import { z } from "zod";
+import { withEffect } from "../tool-effects.js";
 import { HarnessInputError } from "../errors.js";
 import type { ResolvedSkill } from "../types.js";
 
@@ -15,16 +16,15 @@ const MAX_SKILL_FILE_BYTES = 256 * 1024;
 export function createLoadSkillTool(skills: readonly ResolvedSkill[]): ToolSet {
   const names = skills.map((skill) => skill.name);
   return {
-    [LOAD_SKILL_TOOL_NAME]: tool({
+    [LOAD_SKILL_TOOL_NAME]: withEffect(tool({
       description:
         "Open one of the available skills by name. Returns its SKILL.md, or another of its files with file.",
       inputSchema: zodSchema(
         z.object({
-          name: z.string().min(1).max(128).describe(`One of: ${names.join(", ")}.`),
+          name: z.string().min(1).describe(`One of: ${names.join(", ")}.`),
           file: z
             .string()
             .min(1)
-            .max(512)
             .optional()
             .describe("Another file of the skill, as listed in otherFiles. Default: SKILL.md."),
         }),
@@ -53,6 +53,6 @@ export function createLoadSkillTool(skills: readonly ResolvedSkill[]): ToolSet {
           otherFiles: Object.keys(skill.files).filter((other) => other !== file).sort(),
         };
       },
-    }),
+    }), "read"),
   };
 }

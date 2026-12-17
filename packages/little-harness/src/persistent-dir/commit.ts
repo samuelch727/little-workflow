@@ -4,6 +4,7 @@ import { diffSnapshots, type FolderSnapshot } from "../files/diff.js";
 import { normalizeHarnessPrefix, resolveHarnessPath, type HarnessRootDirs } from "../files/path-policy.js";
 import { diskStorage, type WorkspaceStorage } from "../files/storage.js";
 import { isTurnMemoryDir } from "../memory/turn-memory.js";
+import { createMemoryWriteCheck } from "../memory/write-check.js";
 import { sha256Hex } from "../ids.js";
 import type { LocalHostPaths } from "../local-host/paths.js";
 import type { VirtualHostPaths } from "../virtual-host/paths.js";
@@ -37,6 +38,7 @@ export type PreparedPersistentDirs = {
   load(options?: PersistentDirEventOptions): Promise<void>;
   dispose(): Promise<void>;
   index(harnessDir: string): readonly string[] | undefined;
+  checkMemoryTool(run: () => PromiseLike<unknown> | unknown): Promise<unknown>;
   commit(options?: PersistentDirCommitOptions): Promise<PersistenceStatus>;
 };
 
@@ -149,6 +151,7 @@ export async function preparePersistentDirs<TExtraBody>(
     index(harnessDir) {
       return loaded.find((item) => item.dir.harnessDir === harnessDir)?.index;
     },
+    checkMemoryTool: createMemoryWriteCheck({ ...options, loaded, snapshot: item => storage.snapshot(item.checkoutRoot) }),
     async commit(commitOptions = {}) {
       if (loaded.length === 0) {
         return { status: "not-configured" };

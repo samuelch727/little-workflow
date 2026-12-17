@@ -20,9 +20,9 @@ export class LocalSessionQueue {
   async run<T>(
     sessionId: string,
     fn: () => Promise<T>,
-    options: { rejectIfBusy?: boolean } = {},
+    options: { rejectIfBusy?: boolean; queueIfBusy?: boolean } = {},
   ): Promise<T> {
-    const reject = options.rejectIfBusy || this.sameSession === "reject";
+    const reject = options.rejectIfBusy || (!options.queueIfBusy && this.sameSession === "reject");
     if (reject && this.tails.has(sessionId)) {
       throw new HarnessConcurrencyError("Session already has a running turn", { sessionId });
     }

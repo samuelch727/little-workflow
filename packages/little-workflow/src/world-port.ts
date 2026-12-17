@@ -26,6 +26,13 @@ export interface World {
   readonly maxConcurrentSteps?: number;
   /** Read the plan a run executed. Optional for older and custom World adapters. */
   readWorkflowVersion?(workflowVersionId: string): Promise<StoredWorkflowPlan>;
+  /** Optional local observation of the declaration a run uses, before its first event. */
+  observeWorkflowDefinition?(runId: RunId, definition: {
+    readonly id: string;
+    readonly inputSchema?: unknown;
+    readonly output?: unknown;
+    readonly outputSchema?: unknown;
+  }): void | Promise<void>;
   appendEvent(runId: RunId, event: EventInput): Promise<EventEnvelope>;
   listEvents(runId: RunId): Promise<readonly EventEnvelope[]>;
   writeArtifact(input: ArtifactInput): Promise<ArtifactManifest>;

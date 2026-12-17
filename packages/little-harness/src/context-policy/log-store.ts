@@ -3,6 +3,7 @@ import type { HarnessSessionLog } from "../events/occurrence.js";
 import type { JsonObject } from "../types.js";
 import type { ContextAttempt, ContextCheckpoint, ContextCheckpointStore, ContextInputUsage, ContextLearnedLimit, ContextLearnedLimitKey } from "./types.js";
 import { validContextInputUsage } from "./calibration.js";
+import { sameSummaryAdmission } from "./policy.js";
 
 const modelKey = ({ modelId, providerId }: ContextLearnedLimitKey) => JSON.stringify([providerId, modelId]);
 const queues = new WeakMap<object, Promise<unknown>>();
@@ -69,13 +70,14 @@ export function contextSessionLogStore(input: {
       if (attempt.sessionId !== input.sessionId || !await input.isCurrent(attempt.sourceRevision)) return false;
       const current = await state();
       if (current.attempts.has(attempt.id)) return false;
-      if (attempt.summaryAttempt && (!attempt.runId?.trim() || attempt.runId.length > 200 || [...current.attempts.values()].some(a => a.summaryAttempt && a.runId === attempt.runId))) return false;
+      if (attempt.summaryAttempt && (!attempt.runId?.trim() || attempt.runId.length > 200 || [...current.attempts.values()].some(a => sameSummaryAdmission(a, attempt)))) return false;
       const spent = [...current.attempts.values()].reduce((n, a) => n + (a.actualUsd ?? a.reservedUsd), 0);
       if (spent + attempt.reservedUsd > cap) return false;
       await append("harness.context.attempt", `${attempt.id}:reserved`, attempt);
       return true;
     }),
     commit: (checkpoint, actual) => serial(async () => {
+      if (checkpoint.prepared) return false; // A session log cannot transactionally verify a generation.
       const current = await state(), attempt = current.attempts.get(checkpoint.attemptId);
       if (!attempt || attempt.status !== "reserved" || attempt.sourceRevision !== checkpoint.sourceRevision || !await input.isCurrent(checkpoint.sourceRevision)) return false;
       // Checkpoint first: on interrupted settlement its reservation remains conservative.

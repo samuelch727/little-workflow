@@ -11,8 +11,7 @@ describe("resolveDynamicWorkflows", () => {
   it("resolves defaults from an enabled config", () => {
     const resolved = resolveDynamicWorkflows({ enabled: true, factory });
     expect(resolved?.limits).toEqual(DEFAULT_DYNAMIC_WORKFLOW_LIMITS);
-    // Only the two enforced knobs exist: maxSteps (factory cap) and maxRuntimeMs (run timeout).
-    expect(DEFAULT_DYNAMIC_WORKFLOW_LIMITS).toEqual({ maxSteps: 8, maxRuntimeMs: 120_000 });
+    expect(DEFAULT_DYNAMIC_WORKFLOW_LIMITS).toEqual({ maxSteps: 8 });
     expect(resolved?.exclude).toEqual([]);
     expect(resolved?.factory).toBe(factory);
   });

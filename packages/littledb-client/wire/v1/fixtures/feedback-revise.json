@@ -1,0 +1,51 @@
+{
+  "name": "feedback-revise",
+  "description": "Replace the report at a higher revision. The thumbs score keeps its id.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/feedback",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "traceId": "trace_test_1",
+      "userId": "user_test_1",
+      "id": "fb_test/reply 1",
+      "revision": 4,
+      "thumbs": "down",
+      "comment": "Test revision."
+    }
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "traceId": "trace_test_1",
+      "scores": [
+        {
+          "id": "fbk_f6ef4fd78c5982c5fb69686a_thumbs",
+          "name": "thumbs",
+          "value": 0,
+          "label": null
+        }
+      ]
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "traceId": "trace_test_1",
+      "scores": [
+        {
+          "id": "fbk_f6ef4fd78c5982c5fb69686a_thumbs",
+          "name": "thumbs",
+          "value": 0,
+          "label": null
+        }
+      ]
+    }
+  }
+}

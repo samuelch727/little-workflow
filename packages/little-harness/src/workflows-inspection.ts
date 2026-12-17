@@ -1,5 +1,6 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import { withEffect } from "./tool-effects.js";
 import { resultIdPattern } from "./results/mounts.js";
 import type {
   HarnessResultGrantStore,
@@ -30,14 +31,14 @@ const getWorkflowRunInputSchema = z.object({ runId: z.string().min(1), include: 
 
 export function createWorkflowInspectionTools(options: WorkflowInspectionToolsOptions): ToolSet {
   return {
-    list_workflows: tool({
+    list_workflows: withEffect(tool({
       description: "List workflows available to this harness agent.",
       inputSchema: listWorkflowsInputSchema,
       execute: async () => ({
         workflows: options.workflows.map(presentWorkflow),
       }),
-    }),
-    get_workflow: tool({
+    }), "read"),
+    get_workflow: withEffect(tool({
       description: "Inspect one available workflow by id or handle.",
       inputSchema: getWorkflowInputSchema,
       execute: async ({ workflow }) => {
@@ -47,8 +48,8 @@ export function createWorkflowInspectionTools(options: WorkflowInspectionToolsOp
         }
         return presentWorkflow(found);
       },
-    }),
-    get_workflow_task: tool({
+    }), "read"),
+    get_workflow_task: withEffect(tool({
       description: "Inspect the workflow run attached to one background task.",
       inputSchema: getWorkflowTaskInputSchema,
       execute: async ({ taskId, include }) => {
@@ -73,8 +74,8 @@ export function createWorkflowInspectionTools(options: WorkflowInspectionToolsOp
           includeOutput: include?.includes("output") === true,
         });
       },
-    }),
-    get_workflow_run: tool({
+    }), "read"),
+    get_workflow_run: withEffect(tool({
       description: "Inspect one workflow run by run id.",
       inputSchema: getWorkflowRunInputSchema,
       execute: async ({ runId, include }) => {
@@ -98,7 +99,7 @@ export function createWorkflowInspectionTools(options: WorkflowInspectionToolsOp
           includeOutput: include?.includes("output") === true,
         });
       },
-    }),
+    }), "read"),
   };
 }
 

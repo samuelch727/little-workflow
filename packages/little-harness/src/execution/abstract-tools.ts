@@ -7,8 +7,7 @@ import type { HarnessWarning } from "../types.js";
  * connector that provides an implementation. The connector loader already drops them via
  * `resolveConnectorTools`, so this mirrors that exact check (see
  * `connectors/tool-extensions.ts`'s `hasExecute`) rather than introducing a second notion of
- * "abstract". There is no provider-defined tool distinction in this codebase today; if one is ever
- * added it must be preserved here (provider-defined tools legitimately have no local `execute`).
+ * "abstract". Provider-defined tools without a local `execute` are hidden by the same check.
  */
 function isExecutableTool(tool: unknown): boolean {
   return typeof (tool as { execute?: unknown } | undefined)?.execute === "function";

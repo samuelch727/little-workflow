@@ -1,0 +1,37 @@
+{
+  "name": "error-404",
+  "description": "Feedback for a session with no trace rejects with not_found.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/feedback",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "sessionId": "session_test_missing",
+      "thumbs": "down"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "Session not found"
+      }
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "status": 404,
+      "code": "not_found",
+      "retryable": false,
+      "message": "LittleDB POST /feedback → HTTP 404: Session not found"
+    }
+  }
+}

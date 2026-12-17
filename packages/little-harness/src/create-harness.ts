@@ -1,3 +1,4 @@
+import { prepareContext } from "./execution/generate-harness.js";
 import { validateContextPolicy } from "./context-policy/policy.js";
 import type { ToolSet } from "ai";
 import { resolveDynamicWorkflows } from "./dynamic-workflows/config.js";
@@ -9,6 +10,7 @@ import { resolveHarnessMemory } from "./memory/memory.js";
 import { MEMORY_FILE_TOOL_NAMES } from "./memory/file-tools.js";
 import { SEARCH_FILES_TOOL_NAME } from "./memory/search.js";
 import { LOAD_SKILL_TOOL_NAME } from "./skills/load-skill-tool.js";
+import { agentDefinitions, modelBindings } from "./sub-agents/definitions.js";
 import { resolveTraceOptions } from "./trace/options.js";
 import {
   DEFAULT_MAX_CONCURRENT_WORKFLOW_RUNS,
@@ -19,6 +21,7 @@ import {
   HARNESS_CHECKPOINT_TOOL_NAMES,
   resolveCheckpointsOptions,
 } from "./checkpoints/tools.js";
+import { TRIGGER_TOOL_NAMES } from "./triggers/tools.js";
 import { DEFAULT_ASK_PERSON_TOOL_NAME } from "./human-input/tool.js";
 import type { HumanInputOptions } from "./human-input/types.js";
 import type { CreateHarnessOptions, Harness, HarnessWorkflowBudgets, PersistentDir, ResolvedHarnessConfig } from "./types.js";
@@ -45,16 +48,26 @@ export const DEFAULT_WORKFLOW_BUDGETS: HarnessWorkflowBudgets = {
 export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unknown>(
   options: CreateHarnessOptions<TTools, TExtraBody>,
 ): Harness<TTools, TExtraBody> {
+  if ("agents" in options) {
+    throw new HarnessInputError("The createHarness agents option was renamed to agentGroups.");
+  }
   const {
+    subAgents,
+    models,
     dynamicWorkflows: rawDynamicWorkflows,
-    agents: rawAgents,
+    agentGroups: rawAgentGroups,
     checkpoints: rawCheckpoints,
     humanInput: rawHumanInput,
+    triggers: rawTriggers,
     ...restOptions
   } = options;
   validateContextPolicy(options.contextPolicy);
   const userTools = (options.tools ?? {}) as TTools;
   assertSafeUserTools(userTools);
+  const triggers = resolveTriggers(rawTriggers);
+  if (triggers && TRIGGER_TOOL_NAMES.some(name => Object.hasOwn(userTools, name))) {
+    throw new HarnessInputError("Rename tools that collide with the trigger capability.");
+  }
   const humanInput = resolveHumanInput(rawHumanInput, userTools);
   validateMcpAuthConfig(options.mcp, [
     ...Object.keys(userTools),
@@ -84,6 +97,8 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
   const config: ResolvedHarnessConfig<TTools, TExtraBody> = {
     ...restOptions,
     tools: userTools,
+    subAgents: agentDefinitions(subAgents),
+    models: modelBindings(models),
     skills: options.skills ?? [],
     persistentDirs,
     memory: resolvedMemory.configs,
@@ -91,17 +106,32 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
     trace: resolveTraceOptions(options.trace, undefined),
     workflowBudgets: resolveWorkflowBudgets(options.workflowBudgets),
     ...(dynamicWorkflows ? { dynamicWorkflows } : {}),
-    ...(rawAgents === undefined ? {} : { agents: resolveAgentGroupsOptions(rawAgents) }),
+    ...(rawAgentGroups === undefined ? {} : { agentGroups: resolveAgentGroupsOptions(rawAgentGroups) }),
     ...(rawCheckpoints === undefined
       ? {}
       : { checkpoints: resolveCheckpointsOptions(rawCheckpoints) }),
     ...(humanInput === undefined ? {} : { humanInput }),
+    ...(triggers === undefined ? {} : { triggers }),
   };
 
   return {
     sessions: options.host.sessions,
     config,
+    prepareContext(options) {
+      return prepareContext({ ...options, harness: this });
+    },
   };
+}
+
+function resolveTriggers(input: CreateHarnessOptions["triggers"]): ResolvedHarnessConfig["triggers"] {
+  if (input === undefined || input === false) return undefined;
+  if (input === true) return { approval: "auto" };
+  if (input === null || typeof input !== "object" || Array.isArray(input) ||
+      Object.keys(input).some(key => key !== "approval") ||
+      (input.approval !== undefined && input.approval !== "auto" && input.approval !== "ask")) {
+    throw new HarnessInputError('triggers must be true, false, or an object with approval "auto" or "ask".');
+  }
+  return { approval: input.approval ?? "auto" };
 }
 
 function resolveWorkflowBudgets(overrides: Partial<HarnessWorkflowBudgets> | undefined): HarnessWorkflowBudgets {

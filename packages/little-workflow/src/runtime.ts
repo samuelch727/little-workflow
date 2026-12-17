@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { HarnessWorkflowToolStepObservation } from "@little-stack/harness";
+import type { AgentRunnerIO, HarnessWorkflowToolStepObservation, NamedAgent, ResolvedAgentRun, SnapshotDigest } from "@little-stack/harness";
+import { wrapLanguageModel } from "ai";
+import { agentModelSlot, agentModelSlots, isWorkflowAgentRunner, type WorkflowAgentRunner } from "./workflow-agents.js";
 import { getSchemaValidator as getAjv } from "./schema-validator.js";
 import { resolve as resolvePath } from "node:path";
 import type { IFileSystem } from "just-bash";
 import { runFilesFor, type RunFiles } from "./run-files.js";
+import { withWorkflowTriggerStep } from "./trigger-events.js";
 import { virtualStorageKey } from "./storage-identity.js";
 import { canonicalJson, sha256Digest } from "./canonical.js";
 import {
@@ -29,12 +32,14 @@ import {
   compileWorkflow,
   PlannerReuseUnchangedDecisionError,
   requestedOutputHashForWorkflow,
+  requestedOutputSchema,
   WorkflowCompileError,
   WorkflowInputValidationError,
   WorkflowMissingToolError,
   WorkflowSchemaValidationError,
   type CompilerLifecycleEvent,
   type CompilerRevision,
+  type CompilerOutputMode,
   type CompilableWorkflowDefinition,
   type OrchestrationRequest,
   type PlannerAdapter,
@@ -53,13 +58,19 @@ import type {
   MemoryConfig,
   Skill,
   RunResult,
+  PausedRunResult,
+  BeforeWorkflowStep,
+  WorkflowSuspension,
   RunTrigger,
   UnplannedRunResult,
   RunWorkflowRequest,
   WorkflowRunProgressEvent,
   WorkflowRunTarget,
 } from "./authoring.js";
-import type { LwirStep, LwirStepRepairConfig, LwirWorkflow, WorkflowVersion } from "./lwir.js";
+import { registerWorkflowVersion, validateLwirInputFields,
+  type AgentRunStep, type LwirStep, type LwirStepRepairConfig, type LwirWorkflow, type WorkflowVersion,
+} from "./lwir.js";
+import type { KeptWorkflowPlan } from "./workflow-content.js";
 import { materializeRunStateFromEvents } from "./run-state.js";
 import { isFixedPlanPlanner } from "./fixed-plan.js";
 import { runPlanFromEvents } from "./run-plan.js";
@@ -81,6 +92,8 @@ import {
 } from "@little-stack/harness/workflow-harness";
 import type { HarnessMcpConfig } from "@little-stack/harness";
 import {
+  agentSpecHash,
+  agentWireJson,
   resolveHarnessMcpGateway,
   type HarnessMcpCapabilityManifest,
   type ResolvedHarnessMcpGateway,
@@ -120,7 +133,7 @@ import {
   type MaterializedRunState,
   type RunId,
 } from "./world.js";
-import type { ToolPermissions } from "./permission.js";
+import { evaluateToolPermission, type ToolPermissions } from "./permission.js";
 import {
   buildReuseBrief,
   selectPlannerReuseCandidates,
@@ -167,6 +180,7 @@ export type RuntimeStepContext = {
   readonly workflowVersionId: string;
   readonly step: LwirStep;
   readonly stepPath: string;
+  readonly idempotencyKey: string;
   readonly attempt: number;
   readonly input: unknown;
   readonly resumingAttempt?: boolean;
@@ -192,6 +206,8 @@ export type ExecuteWorkflowVersionOptions = {
   readonly tools?: ToolRegistry;
   readonly mcp?: HarnessMcpConfig;
   readonly workerHarness?: Harness;
+  readonly agentRunner?: WorkflowAgentRunner;
+  readonly workflowAgents?: readonly NamedAgent[];
   readonly workerTools?: HarnessToolSet;
   readonly workflowId?: string;
   readonly workflowMemory?: MemoryConfig;
@@ -233,6 +249,10 @@ type RuntimeMcpContext = {
 };
 
 type ExecuteWorkflowVersionInternalOptions = ExecuteWorkflowVersionOptions & {
+  readonly beforeStep?: BeforeWorkflowStep;
+  readonly keptPlan?: boolean;
+  readonly label?: string;
+  readonly tags?: readonly string[];
   readonly observeToolStep?: ToolStepObserver | undefined;
   readonly resolvedMcp?: RuntimeMcpContext;
 };
@@ -271,6 +291,8 @@ type RunnableWorkflowDefinition = WorkflowRunTarget & CompilableWorkflowDefiniti
 type StepAdapterResult = {
   readonly result: RuntimeStepExecutionResult;
   readonly runtimeState: RuntimeState;
+  readonly assertCurrent?: () => Promise<void>;
+  readonly outputContract?: LwirStep["output"];
 };
 
 type StepExecutionScope = {
@@ -659,6 +681,14 @@ export async function executeWorkflowVersion(
     if (terminalReplay !== undefined) {
       return terminalReplay;
     }
+    const lwir = options.workflowVersion.lwir;
+    if (lwir?.metadata && lwir.input && lwir.output) {
+      await observeWorkflowDefinition(executionOptions.world, runId, {
+        id: lwir.metadata.name,
+        inputSchema: lwir.input.schema,
+        outputSchema: lwir.output.schema,
+      });
+    }
     return withRuntimeMcp(options.mcp, options, async (resolvedMcp) =>
       executeWorkflowVersionUnlocked(
         resolvedMcp === undefined
@@ -673,8 +703,22 @@ export async function executeWorkflowVersion(
   });
 }
 
+async function observeWorkflowDefinition(
+  world: LocalWorld,
+  runId: RunId,
+  definition: Parameters<NonNullable<LocalWorld["observeWorkflowDefinition"]>>[1],
+): Promise<void> {
+  try {
+    await world.observeWorkflowDefinition?.(runId, definition);
+  } catch { /* Optional observation cannot stop execution. */ }
+}
+
 type ToolStepObserver = (step: HarnessWorkflowToolStepObservation) => void;
 type ToolStepObservationOptions = { readonly observeToolStep?: ToolStepObserver | undefined };
+
+class WorkflowPause extends Error {
+  constructor(readonly stepPath: string) { super(`Paused before step '${stepPath}'.`); }
+}
 
 type RunWorkflowLegacyPlannerOptions<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget> =
   RunWorkflowRequest<TWorkflow> & ToolStepObservationOptions & { readonly planner?: PlannerAdapter };
@@ -689,7 +733,7 @@ export function resolveRunLabel(input: { runLabel?: string; defLabel?: string; i
 
 export async function runWorkflow<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget>(
   options: RunWorkflowRequest<TWorkflow> & ToolStepObservationOptions,
-): Promise<RunResult<InferWorkflowOutput<TWorkflow>>> {
+): Promise<RunResult<InferWorkflowOutput<TWorkflow>> | PausedRunResult> {
   return runWorkflowInternal(options, false);
 }
 
@@ -698,20 +742,20 @@ export async function runWorkflowWithLegacyPlannerAdapter<
 >(
   options: RunWorkflowLegacyPlannerOptions<TWorkflow>,
 ): Promise<RunResult<InferWorkflowOutput<TWorkflow>>> {
-  return runWorkflowInternal(options, true);
+  return runWorkflowInternal(options, true) as Promise<RunResult<InferWorkflowOutput<TWorkflow>>>;
 }
 
 async function runWorkflowInternal<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget>(
   requested: RunWorkflowLegacyPlannerOptions<TWorkflow>,
   allowLegacyPlannerAdapter: boolean,
-): Promise<RunResult<InferWorkflowOutput<TWorkflow>>> {
+): Promise<RunResult<InferWorkflowOutput<TWorkflow>> | PausedRunResult> {
   // How the run started goes on its own RunStarted, whichever path below records it.
-  const options = requested.trigger === undefined
+  let options = requested.trigger === undefined
     ? requested
     : { ...requested, world: worldWithRunTrigger(requested.world, requested.trigger) } as RunWorkflowLegacyPlannerOptions<TWorkflow>;
   if (!allowLegacyPlannerAdapter) {
     assertNoLegacyPlannerOption(options);
-    assertWorkflowModelsOption(options.workflows);
+    if (options.plan === undefined) assertWorkflowModelsOption(options.workflows);
   }
   if (options.maxOuterCycles !== undefined) {
     const v = options.maxOuterCycles;
@@ -724,7 +768,24 @@ async function runWorkflowInternal<TWorkflow extends WorkflowRunTarget = Workflo
   const workflow = options.workflows;
   assertSingleWorkflow(workflow);
 
+  if (options.beforeStep !== undefined) {
+    const hook = options.beforeStep;
+    let stopped = false;
+    // In a parallel group, a stop also prevents other branches from starting new work.
+    options = { ...options, beforeStep: async (step) => {
+      if (stopped) return "pause";
+      const action = await hook(step);
+      if (action === "pause" || (step.suspension && action !== "release")) stopped = true;
+      return stopped ? "pause" : action;
+    } };
+  }
   if ((options.maxOuterCycles ?? 1) > 1) {
+    if (options.beforeStep !== undefined) {
+      throw new TypeError("A beforeStep hook requires a single workflow cycle.");
+    }
+    if (options.plan !== undefined) {
+      throw new TypeError("A kept plan requires a single workflow cycle.");
+    }
     let outerLoopPlanner = allowLegacyPlannerAdapter
       ? legacyPlannerAdapterFromRunWorkflowOptions(options) ??
         plannerAdapterFromWorkflowSupervise(workflow)
@@ -759,31 +820,69 @@ async function runWorkflowInternal<TWorkflow extends WorkflowRunTarget = Workflo
       tags: options.tags,
       workflowVersionReuseStrategy: options.workflowVersionReuseStrategy,
       mcp: options.mcp,
+      permissions: options.permissions,
       progress: options.progress,
     })) as Promise<RunResult<InferWorkflowOutput<TWorkflow>>>;
   }
 
   const runId = options.runId ?? `run_${randomUUID()}`;
-  return withRunPlan(workflow, withRunExecutionFence(options.world, runId, async () => {
-    const terminalReplay = await existingRunWorkflowTerminalReplay(
-      options.world,
-      runId,
-      options.input,
-      workflow,
-    );
-    if (terminalReplay !== undefined) {
-      return terminalReplay;
-    }
-    return withRuntimeMcp(options.mcp, options, async (resolvedMcp) =>
-      runWorkflowCycleUnfenced(
-        workflow,
-        applyRuntimeMcpToOptions(options, resolvedMcp),
+  return withRunExecutionFence(options.world, runId, async () => {
+    try {
+      if (options.plan !== undefined) {
+        const kept = restoreKeptWorkflowVersion(options.plan);
+        validateKeptWorkflowDefinition(workflow, kept, options.input);
+        const events = await options.world.listEvents(runId);
+        assertWorkflowVersionMatches(materializeRunStateFromEvents(runId, events), kept.id, kept.hash, events);
+        if (hasRunStartedEvent(events) && !runStartedWithKeptPlan(events)) {
+          throw new RuntimeIntegrityError("This run was started without a kept plan.");
+        }
+        const terminal = await existingRunWorkflowTerminalReplay(options.world, runId, options.input, workflow);
+        if (terminal !== undefined) return withRunPlan(workflow, Promise.resolve(terminal));
+        await observeWorkflowDefinition(options.world, runId, workflow);
+        const startedAt = Date.now();
+        const timeoutMs = timeoutMsFor(options.timeout);
+        return await withRunPlan(workflow, withRuntimeMcp(options.mcp, options, async (resolvedMcp) =>
+          executeRegisteredWorkflowVersion({
+            ...applyRuntimeMcpToOptions(options, resolvedMcp),
+            workflow,
+            runId,
+            startedAt,
+            timeoutMs,
+            workflowVersionId: kept.id,
+            keptVersion: kept,
+          }),
+        ));
+      }
+      const terminal = await existingRunWorkflowTerminalReplay(options.world, runId, options.input, workflow);
+      if (terminal !== undefined) return withRunPlan(workflow, Promise.resolve(terminal));
+      return await withRunPlan(workflow, withRuntimeMcp(options.mcp, options, async (resolvedMcp) =>
+        runWorkflowCycleUnfenced(
+          workflow,
+          applyRuntimeMcpToOptions(options, resolvedMcp),
+          runId,
+          undefined,
+          undefined,
+        ),
+      ));
+    } catch (error) {
+      if (!(error instanceof WorkflowPause)) throw error;
+      const { materialized: state, events } = await record(
+        await loadRuntimeState(options.world, runId),
+        options.world,
         runId,
-        undefined,
-        undefined,
-      )
-    );
-  })) as Promise<RunResult<InferWorkflowOutput<TWorkflow>>>;
+        { type: "RunPaused", payload: { stepPath: error.stepPath } },
+      );
+      return {
+        status: "paused",
+        runId,
+        workflowVersionId: state.workflowVersionId!,
+        nextStepPath: error.stepPath,
+        events,
+        usage: state.usage,
+        artifacts: state.artifacts,
+      } satisfies PausedRunResult;
+    }
+  }) as Promise<RunResult<InferWorkflowOutput<TWorkflow>> | PausedRunResult>;
 }
 
 /** Add `plan` to a single workflow's completed result, worked out from the run's events. */
@@ -907,6 +1006,7 @@ export type RunWorkflowCycleOptions = {
   readonly label?: string;
   /** Free-form tags stamped into RunStarted.payload.tags. */
   readonly tags?: readonly string[];
+  readonly permissions?: ToolPermissions;
   readonly progress?: (event: WorkflowRunProgressEvent) => void | Promise<void>;
 };
 
@@ -923,13 +1023,22 @@ function runtimeModelsForWorkflow(
 
 function runtimeWorkerConfigForWorkflow(
   workflow: CompilableWorkflowDefinition,
-): { readonly workerHarness: Harness } {
+): {
+  readonly workerHarness: Harness;
+  readonly agentRunner?: WorkflowAgentRunner;
+  readonly workflowAgents?: readonly NamedAgent[];
+} {
   const workerConfig = workflow.worker;
   const workerHarness = isRecord(workerConfig) && isHarness(workerConfig.harness)
     ? workerConfig.harness
     : workflowHarness;
 
-  return { workerHarness };
+  const agentRunner = workerConfig?.agentRunner;
+  return {
+    workerHarness,
+    ...(isWorkflowAgentRunner(agentRunner) ? { agentRunner } : {}),
+    workflowAgents: workflow.agents,
+  };
 }
 
 function isHarness(value: unknown): value is Harness {
@@ -1637,6 +1746,7 @@ type PlannerReuseCapabilityContext = {
   readonly tools?: ToolRegistry;
   readonly models: Record<string, unknown>;
   readonly workerHarness?: Harness;
+  readonly agentRunner?: WorkflowAgentRunner;
   readonly bashCapabilities?: BashCapabilities;
   readonly mcpCapabilities?: HarnessMcpCapabilityManifest;
 };
@@ -1674,6 +1784,15 @@ function plannerReuseCapabilityBlocks(
   const usesWorkerHarnessStep = requiresWorkerHarness || usesToolCall;
   const usesBashBackedWorkerStep = requiresWorkerHarness ||
     (usesToolCall && (priorWorkerHarnessId !== undefined || currentWorkerHarnessId !== undefined));
+  if (workflowUsesStepType(lwir, "agent.run")) {
+    if (!isWorkflowAgentRunner(currentCapabilities.agentRunner)) blocks.push("workflow agent runner unavailable");
+    const previous = propertyValue(capabilityManifest, "agents") ?? [];
+    const current = propertyValue(currentPlanningDefinitionSnapshot, "agents") ?? [];
+    if (canonicalJson(previous) !== canonicalJson(current)) blocks.push("workflow agents changed");
+    if (stringProperty(capabilityManifest, "agentPolicy") !== stringProperty(currentPlanningDefinitionSnapshot, "policy")) {
+      blocks.push("workflow agent policy changed");
+    }
+  }
   for (const toolName of stringArrayProperty(permissions, "tools")) {
     const currentPlanningTool = planningToolSnapshot(currentPlanningDefinitionSnapshot, toolName);
     if (
@@ -1881,7 +2000,7 @@ function plannerReuseDecisionRecordedPayload(options: {
   });
 }
 
-async function executePartialPlannerReuseReplay(options: {
+async function executeRegisteredWorkflowVersion(options: {
   readonly world: LocalWorld;
   readonly workflow: CompilableWorkflowDefinition;
   readonly input: unknown;
@@ -1897,6 +2016,11 @@ async function executePartialPlannerReuseReplay(options: {
   readonly resolvedMcp?: RuntimeMcpContext;
   readonly bash?: BashCapabilities;
   readonly workflowVersionId: string;
+  readonly keptVersion?: LockedRuntimeWorkflowVersion;
+  readonly label?: string;
+  readonly tags?: readonly string[];
+  readonly beforeStep?: BeforeWorkflowStep;
+  readonly permissions?: ToolPermissions;
   readonly progress?: (event: WorkflowRunProgressEvent) => void | Promise<void>;
   readonly observeToolStep?: ToolStepObserver | undefined;
 }): Promise<UnplannedRunResult<unknown>> {
@@ -1912,35 +2036,22 @@ async function executePartialPlannerReuseReplay(options: {
     [],
     workerSkills,
   );
-  const workflowVersion = await readStoredWorkflowVersion(
+  const workflowVersion = options.keptVersion ?? await readStoredWorkflowVersion(
     options.world,
     options.workflowVersionId,
   );
-  await appendPlannerReuseRegistrationIfMissing(
-    options.world,
-    options.runId,
-    workflowVersion as ExecuteWorkflowVersionOptions["workflowVersion"],
-  );
-  if (isSignalAborted(options.signal)) {
-    const result = await appendCancelledRun(
-      options.world,
-      options.runId,
-      "cancelled",
-      options.workflowVersionId,
-      options.parentRunId,
-    );
-    throw runFailedErrorFromRuntime(result, result.events, "cancelled");
+  if (options.keptVersion === undefined) {
+    await appendPlannerReuseRegistrationIfMissing(options.world, options.runId, workflowVersion);
   }
   const executionTimeoutMs = remainingTimeoutMs(options.timeoutMs, options.startedAt);
-  if (executionTimeoutMs !== undefined && executionTimeoutMs <= 0) {
+  const cancelled = isSignalAborted(options.signal) ? "cancelled"
+    : executionTimeoutMs !== undefined && executionTimeoutMs <= 0 ? "timeout"
+    : undefined;
+  if (options.keptVersion === undefined && cancelled !== undefined) {
     const result = await appendCancelledRun(
-      options.world,
-      options.runId,
-      "timeout",
-      options.workflowVersionId,
-      options.parentRunId,
+      options.world, options.runId, cancelled, options.workflowVersionId, options.parentRunId,
     );
-    throw runFailedErrorFromRuntime(result, result.events, "timeout");
+    throw runFailedErrorFromRuntime(result, result.events, cancelled);
   }
   const workerConfig = runtimeWorkerConfigForWorkflow(workflowForExecution);
   const executionCancellation = cancellationControllerFor(executionTimeoutMs, options.signal);
@@ -1952,7 +2063,7 @@ async function executePartialPlannerReuseReplay(options: {
     runId: options.runId,
     models: runtimeModelsForWorkflow(workflowForExecution),
     tools: options.tools,
-    ...(workerConfig.workerHarness === undefined ? {} : { workerHarness: workerConfig.workerHarness }),
+    ...workerConfig,
     workflowId: workflowForExecution.id,
     workflowMemory: workflowForExecution.memory,
     ...(workflowForExecution.policy === undefined ? {} : { workflowPolicy: workflowForExecution.policy }),
@@ -1962,10 +2073,20 @@ async function executePartialPlannerReuseReplay(options: {
     mcpCapabilities: options.mcpCapabilities,
     ...(options.parentRunId === undefined ? {} : { parentRunId: options.parentRunId }),
     maxAttempts: options.maxAttempts,
-    signal: executionCancellation.signal,
+    signal: cancelled === undefined ? executionCancellation.signal : AbortSignal.abort(
+      new DOMException(cancelled === "timeout" ? "Run timed out." : "Run was cancelled.",
+        cancelled === "timeout" ? "TimeoutError" : "AbortError"),
+    ),
     outerLoopId: options.outerLoopId,
+    permissions: options.permissions,
     ...(options.progress === undefined ? {} : { progress: options.progress }),
     observeToolStep: options.observeToolStep,
+    beforeStep: options.beforeStep,
+    ...(options.keptVersion === undefined ? {} : {
+      keptPlan: true,
+      label: resolveRunLabel({ runLabel: options.label, defLabel: stringProperty(options.workflow, "label"), id: options.workflow.id }),
+      tags: options.tags,
+    }),
   }, options.runId).finally(() => executionCancellation.dispose());
 
   if (runtimeResult.status === "failed") {
@@ -2015,6 +2136,7 @@ async function runWorkflowCycleUnfenced(
     readonly input: unknown;
     readonly planner?: PlannerAdapter;
     readonly tools?: ToolRegistry;
+    readonly beforeStep?: BeforeWorkflowStep;
     readonly mcpCapabilities?: HarnessMcpCapabilityManifest;
     readonly resolvedMcp?: RuntimeMcpContext;
     readonly maxAttempts?: number;
@@ -2034,6 +2156,7 @@ async function runWorkflowCycleUnfenced(
   promptNote: string | undefined,
   outerLoopId: string | undefined = undefined,
 ): Promise<UnplannedRunResult<unknown>> {
+    await observeWorkflowDefinition(options.world, runId, workflow);
     const startedAt = Date.now();
     const timeoutMs = timeoutMsFor(options.timeout);
     const existingTerminalFailure = await existingRunWorkflowTerminalFailure(
@@ -2053,6 +2176,19 @@ async function runWorkflowCycleUnfenced(
     );
     if (existingTerminalCompletion !== undefined) {
       return existingTerminalCompletion;
+    }
+    const existingEvents = await options.world.listEvents(runId);
+    if (runStartedWithKeptPlan(existingEvents)) {
+      const state = materializeRunStateFromEvents(runId, existingEvents);
+      if (state.workflowVersionId === undefined) throw new RuntimeIntegrityError("Kept run is missing its WorkflowVersion.");
+      const stored = await readStoredWorkflowVersion(options.world, state.workflowVersionId);
+      assertLockedWorkflowVersion(stored);
+      validateKeptWorkflowDefinition(workflow, stored, options.input);
+      return executeRegisteredWorkflowVersion({
+        ...options, workflow, runId, startedAt, timeoutMs, outerLoopId,
+        workflowVersionId: stored.id,
+        keptVersion: stored,
+      });
     }
     if (isSignalAborted(options.signal)) {
       const result = await appendCancelledRun(
@@ -2074,12 +2210,13 @@ async function runWorkflowCycleUnfenced(
       );
       throw runFailedErrorFromRuntime(result, result.events, "timeout");
     }
-    const partialReuseWorkflowVersionId = plannerReuseRecordedWorkflowVersionId(
-      await options.world.listEvents(runId),
-      options.input,
-    );
+    const pausedVersion = existingEvents.some(event => event.type === "RunPaused")
+      ? materializeRunStateFromEvents(runId, existingEvents).workflowVersionId
+      : undefined;
+    const partialReuseWorkflowVersionId = pausedVersion ??
+      plannerReuseRecordedWorkflowVersionId(existingEvents, options.input);
     if (partialReuseWorkflowVersionId !== undefined) {
-      return executePartialPlannerReuseReplay({
+      return executeRegisteredWorkflowVersion({
         world: options.world,
         workflow,
         input: options.input,
@@ -2095,8 +2232,10 @@ async function runWorkflowCycleUnfenced(
         resolvedMcp: options.resolvedMcp,
         bash: options.bash,
         workflowVersionId: partialReuseWorkflowVersionId,
+        permissions: options.permissions,
         progress: options.progress,
         observeToolStep: options.observeToolStep,
+        beforeStep: options.beforeStep,
       });
     }
     if (options.planner === undefined && workflow.planner === undefined) {
@@ -2186,7 +2325,7 @@ async function runWorkflowCycleUnfenced(
     const reuseCapabilities = (): PlannerReuseCapabilityContext => ({
       tools: options.tools,
       models: runtimeModelsForWorkflow(workflowForCompile),
-      workerHarness: runtimeWorkerConfigForWorkflow(workflowForCompile).workerHarness,
+      ...runtimeWorkerConfigForWorkflow(workflowForCompile),
       bashCapabilities,
       mcpCapabilities: options.mcpCapabilities,
     });
@@ -2235,6 +2374,7 @@ async function runWorkflowCycleUnfenced(
           "uncompiled",
           options.world,
           compileWorkflow(workflowForCompile, {
+            ...(options.beforeStep !== undefined && { supportsSuspension: true }),
             input: options.input,
             ...(options.planner === undefined ? {} : { planner: options.planner }),
             tools: options.tools,
@@ -2393,7 +2533,7 @@ async function runWorkflowCycleUnfenced(
         runId,
         models: runtimeModels,
         tools: options.tools,
-        ...(workerConfig.workerHarness === undefined ? {} : { workerHarness: workerConfig.workerHarness }),
+        ...workerConfig,
         workflowId: workflowForCompile.id,
         workflowMemory: workflowForCompile.memory,
         ...(workflowForCompile.policy === undefined ? {} : { workflowPolicy: workflowForCompile.policy }),
@@ -2408,6 +2548,7 @@ async function runWorkflowCycleUnfenced(
         ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
         ...(options.progress === undefined ? {} : { progress: options.progress }),
         observeToolStep: options.observeToolStep,
+        beforeStep: options.beforeStep,
       }, runId).finally(() => executionCancellation.dispose());
 
       if (runtimeResult.status === "failed") {
@@ -2501,7 +2642,7 @@ async function runWorkflowCycleUnfenced(
       runId,
       models: runtimeModels,
       tools: options.tools,
-      ...(workerConfig.workerHarness === undefined ? {} : { workerHarness: workerConfig.workerHarness }),
+      ...workerConfig,
       workflowId: workflowForCompile.id,
       workflowMemory: workflowForCompile.memory,
       ...(workflowForCompile.policy === undefined ? {} : { workflowPolicy: workflowForCompile.policy }),
@@ -2516,6 +2657,7 @@ async function runWorkflowCycleUnfenced(
       ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
       ...(options.progress === undefined ? {} : { progress: options.progress }),
       observeToolStep: options.observeToolStep,
+      beforeStep: options.beforeStep,
     }, runId).finally(() => executionCancellation.dispose());
 
     if (runtimeResult.status === "failed") {
@@ -2920,7 +3062,7 @@ function terminalRunWorkflowCauseCode(
   return undefined;
 }
 
-function authoredWorkflowOutputSchema(
+export function authoredWorkflowOutputSchema(
   workflow: CompilableWorkflowDefinition,
 ): NormalizedSchemaDescriptor {
   const output = normalizeOutputMode(workflow.output ?? {
@@ -3472,10 +3614,7 @@ async function executeWorkflowVersionUnlocked(
 
   if (events.length === 0) {
     validateRunInputAgainstLwirSchema(lockedWorkflowVersion.lwir, options.input);
-    assertWorkflowVersionInputMatches(
-      lockedWorkflowVersion,
-      options.input,
-    );
+    if (!options.keptPlan) assertWorkflowVersionInputMatches(lockedWorkflowVersion, options.input);
     events = await appendRunStartEvents(options, runId, workflowVersionId);
   }
 
@@ -3491,10 +3630,7 @@ async function executeWorkflowVersionUnlocked(
       validateRunInputAgainstLwirSchema(lockedWorkflowVersion.lwir, options.input);
       const reuseDecision = plannerReuseUnchangedDecisionFor(events, workflowVersionId);
       if (reuseDecision === undefined) {
-        assertWorkflowVersionInputMatches(
-          lockedWorkflowVersion,
-          options.input,
-        );
+        if (!options.keptPlan) assertWorkflowVersionInputMatches(lockedWorkflowVersion, options.input);
       } else {
         assertPlannerReuseDecisionInputHashMatches(
           reuseDecision,
@@ -3552,10 +3688,13 @@ async function executeWorkflowVersionUnlocked(
       ...options,
       workflowVersion: lockedWorkflowVersion,
     }, {
-      strictWorkerHarnessPresence: events.some((event) =>
+      strictWorkerHarnessPresence: options.keptPlan || events.some((event) =>
         event.type === "PlannerReuseDecisionRecorded"
       ),
     });
+    if (options.keptPlan) {
+      assertKeptPlanCapabilities({ ...options, workflowVersion: lockedWorkflowVersion });
+    }
     assertWorkflowStepIdsSafe(options.workflowVersion.lwir.steps);
     const dagFinalStep = finalOutputStep(options.workflowVersion.lwir.steps);
     assertTerminalOutputContractCompatible(options.workflowVersion.lwir, dagFinalStep);
@@ -3566,6 +3705,8 @@ async function executeWorkflowVersionUnlocked(
     const remaining = new Set(
       allSteps.map((step) => step.id).filter((stepId) => !completedForNeeds.has(stepId)),
     );
+
+    restorePausedDecisionRoutes(allSteps, events, remaining);
 
     // For replay: if a decision step committed a routing target that hasn't started its next
     // visit, prime the forced-next pointer so the scheduler resumes at the correct step.
@@ -3729,7 +3870,7 @@ async function executeWorkflowVersionUnlocked(
 
     return runResult(runId, workflowVersionId, state, runtimeState.events);
   } catch (error) {
-    if (isReplayIntegrityError(error)) {
+    if (error instanceof WorkflowPause || isReplayIntegrityError(error)) {
       throw error;
     }
     runtimeState = await loadRuntimeState(options.world, runId);
@@ -3775,10 +3916,13 @@ function assertWorkflowVersionExecutionCapabilitiesCompatible(
     );
   }
 
+  const lwir = options.workflowVersion.lwir;
+  if (workflowUsesStepType(lwir, "agent.run") && !isWorkflowAgentRunner(options.agentRunner)) {
+    throw new RuntimeCapabilityDriftError("capability_drift: agent.run requires a bound worker.agentRunner.");
+  }
   if (!strictWorkerHarnessPresence) {
     return;
   }
-  const lwir = options.workflowVersion.lwir;
   const priorWorkerHarnessId = stringProperty(
     propertyValue(capabilityManifest, "workerHarness"),
     "harnessId",
@@ -4131,6 +4275,85 @@ function isErrno(error: unknown, code: string): error is NodeJS.ErrnoException {
   return isRecord(error) && error.code === code;
 }
 
+function restoreKeptWorkflowVersion(plan: KeptWorkflowPlan): LockedRuntimeWorkflowVersion {
+  if (!isRecord(plan) || plan.format !== 1) throw new TypeError("Unsupported kept workflow plan format.");
+  const sha256 = /^sha256:[a-f0-9]{64}$/u;
+  if (typeof plan.inputShape !== "string" || !sha256.test(plan.inputShape) ||
+      typeof plan.outputShape !== "string" || !sha256.test(plan.outputShape)) {
+    throw new TypeError("Kept workflow plan requires input and output shape hashes.");
+  }
+  const lock = workflowVersionLockEnvelope(JSON.parse(canonicalJson(plan.lock)));
+  const version = registerWorkflowVersion(plan.lwir);
+  if (plan.hash !== version.hash || plan.hash !== lock.lwirHash) {
+    throw new RuntimeIntegrityError("Kept workflow plan LWIR hash mismatch.");
+  }
+  if (sha256Digest(plan.planningInput) !== lock.inputHash ||
+      sha256Digest(concreteInputStructure(plan.planningInput)) !== lock.plannedInputStructureHash ||
+      sha256Digest(lock.plannedInputStructure) !== lock.plannedInputStructureHash) {
+    throw new RuntimeIntegrityError("Kept workflow plan planning input does not match its lock.");
+  }
+  if (sha256Digest(version.lwir.input.schema) !== lock.inputSchemaHash ||
+      sha256Digest(lock.requestedOutput) !== lock.requestedOutputHash ||
+      sha256Digest(requestedOutputSchema(lock.requestedOutput as CompilerOutputMode)) !== sha256Digest(version.lwir.output.schema)) {
+    throw new RuntimeIntegrityError("Kept workflow plan schema does not match its lock.");
+  }
+  validateRunInputAgainstLwirSchema(version.lwir, plan.planningInput);
+  const findings = validateLwirInputFields(version.lwir.steps, version.lwir.input.schema);
+  if (findings.length > 0) {
+    throw new RuntimeIntegrityError(`Invalid kept workflow plan: ${findings.map(finding => finding.message).join(" ")}`);
+  }
+
+  const restored = {
+    ...version,
+    id: lock.workflowVersionId,
+    hash: lock.workflowVersionHash,
+    lwirVersionId: version.id,
+    lwirHash: version.hash,
+    lock,
+  };
+  assertLockedWorkflowVersion(restored);
+  return restored;
+}
+
+function validateKeptWorkflowDefinition(
+  workflow: CompilableWorkflowDefinition,
+  version: LockedRuntimeWorkflowVersion,
+  input: unknown,
+): void {
+  if (workflow.id !== version.lwir.metadata.name ||
+      sha256Digest(normalizeSchema(workflow.inputSchema ?? true)) !== version.lock.inputSchemaHash ||
+      canonicalJson(authoredWorkflowOutputSchema(workflow)) !== canonicalJson(version.lwir.output.schema)) {
+    throw new RuntimeIntegrityError("Kept workflow plan does not match the workflow name or schemas.");
+  }
+  // RunStarted records a JSON value, including null. Reject values that could not be replayed.
+  canonicalJson(input);
+  validateRunInputAgainstLwirSchema(version.lwir, input);
+}
+
+function runStartedWithKeptPlan(events: readonly EventEnvelope[]): boolean {
+  return events.find(event => event.type === "RunStarted")?.payload.keptPlan === true;
+}
+
+function assertKeptPlanCapabilities(
+  options: ExecuteWorkflowVersionInternalOptions & { readonly workflowVersion: LockedRuntimeWorkflowVersion },
+): void {
+  const { workflowVersion } = options;
+  for (const slot of workflowVersion.lwir.permissions?.models ?? []) {
+    if (options.models === undefined || !Object.hasOwn(options.models, slot)) {
+      throw new RuntimeCapabilityDriftError(`capability_drift: model '${slot}' is not available for the kept workflow plan.`);
+    }
+    assertModelCapabilityLock(workflowVersion, slot, options.models[slot]);
+  }
+  for (const name of workflowVersion.lwir.permissions?.tools ?? []) {
+    const descriptor = toolDescriptorFromRegistry(options.tools, name);
+    if (descriptor === undefined || typeof options.tools?.get(name)?.execute !== "function") {
+      throw new RuntimeCapabilityDriftError(`capability_drift: tool '${name}' is not available for the kept workflow plan.`);
+    }
+    assertToolCapabilityLockFromDescriptor(workflowVersion, name, descriptor);
+    assertToolApprovalSupportedFromDescriptor(name, descriptor);
+  }
+}
+
 function assertLockedWorkflowVersion(
   workflowVersion: ExecuteWorkflowVersionOptions["workflowVersion"],
 ): asserts workflowVersion is LockedRuntimeWorkflowVersion {
@@ -4146,7 +4369,7 @@ function assertLockedWorkflowVersion(
 }
 
 async function appendRunStartEvents(
-  options: ExecuteWorkflowVersionOptions,
+  options: ExecuteWorkflowVersionInternalOptions,
   runId: RunId,
   workflowVersionId: string,
 ): Promise<readonly EventEnvelope[]> {
@@ -4162,6 +4385,7 @@ async function appendRunStartEvents(
       input: options.input,
       parentRunId: options.parentRunId,
       outerLoopId: options.outerLoopId,
+      ...(options.keptPlan ? { keptPlan: true, label: options.label, tags: options.tags } : {}),
     }),
   });
   return runtimeState.events;
@@ -4517,7 +4741,7 @@ function compilerLifecycleEventInput(event: CompilerLifecycleEvent): EventInput 
 
 
 async function appendRunStartedEvent(
-  options: ExecuteWorkflowVersionOptions,
+  options: ExecuteWorkflowVersionInternalOptions,
   runId: RunId,
   workflowVersionId: string,
   events: readonly EventEnvelope[],
@@ -4536,6 +4760,7 @@ async function appendRunStartedEvent(
         input: options.input,
         parentRunId: options.parentRunId,
         outerLoopId: options.outerLoopId,
+        ...(options.keptPlan ? { keptPlan: true, label: options.label, tags: options.tags } : {}),
       }),
     },
   );
@@ -4979,7 +5204,7 @@ async function assertRunOutputArtifactValid(
 }
 
 async function executeStep(
-  options: ExecuteWorkflowVersionOptions,
+  options: ExecuteWorkflowVersionInternalOptions,
   runId: RunId,
   workflowVersionId: string,
   step: LwirStep,
@@ -5001,6 +5226,12 @@ async function executeStep(
     );
   }
   const stepPath = scope.stepPath ?? stepPathFor(step, parentPath, visitIndex);
+  const suspension = await suspensionForStep(options.world, step, currentState.materialized, scope);
+  if (suspension && options.beforeStep === undefined) {
+    throw new RuntimeConfigError("Wait and approval steps require a host suspension handler.");
+  }
+  const action = await options.beforeStep?.({ runId, step, stepPath, ...(suspension && { suspension }) });
+  if (action === "pause" || (suspension && action !== "release")) throw new WorkflowPause(stepPath);
 
   if (!Object.hasOwn(currentState.materialized.steps, stepPath)) {
     const event = {
@@ -5056,6 +5287,7 @@ async function executeStep(
       workflowVersionId,
       step,
       stepPath,
+      idempotencyKey: `${runId}:${stepPath}`,
       attempt,
       input,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -5095,16 +5327,17 @@ async function executeStep(
         stepPath,
         attempt,
         finalStepPath,
-        outputContract,
+        adapterResult.outputContract ?? outputContract,
         result,
         currentState,
+        adapterResult.assertCurrent,
       );
     } catch (error) {
-      if (isReplayIntegrityError(error)) {
+      if (error instanceof WorkflowPause || isReplayIntegrityError(error)) {
         throw error;
       }
       currentState = await loadRuntimeState(options.world, runId);
-      const retriable = !isTerminalRuntimeCause(error) && attempt < maxAttempts;
+      const retriable = step.uses !== "agent.run" && !isTerminalRuntimeCause(error) && attempt < maxAttempts;
       const event = {
         type: "StepFailed",
         payload: {
@@ -5170,8 +5403,10 @@ async function finalizeStepSuccess(
   outputContract: LwirStep["output"],
   result: RuntimeStepExecutionResult,
   runtimeState: RuntimeState,
+  assertCurrent?: () => Promise<void>,
 ): Promise<RuntimeState> {
-  const output = normalizeStepOutputForContract(result.output, outputContract);
+  await assertCurrent?.();
+  const output = step.uses === "agent.run" ? result.output : normalizeStepOutputForContract(result.output, outputContract);
   validateStepOutput(step, output, outputContract);
   if (stepPath === finalStepPath) {
     validateWorkflowOutput(options.workflowVersion.lwir, output);
@@ -5216,6 +5451,7 @@ async function finalizeStepSuccess(
     attempt,
     scheduledBranchPathsFor(currentState.events, stepPath, attempt),
   );
+  await assertCurrent?.();
   const completedEvent = {
     type: "StepCompleted",
     payload: stripUndefined({
@@ -5702,6 +5938,9 @@ async function executeStepAdapter(
   if (step.uses === "ai.generate") {
     return executeAiStep(options, step, context, runtimeState, outputContract);
   }
+  if (step.uses === "agent.run") {
+    return executeAgentStep(options, step as AgentRunStep, context, runtimeState);
+  }
   if (step.uses === "tool.call") {
     observeToolStep(options, context.stepPath, context.attempt, "input", context.input);
     const harnessResult = await maybeExecuteDirectStepWithWorkerHarness(
@@ -5735,6 +5974,9 @@ async function executeStepAdapter(
   if (step.uses === "decision") {
     return executeDecisionStep(options, step, context, runtimeState);
   }
+  if (step.uses === "wait" || step.uses === "approval") {
+    return { runtimeState, result: { output: null } };
+  }
   throw new Error(`Unsupported serial runtime step type: ${step.uses}.`);
 }
 
@@ -5760,6 +6002,10 @@ async function maybeExecuteDirectStepWithWorkerHarness(
     options.tools,
     context.input,
   );
+  // Scope and validate the input before asking, and apply policy even to custom workers.
+  const toolName = step.uses === "tool.call" ? toolNameForStep(step) : undefined;
+  const permissions = toolName === undefined ? options.permissions
+    : await authorizeToolStep(options.permissions, toolName, context.input, context.signal);
   const allowedTools = Object.keys(scopedTools).sort();
   const lock = workflowVersionLock(options.workflowVersion);
   const workflowDefinitionHash = lock?.workflowDefinitionHash ??
@@ -5811,7 +6057,7 @@ async function maybeExecuteDirectStepWithWorkerHarness(
     abortSignal: context.signal ?? new AbortController().signal,
     bashCapabilities: options.bashCapabilities,
     // Inherited runtime policy (parent denies) for a delegated sub-run.
-    permissions: options.permissions,
+    permissions,
   });
 
   const taskVisitIndex = visitIndexFromStepPath(context.stepPath);
@@ -5875,7 +6121,7 @@ async function maybeExecuteDirectStepWithWorkerHarness(
       }),
       abortSignal: context.signal ?? new AbortController().signal,
       bashCapabilities: options.bashCapabilities,
-      permissions: options.permissions,
+      permissions,
     });
     taskResult = await runWorkerHarnessTaskWithSessionEvents(
       context.runId,
@@ -6329,7 +6575,7 @@ async function executeDecisionStep(
 }
 
 async function executeParallelStep(
-  options: ExecuteWorkflowVersionOptions,
+  options: ExecuteWorkflowVersionInternalOptions,
   step: LwirStep,
   context: RuntimeStepContext,
   runtimeState: RuntimeState,
@@ -6526,7 +6772,7 @@ async function executeParallelStep(
           },
         });
       } catch (error) {
-        if (isReplayIntegrityError(error)) {
+        if (error instanceof WorkflowPause || isReplayIntegrityError(error)) {
           if (fatalCause === undefined) {
             fatalCause = error;
           }
@@ -6640,7 +6886,7 @@ async function executeParallelStep(
 }
 
 async function executeParallelBranch(
-  options: ExecuteWorkflowVersionOptions,
+  options: ExecuteWorkflowVersionInternalOptions,
   parentContext: RuntimeStepContext,
   parallelStep: LwirStep,
   branch: ParallelBranch,
@@ -6664,6 +6910,7 @@ async function executeParallelBranch(
     branchSteps.map((step) => step.id).filter((stepId) => !completedForNeeds.has(stepId)),
   );
   let currentState = runtimeState;
+  restorePausedDecisionRoutes(branchSteps, runtimeState.events, remaining, branch.branchPath);
 
   // For crash-and-resume: prime forced routing from the last committed decision in this branch.
   let forcedNextStepId: string | null = pendingDecisionTargetForScope(
@@ -7102,6 +7349,7 @@ async function assertCompletedParallelReplayMatchesInput(
         workflowVersionId,
         step,
         stepPath: step.id,
+        idempotencyKey: `${runId}:${step.id}`,
         attempt,
         input: options.input,
       },
@@ -7512,6 +7760,205 @@ async function executeAiStep(
   );
 }
 
+async function executeAgentStep(
+  options: ExecuteWorkflowVersionOptions,
+  step: AgentRunStep,
+  context: RuntimeStepContext,
+  runtimeState: RuntimeState,
+): Promise<StepAdapterResult> {
+  const host = options.agentRunner;
+  if (!isWorkflowAgentRunner(host)) throw new RuntimeCapabilityDriftError("agent.run requires a bound worker.agentRunner.");
+  const signal = context.signal ?? new AbortController().signal;
+  const { lwir } = options.workflowVersion;
+  const manifest = propertyValue(propertyValue(options.workflowVersion, "lock"), "capabilityManifest");
+  const pinnedAgents = propertyValue(manifest, "agents");
+  const reference = step.with.agent;
+  const name = typeof reference === "string" ? reference : undefined;
+  const spec = typeof reference === "string"
+    ? (Array.isArray(pinnedAgents) ? (pinnedAgents as NamedAgent[]).find((agent) => agent.name === reference) : undefined)
+    : reference;
+  if (spec === undefined) throw new RuntimeCapabilityDriftError(`Agent '${name}' is missing from the WorkflowVersion lock.`);
+
+  const slots = agentModelSlots(propertyValue(manifest, "models"));
+  const selected = step.with.model === undefined
+    ? agentModelSlot(spec.model, slots)
+    : slots.find((slot) => slot.slotId === step.with.model);
+  if (selected === undefined) throw new RuntimeCapabilityDriftError("agent.run has no installed model slot.");
+  const modelSlot = selected.slotId;
+  const modelBinding = options.models?.[modelSlot];
+  const model = isModelSlot(modelBinding) ? modelBinding.aiSdkModel : modelBinding;
+  const policy = stringProperty(manifest, "agentPolicy");
+  const toolNames = [...new Set(spec.tools ?? [])].sort();
+
+  function toolDescriptor(name: string) {
+    assertAllowedTool(lwir, name);
+    const descriptor = toolDescriptorFromRegistry(options.tools, name);
+    if (descriptor === undefined) throw new RuntimeCapabilityDriftError(`Agent tool '${name}' is not installed.`);
+    assertToolCapabilityLockFromDescriptor(options.workflowVersion, name, descriptor);
+    return descriptor;
+  }
+
+  function assertInstalled(): void {
+    assertNotCancelled(signal);
+    if (options.workflowPolicy !== policy) throw new RuntimeCapabilityDriftError("Workflow agent policy changed.");
+    if (name !== undefined) {
+      const live = options.workflowAgents?.find((agent) => agent.name === name);
+      if (!lwir.permissions?.agents?.includes(name) || live === undefined || canonicalJson(live) !== canonicalJson(spec)) {
+        throw new RuntimeCapabilityDriftError(`Agent '${name}' does not match the installed WorkflowVersion capability.`);
+      }
+    }
+    assertAllowedModel(lwir, modelSlot);
+    if (!Object.hasOwn(options.models ?? {}, modelSlot) || options.models?.[modelSlot] !== modelBinding) {
+      throw new RuntimeCapabilityDriftError(`Agent model slot '${modelSlot}' changed or is unavailable.`);
+    }
+    assertModelCapabilityLock(options.workflowVersion, modelSlot, modelBinding);
+    for (const toolName of toolNames) {
+      toolDescriptor(toolName);
+      if (evaluateToolPermission(options.permissions?.ruleset ?? [], toolName) === "deny") {
+        throw new RuntimeCapabilityDriftError(`Agent tool '${toolName}' is denied by the current grant.`);
+      }
+    }
+  }
+  assertInstalled();
+
+  const specHash = agentSpecHash(spec);
+  const selectedId = selected.providerId === undefined || selected.modelId === undefined
+    ? modelSlot
+    : selected.modelId.startsWith(`${selected.providerId}/`) ? selected.modelId : `${selected.providerId}/${selected.modelId}`;
+  const binding = {
+    id: selectedId,
+    bindingHash: sha256Digest(modelIdentityFor(modelSlot, model)) as SnapshotDigest,
+  };
+  const selectedModel: ResolvedAgentRun["model"] = step.with.model !== undefined
+    ? { ...binding, from: "call" }
+    : spec.model === modelSlot && modelSlot !== selectedId
+      ? { ...binding, from: "role", role: modelSlot, selectedBy: "agent" }
+      : { ...binding, from: "agent" };
+  const run: ResolvedAgentRun = {
+    kind: "run",
+    runId: sha256Digest({
+      version: "lw.agent-step.v1",
+      workflowVersionId: context.workflowVersionId,
+      runId: context.runId,
+      stepPath: context.stepPath,
+    }),
+    parent: { kind: "workflow", runId: context.runId, stepPath: context.stepPath },
+    depth: 1,
+    callSite: { door: "workflow_step", call: "c0" },
+    agent: name === undefined ? { inline: specHash } : { name },
+    specHash,
+    instructions: policy === undefined ? spec.instructions : `${policy}
+
+${spec.instructions}`,
+    tools: toolNames,
+    output: (step.output as ResolvedAgentRun["output"] | undefined) ?? spec.output ?? { mode: "text" },
+    model: selectedModel,
+    effort: {
+      level: step.with.effort ?? spec.effort ?? "default",
+      from: step.with.effort !== undefined ? "call" : spec.effort !== undefined ? "agent" : "default",
+    },
+    prompt: agentWireJson(context.input),
+    budgetUsd: null,
+  };
+
+  if (context.resumingAttempt && host.recover === undefined) {
+    throw new Error("agent.run error/unavailable (unreconciled occurrence).");
+  }
+  let assertCurrent: () => Promise<void>;
+  let outcome: Awaited<ReturnType<WorkflowAgentRunner["runner"]["run"]>> | undefined;
+  try {
+    const io = await host.bind(run, { workflowVersionId: context.workflowVersionId, model, modelSlot, signal });
+    assertCurrent = async () => {
+      assertNotCancelled(io.signal);
+      try {
+        await io.assertCurrent();
+      } catch (error) {
+        assertNotCancelled(signal);
+        assertNotCancelled(io.signal);
+        if (isTerminalRuntimeCause(error)) throw error;
+        throw new Error("agent.run error/unavailable.");
+      }
+      assertNotCancelled(io.signal);
+      assertInstalled();
+    };
+    let open = true;
+    const assertDispatchAllowed = async () => {
+      if (!open) throw new RuntimeCapabilityDriftError("Agent occurrence is closed.");
+      await assertCurrent();
+      if (!open) throw new RuntimeCapabilityDriftError("Agent occurrence is closed.");
+    };
+    const occurrenceSignal = combineAbortSignals(signal, io.signal) ?? signal;
+    const scopedIO: AgentRunnerIO = {
+      signal: occurrenceSignal,
+      assertCurrent: assertDispatchAllowed,
+      model: wrapLanguageModel({
+        model: io.model,
+        middleware: {
+          wrapGenerate: async ({ doGenerate }) => { await assertDispatchAllowed(); return doGenerate(); },
+          wrapStream: async ({ doStream }) => { await assertDispatchAllowed(); return doStream(); },
+        },
+      }),
+      async callTool(name, args) {
+        if (!toolNames.includes(name)) return { status: "error", reason: "denied" };
+        await assertDispatchAllowed();
+        const descriptor = toolDescriptor(name);
+        if (descriptor.needsApproval !== undefined && descriptor.needsApproval !== false) {
+          return { status: "error", reason: "denied" };
+        }
+        try {
+          validateToolInputFromDescriptor(name, descriptor, agentWireJson(args));
+        } catch {
+          return { status: "error", reason: "invalid_args" };
+        }
+        const policy = options.permissions;
+        if (evaluateToolPermission(policy?.ruleset ?? [], name) === "ask") {
+          if (await policy?.onAsk?.({ tool: name, args }) !== true) return { status: "error", reason: "denied" };
+        }
+        await assertDispatchAllowed();
+        const result = await io.callTool(name, args);
+        await assertDispatchAllowed();
+        return result;
+      },
+    };
+    try {
+      await assertCurrent();
+      outcome = await raceSignal(
+        () => context.resumingAttempt
+          ? host.recover!(run, { assertCurrent: assertDispatchAllowed, signal: occurrenceSignal })
+          : host.runner.run(run, scopedIO),
+        signal,
+      );
+    } finally {
+      open = false;
+    }
+    await assertCurrent();
+  } catch (error) {
+    assertNotCancelled(signal);
+    if (isTerminalRuntimeCause(error)) throw error;
+    throw new Error("agent.run error/unavailable.");
+  }
+  if (outcome === undefined) throw new Error("agent.run error/unavailable (unreconciled occurrence).");
+  if (outcome.status !== "ok") {
+    const message = `agent.run ${outcome.status}/${outcome.reason}.`;
+    if (outcome.reason === "invalid_output") throw new RuntimeStepSchemaError(message);
+    if (outcome.reason === "cancelled") throw new RuntimeCancellationError("cancelled", message);
+    throw new Error(message);
+  }
+  let output: ReturnType<typeof agentWireJson>;
+  try {
+    output = agentWireJson(outcome.output);
+    validateStepOutput(step, output, run.output);
+  } catch {
+    throw new RuntimeStepSchemaError("agent.run error/invalid_output.");
+  }
+  return {
+    runtimeState,
+    assertCurrent,
+    outputContract: run.output,
+    result: { output, metadata: { agentRunId: run.runId, repairAttempts: outcome.repairAttempts } },
+  };
+}
+
 function assertAllowedModel(workflow: LwirWorkflow, modelSlot: string): void {
   const allowedModels = workflow.permissions?.models ?? [];
   if (!allowedModels.includes(modelSlot)) {
@@ -7519,6 +7966,35 @@ function assertAllowedModel(workflow: LwirWorkflow, modelSlot: string): void {
       `capability_drift: model '${modelSlot}' is not allowed by this WorkflowVersion. Re-run runWorkflow() to compile a fresh WorkflowVersion against the current capability set.`,
     );
   }
+}
+
+async function authorizeToolStep(
+  policy: ToolPermissions | undefined,
+  tool: string,
+  args: unknown,
+  signal: AbortSignal | undefined,
+): Promise<ToolPermissions | undefined> {
+  if (policy === undefined) return undefined;
+  const action = evaluateToolPermission(policy.ruleset, tool);
+  if (action === "deny") throw new RuntimeCapabilityDriftError(`Tool '${tool}' denied by workflow permissions.`);
+  if (action === "allow") return policy;
+  if (policy.onAsk === undefined) {
+    throw new RuntimeConfigError(`Tool '${tool}' requires approval but no approval callback is configured.`);
+  }
+  const approvedArgs = args === undefined ? undefined : canonicalJson(args);
+  const approved = await raceSignal(() => policy.onAsk!({ tool, args }), signal);
+  if (approved !== true) throw new RuntimeConfigError(`Tool '${tool}' approval declined.`);
+  if (evaluateToolPermission(policy.ruleset, tool) === "deny") {
+    throw new RuntimeCapabilityDriftError(`Tool '${tool}' denied by workflow permissions.`);
+  }
+  // The worker may check again, including after delegating to the default harness.
+  // Reuse the approval only for the input the caller actually authorized.
+  return {
+    get ruleset() { return policy.ruleset; },
+    async onAsk(request) {
+      return request.tool === tool && approvedArgs === (request.args === undefined ? undefined : canonicalJson(request.args));
+    },
+  };
 }
 
 async function executeToolStep(
@@ -7550,6 +8026,8 @@ async function executeToolStep(
   validateToolInputFromDescriptor(toolName, descriptor, context.input);
   assertToolApprovalSupportedFromDescriptor(toolName, descriptor);
 
+  await authorizeToolStep(options.permissions, toolName, context.input, context.signal);
+
   let currentState = await record(runtimeState, options.world, context.runId, {
     type: "ToolCallStarted",
     payload: {
@@ -7561,7 +8039,7 @@ async function executeToolStep(
   });
   assertNotCancelled(options.signal);
   const output = await raceSignal(
-    () => toolHandler(context.input, context),
+    () => withWorkflowTriggerStep(context.runId, context.stepPath, () => toolHandler(context.input, context)),
     options.signal,
   );
   assertNotCancelled(options.signal);
@@ -8322,6 +8800,37 @@ function transitiveDownstreamOf(steps: readonly LwirStep[], rootId: string): Set
  * to prevent cross-scope contamination when a parallel branch decision happens to name
  * the same step id as a top-level step.
  */
+/** Restore decisions that had already removed alternatives before pausing the scheduler. */
+function restorePausedDecisionRoutes(
+  steps: readonly LwirStep[],
+  events: readonly EventEnvelope[],
+  remaining: Set<string>,
+  branchPath?: string,
+): void {
+  if (!events.some(event => event.type === "RunPaused")) return;
+  const prefix = branchPath === undefined ? "" : `${branchPath}.`;
+  const decisions = new Map(steps.filter(step => step.uses === "decision").map(step => [step.id, step]));
+  for (let index = events.length - 1; index >= 0 && decisions.size > 0; index -= 1) {
+    const event = events[index];
+    if (event?.type !== "StepCompleted") continue;
+    const id = stringProperty(event.payload, "stepId");
+    if (id === undefined) continue;
+    const decision = decisions.get(id);
+    if (decision === undefined) continue;
+    const stepPath = stringProperty(event.payload, "stepPath")?.replace(/\.visit\[\d+\]$/u, "");
+    const chosen = stringProperty(event.payload.output, "chosen");
+    if (stepPath !== `${prefix}${id}` || chosen === undefined) continue;
+    decisions.delete(id);
+    const config = configFor(decision);
+    const alternatives = Array.isArray(config.cases)
+      ? config.cases.map(entry => stringProperty(entry, "to"))
+      : [];
+    for (const alternative of [...alternatives, config.default]) {
+      if (typeof alternative === "string" && alternative !== chosen) remaining.delete(alternative);
+    }
+  }
+}
+
 function pendingDecisionTarget(
   steps: readonly LwirStep[],
   state: MaterializedRunState,
@@ -8455,6 +8964,23 @@ function artifactRefsForBranch(
   return [...refs];
 }
 
+async function suspensionForStep(
+  world: LocalWorld, step: LwirStep, state: MaterializedRunState, scope: StepExecutionScope,
+): Promise<WorkflowSuspension | undefined> {
+  if (step.uses === "wait") {
+    return typeof step.with?.until === "string"
+      ? { kind: "time", until: Date.parse(step.with.until) }
+      : { kind: "time", durationMs: step.with?.durationMs as number };
+  }
+  if (step.uses !== "approval") return undefined;
+  const message = step.with?.message;
+  const show = step.with?.show === undefined ? undefined : resolveExpressionValue(step.with.show, {
+    input: undefined,
+    steps: await stepOutputs(world, state, scope.branchPath, scope.allowedTopLevelStepIds),
+  });
+  return { kind: "approval", ...(typeof message === "string" && { message }), ...(show !== undefined && { show }) };
+}
+
 async function resolveStepInput(
   world: LocalWorld,
   step: LwirStep,
@@ -8475,7 +9001,7 @@ async function resolveStepInput(
     return resolveExpressionValue(step.input, expressionContext);
   }
   const config = step.with;
-  if (isRecord(config) && config.args !== undefined) {
+  if (step.uses !== "agent.run" && isRecord(config) && config.args !== undefined) {
     return resolveExpressionValue(config.args, expressionContext);
   }
   return scope.hasItem === true ? scope.item : workflowInput;

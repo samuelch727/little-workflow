@@ -31,7 +31,7 @@ The button beside the branch shows who is chatting. Select it to choose another 
 | --- | --- |
 | **A test user** | The default. LittleDB signs a 10-minute token for a test user of yours. It works on agents that [take signed users only](/docs/littledb/managed-agents/users#1-choose-anonymous-or-signed-users). |
 | **An anonymous visitor** | A new `anon:` ID, like a visitor who is not signed in. A signed-only agent refuses it. |
-| **A token from your backend** | Paste a `lut3.` token that [your backend made with `signUserToken`](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server). The agent sees that user, chats and files included. |
+| **A token from your backend** | Paste a signed user token that [your backend made with `signUserToken`](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server). The agent sees that user, chats and files included. |
 
 A test user needs member access to the project; viewers chat as a visitor or with a pasted token.
 Each member has their own test user, separate from every real user.

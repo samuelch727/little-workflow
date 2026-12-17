@@ -14,7 +14,7 @@ const setup = () => {
   const uploads = createPlanUploads(createTransport({ ...fake }), errors);
   return { fake, errors, uploads };
 };
-const puts = (fake: ReturnType<typeof fakeLittleDB>) => fake.requests.filter((r) => r.method === "PUT");
+const puts = (fake: ReturnType<typeof fakeLittleDB>) => fake.requests.filter((r) => r.method === "PUT" && r.path.startsWith("/v1/workflow-plans/"));
 
 describe("plan uploads", () => {
   it("defers reads, shares in-flight work, and flush includes queued reads", async () => {
@@ -44,7 +44,7 @@ describe("plan uploads", () => {
   });
   it.each([400, 413])("reports %s once, contains throwing onError, and never retries remembered refusal", async (status) => {
     const fake = fakeLittleDB();
-    fake.override((r) => r.method === "PUT" ? { status, body: { error: { code: "invalid" } } } : undefined);
+    fake.override((r) => r.method === "PUT" && r.path.startsWith("/v1/workflow-plans/") ? { status, body: { error: { code: "invalid" } } } : undefined);
     const errors = vi.fn((_error: unknown, _context: { operation: string }) => { throw new Error("caller error"); });
     const uploads = createPlanUploads(createTransport({ ...fake }), errors);
     uploads.enqueue(task());
@@ -57,7 +57,7 @@ describe("plan uploads", () => {
   });
   it("retries transient failure only on a later run and silently ignores missing plans", async () => {
     const { fake, errors, uploads } = setup();
-    fake.override((r) => r.method === "PUT" ? { status: 503, body: {} } : undefined);
+    fake.override((r) => r.method === "PUT" && r.path.startsWith("/v1/workflow-plans/") ? { status: 503, body: {} } : undefined);
     uploads.enqueue(task());
     await uploads.flush();
     expect(errors).toHaveBeenCalledTimes(1);

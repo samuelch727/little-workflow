@@ -61,16 +61,17 @@ The URL is public. Put it where your browser code can read it:
 NEXT_PUBLIC_AGENT_URL=https://agents.your-littledb.example/c/lc_example_dev
 ```
 
-A new agent allows any website (`*`) until you set a list. Allow your website's
-origin:
+A new agent requires signed users and starts with no allowed browser origins.
+Add your site's exact origin, including the scheme and any port.
 
 ```bash
 npx @little-stack/littledb@alpha origins support https://app.example.com
 ```
 
-To allow any website again, pass `'*'`. You can also change allowed websites
-under **Managed agents → support → Settings**. The origin list controls which
-pages may call the agent. It does not say who a person is: step 3 does that.
+You can also change access under **Managed agents → support → Settings**.
+Keep the agent set to **Signed users** while you follow step 3. For a site that
+deliberately accepts visitors without accounts, use `npx @little-stack/littledb@alpha settings set support --users anonymous --allowed-origins '["https://app.example.com"]'`
+with project write permission and replace the origin with your site's exact origin.
 
 ## 2. Build the chat in the browser
 
@@ -121,9 +122,9 @@ streams in. The same chat ID continues the same conversation, and a new ID
 starts a new one. LittleDB keeps the messages, so the page sends only the newest
 one.
 
-This chat already works. With no `user` option, the client makes an anonymous ID
-and keeps it in that browser. The agent sees the visitor as `anon:<random id>`.
-A site with no accounts can stop here.
+With no `user` option, the client makes an anonymous ID and keeps it in that
+browser. This version works after you explicitly choose anonymous access in step 1.
+For signed access, add the `user` option from step 3 before sending your first message.
 
 ## 3. Sign the person on your server
 
@@ -188,7 +189,7 @@ const agent = littleAgent(process.env.NEXT_PUBLIC_AGENT_URL!, {
 | --- | --- |
 | A token names one connection | The development URL and the production URL each need their own token. Taking `connection` from the URL, as above, keeps them in step. |
 | A token lasts 5 minutes by default | `expiresInSeconds` accepts up to one hour. The client asks for a fresh one before each request. |
-| An agent takes visitors until you say otherwise | To refuse anyone without a token, run `npx @little-stack/littledb@alpha users support signed`. |
+| New agents require signed users | To allow anonymous visitors, explicitly choose `--users anonymous` and list the exact browser origins. |
 
 [Users](/docs/littledb/managed-agents/users) covers the two modes, and how to
 list, export and delete a person's data. To give each person their own memory,
@@ -273,6 +274,66 @@ npx @little-stack/littledb@alpha deploy agents/support --branch dev -m "List the
 your page sends, so you can test a branch, a context and a user before the page
 exists.
 
+## Files from the user
+
+Send PNG, JPEG, WebP, GIF, or PDF files with a message. The agent's model
+needs to support the attached format. The model's reply is still text.
+
+```ts
+// Plain client, with files selected in a file picker.
+const chat = agent.chat({ id: chatId });
+await chat.send({ text: "What does this show?", files: Array.from(selectedFiles) });
+
+// AI SDK useChat, with a FileList from the same picker.
+const { sendMessage } = useChat({ id: chatId, transport: agent.transport() });
+await sendMessage({ text: "What does this show?", files: selectedFiles });
+```
+
+Use an empty string for a file-only message. The client uploads each file to the
+chat and sends the returned reference. For a separate uploader, call
+`agent.uploadFile(chatId, file)` to get the file part. A transport accepts those
+parts and the data URLs that AI SDK creates from a file picker. Pass the file
+itself when you have an external URL. If your page saves its own AI SDK message
+state, upload first and give `sendMessage` the resulting file parts so the page
+stores references too.
+
+By default, browsers with image decoding and canvas support shrink PNG,
+JPEG, and WebP images whose longest side exceeds 2,576 pixels. If the service
+reports a byte limit after refusing an upload, the browser tries to fit the
+image as a JPEG and retries once. Re-encoding drops embedded photo metadata
+such as location. The client remembers the reported limit for later uploads.
+For `chat.send`, it also uses that limit to fit all files in the message before
+uploading them. GIF and PDF uploads keep their original bytes.
+
+Set `resizeImages: false` in the `littleAgent` options or in an individual
+`uploadFile` call to send the original bytes and disable fitting. Use
+`resizeImages: { maxSide: 1600 }` to set the maximum image side in pixels.
+
+For a stored image part, use the same chat ID and client to read the attachment
+with the user's credentials. Revoke the object URL when the preview is removed.
+
+```ts
+const image = document.querySelector<HTMLImageElement>("#attachment-preview")!;
+const objectUrl = URL.createObjectURL(await agent.readFile(chatId, imagePart));
+image.src = objectUrl;
+// When the preview is removed:
+URL.revokeObjectURL(objectUrl);
+```
+
+A failed upload stops the message before it is sent. A PDF over the service's
+limit is refused. Use `LittleAgentError.code` to identify the refusal and read
+`LittleAgentError.maxBytes` for the limit in bytes when the service reports it.
+With `chat.send`, read these fields on `chat.errorDetails`.
+
+| Code | Meaning |
+| --- | --- |
+| `unsupported_attachment_type` | The service rejected the file format. |
+| `attachment_too_large` | A file or the combined files in a message exceed the service's size limit. |
+| `invalid_attachment` | The file reference is invalid for this chat. |
+| `attachments_unavailable` | Attachment support is unavailable for the turn. |
+| `model_cannot_read_images` | The agent's model cannot read image attachments. |
+| `model_cannot_read_pdfs` | The agent's model cannot read PDFs. |
+
 ## 6. Give the page tools
 
 An agent can call three kinds of tool:
@@ -332,7 +393,8 @@ such as a lost connection, are ordinary `Error` objects.
 ## A chat without React
 
 `agent.chat` is the same chat with no framework. It calls `onChange` as the
-reply streams.
+reply streams. The example assumes you explicitly enabled anonymous access for
+your site's origin. Use the `user` loader from step 3 for a signed-only agent.
 
 ```ts
 import { littleAgent, LittleAgentError } from "@little-stack/littledb/agents/client";

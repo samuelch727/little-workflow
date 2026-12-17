@@ -13,6 +13,7 @@ export type AgentEntry = {
   tools: readonly { name: string; file: string }[];
   workflows: readonly string[];
   schedules: readonly { name: string; file: string }[];
+  triggers?: Readonly<Record<string, Omit<import("@little-stack/harness/compiler").DeveloperTrigger, "files">>>;
   skills: readonly ({ name: string; module: string } | { name: string; files: Readonly<Record<string, string>> })[];
   instructions: string;
 };
@@ -33,6 +34,7 @@ export async function agentEntry(
   const instructions = await readText(sources.instructions);
   const entry = `${imports.join("\n")}\n` +
     `export default { harness: agent_module.default, managed: agent_module.managed, sandbox: agent_module.sandbox, tools: { ${tools.join(", ")} }, skills: [${skills.join(", ")}], workflows: [${workflows.join(", ")}], schedules: { ${schedules.join(", ")} }` +
+    `${sources.triggers === undefined ? "" : `, triggers: ${JSON.stringify(sources.triggers)}`}` +
     `${instructions === undefined ? "" : `, instructions: ${JSON.stringify(instructions)}`} };\n`;
   return { entry, instructions };
 }

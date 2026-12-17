@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { TriggerSourceError } from "./triggers/source.js";
 import {
   aggregateLocalOutcomes,
   doctorSession,
@@ -10,7 +11,7 @@ import {
 } from "./trace/inspect.js";
 import { connectorsCommand, newCommand, testCommand } from "./cli/agent-commands.js";
 import { harnessPackageVersion } from "./cli/scaffold-versions.js";
-import { devCommand, schedulesCommand, startCommand } from "./cli/serve-commands.js";
+import { devCommand, emitCommand, schedulesCommand, startCommand, triggersCommand } from "./cli/serve-commands.js";
 
 export type CliIo = {
   stdout?: (text: string) => void | Promise<void>;
@@ -61,13 +62,17 @@ export async function runCli(
         return await startCommand(args, parsed.dataDir, io);
       case "dev":
         return await devCommand(args, parsed.dataDir, io);
+      case "emit":
+        return await emitCommand(args, io);
+      case "triggers":
+        return await triggersCommand(args, parsed.dataDir, io);
       case "schedules":
         return await schedulesCommand(args, parsed.dataDir, io);
       default:
         throw new CliUsageError(`Unknown command: ${command}`);
     }
   } catch (error) {
-    await writeStderr(io, `${error instanceof Error ? error.message : String(error)}\n`);
+    await writeStderr(io, `${error instanceof TriggerSourceError ? error.format() : error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }
 }
@@ -363,9 +368,16 @@ function usage(): string {
     "  connectors <name>        List an agent's discovered connectors and skipped candidates",
     "  start <name>             Serve an agent: its connectors at /connectors/<id>, an HTTP API,",
     "                           its schedules, and turns that continue after a wait",
-    "                           Flags: --port (3000), --host (127.0.0.1), --token (or LITTLE_HARNESS_TOKEN)",
+    "                           Flags: --port (3000), --host (127.0.0.1), --token (or LITTLE_HARNESS_TOKEN), --trigger-events",
     "  dev <name>               start, restarted when the agent folder changes, with a terminal chat",
-    "                           Flags: --port (3000)",
+    "                           Flags: --port (3000), --trigger-events",
+    "  emit <name> <json>       Send an event to a local server with --trigger-events",
+    "                           Flags: --port (3000), --session <id>",
+    "  triggers <name>          List local triggers for an agent",
+    "  triggers test <name> <id or script> [--session <id>]",
+    "                           Run saved trigger cases without calling live tools",
+    "  triggers approve|decline <name> <id> --session <id>",
+    "                           Decide a pending trigger for a local session",
     "  schedules <name>         List an agent's schedules with their next run",
     "  schedules run <name> <id>",
     "                           Run one schedule now",

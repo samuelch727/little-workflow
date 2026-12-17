@@ -1,7 +1,10 @@
 /**
  * The wire shapes shared by the service Worker, the runtime inside each deployment and the
- * browser client. Kept free of imports so every side can use it.
+ * browser client. Kept free of runtime imports so every side can use it.
  */
+import type { TriggerManifestEntry } from "@little-stack/harness";
+export type { TriggerManifestEntry } from "@little-stack/harness";
+import type { DeclaredShapes, ShapeSides } from "../contract.js";
 
 /** A JSON Schema object, as tools carry it over the wire. */
 export type JsonSchema = { readonly [key: string]: unknown };
@@ -222,6 +225,11 @@ export type EndUserDeletionRefusal = {
   readonly operation?: { readonly op: string };
 };
 
+/** Trigger metadata in both current and pre-trigger deployment manifests. */
+export function manifestTriggers(manifest: Pick<AgentManifest, "triggers">): readonly TriggerManifestEntry[] {
+  return manifest.triggers ?? [];
+}
+
 /** What `littledb-agents deploy` uploads beside the code. */
 export type AgentManifest = {
   readonly format: 1;
@@ -231,7 +239,14 @@ export type AgentManifest = {
   readonly skills: readonly string[];
   /** Older deployments list ids only; they remain readable but cannot run until redeployed. */
   readonly schedules: readonly (string | ScheduleSpec)[];
+  /** Older manifests omit triggers. Read the omission as an empty list. */
+  readonly triggers?: readonly TriggerManifestEntry[];
   readonly workflows: readonly string[];
+  /** Declared JSON Schemas. Omission means the shapes are unknown. */
+  readonly shapes?: {
+    readonly harness?: DeclaredShapes | undefined;
+    readonly workflows?: Readonly<Record<string, ShapeSides>> | undefined;
+  } | undefined;
   /** True when the folder has an `instructions.md`. */
   readonly instructions: boolean;
   /** True when `agent.ts` exports `managed`: settings LittleDB versions and improves. */
@@ -467,6 +482,8 @@ export type ManifestTool = {
   readonly kind: "server" | "client";
   readonly description?: string | undefined;
   readonly inputSchema?: JsonSchema | undefined;
+  /** Descriptive tool effect. Omission means unknown. */
+  readonly effect?: "read" | "write";
 };
 
 /** A tool the website defines and runs: sent with each message, run in the browser. */
@@ -511,7 +528,23 @@ export type ConnectionInfo = {
   readonly users: "anonymous" | "signed";
 };
 
-/** A UI message as JSON: `{ id, role, parts }`. The service does not look inside parts. */
+/** The service's uploaded file response. The URL contains the file's lowercase SHA-256. */
+export type UploadFileResponse = {
+  readonly url: `littledb-file:${string}`;
+  readonly mediaType: string;
+  readonly bytes: number;
+  readonly filename?: string | undefined;
+};
+
+/** AI SDK file part as JSON. A chat request uses the URL returned by the upload route. */
+export type WireFilePart = {
+  readonly type: "file";
+  readonly url: UploadFileResponse["url"];
+  readonly mediaType: string;
+  readonly filename?: string | undefined;
+};
+
+/** A UI message as JSON: `{ id, role, parts }`. The service validates file parts. */
 export type WireUIMessage = {
   readonly id: string;
   readonly role: "system" | "user" | "assistant";

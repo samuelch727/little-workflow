@@ -1,0 +1,243 @@
+import { readFile } from "node:fs/promises";
+import { text } from "node:stream/consumers";
+import { parseArgs } from "node:util";
+import { z } from "zod";
+import { NAME_PATTERN } from "../agents/protocol.js";
+import { CliError, type Flags } from "./auth.js";
+import { commandHint, privateAgentOpening } from "./messages.js";
+import { ApiError } from "./service-api.js";
+
+const search = ["subject", "status", "score-name", "min-score", "max-score", "since-hours", "version-id", "environment", "feedback", "limit", "offset"];
+const environments = ["production", "trial", "experiment", "any"];
+const environmentChoices = environments.join("|");
+const commands = {
+  queue: ["(--subject <ref> | --proposal <id>)", ["subject", "proposal"]],
+  "proposals comments": ["<id>", []],
+  "reviews coverage": ["", []],
+  "reviews traces": [`--subject <ref> [--status <status>] [--score-name <name>] [--min-score <n>] [--max-score <n>] [--version-id <id>] [--since-hours <n>] [--environment ${environmentChoices}] [--feedback <value>] [--limit <n>] [--offset <n>]`, search],
+  "guardrails draft": ["<text|@file|-> [--subject <ref>]", ["subject"]],
+  "installations show": ["<subject>", []],
+  "installations revoke": ["<subject> <installation-id>", []],
+  "traces flag": ["<trace-id> --span <id> --comment <text> [--expected <text>] [--selection <json>]", ["span", "comment", "expected", "selection"]],
+  "agents create": ["<agent> --model <model> --instructions <text|@file|-> [--allowed-origins <json>]", ["model", "instructions", "allowed-origins"]],
+  "agents knowledge": ["<agent> --expected-version <id> --files <json|@file|->", ["expected-version", "files"]],
+  "test-user": ["<agent> --memory-env <env> [--branch <branch>] [--keys <json>] [--name <name>]", ["memory-env", "branch", "keys", "name"]],
+} as const;
+type Command = keyof typeof commands;
+type Request = <T>(flags: Flags, method: string, path: string, body?: unknown) => Promise<T>;
+type Output = (line: string) => void;
+const usage = (name: Command) => [name, commands[name][0], "[--project <slug>] [--json]"].filter(Boolean).join(" ");
+export const improvementUsage = (Object.keys(commands) as Command[]).map(usage);
+
+export function improvementCommand(argv: string[]): Command | undefined {
+  if (argv[0] === "queue") return "queue";
+  if (argv[0] === "test-user" && argv.some(arg => arg === "--memory-env" || arg.startsWith("--memory-env="))) return "test-user";
+  const name = argv.slice(0, 2).join(" ");
+  if (Object.hasOwn(commands, name) && name !== "test-user") return name as Command;
+}
+
+const nonempty = z.string().min(1);
+const connection = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
+const deployment = z.object({ id: nonempty }).nullable();
+const agentDetail = z.object({ agent: z.object({
+  name: nonempty, productionConnection: connection, production: deployment,
+  branches: z.array(z.object({ name: nonempty, connection, deployment })),
+}) });
+const tester = z.object({
+  user: z.string().regex(/^u:littledb-test:.+$/),
+  token: z.string().max(24_000).regex(/^(?:lut3\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}|lut4\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{64})$/),
+  expiresAt: z.iso.datetime(), memoryEnv: nonempty, connection,
+  chatId: z.string().regex(/^try-memory:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/),
+});
+const invalidResponse = () => new CliError("LittleDB returned an unexpected response.");
+function checked<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
+  const result = schema.safeParse(value);
+  if (!result.success) throw invalidResponse();
+  return result.data;
+}
+
+async function source(input: string) {
+  if (input === "-" && process.stdin.isTTY) throw new CliError("Pipe input on stdin or use @file.");
+  try {
+    if (input === "-") return await text(process.stdin);
+    if (input.startsWith("@")) return await readFile(input.slice(1), "utf8");
+    return input;
+  } catch {
+    throw new CliError("Could not read the input.");
+  }
+}
+
+function json<T extends z.ZodType>(schema: T, input: string, flag: string): z.output<T> {
+  try { return schema.parse(JSON.parse(input)); }
+  catch { throw new CliError(`Invalid JSON or fields for --${flag}.`); }
+}
+
+function segment(value: string) {
+  if (!value || value === "." || value === ".." || /[/\\?#%\p{Cc}]/u.test(value)) throw new CliError("Invalid ID or subject.");
+  return encodeURIComponent(value);
+}
+
+function options(name: Command, argv: string[]) {
+  const help = commandHint(usage(name));
+  const invalid = () => new CliError(`Usage: ${help}`);
+  const flags: Flags = {};
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, allowPositionals: true, options: {
+      ...Object.fromEntries(["project", ...commands[name][1]].map(key => [key, { type: "string", multiple: true }])),
+      help: { type: "boolean" }, verbose: { type: "boolean" }, json: { type: "boolean" },
+    } });
+  } catch { throw invalid(); }
+  if (parsed.values.help) return { help } as const;
+  for (const [key, value] of Object.entries<unknown>(parsed.values)) {
+    if (typeof value === "boolean") continue;
+    if (!Array.isArray(value) || value.length !== 1 || typeof value[0] !== "string" || !value[0].trim()) throw invalid();
+    flags[key] = value[0];
+  }
+  const args = parsed.positionals;
+  const count = ["queue", "reviews coverage", "reviews traces"].includes(name) ? 0 : name === "installations revoke" ? 2 : 1;
+  if (args.length !== count || args.some(arg => !arg.trim())) throw invalid();
+  const required = (key: string) => {
+    if (!flags[key]) throw invalid();
+    return flags[key];
+  };
+  return { args, flags, required, invalid };
+}
+
+export async function runImprovement(name: Command, argv: string[], request: Request, write: Output, hint: Output) {
+  const parsed = options(name, argv.slice(name.split(" ").length));
+  if ("help" in parsed) return write(parsed.help!);
+  const { args, flags, required, invalid } = parsed;
+  const first = args[0]!;
+  const send = async (method: string, path: string, body?: unknown, notFound = "") => {
+    try {
+      return await request<unknown>(flags.project ? { project: flags.project } : {}, method, path, body);
+    } catch (error) {
+      // Do not print service diagnostics that may contain a prompt, flag, file metadata or a token.
+      if (!(error instanceof ApiError)) {
+        if (error instanceof CliError) throw error;
+        throw new CliError("Could not confirm the LittleDB response.");
+      }
+      const advice = error.status === 409 ? " Reload the current version or deployment before retrying."
+        : error.status === 403 ? " Check your current role and terminal sign-in."
+          : error.status === 404 ? notFound : "";
+      throw new CliError(`LittleDB returned HTTP ${error.status}.${advice}`);
+    }
+  };
+  const get = (path: string, notFound?: string) => send("GET", path, undefined, notFound);
+  const show = (value: unknown) => write(JSON.stringify(value, null, 2));
+  switch (name) {
+    case "queue":
+    case "proposals comments": {
+      if (name === "queue") {
+        if (!!flags.subject === !!flags.proposal) throw invalid();
+        if (flags.subject) return show(await get("/queue?" + new URLSearchParams({ subject: flags.subject })));
+      }
+      const page = await get("/proposals/" + segment(flags.proposal ?? first),
+        name === "proposals comments" ? " Check the proposal ID and project." : undefined);
+      // Never print the rest of the proposal page, including candidate content and memory.
+      if (name === "proposals comments") return show(checked(z.object({ comments: z.array(z.object({
+        id: nonempty, author: z.string(), body: z.string(), createdAt: z.string(),
+      })) }), page));
+      const { bundle, memberOf, proposal } = checked(z.object({
+        bundle: z.record(z.string(), z.unknown()).nullable(), memberOf: z.object({ id: nonempty, title: z.string(), status: z.string() }).nullable(),
+        proposal: z.object({ gateReport: z.object({ gates: z.array(z.object({ id: nonempty })) }).nullable() }),
+      }), page);
+      return show({ bundle, memberOf, combining: proposal.gateReport?.gates.some(gate => gate.id === "combining") ?? false });
+    }
+    case "reviews coverage": return show(await get("/reviews/coverage"));
+    case "reviews traces": {
+      required("subject");
+      if (flags.environment !== undefined && !environments.includes(flags.environment)) {
+        throw new CliError(`Use --environment ${environmentChoices}.`);
+      }
+      const query = new URLSearchParams();
+      for (const key of search) {
+        const value = flags[key];
+        if (value !== undefined) query.set(key.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()), value);
+      }
+      const page = await get("/review/traces?" + query);
+      show(page);
+      if (flags.environment === undefined && page && typeof page === "object" && "total" in page && page.total === 0) {
+        hint("Searched production only. Use --environment any to search all environments.");
+      }
+      return;
+    }
+    case "guardrails draft": {
+      const rule = (await source(first)).trim();
+      if (rule.length < 3 || rule.length > 4000) throw invalid();
+      return show(await send("POST", "/guardrails/compile", { text: rule, subject: flags.subject }));
+    }
+    case "installations show": {
+      const installation = z.object({ installationId: nonempty, hash: nonempty, config: z.record(z.string(), z.unknown()) });
+      return show(checked(z.object({ installation: installation.nullable() }), await get(`/subjects/${segment(first)}/installation`)));
+    }
+    case "installations revoke": {
+      if (!/^[a-zA-Z0-9]{1,128}$/.test(args[1]!)) throw invalid();
+      return show(checked(z.object({ ok: z.literal(true) }),
+        await send("DELETE", `/subjects/${segment(first)}/installations/${segment(args[1]!)}`)));
+    }
+    case "traces flag": {
+      const selection = flags.selection && json(z.strictObject({
+        quote: nonempty, prefix: z.string().optional(), suffix: z.string().optional(),
+        path: z.enum(["text", "reasoning", "result"]).optional(),
+      }), flags.selection, "selection");
+      const result = await send("POST", `/traces/${segment(first)}/flags`, {
+        spanId: required("span"), comment: required("comment"), expected: flags.expected, selection,
+      }, " Check the trace and span IDs.");
+      return show(checked(z.object({ id: nonempty, anchor: z.object({
+        status: z.enum(["exact", "loose"]), start: z.number(), end: z.number(), path: z.string(),
+      }).nullable() }), result));
+    }
+    case "agents create": {
+      if (!NAME_PATTERN.test(first)) throw invalid();
+      const model = required("model");
+      const instructions = await source(required("instructions"));
+      if (!instructions.trim()) throw invalid();
+      const allowedOrigins = flags["allowed-origins"] && json(z.array(z.string()), flags["allowed-origins"], "allowed-origins");
+      const result = await send("POST", "/agents", { name: first, model, instructions, allowedOrigins });
+      const created = checked(z.object({ agent: z.object({
+        id: nonempty, name: z.literal(first), subject: z.object({ id: nonempty, slug: z.literal(first) }),
+      }) }), result);
+      const access = z.object({ agent: z.object({ users: z.enum(["anonymous", "signed"]), allowedOrigins: z.array(z.string()) }) }).safeParse(result);
+      show(created);
+      if (access.success) {
+        const { users, allowedOrigins } = access.data.agent;
+        if (users === "anonymous" && allowedOrigins.includes("*")) {
+          hint(`Warning: This agent allows anonymous users from any origin. To require sign-in, use ${commandHint("settings set <agent> --users signed")}.`);
+        } else if (users === "signed" && allowedOrigins.length === 0) {
+          hint(`This agent is private. Try it with ${commandHint(`chat ${first}`)}. To deliberately allow anonymous visitors with project write access, replace the example origin in ${privateAgentOpening(first)}`);
+        }
+      }
+      return;
+    }
+    case "agents knowledge": {
+      if (!NAME_PATTERN.test(first)) throw invalid();
+      const expectedVersionId = required("expected-version");
+      const blob = z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/), bytes: z.int().nonnegative() });
+      const file = z.strictObject({ ...blob.shape, path: nonempty, type: nonempty, text: z.strictObject({
+        ...blob.shape, by: z.enum(["as-is", "cloudflare-tomarkdown", "model", "person"]), model: nonempty.optional(),
+      }).nullable() });
+      const files = json(z.array(file), await source(required("files")), "files");
+      return show(checked(z.object({ versionId: nonempty, number: z.int() }),
+        await send("PUT", `/agents/${first}/knowledge`, { expectedVersionId, files })));
+    }
+    case "test-user": {
+      const memoryEnv = required("memory-env");
+      if (!NAME_PATTERN.test(first) || !NAME_PATTERN.test(memoryEnv) || memoryEnv === "production" ||
+          (flags.branch && !NAME_PATTERN.test(flags.branch))) throw invalid();
+      const keys = flags.keys && json(z.record(z.string(), z.string()), flags.keys, "keys");
+      const path = `/agents/${first}`;
+      const { agent } = checked(agentDetail, await get(path, " Check the agent name and project."));
+      if (agent.name !== first) throw invalidResponse();
+      const selected = flags.branch ? agent.branches.find(branch => branch.name === flags.branch)
+        : { deployment: agent.production, connection: agent.productionConnection };
+      if (!selected?.deployment) throw new CliError("No matching deployment for test memory.");
+      const reply = checked(tester, await send("POST", path + "/test-user", {
+        memoryEnv, connection: selected.connection, expectedDeploymentId: selected.deployment.id, keys, name: flags.name,
+      }, " Check the memory environment name and selected deployment."));
+      if (reply.memoryEnv !== memoryEnv || reply.connection !== selected.connection) throw invalidResponse();
+      return show(reply);
+    }
+  }
+}

@@ -7,6 +7,7 @@ import type { HarnessTaskRecord } from "../tasks/types.js";
 import type { SnapshotContinuationReceipts } from "../snapshot-capabilities.js";
 import type { BuildModelMessagesResult } from "../runtime/messages.js";
 import type { HarnessOrchestrationServices, HarnessSession, HarnessTurnMetadata } from "../types.js";
+import type { AgentContinuationPin } from "../sub-agents/turn.js";
 import { withCallsToRunAgain } from "./waiting-tools.js";
 
 /**
@@ -17,6 +18,7 @@ import { withCallsToRunAgain } from "./waiting-tools.js";
 type ParkedTurnSnapshot = {
   readonly version: 1;
   readonly budgetRef?: unknown;
+  readonly agentPins?: readonly AgentContinuationPin[] | undefined;
   readonly budgetAccounting?: "logical-turn";
   readonly continuationId: string;
   readonly system: string;
@@ -30,6 +32,7 @@ type ParkedTurnSnapshot = {
 
 export type ParkedTurn = {
   readonly budgetRef?: unknown;
+  readonly agentPins?: readonly AgentContinuationPin[] | undefined;
   readonly continuationId: string;
   readonly system: string;
   /**
@@ -52,6 +55,7 @@ export async function saveParkedTurn(input: {
   readonly pin?: unknown;
   readonly metadata?: HarnessTurnMetadata | undefined;
   readonly budgetRef?: unknown;
+  readonly agentPins?: readonly AgentContinuationPin[] | undefined;
   readonly snapshotReceipts?: SnapshotContinuationReceipts | undefined;
 }): Promise<void> {
   const idempotencyKey = snapshotKey(input.continuationId);
@@ -66,6 +70,7 @@ export async function saveParkedTurn(input: {
     ...(input.pin === undefined ? {} : { pin: jsonSafe(input.pin) }),
     ...(input.metadata === undefined ? {} : { metadata: jsonSafe(input.metadata) as HarnessTurnMetadata }),
     ...(input.budgetRef === undefined ? {} : { budgetRef: jsonSafe(input.budgetRef), budgetAccounting: "logical-turn" as const }),
+    ...(input.agentPins?.length ? { agentPins: input.agentPins } : {}),
     parkedAt: new Date().toISOString(),
     ...(input.snapshotReceipts === undefined ? {} : { snapshotReceipts: input.snapshotReceipts }),
   };
@@ -160,6 +165,7 @@ export async function loadParkedTurn(input: {
   return {
     continuationId: input.continuationId,
     ...(snapshot.budgetRef === undefined ? {} : { budgetRef: snapshot.budgetRef }),
+    ...(snapshot.agentPins === undefined ? {} : { agentPins: snapshot.agentPins }),
     system: snapshot.system,
     messages: withCallsToRunAgain(snapshot.messages.map((message) => withToolOutputs(message, outputs)), runAgain),
     ...(snapshot.type === undefined ? {} : { type: snapshot.type }),

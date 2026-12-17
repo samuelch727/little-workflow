@@ -119,6 +119,7 @@ function context(versionId: string, content: Readonly<Record<string, unknown>> =
   return {
     runId: `run-${versionId}`,
     experimentId: "exp",
+    tools: "live",
     traceId: `trace-${versionId}`,
     subject: { kind: "harness", slug: "snapshot" },
     trace: {

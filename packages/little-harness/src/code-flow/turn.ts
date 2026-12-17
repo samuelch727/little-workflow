@@ -16,7 +16,7 @@ export function assertCodeFlowTurnSupported(options: TurnOptions, config: Resolv
   if (options.output !== undefined ||
       options.type !== undefined || options.inbox !== undefined || options.connector !== undefined ||
       options.connectorTools !== undefined || options.toolPolicy !== undefined || options.prepareStep !== undefined ||
-      config.persistentDirs.length || config.memory.length || config.turnMemory?.length || config.mcp || config.agents ||
+      config.persistentDirs.length || config.memory.length || config.turnMemory?.length || config.mcp || config.agentGroups ||
       config.workflows?.length || config.dynamicWorkflows || config.checkpoints || config.humanInput ||
       config.taskTools || config.workflowTools || config.skills.length) {
     throw new Error("Pinned code flow requires an inline turn with owner-bound capabilities.");

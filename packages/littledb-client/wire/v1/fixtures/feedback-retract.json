@@ -1,0 +1,27 @@
+{
+  "name": "feedback-retract",
+  "description": "Withdraw the report at a higher revision. The client encodes slashes and spaces in its id and sends no body.",
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/feedback/fb_test%2Freply%201?revision=5",
+    "headers": {
+      "authorization": "Bearer ldb_test_key"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "removed": 1
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "removed": 1
+    }
+  }
+}

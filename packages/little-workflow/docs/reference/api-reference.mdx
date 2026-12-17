@@ -202,7 +202,8 @@ const candidateReview = defineWorkflow({
 | `tools` | no | `Record<string, AiSdkTool>`, `ToolRegistry`, or `string[]` | Tools the plan may call. Inline tools are wired into runs automatically; named tools must be supplied by the run |
 | `toolSelection` | no | `"planner_selected" \| "all" \| "explicit_only"` | Recorded in the capability manifest; default `"planner_selected"`. `"explicit_only"` keeps the plan from referencing the declared tools |
 | `workflowVersionReuseStrategy` | no | `"planner_reviewed" \| "planner_reviews_each_run" \| "always_fresh"` | Default `"planner_reviewed"`: a prior compiled version is kept without a planner call when nothing the planner reads changed, and otherwise shown to the planner, which may reuse it. `"planner_reviews_each_run"` shows it to the planner on every run, for inputs whose values change the plan. `"always_fresh"` always plans anew |
-| `worker` | no | `WorkerConfig` | Defaults to the SDK `workflowHarness` |
+| `agents` | no | `readonly NamedAgent[]` | Definitions available by name to `agent.run` steps |
+| `worker` | no | `WorkerConfig` | Defaults to the SDK `workflowHarness`. To execute `agent.run`, supply a trusted `agentRunner: WorkflowAgentRunner` binding. |
 | `memory` | no | `MemoryConfig` | Defaults to `{ workflow: "rw", org: "ro" }` |
 | `bash` | no | `BashCapabilities` | Role-scoped Bash tool sandbox; network is off by default |
 

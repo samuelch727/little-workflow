@@ -1,0 +1,82 @@
+{
+  "format": 2,
+  "content": {
+    "harnessFormat": 2,
+    "files": {},
+    "tools": {
+      "hidden": {
+        "enabled": false,
+        "description": "",
+        "parameterDescriptions": {},
+        "implementationHash": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "schemaHash": "sha256:ca70b7332029cabb5df74c3518518f35a331201be7ecc17c41d943db97e93fea"
+      },
+      "inventory": {
+        "enabled": true,
+        "description": "",
+        "parameterDescriptions": {},
+        "implementationHash": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "schemaHash": "sha256:d56286342f886f56dff8a4ae98829efa9806f7815176ddf430a0d759d29562f1"
+      },
+      "load_skill": {
+        "enabled": true,
+        "description": "Open an available skill's SKILL.md or a listed reference from this turn's immutable bundle.",
+        "parameterDescriptions": {},
+        "implementationHash": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "schemaHash": "sha256:d296b201c743cc2b998d2c168309c8d3e28eb950c81a40f6e4ba71618fc6deaa"
+      }
+    },
+    "hooks": {},
+    "system": "Summarize inventory.",
+    "code": {
+      "files": {
+        "inventory.ts": "export const shape = () => ({ count: 3 });\nexport const fill = () => null;\n"
+      },
+      "tools": [],
+      "shapers": [
+        {
+          "tool": "inventory",
+          "file": "inventory.ts",
+          "export": "shape"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "inventory.ts",
+          "export": "fill",
+          "outputs": [
+            "stock_card",
+            "silent"
+          ]
+        }
+      ]
+    }
+  },
+  "registryHash": "sha256:7d0170edd04ce4df66c50ac13c4ca1aabe46d75546b9376e3f524337f7f79b5b",
+  "envelopeHash": "sha256:f781877adccd3a433a63d994a3f194a2650172b7e4fd87e30f97817601b33309",
+  "modelDecision": null,
+  "pins": {
+    "runtime": "sha256:be8a88e503e3c1f837dd14fafdd7e9bea8240c3b80c2c175d55bd3a2df69e532",
+    "renderer": "sha256:29ab3a3f645f2c08b2050393373d8c208c43335b16a4038f72930bc07d06e43d",
+    "accounting": "sha256:5645394a86ef5fa8ce82d6c557446f7f9c0d91be089a446ca3a134e364fd9782",
+    "model": "sha256:521a952d1affca74892cb2784f593ea5b929d16b63e3c315c01de7ebda941043",
+    "toolState": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "memorySnapshot": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "code": {
+      "files": {
+        "inventory.ts": {
+          "sourceHash": "sha256:d0ef7b7926359484b210f5cd280bc26ea2635cf3e4d4731d9636b8953ea0c2ee",
+          "artifactHash": "sha256:d0ef7b7926359484b210f5cd280bc26ea2635cf3e4d4731d9636b8953ea0c2ee"
+        }
+      },
+      "sourceHash": "sha256:bbac542da7b521f7745a88584e4db24ccd5605a56b621f4a6e889b3191ab2e07",
+      "artifactHash": "sha256:bbac542da7b521f7745a88584e4db24ccd5605a56b621f4a6e889b3191ab2e07",
+      "toolchainHash": "sha256:d33f9107833cc193d9aeb7968ed221a27bab94f980abc9212e11491841561112",
+      "bundleHash": "sha256:11a8a814a6e214f5ef61210942cae49b9d7bc588c3ad0c2ffcb8c5399cc399f2",
+      "policyHash": "sha256:999087abd5ad3912d0e058cb3aa198153194b79f91ec819e07590cddcb676596",
+      "declaredOutputsHash": "sha256:a1e910d34921f9e01146c85e7837546d7cb04c2acca69466fabc66bbd7352bc3"
+    }
+  },
+  "executionHash": "sha256:fe841893d7fc50a439df3134b6e7ce0ad9606a1112b272d86a629a1974543577",
+  "warnings": []
+}

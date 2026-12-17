@@ -1,3 +1,4 @@
+import type { AgentEffort, AgentSpec } from "@little-stack/harness";
 import { createHash } from "node:crypto";
 import { getSchemaValidator as getAjv } from "./schema-validator.js";
 import { canonicalJson, sha256Digest } from "./canonical.js";
@@ -5,10 +6,13 @@ import { normalizeSchema, type NormalizedSchemaDescriptor } from "./schema.js";
 
 export type LwirStepType =
   | "ai.generate"
+  | "agent.run"
   | "tool.call"
   | "code.run"
   | "parallel"
-  | "decision";
+  | "decision"
+  | "wait"
+  | "approval";
 
 export type LwirOutputMode = "text" | "object" | "array" | "choice" | "json";
 
@@ -69,6 +73,12 @@ export type LwirStep = {
   readonly maxVisits?: number;
 };
 
+export type AgentRunStep = Omit<LwirStep, "uses" | "with" | "input" | "steps" | "onFailure"> & {
+  readonly uses: "agent.run";
+  readonly with: { readonly agent: string | AgentSpec; readonly model?: string; readonly effort?: AgentEffort };
+  readonly input: import("@little-stack/harness").AgentRunRequest["prompt"];
+};
+
 export type LwirWorkflow = {
   readonly apiVersion: "littleworkflow.dev/v0.1";
   readonly kind: "Workflow";
@@ -81,6 +91,7 @@ export type LwirWorkflow = {
   readonly output: { readonly schema: NormalizedSchemaDescriptor };
   readonly permissions?: {
     readonly models?: readonly string[];
+    readonly agents?: readonly string[];
     readonly tools?: readonly string[];
     readonly secrets?: readonly string[];
     readonly network?: readonly string[];
@@ -110,6 +121,7 @@ export type WorkflowVersion = {
 type JsonRecord = Record<string, unknown>;
 type ValidationContext = {
   readonly allowedModels?: ReadonlySet<string>;
+  readonly allowedAgents?: ReadonlySet<string>;
   readonly allowedTools?: ReadonlySet<string>;
   readonly allowItemExpressions?: boolean;
   readonly externalStepsById?: ReadonlyMap<string, KnownStep>;
@@ -128,10 +140,13 @@ type KnownStep = {
 
 const VALID_STEP_TYPES = new Set<LwirStepType>([
   "ai.generate",
+  "agent.run",
   "tool.call",
   "code.run",
   "parallel",
   "decision",
+  "wait",
+  "approval",
 ]);
 const VALID_OUTPUT_MODES = new Set<LwirOutputMode>([
   "text",
@@ -637,7 +652,7 @@ function validatePermissions(
     );
     return;
   }
-  for (const key of ["models", "tools", "secrets", "network"] as const) {
+  for (const key of ["models", "tools", "agents", "secrets", "network"] as const) {
     const value = permissions[key];
     if (value === undefined) {
       continue;
@@ -948,7 +963,11 @@ function validateStep(
     findings.push(unimplementedFieldFinding("steps[].cache", `${stepPath}.cache`));
   }
 
-  const outputMode = stepType === "decision"
+  const suspends = stepType === "wait" || stepType === "approval";
+  if (suspends && (step.output !== undefined || step.input !== undefined || step.onFailure !== undefined)) {
+    findings.push(finding("suspension.invalid_step", stepPath, "Wait and approval steps cannot declare input, output or repair."));
+  }
+  const outputMode = stepType === "decision" || stepType === "agent.run" || suspends
     ? undefined
     : validateOutput(step.output, `${stepPath}.output`, findings);
   if (stepType === "decision" && step.output !== undefined) {
@@ -960,8 +979,11 @@ function validateStep(
       ),
     );
   }
-  const expressionContext = { allowItemExpressions: context.allowItemExpressions === true };
-  if (stepType !== "parallel" && stepType !== "decision") {
+  const expressionContext = {
+    allowItemExpressions: context.allowItemExpressions === true,
+    ...(stepType === "approval" && { priorOutputsOnly: true }),
+  };
+  if (stepType !== "parallel" && stepType !== "decision" && stepType !== "agent.run") {
     validateExpressions(step.with, `${stepPath}.with`, findings, expressionContext);
   }
   validateExpressions(step.input, `${stepPath}.input`, findings, expressionContext);
@@ -1241,8 +1263,29 @@ function validateStepTypeConfig(
   findings: LwirValidationFinding[],
   context: ValidationContext,
 ): void {
+  if (stepType === "wait" || stepType === "approval") {
+    const config = step.with;
+    if (stepType === "wait") {
+      if (!isRecord(config) || Object.keys(config).length !== 1 ||
+          !(typeof config.until === "string" && /^\d{4}-\d{2}-\d{2}T/.test(config.until) && /(?:Z|[+-]\d{2}:\d{2})$/.test(config.until) && Number.isFinite(Date.parse(config.until)) ||
+            typeof config.durationMs === "number" && Number.isSafeInteger(config.durationMs) &&
+            config.durationMs >= 0 && config.durationMs <= 253402300799999)) {
+        findings.push(finding("wait.invalid_config", `${stepPath}.with`, "Wait requires an ISO timestamp with timezone (until) or non-negative durationMs."));
+      }
+    } else if (config !== undefined && (!isRecord(config) ||
+      Object.keys(config).some(key => key !== "show" && key !== "message") ||
+      (config.message !== undefined && (typeof config.message !== "string" || config.message.length > 1000 ||
+        /[{}]{2}/.test(config.message))))) {
+      findings.push(finding("approval.invalid_config", `${stepPath}.with`, "Approval accepts a literal message of up to 1000 characters and an optional show value."));
+    }
+    return;
+  }
   if (stepType === "ai.generate") {
     validateAiStepConfig(step, stepPath, findings, context);
+    return;
+  }
+  if (stepType === "agent.run") {
+    validateAgentStepConfig(step, stepPath, findings, context);
     return;
   }
   if (stepType === "tool.call") {
@@ -1272,6 +1315,7 @@ function validateAiStepConfig(
     return;
   }
 
+  validateEffort(config.effort, `${stepPath}.with.effort`, findings);
   if (context.allowedModels === undefined || !context.allowedModels.has(config.model)) {
     findings.push(
       finding(
@@ -1281,6 +1325,109 @@ function validateAiStepConfig(
       ),
     );
   }
+}
+
+const AGENT_EFFORTS = new Set<AgentEffort>(["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function validateEffort(effort: unknown, path: string, findings: LwirValidationFinding[]): void {
+  if (effort === undefined || AGENT_EFFORTS.has(effort as AgentEffort)) return;
+  if (isRecord(effort) && Object.keys(effort).length === 1 &&
+    typeof effort.custom === "string" && /^[A-Za-z0-9-]{1,24}$/u.test(effort.custom)) return;
+  findings.push(finding("effort.invalid", path, "Expected a reasoning level or a custom effort name."));
+}
+
+export function isLiteralAgentCapability(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && !/\{\{|\}\}/u.test(value);
+}
+
+function validateExactKeys(
+  value: JsonRecord, keys: readonly string[], path: string, findings: LwirValidationFinding[],
+): void {
+  for (const key of Object.keys(value)) {
+    if (!keys.includes(key)) findings.push(finding("agent.unknown_field", `${path}.${key}`, "Unexpected field."));
+  }
+}
+
+function validateAgentOutput(output: unknown, path: string, findings: LwirValidationFinding[]): void {
+  if (output === undefined) return;
+  const mode = validateOutput(output, path, findings);
+  if (!isRecord(output) || mode === undefined) return;
+  const modeKeys = mode === "text" ? [] : mode === "choice" ? ["values"] : ["schema"];
+  validateExactKeys(output, ["mode", "name", "description", ...modeKeys], path, findings);
+  if (mode === "choice" && Array.isArray(output.values) &&
+    (output.values.length === 0 || new Set(output.values).size !== output.values.length)) {
+    findings.push(finding("output.invalid_values", `${path}.values`, "Choice requires a non-empty list of distinct strings."));
+  }
+}
+
+export function validateWorkflowAgentSpec(
+  value: unknown, path: string, findings: LwirValidationFinding[], named = false,
+): void {
+  if (!isRecord(value)) {
+    findings.push(finding("agent.invalid", path, "Expected an agent definition."));
+    return;
+  }
+  validateExactKeys(value, [
+    "instructions", "description", "tools", "model", "effort", "output", "spawns", ...(named ? ["name"] : []),
+  ], path, findings);
+  if (named && !isLiteralAgentCapability(value.name)) {
+    findings.push(finding("agent.invalid_name", `${path}.name`, "Expected a literal agent name."));
+  }
+  if (typeof value.instructions !== "string" || value.instructions.trim().length === 0) {
+    findings.push(finding("agent.invalid_instructions", `${path}.instructions`, "Expected non-empty instructions."));
+  }
+  if (value.description !== undefined && typeof value.description !== "string") {
+    findings.push(finding("agent.invalid_description", `${path}.description`, "Expected a description string."));
+  }
+  if (value.model !== undefined && !isLiteralAgentCapability(value.model)) {
+    findings.push(finding("model.invalid", `${path}.model`, "Expected a literal model choice."));
+  }
+  if (value.tools !== undefined && (!Array.isArray(value.tools) || !value.tools.every(isLiteralAgentCapability))) {
+    findings.push(finding("agent.invalid_tools", `${path}.tools`, "Expected an array of literal tool names."));
+  }
+  if (value.spawns !== undefined && (!Array.isArray(value.spawns) || value.spawns.length > 0)) {
+    findings.push(finding("agent.invalid_spawns", `${path}.spawns`, "A workflow sub-agent cannot spawn agents."));
+  }
+  validateEffort(value.effort, `${path}.effort`, findings);
+  validateAgentOutput(value.output, `${path}.output`, findings);
+}
+
+function validateAgentStepConfig(
+  step: JsonRecord, path: string, findings: LwirValidationFinding[], context: ValidationContext,
+): void {
+  if (step.input === undefined) findings.push(finding("agent.missing_input", `${path}.input`, "agent.run requires a prompt."));
+  if (step.steps !== undefined || step.onFailure !== undefined) {
+    findings.push(finding("agent.unsupported_field", path, "agent.run does not support nested steps or onFailure."));
+  }
+  validateAgentOutput(step.output, `${path}.output`, findings);
+  const config = step.with;
+  if (!isRecord(config)) {
+    findings.push(finding("agent.invalid_config", `${path}.with`, "agent.run configuration is required."));
+    return;
+  }
+  validateExactKeys(config, ["agent", "model", "effort"], `${path}.with`, findings);
+  if (typeof config.agent === "string") {
+    if (!isLiteralAgentCapability(config.agent) || !context.allowedAgents?.has(config.agent)) {
+      findings.push(finding("agent.disallowed", `${path}.with.agent`, "Agent name must be in permissions.agents."));
+    }
+  } else {
+    validateWorkflowAgentSpec(config.agent, `${path}.with.agent`, findings);
+    if (isRecord(config.agent)) {
+      for (const tool of Array.isArray(config.agent.tools) ? config.agent.tools : []) {
+        if (typeof tool === "string" && !context.allowedTools?.has(tool)) {
+          findings.push(finding("tool.disallowed", `${path}.with.agent.tools`, `Tool '${tool}' is not in permissions.tools.`));
+        }
+      }
+      if (config.model === undefined && (config.agent.model === undefined || config.agent.model === "inherit")) {
+        findings.push(finding("model.missing", `${path}.with.model`, "An inline agent without its own model needs with.model."));
+      }
+    }
+  }
+  if (config.model !== undefined &&
+    (!isLiteralAgentCapability(config.model) || config.model === "inherit" || !context.allowedModels?.has(config.model))) {
+    findings.push(finding("model.disallowed", `${path}.with.model`, "Model slot must be in permissions.models."));
+  }
+  validateEffort(config.effort, `${path}.with.effort`, findings);
 }
 
 function validateToolStepConfig(
@@ -1828,7 +1975,7 @@ function validateExpressions(
   value: unknown,
   path: string,
   findings: LwirValidationFinding[],
-  options: { readonly allowItemExpressions?: boolean } = {},
+  options: { readonly allowItemExpressions?: boolean; readonly priorOutputsOnly?: boolean } = {},
 ): void {
   if (typeof value === "string") {
     if (value.includes("{{") || value.includes("}}")) {
@@ -1910,7 +2057,7 @@ function isValidTemplateExpression(
 
 function isSafeExpressionBody(
   expression: string,
-  options: { readonly allowItemExpressions?: boolean } = {},
+  options: { readonly allowItemExpressions?: boolean; readonly priorOutputsOnly?: boolean } = {},
 ): boolean {
   const trimmed = expression.trim();
   if (trimmed.length === 0) {
@@ -1926,6 +2073,8 @@ function isSafeExpressionBody(
   if (!options.allowItemExpressions && expressionBodyReferencesRoot(trimmed, "item")) {
     return false;
   }
+  if (options.priorOutputsOnly && ["input", "item", "step", "workflow"].some(root =>
+    expressionBodyReferencesRoot(trimmed, root))) return false;
   if (expressionUsesNumericStepIndex(trimmed)) {
     return false;
   }
@@ -2594,7 +2743,7 @@ function expressionWithoutStringLiterals(expression: string): string {
 
 function stepReferencesIn(step: JsonRecord, stepPath: string): readonly StepReference[] {
   const references: StepReference[] = [];
-  collectStepReferences(step.with, `${stepPath}.with`, references);
+  if (step.uses !== "agent.run") collectStepReferences(step.with, `${stepPath}.with`, references);
   collectStepReferences(step.input, `${stepPath}.input`, references);
   return references;
 }
@@ -2661,6 +2810,84 @@ export function lwirReferencesExpressionRoot(value: unknown, root: string): bool
     return Object.values(value).some((item) => lwirReferencesExpressionRoot(item, root));
   }
   return false;
+}
+
+/** A plan can only read input paths that every accepted input is guaranteed to have. */
+export function validateLwirInputFields(
+  steps: unknown,
+  schema: unknown,
+  path = "$.steps",
+): readonly LwirValidationFinding[] {
+  if (!Array.isArray(steps)) return [];
+  const findings: LwirValidationFinding[] = [];
+  for (const [index, step] of steps.entries()) {
+    if (!isRecord(step)) continue;
+    const stepPath = `${path}[${index}]`;
+    const refs: string[][] = [];
+    collectInputPaths(step.input, refs);
+    collectInputPaths(step.with, refs);
+    const unpromised = new Set(refs.filter(ref => !schemaPromisesPath(schema, ref)).map(ref => ref.join(".")));
+    for (const field of unpromised) {
+      findings.push(finding(
+        "binding.unpromised_input_field",
+        stepPath,
+        `Step '${String(step.id)}' reads input field '${field}', which the input schema does not declare and require.`,
+      ));
+    }
+    findings.push(...validateLwirInputFields(step.steps, schema, `${stepPath}.steps`));
+  }
+  return findings;
+}
+
+function collectInputPaths(value: unknown, refs: string[][]): void {
+  if (typeof value === "string") {
+    for (const expression of expressionsIn(value)) {
+      // Consume whole path tokens, including quoted keys. Skip standalone string literals.
+      for (const match of expression.matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_$][\w$-]*(?:\.[A-Za-z_$][\w$-]*|\[(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\d+)\])*/gu)) {
+        const token = match[0];
+        if (!token.startsWith("input.") && !token.startsWith("input[")) continue;
+        const fields: string[] = [];
+        let cursor = "input".length;
+        while (cursor < token.length) {
+          const segment = token[cursor] === "."
+            ? readPathSegment(token, cursor + 1, true)
+            : readBracketedPathSegment(token, cursor);
+          if (segment !== undefined) {
+            fields.push(segment.segment);
+            cursor = segment.nextIndex;
+          } else {
+            const end = readPathIndex(token, cursor);
+            if (end === undefined) break;
+            fields.push(token.slice(cursor, end));
+            cursor = end;
+          }
+        }
+        if (fields.length) refs.push(fields);
+      }
+    }
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectInputPaths(item, refs);
+  } else if (isRecord(value)) {
+    for (const item of Object.values(value)) collectInputPaths(item, refs);
+  }
+}
+
+function schemaPromisesPath(schema: unknown, path: readonly string[]): boolean {
+  if (path.length === 0) return true;
+  if (!isRecord(schema)) return false;
+  const guaranteedByUnion = [schema.oneOf, schema.anyOf].some(branches =>
+    Array.isArray(branches) && branches.length > 0 && branches.every(branch => schemaPromisesPath(branch, path)));
+  if (guaranteedByUnion) return true;
+  const [field, ...rest] = path;
+  if (typeof field !== "string") return false;
+  const index = /^\[(\d+)\]$/u.exec(field);
+  if (index && schema.type === "array") {
+    return typeof schema.minItems === "number" && Number(index[1]) < schema.minItems &&
+      schema.items !== undefined && schemaPromisesPath(schema.items, rest);
+  }
+  return schema.type === "object" && isRecord(schema.properties) && Object.hasOwn(schema.properties, field) &&
+    Array.isArray(schema.required) && schema.required.includes(field) &&
+    schemaPromisesPath(schema.properties[field], rest);
 }
 
 function collectStepReferences(
@@ -3058,6 +3285,9 @@ function validationContextFor(lwir: JsonRecord): ValidationContext {
     return {};
   }
   return {
+    ...(isStringArray(lwir.permissions.agents)
+      ? { allowedAgents: new Set(lwir.permissions.agents) }
+      : {}),
     ...(isStringArray(lwir.permissions.models)
       ? { allowedModels: new Set(lwir.permissions.models) }
       : {}),

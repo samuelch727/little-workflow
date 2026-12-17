@@ -4,8 +4,10 @@
  * and `virtualHost()` themselves stay on the package root.
  */
 export { createLocalFileWriter, type LocalFileWriterOptions } from "./files/file-writer.js";
+export { createReviewerCodeInvocationStore } from "./execution/code-invocation-store.js";
 export { createFsFileWriter, type FsFileWriterOptions } from "./files/fs-file-writer.js";
 export { sessionKeyToPathKey } from "./ids.js";
+export { createMemoryWriteCheck } from "./memory/write-check.js";
 export { resolveLocalDirSource } from "./local-host/local-dir.js";
 export {
   createInMemoryOrchestrationServices,

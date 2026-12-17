@@ -1,0 +1,27 @@
+{
+  "schema": "resolve-response",
+  "body": {
+    "subjectId": "subject_test_context",
+    "versionId": "ver_test_context",
+    "number": 1,
+    "status": "live",
+    "mode": "live",
+    "content": {},
+    "channel": "production",
+    "model": {
+      "id": "test-provider/test-model",
+      "paidBy": "key",
+      "source": "version",
+      "context": {
+        "limits": {},
+        "agent": {
+          "compressAt": 0
+        },
+        "maxOutputTokens": {
+          "agent": null,
+          "project": null
+        }
+      }
+    }
+  }
+}

@@ -2,6 +2,7 @@ import { NAME_PATTERN } from "../agents/protocol.js";
 import { checkFolderPaths, readKnowledgeOriginals, readSourceFiles } from "../agents/source.js";
 import { inlinePullFile, readPullFile } from "./agent-folder.js";
 import { agentPullConnection, CliError, type AgentPullSignIn, type ServiceConfig as Config } from "./auth.js";
+import { renderHostedWorkflowSource, renderWorkflowOutputTypes, type WorkflowFieldOrder, type WorkflowSchema } from "./workflow-pull-files.js";
 import { configuredApi, configuredFetch } from "./service-api.js";
 
 export { NAME_PATTERN as AGENT_NAME_PATTERN };
@@ -74,6 +75,70 @@ export async function readAgentPull(connection: Config, agent: string, legacy = 
   if (files.length === 0) throw new CliError("The production deployment has no retained source or instructions.");
   checkFolderPaths(files.map(({ path }) => path));
   return { deployment: snapshot.deployment, sourceRetained: snapshot.source !== null, files };
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function pullSchema(value: unknown): WorkflowSchema {
+  if (typeof value === "boolean" || record(value)) return value as WorkflowSchema;
+  throw new CliError("LittleDB returned an invalid workflow schema.");
+}
+
+function pullFieldOrder(value: unknown): WorkflowFieldOrder | undefined {
+  if (value === undefined) return undefined;
+  if (!record(value)) throw new CliError("LittleDB returned an invalid workflow field order.");
+  const entries = Object.entries(value).map(([pointer, names]) => {
+    if (!Array.isArray(names) || !names.every(name => typeof name === "string")) {
+      throw new CliError("LittleDB returned an invalid workflow field order.");
+    }
+    return [pointer, names] as const;
+  });
+  return Object.fromEntries(entries);
+}
+
+export async function readWorkflowPull(connection: Config, slug: string, types: boolean) {
+  if (!NAME_PATTERN.test(slug)) throw new CliError("Invalid workflow name.");
+  const snapshot = await configuredApi<unknown>(
+    { ...connection, url: connection.url.replace(/\/+$/u, "") },
+    "GET",
+    `/workflows/${encodeURIComponent(slug)}/pull`,
+  );
+  if (!record(snapshot) || snapshot.format !== 1 || snapshot.slug !== slug ||
+      (snapshot.source !== "hosted" && snapshot.source !== "code") ||
+      typeof snapshot.versionId !== "string" || !snapshot.versionId ||
+      (snapshot.instructions !== undefined && typeof snapshot.instructions !== "string") ||
+      !record(snapshot.plan)) {
+    throw new CliError("LittleDB returned an invalid live workflow version.");
+  }
+
+  if (snapshot.layout !== undefined && !record(snapshot.layout)) {
+    throw new CliError("LittleDB returned an invalid workflow layout.");
+  }
+  const inputOrder = pullFieldOrder(snapshot.layout?.input);
+  const outputOrder = pullFieldOrder(snapshot.layout?.output);
+  const layout = { ...(inputOrder === undefined ? {} : { input: inputOrder }), ...(outputOrder === undefined ? {} : { output: outputOrder }) };
+  const files = [inlinePullFile("plan.json", `${JSON.stringify(snapshot.plan, null, 2)}\n`)];
+  if (snapshot.source === "hosted") {
+    const { goal, instructions, models } = snapshot;
+    if (typeof goal !== "string" || !goal.trim() || !record(models) || typeof models.default !== "string" ||
+        (models.planner !== undefined && typeof models.planner !== "string")) {
+      throw new CliError("LittleDB returned invalid hosted workflow guidance.");
+    }
+    files.push(inlinePullFile("workflow.ts", renderHostedWorkflowSource({
+      slug, goal,
+      ...(instructions === undefined ? {} : { instructions }),
+      input: pullSchema(snapshot.input),
+      output: pullSchema(snapshot.output),
+      layout,
+      models: { default: models.default, ...(models.planner === undefined ? {} : { planner: models.planner }) },
+    })));
+  } else if (snapshot.instructions !== undefined) {
+    files.push(inlinePullFile("instructions.md", snapshot.instructions));
+  }
+  if (types) files.push(inlinePullFile("workflow-output.d.ts", renderWorkflowOutputTypes(slug, pullSchema(snapshot.output), outputOrder)));
+  return files;
 }
 
 /** Read and verify the files a scaffolder can wrap, without writing the project. */

@@ -6,14 +6,18 @@ export function hasProxyEnvironment(env: ProxyEnvironment): boolean {
   );
 }
 
-export function safeMessage(value: unknown, secrets: readonly string[] = []): string {
+export function redactSecretValues(value: unknown, secrets: readonly string[]): string {
   let text = String(value);
   for (const secret of secrets) {
     if (!secret) continue;
     for (const form of new Set([secret, encodeURIComponent(secret), encodeURI(secret)]))
       text = text.split(form).join("[redacted]");
   }
-  return text
+  return text;
+}
+
+export function safeMessage(value: unknown, secrets: readonly string[] = []): string {
+  return redactSecretValues(value, secrets)
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
     .replace(/(\b[a-z][a-z\d+.-]*:\/\/)(?:(?!\b[a-z][a-z\d+.-]*:\/\/)[^\r\n"'<>])*@(?=[^\s"'<>])/gi, "$1***@")
     .replace(/\b[a-z][a-z\d+.-]*%3a%2f%2f[^\s"'<>]+/gi, (url) =>
@@ -22,7 +26,8 @@ export function safeMessage(value: unknown, secrets: readonly string[] = []): st
     .replace(
       /(?<![A-Za-z0-9_-])(?:ldbm_|ldbak_|ldb_)[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
       "[redacted]",
-    );
+    )
+    .replace(/\blut[1345]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]");
 }
 
 export class NetworkRequestError extends Error {

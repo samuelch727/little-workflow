@@ -8,7 +8,6 @@ import type {
 
 export const DEFAULT_DYNAMIC_WORKFLOW_LIMITS: DynamicWorkflowLimits = {
   maxSteps: 8,
-  maxRuntimeMs: 120_000,
 };
 
 export type ResolvedDynamicWorkflows = {
@@ -41,7 +40,9 @@ export function resolveDynamicWorkflows(
   }
   const limits = { ...DEFAULT_DYNAMIC_WORKFLOW_LIMITS, ...(input.limits ?? {}) };
   assertPositiveInteger("limits.maxSteps", limits.maxSteps);
-  assertPositiveInteger("limits.maxRuntimeMs", limits.maxRuntimeMs);
+  if (limits.maxRuntimeMs !== undefined) {
+    assertPositiveInteger("limits.maxRuntimeMs", limits.maxRuntimeMs);
+  }
   const models = input.models ?? {};
   for (const slot of Object.keys(models)) {
     if (slot === "default" || !MODEL_SLOT.test(slot)) {

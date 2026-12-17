@@ -1,0 +1,48 @@
+---
+title: Session outcomes
+description: Report a business result for a LittleDB session from your backend, even before traces arrive or long after the conversation ends.
+---
+
+A session outcome measures what happened across a conversation, such as whether it
+resolved a request or led to an order. Report it from your backend with a
+LittleDB project key that has the `ingest` scope. [Harness outcome reports](/docs/harness/v0.1.0-alpha/build-agents/outcomes)
+grade individual runs and go to LittleDB as user feedback when you use `db.outcomeSink()`.
+
+```ts
+await ldb.outcome({ sessionId, name: "resolved", value: 1 });
+await ldb.outcome({ sessionId, name: "order", label: "won", amount: 129.5, currency: "USD" });
+```
+
+With `sessionId`, you can report before the first trace arrives or long after the
+conversation ends. You can also send `traceId` on its own to use the session of an
+already stored trace in your project. LittleDB returns `trace_not_found` if that
+trace is missing.
+
+Send a numeric `value`, a string `label`, or both. An `amount` requires an uppercase
+ISO 4217 `currency`. Set `occurredAt` to epoch milliseconds or an RFC 3339 timestamp
+to record when the result happened. It defaults to the request time. Use
+`final: false` for a provisional result.
+
+`outcome()` sends immediately and returns a receipt with `id`, `sessionKey`, and
+`revision`. Use `outcomes(inputs)` to send one atomic batch and get receipts in
+input order. Trials do not read session outcomes yet.
+
+## Corrections and withdrawals
+
+LittleDB derives the default ID from the session key and measurement name. Sending the
+same outcome twice keeps one record. Use an explicit ID to keep multiple records
+with the same measurement name on one session.
+
+Use a higher revision to correct a revisioned outcome. Once a revision has been
+stored for an ID, writing an equal, lower, or omitted revision returns
+`stale: true` with the stored revision and leaves the result in place.
+
+```ts
+const { id } = await ldb.outcome({ sessionId, name: "resolved", value: 1, revision: 1 });
+await ldb.outcome({ sessionId, name: "resolved", value: 0, revision: 2 });
+await ldb.retractOutcome(id, { revision: 2 });
+```
+
+Withdrawals of revisioned outcomes require an equal or higher revision. LittleDB
+remembers that revision so a delayed report at the same or a lower revision stays
+withdrawn. The `removed` count tells you whether the call withdrew a visible outcome.

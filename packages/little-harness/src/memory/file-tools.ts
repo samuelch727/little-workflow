@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { tool, zodSchema, type ToolSet } from "ai";
 import { z } from "zod";
+import { withEffect } from "../tool-effects.js";
 import { HarnessInputError } from "../errors.js";
 import type { FileWriter, HarnessSession, ResolvedHarnessMemoryConfig } from "../types.js";
 import { SEARCH_FILES_TOOL_NAME, searchMemoryFiles, type SearchEntry } from "./search.js";
@@ -10,6 +11,7 @@ export const MEMORY_FILE_TOOL_NAMES = ["list_files", "read_file", "write_file", 
 
 /** Most bytes read_file returns and write_file accepts. */
 const MAX_FILE_BYTES = 256 * 1024;
+const MAX_SEARCH_RESULTS = 20;
 
 type FileToolExecutionOptions = {
   files?: FileWriter;
@@ -27,15 +29,15 @@ export function createMemoryFileTools(
 ): ToolSet {
   const dirs = configs.map((config) => config.harnessDir);
   const where = dirs.join(", ");
-  const pathSchema = z.string().min(1).max(512).describe(`An absolute path inside ${where}.`);
+  const pathSchema = z.string().min(1).describe(`An absolute path inside ${where}.`);
 
   const search = {
-    [SEARCH_FILES_TOOL_NAME]: tool({
+    [SEARCH_FILES_TOOL_NAME]: withEffect(tool({
       description: `Search the files in your memory folders (${where}) by topic or keywords, including files left out of the memory note.`,
       inputSchema: zodSchema(z.object({
-        query: z.string().min(1).max(200),
+        query: z.string().min(1),
         path: pathSchema.optional(),
-        limit: z.number().int().min(1).max(20).optional(),
+        limit: z.number().int().nonnegative().optional(),
       })),
       execute: async ({ query, path: rawPath, limit }, options) => {
         const files = requireFiles(options);
@@ -51,14 +53,19 @@ export function createMemoryFileTools(
             }
           }
         }
-        return await searchMemoryFiles(files, entries, query, limit ?? 8, options.abortSignal);
+        const effectiveLimit = Math.min(limit ?? 8, MAX_SEARCH_RESULTS);
+        const result = await searchMemoryFiles(files, entries, query, effectiveLimit, options.abortSignal);
+        return {
+          ...result,
+          ...(limit !== undefined && limit > effectiveLimit ? { limitApplied: effectiveLimit } : {}),
+        };
       },
-    }),
+    }), "read"),
   };
   if (searchOnly) return search;
   const reads = {
     ...search,
-    list_files: tool({
+    list_files: withEffect(tool({
       description: `List the files in your memory folders (${where}), or in one folder inside them.`,
       inputSchema: zodSchema(z.object({ path: pathSchema.optional() })),
       execute: async (input: { path?: string | undefined }, options) => {
@@ -74,8 +81,8 @@ export function createMemoryFileTools(
         }
         return { files: out.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0)) };
       },
-    }),
-    read_file: tool({
+    }), "read"),
+    read_file: withEffect(tool({
       description: `Read a text file in your memory folders (${where}).`,
       inputSchema: zodSchema(z.object({ path: pathSchema })),
       execute: async (input: { path: string }, options) => {
@@ -88,37 +95,44 @@ export function createMemoryFileTools(
         if (data.content.byteLength > MAX_FILE_BYTES) {
           return {
             path: target,
-            content: new TextDecoder().decode(data.content.subarray(0, MAX_FILE_BYTES)),
+            content: new TextDecoder().decode(data.content.subarray(0, MAX_FILE_BYTES), { stream: true }),
             truncated: true,
           };
         }
         return { path: target, content: data.text() };
       },
-    }),
+    }), "read"),
   };
   if (readOnly) return reads;
   return {
     ...reads,
-    write_file: tool({
+    write_file: withEffect(tool({
       description:
         `Create or replace a text file in your memory folders (${where}). ` +
-        "The content replaces the whole file.",
+        `The content replaces the whole file. Split content exceeding ${MAX_FILE_BYTES} UTF-8 bytes into smaller files.`,
       inputSchema: zodSchema(
         z.object({
           path: pathSchema,
-          content: z.string().max(MAX_FILE_BYTES),
+          content: z.string(),
         }),
       ),
       execute: async (input: { path: string; content: string }, options) => {
         const target = resolveMemoryPath(input.path, dirs);
         assertWritable(target, options);
+        const bytes = Buffer.byteLength(input.content, "utf8");
+        if (bytes > MAX_FILE_BYTES) {
+          throw new HarnessInputError(
+            `Content is ${bytes} UTF-8 bytes. The file limit is ${MAX_FILE_BYTES} bytes. Split the content into smaller files.`,
+            { bytes, maximumBytes: MAX_FILE_BYTES },
+          );
+        }
         const ref = await requireFiles(options).writeText(target.path, input.content, {
           mediaType: target.path.endsWith(".md") ? "text/markdown" : "text/plain",
         });
         return { ok: true, path: ref.path, bytes: ref.bytes };
       },
-    }),
-    delete_file: tool({
+    }), "write"),
+    delete_file: withEffect(tool({
       description: `Delete a file in your memory folders (${where}).`,
       inputSchema: zodSchema(z.object({ path: pathSchema })),
       execute: async (input: { path: string }, options) => {
@@ -131,7 +145,7 @@ export function createMemoryFileTools(
         });
         return { ok: true, path: target.path };
       },
-    }),
+    }), "write"),
   };
 }
 

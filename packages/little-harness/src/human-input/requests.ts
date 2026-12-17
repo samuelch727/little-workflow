@@ -21,8 +21,6 @@ export type HumanInputServices = {
   readonly results: HarnessResultStore;
 };
 
-const MAX_OPTIONS = 20;
-
 /** The data dir the results store keeps a session's values under. */
 export function sessionResultsDir(session: { readonly id: string; readonly dataDir?: string | undefined }): string {
   return session.dataDir ?? session.id;
@@ -211,10 +209,9 @@ function checkedQuestion(question: HumanInputQuestion): HumanInputQuestion {
     throw new HarnessInputError("A question needs text.");
   }
   const options = question.options ?? [];
-  if (options.length > MAX_OPTIONS) throw new HarnessInputError(`Offer at most ${MAX_OPTIONS} options.`);
   const ids = new Set<string>();
   for (const option of options) {
-    if (typeof option.id !== "string" || option.id.length === 0 || typeof option.label !== "string") {
+    if (typeof option.id !== "string" || option.id.length === 0 || typeof option.label !== "string" || option.label.length === 0) {
       throw new HarnessInputError("Each option needs an id and a label.");
     }
     if (ids.has(option.id)) throw new HarnessInputError(`Option id '${option.id}' is used twice.`);

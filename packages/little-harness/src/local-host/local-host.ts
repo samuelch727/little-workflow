@@ -48,6 +48,12 @@ export type LocalHostOptions<TExtraBody = unknown> = LocalHostPathOptions &
     orchestration?: HarnessOrchestrationServices;
   };
 
+const localHosts = new WeakSet<object>();
+
+export function isLocalHost(host: HarnessHost<any>): boolean {
+  return localHosts.has(host);
+}
+
 export function localHost<TExtraBody = unknown>(
   options: LocalHostOptions<TExtraBody> = {},
 ): HarnessHost<TExtraBody> {
@@ -58,13 +64,13 @@ export function localHost<TExtraBody = unknown>(
   const durable =
     options.orchestration ?? createLocalHarnessDurableServices({ rootDir: paths.dataDir });
 
-  return {
+  const host: HarnessHost<TExtraBody> = {
     kind: "local",
     sessions,
     durable,
     dataDir: paths.dataDir,
     runExclusive(session, runOptions, fn) {
-      return queue.run(session.id, fn, { rejectIfBusy: runOptions.rejectIfBusy ?? false });
+      return queue.run(session.id, fn, { rejectIfBusy: runOptions.rejectIfBusy ?? false, queueIfBusy: runOptions.queueIfBusy ?? false });
     },
     async prepareTurn({ session, turnId, persistentDirs, extraBody }) {
       // localHost only ever hands out LocalHarnessSession instances, so the adapter may
@@ -101,6 +107,7 @@ export function localHost<TExtraBody = unknown>(
         stageSkills: skills.stage,
         loadPersistentDirs: preparedPersistentDirs.load,
         persistentDirIndex: preparedPersistentDirs.index,
+        checkMemoryTool: preparedPersistentDirs.checkMemoryTool,
         commitPersistentDirs: preparedPersistentDirs.commit,
         async dispose() {
           try {
@@ -126,6 +133,8 @@ export function localHost<TExtraBody = unknown>(
       };
     },
   };
+  localHosts.add(host);
+  return host;
 }
 
 type PreparedTurnEvent = HarnessEventInput;

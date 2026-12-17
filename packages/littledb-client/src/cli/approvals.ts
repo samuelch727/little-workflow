@@ -1,0 +1,516 @@
+import { createHash } from "node:crypto";
+import { parseArgs } from "node:util";
+import { z } from "zod";
+import { CliError, openBrowser, savedApiConnection } from "./auth.js";
+import { commandHint } from "./messages.js";
+
+const options = "[--reason <text>] [--no-wait] [--project <slug>]";
+export const memoryApprovalUsage = "memory decide <change> <approve|reject> --env <name> [--no-wait] [--project <slug>]";
+export const apiApprovalUsage = `api --approve <METHOD> <path> [json] ${options}`;
+export const rolloutApprovalUsage = [
+  `agents reviewer-code-rollout <agent> shadow <version-id> --deployment-bundle-hash <hash> ${options}`,
+  `agents reviewer-code-rollout <agent> trial <rollout-id> <version-id> --share <fraction> ${options}`,
+  `agents reviewer-code-rollout <agent> stop <rollout-id> ${options}`,
+];
+const judgmentCommands = {
+  "proposals allow": { method: "POST", ids: ["proposalId"], suffix: "<id> [json]",
+    path: ([id]: string[]) => `/v1/proposals/${id}/allow`, batch: true },
+  "labels example": { method: "POST", ids: ["evaluatorId"], suffix: "<evaluator> <trace>",
+    path: ([id]: string[]) => `/v1/evaluators/${id}/examples`, batch: true },
+  "obligations label": { method: "POST", ids: ["obligationId", "targetId"], suffix: "<obligation> <target> <json>",
+    path: ([id, target]: string[]) => `/v1/obligations/${id}/targets/${target}/label`, batch: true },
+  "datasets attest-expected": { method: "POST", ids: ["datasetId"], suffix: "<dataset> <json>",
+    path: ([id]: string[]) => `/v1/datasets/${id}/expected/attest`, batch: true },
+  "evaluators attest-spec": { method: "POST", ids: ["evaluatorId"], suffix: "<evaluator> <json>",
+    path: ([id]: string[]) => `/v1/evaluators/${id}/spec/attest`, batch: true },
+  "holdout update": { method: "PUT", ids: [], suffix: "<json>",
+    path: () => "/v1/holdout", batch: false },
+  "traces add-score": { method: "POST", ids: ["traceId"], suffix: "<trace> <json>",
+    path: ([id]: string[]) => `/v1/traces/${id}/scores`, batch: true },
+} as const;
+type JudgmentCommand = keyof typeof judgmentCommands;
+
+export function isApprovalCommand(group?: string, command?: string) {
+  const name = `${group} ${command}`;
+  return name === "proposals approve" || name === "labels add" || name === "approvals status" || name === "memory decide" ||
+    name === "guardrails request-edit" || name === "guardrails request-remove" ||
+    name === "settings request-outcomes" || name === "settings request-reviewer-format-3" ||
+    name === "keys request-revoke" || Object.hasOwn(judgmentCommands, name);
+}
+
+export const approvalUsage = [
+  `proposals approve <id> [--note <text>] ${options}`,
+  `labels add <evaluator> <trace> <pass|fail|n/a> [--note <text>] [--version <id>] ${options}`,
+  `labels add --batch <json-array> ${options}`,
+  `guardrails request-edit <id> <json> ${options}`,
+  `guardrails request-remove <id> ${options}`,
+  `settings request-outcomes <json|null> ${options}`,
+  `settings request-reviewer-format-3 <on|off> ${options}`,
+  "keys request-revoke <key-id> [--no-wait] [--project <slug>]",
+  ...Object.entries(judgmentCommands).flatMap(([command, spec]) => [
+    `${command} ${spec.suffix} ${options}`,
+    ...(spec.batch ? [`${command} --batch <json-array> ${options}`] : []),
+  ]),
+  memoryApprovalUsage,
+  "approvals status <id> [--project <slug>]",
+];
+
+type Write = (line: string) => void;
+type Connection = Awaited<ReturnType<typeof savedApiConnection>>;
+type Action = { method: string; path: string; body: unknown };
+type Automatic = { agent: string; tools: string[] | "all" | undefined };
+type Flags = { project?: string | undefined; noWait?: boolean | undefined; write: Write };
+
+const approvalId = z.string().regex(/^apr_[a-f0-9]{96}$/);
+const plain = (max: number) => z.string().max(max).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*$/u);
+const verdict = z.enum(["pass", "fail", "n/a"]);
+const label = z.strictObject({
+  traceId: z.string().regex(/^[a-zA-Z0-9_.:-]{1,200}$/), verdict,
+  note: plain(10_000).optional(), version: plain(200).min(1).optional(),
+});
+const hash = z.string().regex(/^[a-f0-9]{64}$/);
+const tools = z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)).min(1).max(128)
+  .refine(names => new Set(names).size === names.length);
+const bounded = (max: number) => plain(max).min(1);
+const traceId = z.string().regex(/^[a-zA-Z0-9_.:-]{1,200}$/);
+const digest = hash;
+const datasetAttestation = z.strictObject({
+  kind: z.enum(["reviewed", "import"]),
+  items: z.array(z.strictObject({
+    id: z.string().regex(/^itm_[0-9a-hjkmnp-tv-z]{26}$/), inputHash: digest,
+    expectedHash: digest, specVersion: plain(200).optional(),
+  })).min(1).max(500).refine(items => new Set(items.map(item => item.id)).size === items.length),
+  source: plain(2000).optional(), note: plain(4000).optional(),
+});
+const evaluatorAttestation = z.strictObject({
+  evaluatorVersion: bounded(200), specId: bounded(200), specHash: bounded(200),
+  inputHashes: z.array(bounded(200)).min(1).max(2000).optional(),
+  inputSetHash: digest.optional(), note: plain(4000).optional(),
+}).refine(body => (body.inputHashes === undefined) !== (body.inputSetHash === undefined));
+const holdout = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("disable") }),
+  z.strictObject({ action: z.literal("share"), share: z.number().min(0.01).max(0.05) }),
+  z.strictObject({ action: z.enum(["exclude", "include"]), subject: bounded(200) }),
+]);
+const example = z.strictObject({ traceId });
+const obligationLabel = z.strictObject({
+  verdict: z.enum(["pass", "fail"]), note: plain(10_000).optional(), historicalHash: digest,
+});
+const humanScore = z.strictObject({
+  name: bounded(200), value: z.number().finite().optional(), label: plain(200).optional(),
+  comment: plain(10_000).optional(), spanId: bounded(200).optional(),
+}).refine(body => body.value !== undefined || body.label !== undefined);
+const automatic = z.strictObject({ operation: z.strictObject({
+  action: z.literal("automatic"), deploymentBundleHash: hash, callableTools: tools,
+}) });
+const guardrailPath = /^\/v1\/guardrails\/(grd_[0-9a-hjkmnp-tv-z]{26})$/;
+const settingsPath = /^\/v1\/settings$/;
+const guardrailEdit = z.strictObject({
+  text: plain(4000).refine(value => value.trim().length >= 3).optional(),
+  checks: z.record(z.string(), z.unknown()).optional(),
+  status: z.enum(["active", "watch", "off"]).optional(),
+  strict: z.boolean().optional(),
+  subject: plain(200).min(1).nullable().optional(),
+}).refine(body => Object.keys(body).length > 0);
+const outcome = z.strictObject({
+  type: z.enum(["success", "number", "amount"]), matureAfterHours: z.number().positive(),
+  missing: z.enum(["zero", "unknown"]), better: z.enum(["higher", "lower"]).optional(),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+}).refine(value => (value.type === "amount") === (value.currency !== undefined));
+const outcomeDefinitions = z.strictObject({ outcomes: z.record(
+  plain(200).min(1).refine(name => name.trim() === name), outcome,
+).nullable() });
+const reviewedChanges = z.enum(["guardrailEdit", "guardrailRemove", "outcomeDefinitions", "reviewerFormat3", "managementKeyRevoke"]);
+
+const versionId = z.string().regex(/^ver_[0-9a-hjkmnp-tv-z]{26}$/);
+const rolloutId = z.string().regex(/^rollout_[0-9a-hjkmnp-tv-z]{26}$/);
+const rollout = z.strictObject({ operation: z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("shadow"), deploymentBundleHash: hash, versionId }),
+  z.strictObject({ action: z.literal("trial"), rolloutId, versionId, share: z.number().min(0.01).max(0.9) }),
+  z.strictObject({ action: z.literal("stop"), rolloutId }),
+]) });
+const rolloutPath = /^\/v1\/subjects\/harness%3A([a-z0-9][a-z0-9_-]{0,127})\/reviewer-code-rollout$/;
+
+// Match literal paths before URL parsing. Never dispatch these actions from the terminal.
+const noteBody = z.strictObject({ note: plain(4000).optional() });
+const routes = [
+  { kind: "proposal", method: "POST", path: /^\/v1\/proposals\/(prp_[0-9a-hjkmnp-tv-z]{26})\/approve$/,
+    body: noteBody },
+  { kind: "label", method: "POST", path: /^\/v1\/evaluators\/(evl_[0-9a-hjkmnp-tv-z]{26})\/labels$/, body: label },
+  { kind: "proposalAllow", method: "POST", path: /^\/v1\/proposals\/(prp_[0-9a-hjkmnp-tv-z]{26})\/allow$/, body: noteBody },
+  { kind: "example", method: "POST", path: /^\/v1\/evaluators\/(evl_[0-9a-hjkmnp-tv-z]{26})\/examples$/, body: example },
+  { kind: "obligationLabel", method: "POST", path: /^\/v1\/obligations\/(obl_[0-9a-hjkmnp-tv-z]{26})\/targets\/(obt_[0-9a-hjkmnp-tv-z]{26})\/label$/, body: obligationLabel },
+  { kind: "datasetAttestation", method: "POST", path: /^\/v1\/datasets\/(dst_[0-9a-hjkmnp-tv-z]{26})\/expected\/attest$/, body: datasetAttestation },
+  { kind: "evaluatorAttestation", method: "POST", path: /^\/v1\/evaluators\/(evl_[0-9a-hjkmnp-tv-z]{26})\/spec\/attest$/, body: evaluatorAttestation },
+  { kind: "holdout", method: "PUT", path: /^\/v1\/holdout$/, body: holdout },
+  { kind: "humanScore", method: "POST", path: /^\/v1\/traces\/((?!\.{1,2}\/)[a-zA-Z0-9_.:-]{1,200})\/scores$/, body: humanScore },
+  { kind: "memoryDecide", method: "POST", path: /^\/v1\/memory\/changes\/(mchg_[0-9a-hjkmnp-tv-z]{26})\/decide\?env=([a-z0-9][a-z0-9._-]{0,62})$/,
+    body: z.strictObject({ action: z.enum(["approve", "reject"]) }) },
+  { kind: "automatic", method: "PUT", path: rolloutPath, body: automatic },
+  { kind: "reviewerCodeRollout", method: "PUT", path: rolloutPath, body: rollout },
+  { kind: "guardrailEdit", method: "PATCH", path: guardrailPath, body: guardrailEdit },
+  { kind: "guardrailRemove", method: "DELETE", path: guardrailPath, body: z.strictObject({}) },
+  { kind: "outcomeDefinitions", method: "PATCH", path: settingsPath, body: outcomeDefinitions },
+  { kind: "reviewerFormat3", method: "PATCH", path: settingsPath, body: z.strictObject({ reviewerCodeFormat3: z.boolean() }) },
+  { kind: "managementKeyRevoke", method: "POST", path: /^\/v1\/org\/management-keys\/(mkey_[0-9a-hjkmnp-tv-z]{26})\/revoke$/,
+    body: z.strictObject({}) },
+] as const;
+
+export function approvalRoute(method: string, path: string, body?: unknown) {
+  return routes.find(route => route.method === method && route.path.test(path) &&
+    (body === undefined || route.body.safeParse(body).success));
+}
+
+// Use the same saved sign-in for the deployment read, creation and every poll.
+// Never surface arbitrary response bodies or transport errors, even in verbose mode.
+async function exchange(connection: Connection, path: string, body?: string): Promise<unknown> {
+  const { key, project, url, organization } = connection;
+  const response = await fetch(url + path, {
+    method: body === undefined ? "GET" : "POST", redirect: "error", credentials: "omit",
+    signal: AbortSignal.timeout(15_000),
+    headers: {
+      authorization: `Bearer ${key}`, "x-littledb-project": project, accept: "application/json",
+      ...(organization ? { "x-littledb-org": organization } : {}),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body }),
+  }).catch(() => { throw new CliError("Could not confirm the LittleDB approval response. Do not resubmit automatically."); });
+  if (response.status !== (body === undefined ? 200 : 201)) {
+    await response.body?.cancel().catch(() => undefined);
+    const hint = [401, 403, 404].includes(response.status)
+      ? " Check the requesting terminal sign-in and selected project. Ordinary keys cannot request approvals." : "";
+    throw new CliError(`LittleDB approval request returned HTTP ${response.status}.${hint}`);
+  }
+  return response.json().catch(() => { throw new CliError("Invalid approval response. Do not resubmit automatically."); });
+}
+
+export function parseApprovalJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw, (key, value) => {
+      // Strict object parsing can silently drop this key. Never forward it in the original bytes.
+      if (key === "__proto__") throw new Error();
+      return value;
+    });
+  } catch {
+    throw new CliError("Provide valid JSON for approval.");
+  }
+}
+
+const deployment = z.object({
+  eligible: z.literal(true),
+  configured: z.object({ callableTools: z.array(z.string()) }).optional(),
+  automatic: z.object({ available: z.literal(true), deploymentBundleHash: hash }),
+  options: z.object({ tools: z.array(z.object({ name: z.string(), callable: z.boolean() })) }),
+});
+
+async function automaticAction(connection: Connection, action: Automatic | Action): Promise<Action> {
+  const path = "agent" in action ? `/v1/subjects/harness%3A${action.agent}/reviewer-code-rollout` : action.path;
+  const route = approvalRoute("PUT", path);
+  if (route?.kind !== "automatic") throw new CliError("Invalid agent for Automatic.");
+  let requested: Automatic["tools"];
+  let expectedHash: string | undefined;
+  if ("agent" in action) {
+    requested = action.tools;
+    if (requested !== undefined && requested !== "all" && !tools.safeParse(requested).success) {
+      throw new CliError("Choose 1–128 distinct tool names for Automatic.");
+    }
+  } else {
+    const supplied = automatic.safeParse(action.body);
+    if (!supplied.success) throw new CliError("Invalid Automatic approval body.");
+    requested = supplied.data.operation.callableTools;
+    expectedHash = supplied.data.operation.deploymentBundleHash;
+  }
+  const current = deployment.safeParse(await exchange(connection, path.replace(/reviewer-code-rollout$/, "code-editing")));
+  if (!current.success) throw new CliError("Automatic is unavailable or the deployment hash is missing. Check Code changes.");
+  const { automatic: { deploymentBundleHash }, configured, options } = current.data;
+  if (expectedHash !== undefined && expectedHash !== deploymentBundleHash) {
+    throw new CliError("The deployment changed. Review the current Code changes settings.");
+  }
+  const callable = options.tools.filter(tool => tool.callable).map(tool => tool.name);
+  const callableTools = requested === "all" ? callable : requested ?? configured?.callableTools ?? [];
+  if (!tools.safeParse(callableTools).success || callableTools.some(name => !callable.includes(name))) {
+    throw new CliError("Choose 1–128 distinct callable tools with --tool or --all-callable-tools. Automatic requires password confirmation in the browser.");
+  }
+  const body = "body" in action ? action.body : { operation: { action: "automatic", deploymentBundleHash, callableTools } };
+  return { method: "PUT", path, body };
+}
+
+const created = z.strictObject({
+  id: approvalId, url: z.string(), expiresAt: z.iso.datetime(), interval: z.literal(5),
+});
+const receipt = z.strictObject({
+  index: z.int().min(0).max(9), status: z.int().min(200).max(599),
+  json: z.union([
+    z.strictObject({ proposal: z.strictObject({
+      id: z.string().regex(/^prp_[0-9a-hjkmnp-tv-z]{26}$/),
+      status: z.enum(["open", "evaluating", "passed", "failed", "approved", "rejected", "rolled_back", "withdrawn"]),
+    }) }),
+    z.strictObject({ scoreId: z.string().max(200).regex(/^scr_h_[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u), verdict }),
+    z.strictObject({ phase: z.literal("automatic") }),
+    z.strictObject({ change: reviewedChanges }),
+    z.strictObject({ phase: z.literal("stop") }),
+    z.strictObject({ phase: z.enum(["shadow", "trial"]), id: rolloutId }),
+    z.strictObject({ applied: z.literal(true) }),
+    z.strictObject({ error: z.strictObject({ code: z.enum(["action_refused", "execution_uncertain"]) }) }),
+  ]),
+});
+const statusResponse = z.union([
+  z.strictObject({ status: z.literal("pending") }),
+  z.strictObject({ status: z.enum(["approved", "denied", "expired", "failed"]),
+    results: z.array(receipt).max(10), uncertain: z.literal(true).optional() }),
+]);
+
+async function status(connection: Connection, id: string, write: Write, requests?: Action[]) {
+  if (!approvalId.safeParse(id).success) throw new CliError("Invalid approval ID.");
+  const parsed = statusResponse.safeParse(await exchange(connection, `/v1/approvals/${id}`));
+  const invalid = () => new CliError("Unexpected approval result. Check the outcome before making another request.");
+  if (!parsed.success) throw invalid();
+  const result = parsed.data;
+  if (result.status === "pending") {
+    if (!requests) write(JSON.stringify(result));
+    return false;
+  }
+  if ((result.status === "approved" && !result.results.length) ||
+      ((result.status === "denied" || result.status === "expired") && result.results.length)) throw invalid();
+  let previous = -1;
+  for (const { index, status, json } of result.results) {
+    if (index <= previous || (requests && index >= requests.length) ||
+        (status >= 300) !== ("error" in json) || (result.status === "approved" && status >= 300)) throw invalid();
+    previous = index;
+    const target = requests?.[index];
+    if ("scoreId" in json) {
+      if (target && (!target.path.endsWith("/labels") || label.parse(target.body).verdict !== json.verdict)) throw invalid();
+      // The server's score ID can include user-controlled trace and evaluator names.
+      if (/ldb(m|ak)?_|[^a-zA-Z0-9_.:-]/.test(json.scoreId) || json.scoreId.includes(connection.key)) json.scoreId = "[redacted]";
+    }
+    if ("proposal" in json && target && target.path !== `/v1/proposals/${json.proposal.id}/approve` &&
+        target.path !== `/v1/proposals/${json.proposal.id}/allow`) throw invalid();
+    const kind = target && approvalRoute(target.method, target.path, target.body)?.kind;
+    if ("phase" in json && target) {
+      if (json.phase === "automatic") {
+        if (kind !== "automatic") throw invalid();
+      } else {
+        const operation = rollout.safeParse(target.body);
+        if (kind !== "reviewerCodeRollout" || operation.data?.operation.action !== json.phase ||
+            (operation.data.operation.action === "trial" && (!("id" in json) || json.id !== operation.data.operation.rolloutId))) throw invalid();
+      }
+    }
+    if ("applied" in json && target && kind !== "datasetAttestation" && kind !== "evaluatorAttestation" &&
+        kind !== "holdout" && kind !== "example" && kind !== "obligationLabel" &&
+        kind !== "humanScore" && kind !== "memoryDecide") throw invalid();
+    if ("change" in json && target && kind !== json.change) throw invalid();
+  }
+  write(JSON.stringify(result));
+  if (result.uncertain || result.results.some(r => r.status >= 500 || ("error" in r.json && r.json.error.code === "execution_uncertain"))) {
+    throw new CliError("Execution is uncertain. Check the recorded changes or score settlement. Do not retry.");
+  }
+  if (result.status === "denied" || result.status === "expired") {
+    throw new CliError(`Approval ${result.status}. Nothing was changed.`);
+  }
+  if (result.status !== "approved") throw new CliError(`Approval ${result.status}. Check any partial results before continuing.`);
+  return true;
+}
+
+export async function requestApproval(flags: Flags, requests: (Action | Automatic)[], reason?: string) {
+  if (!plain(1000).optional().safeParse(reason).success) throw new CliError("Use a plain-text reason of at most 1,000 characters.");
+  if (requests.length < 1 || requests.length > 10) throw new CliError("Request 1–10 approval actions.");
+  const connection = await savedApiConnection(flags.project, { approval: true });
+  const targets = new Set<string>();
+  const actions: Action[] = [];
+  let firstKind: (typeof routes)[number]["kind"] | undefined;
+  for (const request of requests) {
+    const route = "agent" in request ? undefined : approvalRoute(request.method, request.path, request.body);
+    const kind = route?.kind;
+    firstKind ??= kind;
+    const batchable = kind === "label" || kind === "proposalAllow" || kind === "datasetAttestation" ||
+      kind === "evaluatorAttestation" || kind === "example" || kind === "obligationLabel" || kind === "humanScore";
+    if (requests.length > 1 && (kind !== firstKind || !batchable)) {
+      throw new CliError("Batch only distinct targets of the same supported kind.");
+    }
+    if ("agent" in request || route?.kind === "automatic") {
+      actions.push(await automaticAction(connection, request));
+      continue;
+    }
+    if (kind === "memoryDecide" && reason !== undefined) throw new CliError("Memory approval requests take no command text.");
+    const parsed = route?.body.safeParse(request.body);
+    if (!parsed?.success) throw new CliError("This method, path or body cannot be requested for approval.");
+    if (route?.kind === "managementKeyRevoke" && reason !== undefined) {
+      throw new CliError("Management key revocation takes only the key ID.");
+    }
+    const target = kind === "label" && "traceId" in parsed.data ? request.path + "/" + parsed.data.traceId :
+      kind === "humanScore" && "name" in parsed.data ? request.path + "/" + parsed.data.name :
+      kind === "obligationLabel" ? request.path.split("/targets/")[0]! : request.path;
+    if (targets.has(target)) throw new CliError(kind === "label" ? "Choose distinct evaluator and trace pairs." : "Choose distinct approval targets.");
+    targets.add(target);
+    actions.push(request);
+  }
+
+  const body = JSON.stringify({ requests: actions.map(({ method, path, body }) => {
+    // Keep the original key order. Hash the exact compact UTF-8 bytes sent inside the envelope.
+    const bodyJson = JSON.stringify(body);
+    if (bodyJson.length > 16_384) throw new CliError("Approval body exceeds 16,384 characters.");
+    return { method, path, bodyJson, bodySha256: createHash("sha256").update(bodyJson, "utf8").digest("hex") };
+  }), reason });
+  if (body.length > 128_000 || body.includes(connection.key)) throw new CliError("Approval input exceeds the limit or contains the sign-in key.");
+
+  const start = created.safeParse(await exchange(connection, "/v1/approvals", body));
+  if (!start.success) throw new CliError("Invalid approval response. Check the browser inbox before making another request.");
+  const { id, url, expiresAt, interval } = start.data;
+  const check = `Check with ${commandHint(`approvals status ${id} --project ${connection.project}`)}.`;
+  if (url !== `${connection.url}/approve/${id}`) {
+    throw new CliError(`Could not verify the approval link against your signed-in LittleDB origin. ${check}`);
+  }
+  const deadline = Math.min(Date.parse(expiresAt), Date.now() + 600_000);
+  if (deadline <= Date.now()) throw new CliError(`The approval window has expired. ${check}`);
+  flags.write(`Approve this in your browser: ${url}\nApproval ID: ${id}`);
+  if (flags.noWait) return;
+  openBrowser(url);
+  const poll = async () => {
+    await new Promise(resolve => setTimeout(resolve, interval * 1000));
+    return status(connection, id, flags.write, actions);
+  };
+  while (Date.now() < deadline) {
+    if (await poll()) return;
+  }
+  // A decision can settle as the window closes. Space the final GET like every other poll.
+  if (await poll()) return;
+  throw new CliError(`The approval window ended without a confirmed result. ${check} Do not retry automatically.`);
+}
+
+function judgmentActions(name: JudgmentCommand, args: string[], batch: string | undefined, invalid: () => CliError) {
+  const spec = judgmentCommands[name];
+  const action = (ids: string[], body: unknown): Action => ({ method: spec.method, path: spec.path(ids), body });
+  if (batch !== undefined) {
+    if (!spec.batch || args.length) throw invalid();
+    const items = z.array(z.record(z.string(), z.unknown())).min(1).max(10).safeParse(parseApprovalJson(batch));
+    if (!items.success) throw invalid();
+    return items.data.map(item => {
+      const ids = spec.ids.map(field => {
+        const id = item[field];
+        if (typeof id !== "string") throw invalid();
+        delete item[field];
+        return id;
+      });
+      return action(ids, item);
+    });
+  }
+  const ids = args.slice(0, spec.ids.length);
+  const payload = args[spec.ids.length];
+  if (ids.length !== spec.ids.length || args.length > spec.ids.length + 1) throw invalid();
+  if (name === "labels example" && payload) return [action(ids, { traceId: payload })];
+  if (name === "labels example" || (payload === undefined && name !== "proposals allow")) throw invalid();
+  return [action(ids, payload === undefined ? {} : parseApprovalJson(payload))];
+}
+
+export async function runApprovalCommand(argv: string[], write: Write) {
+  const usage = approvalUsage.filter(line => line.startsWith(argv[0] + " ")).map(line => `Usage: ${commandHint(line)}`).join("\n");
+  const invalid = () => new CliError(usage);
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, allowPositionals: true, tokens: true, options: {
+      project: { type: "string" }, help: { type: "boolean" }, verbose: { type: "boolean" },
+      reason: { type: "string" }, "no-wait": { type: "boolean" }, note: { type: "string" },
+      version: { type: "string" }, batch: { type: "string" }, env: { type: "string" },
+    } });
+  } catch { throw invalid(); }
+  const { values, positionals, tokens } = parsed;
+  if (values.help) return write(usage);
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    if (token.kind !== "option") continue;
+    if (seen.has(token.name)) throw invalid();
+    seen.add(token.name);
+  }
+  const [command, action, id, traceId, verdict] = positionals;
+  const { project, reason, note, version, batch, env, "no-wait": noWait } = values;
+  const flags = { project, write, noWait };
+  if (command === "memory" && action === "decide") {
+    if (!id || !env || (traceId !== "approve" && traceId !== "reject") || positionals.length !== 4 ||
+        [reason, note, version, batch].some(value => value !== undefined)) throw invalid();
+    return requestApproval(flags, [{ method: "POST", path: `/v1/memory/changes/${id}/decide?env=${env}`,
+      body: { action: traceId } }]);
+  }
+  if (env !== undefined) throw invalid();
+  if (command === "approvals" && action === "status" && id && positionals.length === 3) {
+    if ([reason, note, version, batch, noWait].some(value => value !== undefined)) throw invalid();
+    await status(await savedApiConnection(project, { approval: true }), id, write);
+    return;
+  }
+  if (command === "proposals" && action === "approve" && id && positionals.length === 3 &&
+      version === undefined && batch === undefined) {
+    return requestApproval(flags, [{ method: "POST", path: `/v1/proposals/${id}/approve`, body: { note } }], reason);
+  }
+  if (command === "keys" && action === "request-revoke" && id && positionals.length === 3) {
+    if ([reason, note, version, batch].some(value => value !== undefined)) throw invalid();
+    return requestApproval(flags, [{ method: "POST", path: `/v1/org/management-keys/${id}/revoke`, body: {} }]);
+  }
+  if ((command === "guardrails" || command === "settings") &&
+    [note, version, batch].every(value => value === undefined) && id) {
+    const path = `/v1/guardrails/${id}`;
+    if (command === "guardrails" && action === "request-edit" && positionals.length === 4 && traceId) {
+      return requestApproval(flags, [{ method: "PATCH", path, body: parseApprovalJson(traceId) }], reason);
+    }
+    if (command === "guardrails" && action === "request-remove" && positionals.length === 3) {
+      return requestApproval(flags, [{ method: "DELETE", path, body: {} }], reason);
+    }
+    if (command === "settings" && action === "request-outcomes" && positionals.length === 3) {
+      return requestApproval(flags, [{ method: "PATCH", path: "/v1/settings", body: { outcomes: parseApprovalJson(id) } }], reason);
+    }
+    if (command === "settings" && action === "request-reviewer-format-3" && positionals.length === 3 && (id === "on" || id === "off")) {
+      return requestApproval(flags, [{ method: "PATCH", path: "/v1/settings", body: { reviewerCodeFormat3: id === "on" } }], reason);
+    }
+  }
+  const judgment = `${command} ${action}` as JudgmentCommand;
+  if (Object.hasOwn(judgmentCommands, judgment)) {
+    if (note !== undefined || version !== undefined) throw invalid();
+    return requestApproval(flags, judgmentActions(judgment, positionals.slice(2), batch, invalid), reason);
+  }
+  if (command !== "labels" || action !== "add") throw invalid();
+  if (batch === undefined && id && positionals.length === 5) {
+    return requestApproval(flags, [{ method: "POST", path: `/v1/evaluators/${id}/labels`,
+      body: { traceId, verdict, note, version } }], reason);
+  }
+  if (batch === undefined || positionals.length !== 2 || note !== undefined || version !== undefined) throw invalid();
+  const items = parseApprovalJson(batch);
+  const labels = z.array(label.extend({ evaluatorId: z.string() })).min(1).max(10).safeParse(items);
+  if (!labels.success) throw new CliError("Use --batch with 1–10 labels containing evaluatorId, traceId, verdict and optional note and version.");
+  return requestApproval(flags, labels.data.map(({ evaluatorId, ...body }) => ({
+    method: "POST", path: `/v1/evaluators/${evaluatorId}/labels`, body,
+  })), reason);
+}
+
+export async function runRolloutApprovalCommand(argv: string[], write: Write) {
+  const usage = rolloutApprovalUsage.map(line => `Usage: ${commandHint(line)}`).join("\n");
+  const invalid = () => new CliError(usage);
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, allowPositionals: true, tokens: true, options: {
+      project: { type: "string" }, reason: { type: "string" }, "no-wait": { type: "boolean" },
+      "deployment-bundle-hash": { type: "string" }, share: { type: "string" },
+      help: { type: "boolean" }, verbose: { type: "boolean" },
+    } });
+  } catch { throw invalid(); }
+  const { values, positionals, tokens } = parsed;
+  if (values.help) return write(usage);
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    if (token.kind !== "option") continue;
+    if (seen.has(token.name) || token.value?.trim() === "") throw invalid();
+    seen.add(token.name);
+  }
+  const [, , agent, action, target, candidate, ...extra] = positionals;
+  const { "deployment-bundle-hash": deploymentBundleHash, share, project, reason, "no-wait": noWait } = values;
+  if (!agent || !target || extra.length) throw invalid();
+  let operation;
+  if (action === "shadow" && !candidate && share === undefined) {
+    operation = { action, versionId: target, deploymentBundleHash };
+  } else if (action === "trial" && candidate && deploymentBundleHash === undefined && share && /^\d*\.?\d+$/.test(share)) {
+    operation = { action, rolloutId: target, versionId: candidate, share: Number(share) };
+  } else if (action === "stop" && !candidate && share === undefined && deploymentBundleHash === undefined) {
+    operation = { action, rolloutId: target };
+  } else throw invalid();
+  const path = `/v1/subjects/harness%3A${agent}/reviewer-code-rollout`;
+  const body = { operation };
+  if (approvalRoute("PUT", path, body)?.kind !== "reviewerCodeRollout") throw invalid();
+  return requestApproval({ project, noWait, write }, [{ method: "PUT", path, body }], reason);
+}

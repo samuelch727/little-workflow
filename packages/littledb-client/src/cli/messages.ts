@@ -15,3 +15,7 @@ export function commandHint(command: string, legacy = false): string {
         : "littledb";
   return `${executable} ${command}`;
 }
+
+export function privateAgentOpening(agent: string): string {
+  return commandHint(`settings set ${agent} --users anonymous --allowed-origins '["https://app.example"]'`);
+}

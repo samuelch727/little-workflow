@@ -1,0 +1,9 @@
+{
+  "schema": "outcome-request",
+  "body": {
+    "sessionId": "sess-1",
+    "name": "resolved",
+    "value": 1,
+    "occurredAt": "2026-02-30T12:00:00Z"
+  }
+}

@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -39,6 +39,11 @@ import type { HumanInputAnswer } from "../human-input/types.js";
 import type { HarnessResumeQueueRecord } from "../tasks/ledger.js";
 import { callerResumes, type CallerResumeStatus } from "./caller-resumes.js";
 import { createScheduleRunner, type ScheduleRun, type ScheduleRunner } from "../schedules/runner.js";
+import { isLocalHost } from "../local-host/local-host.js";
+import { createLocalTriggerRuntime } from "../triggers/local.js";
+import { discoverTriggers } from "../triggers/source.js";
+import type { TriggerEvent } from "../triggers/contract.js";
+import { localTriggerEventInput, localTriggerEventPath } from "./local-trigger-event.js";
 import { discoverSchedules } from "../schedules/schedule.js";
 import type { Harness, HarnessEvent, HarnessTrigger, HarnessTurnStart } from "../types.js";
 import { loadHarness as defaultLoadHarness } from "../workspace/load-harness.js";
@@ -57,6 +62,8 @@ export type AgentServerOptions = {
    * own requests either way.
    */
   readonly token?: string;
+  /** Expose the token-protected Harness CLI event ingress on loopback. Off by default. */
+  readonly localEventIngress?: boolean;
   /** Where schedule state goes when the agent's host has no data dir. */
   readonly dataDir: string;
   /** How often to start due schedules and continue parked turns. Default 15 seconds. */
@@ -92,6 +99,8 @@ export type AgentServer = {
   readonly harness: Harness;
   /** Runs the schedules and parked-turn checks once now, as the timer does. */
   tick(): Promise<void>;
+  /** Dispatch an event from the trusted local host. An optional session limits agent-authored delivery. */
+  dispatchTriggerEvent?(event: TriggerEvent, sessionId?: string): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -110,6 +119,21 @@ type MountedConnector = {
 export async function startAgentServer(options: AgentServerOptions): Promise<AgentServer> {
   const log = options.log ?? ((line: string) => console.log(line));
   const harness = await (options.loadHarness ?? ((dir) => defaultLoadHarness(dir, { dataDir: options.dataDir })))(options.agentDir);
+  const localHost = isLocalHost(harness.config.host);
+  const localToolScope = options.parseExtraBody === undefined && options.resume !== "caller" &&
+    ["127.0.0.1", "::1", "localhost"].includes(options.hostname ?? "127.0.0.1");
+  if (options.localEventIngress && (!localHost || !localToolScope || !options.token)) {
+    throw new HarnessInputError("Local event ingress requires a loopback Local Host and a server token.");
+  }
+  const developerTriggers = localHost ? await discoverTriggers(options.agentDir) : [];
+  const localTriggers = localHost && (harness.config.triggers !== undefined || developerTriggers.length > 0)
+    ? createLocalTriggerRuntime({
+        harness, developer: developerTriggers, agentName: options.agentName, agentDir: options.agentDir,
+        dataDir: harness.config.host.dataDir ?? options.dataDir, log,
+        agentAuthored: localToolScope,
+        emitting: options.localEventIngress === true,
+      })
+    : undefined;
   const background = new Set<Promise<unknown>>();
   const track = (task: Promise<unknown>) => {
     const settled = task.catch((error) => log(`[server] background work failed: ${message(error)}`))
@@ -211,6 +235,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
         await turnRecords.save(start);
       },
       onResult: async (result, turn) => {
+        if (localTriggers) track(localTriggers.continuation(turn.continuationId, result.status === "parked" ? result.continuationId : undefined));
         resumingSessions.delete(turn.sessionId);
         log(`[resume] session ${turn.sessionId} ${describeTurn(result, options.logFullReplies === true)}`);
         await dropResumeLog(claimedIds.get(turn.continuationId));
@@ -223,6 +248,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
           resumingSessions.delete(turn.sessionId);
           log(`[resume] session ${turn.sessionId} failed: ${message(turn.error)}`);
           if (!turn.willRetry) {
+            if (localTriggers) track(localTriggers.continuation(turn.continuationId));
             await dropResumeLog(claimedIds.get(turn.continuationId));
             await endResumed(turn, withTurn(failedEvent(turn.error), timerStarts.get(turn.continuationId)));
           } else resumedDeliveries.delete(turn.continuationId);
@@ -533,6 +559,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     endParked,
     sinks,
     turnRecords,
+    ...(localTriggers ? { localTriggers } : {}),
     caller, admitStart, stopDispatch, callerMode: options.resume === "caller",
     log,
     ...(options.parseExtraBody === undefined ? {} : { parseExtraBody: options.parseExtraBody }),
@@ -540,6 +567,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
   });
   // The Host headers a tokenless API answers, set once the server is listening.
   let localHosts: ReadonlySet<string> = new Set();
+  let localEventsReady = false;
 
   const server = createServer((req, res) => {
     void handle(req, res).catch((error) => {
@@ -566,6 +594,22 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
       if (refused !== undefined) return sendJson(res, refused.status, { error: refused.error });
     } else if (!sameSecret(req.headers.authorization, `Bearer ${options.token}`)) {
       return sendJson(res, 401, { error: "Send Authorization: Bearer <token>." });
+    }
+    if (url.pathname === localTriggerEventPath) {
+      if (req.method !== "POST" || !options.localEventIngress || !localTriggers) return sendJson(res, 404, { error: "Local event ingress is unavailable." });
+      if (!isLoopback(req.socket.localAddress ?? "") || !isLoopback(req.socket.remoteAddress ?? "") || nonLocalRequest(req, localHosts)) {
+        return sendJson(res, 403, { error: "Local events require a loopback JSON request from the CLI." });
+      }
+      if (!localEventsReady) return sendJson(res, 503, { error: "Local event ingress is starting or stopping." });
+      const body = await readJson(req);
+      const event = localTriggerEventInput.safeParse("value" in body ? body.value : undefined);
+      if (!event.success) return sendJson(res, 400, { error: "Provide an event name, JSON data and optionally a local session." });
+      const { name, data, session } = event.data;
+      if (session !== undefined && !(await harness.sessions.get(session))) {
+        return sendJson(res, 404, { error: "No such local session." });
+      }
+      await localTriggers.event({ id: randomUUID(), name, data, at: new Date().toISOString(), from: "server", cause: [] }, session);
+      return sendJson(res, 200, {});
     }
     const body = req.method === "POST" ? await readJson(req) : { value: undefined };
     if ("error" in body) return sendJson(res, 400, { error: body.error });
@@ -595,6 +639,14 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
   );
   const url = `http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${address.port}`;
 
+  try {
+    await localTriggers?.start();
+    localEventsReady = true;
+  } catch (error) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await Promise.allSettled(connectors.map(connector => connector.close()));
+    throw error;
+  }
   const interval = setInterval(() => track(tick()), options.intervalMs ?? 15_000);
   interval.unref();
   track(tick());
@@ -607,8 +659,11 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     url,
     harness,
     tick,
+    ...(localTriggers ? { dispatchTriggerEvent: localTriggers.event } : {}),
     async close() {
+      localEventsReady = false;
       clearInterval(interval);
+      await localTriggers?.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await Promise.allSettled([...background]);
       await Promise.allSettled(connectors.map((connector) => connector.close()));
@@ -619,6 +674,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
 type ApiReply = { readonly status: number; readonly body: unknown } | { readonly response: Response };
 
 function createApi(context: {
+  readonly localTriggers?: ReturnType<typeof createLocalTriggerRuntime>;
   readonly harness: Harness;
   readonly runner: ScheduleRunner;
   readonly connectors: readonly MountedConnector[];
@@ -704,8 +760,12 @@ function createApi(context: {
         const runId = admitted?.record.startRunId;
         const delivery = sink === undefined ? undefined : createTurnEventDelivery(sink, { sessionId, log: context.log });
         let started: HarnessTurnStart | undefined;
+        // The local store is bound only for the server's local message surface. Callers
+        // carrying credentials or identified dispatches keep their host's own policy.
         const run = {
-          harness,
+          harness: dispatchId === undefined && extraBody === undefined
+            ? context.localTriggers?.bind(sessionId, turn.signal) ?? harness
+            : harness,
           session: sessionId,
           onTurnStart: async (start: HarnessTurnStart) => {
             if (dispatchId && runId) { await context.caller.assert(sessionId, dispatchId); await context.caller.ledger.startRun(sessionId, dispatchId, runId, start.turnId); }
@@ -1019,14 +1079,14 @@ function triggerFrom(value: unknown): HarnessTrigger | undefined | null {
   if (!isRecord(value)) return null;
   const fields = ["kind", "source", "from", "label"] as const;
   if (typeof value.kind !== "string" || value.kind.length === 0) return null;
-  const out: Record<string, string> = {};
+  const out: { kind: string; source?: string; from?: string; label?: string } = { kind: value.kind };
   for (const field of fields) {
     const entry = value[field];
     if (entry === undefined) continue;
     if (typeof entry !== "string" || entry.length > 200) return null;
     out[field] = entry;
   }
-  return out as HarnessTrigger;
+  return out;
 }
 
 /** Sends the text deltas of a turn's UI message stream to its sink. */

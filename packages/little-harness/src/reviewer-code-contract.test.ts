@@ -3,7 +3,7 @@ import { digest, textDigest } from "./harness-contract-v1/harness.js";
 import type {
   CodeBundle,
   CodeFallbackDecision,
-  CodeFlow,
+  LegacyCodeFlow,
   CodeFlowStep,
   CodeHookInputs,
   CodeOutputFiller,
@@ -14,10 +14,10 @@ import type {
   CodeSnapshotPins,
   CodeToolDefinition,
   DeclaredOutput,
-  HarnessCodeBlock,
-  HarnessCodeExecutionSnapshot,
-  HarnessCodeVersionContent,
-  HarnessCodeVersionRequest,
+  LegacyHarnessCodeBlock,
+  LegacyHarnessCodeExecutionSnapshot,
+  LegacyHarnessCodeVersionContent,
+  LegacyHarnessCodeVersionRequest,
 } from "./reviewer-code-contract.js";
 
 test("format 2 contract vector pins a scoped flow, filler and required shaper", () => {
@@ -63,7 +63,7 @@ test("format 2 contract vector pins a scoped flow, filler and required shaper", 
         },
       },
     },
-  } satisfies HarnessCodeVersionRequest<typeof installedModels>;
+  } satisfies LegacyHarnessCodeVersionRequest<typeof installedModels>;
   const modules = {
     [file]: [
       "export const shape = (input) => ({ name: input.result.name });",
@@ -112,7 +112,7 @@ test("format 2 contract vector pins a scoped flow, filler and required shaper", 
       },
     },
     hooks: {},
-  } satisfies HarnessCodeVersionContent<typeof installedModels>;
+  } satisfies LegacyHarnessCodeVersionContent<typeof installedModels>;
   const identity = {
     format: 2,
     content,
@@ -133,7 +133,7 @@ test("format 2 contract vector pins a scoped flow, filler and required shaper", 
     ...identity,
     executionHash: digest(identity),
     warnings: [],
-  } satisfies HarnessCodeExecutionSnapshot<typeof installedModels>;
+  } satisfies LegacyHarnessCodeExecutionSnapshot<typeof installedModels>;
   const limits = {
     cpuMs: 10,
     memoryBytes: 16 * 1024 * 1024,
@@ -168,11 +168,11 @@ test("format 2 contract vector pins a scoped flow, filler and required shaper", 
   expectTypeOf<CodeToolDefinition>().not.toHaveProperty("effect");
   expectTypeOf<Extract<CodeRunnerResult, { status: "fallback" }>>().not.toHaveProperty("value");
   type ModelStep = Extract<CodeFlowStep<typeof installedModels>, { kind: "model" }>;
-  type Child = CodeFlow<typeof installedModels>["agents"][string];
+  type Child = LegacyCodeFlow<typeof installedModels>["agents"][string];
   expectTypeOf<ModelStep["model"]>().toEqualTypeOf<keyof typeof installedModels>();
   expectTypeOf<Child["model"]>().toEqualTypeOf<keyof typeof installedModels>();
   expectTypeOf<readonly [CodeOutputFiller, CodeOutputFiller]>()
-    .not.toExtend<HarnessCodeBlock<typeof installedModels>["outputs"]>();
+    .not.toExtend<LegacyHarnessCodeBlock<typeof installedModels>["outputs"]>();
   expectTypeOf<{ output: "undeclared"; value: null }>().not.toExtend<Selection>();
   expect(snapshot.executionHash).toBe(
     "sha256:8e0ce39ae690accf0c38ccce44fcf97e5334dc08961b1f2175de47790f57cbe6",

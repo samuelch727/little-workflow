@@ -64,7 +64,7 @@ export function assembleHarness(
     discoveredToolNames: Object.keys(tools),
     taskControlToolNames: HARNESS_TASK_CONTROL_TOOL_NAMES,
     workflowInspectionToolNames: HARNESS_WORKFLOW_INSPECTION_TOOL_NAMES,
-    agentGroupToolNames: base.config.agents ? HARNESS_AGENT_GROUP_TOOL_NAMES : [],
+    agentGroupToolNames: base.config.agentGroups ? HARNESS_AGENT_GROUP_TOOL_NAMES : [],
     workflows: mergedWorkflows,
   });
   return {

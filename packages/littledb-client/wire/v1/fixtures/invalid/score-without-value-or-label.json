@@ -1,0 +1,7 @@
+{
+  "schema": "score",
+  "body": {
+    "traceId": "trace_test_1",
+    "name": "quality"
+  }
+}

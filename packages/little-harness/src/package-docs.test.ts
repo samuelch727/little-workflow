@@ -97,7 +97,7 @@ it("runs the documented local CodeRunner example against the package export", as
   expect(JSON.parse(output)).toEqual({ status: "ok", value: { doubled: 42 } });
 });
 
-it("documents and runs the packaged synthetic format 2 code tool example", async () => {
+it("documents and runs the packaged synthetic format 3 code tool example", async () => {
   const root = join(repo, "packages/little-harness/docs");
   const docs = await readFile(join(root, "execution-snapshots.md"), "utf8");
   for (const name of ["admitCode", "codeSnapshot", "CodeToolInstallation", "CodeRunner", "@little-stack/harness/code-types"]) {

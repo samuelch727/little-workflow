@@ -73,7 +73,7 @@ function launcher(
   };
 }
 
-function tools(adapter: HarnessAgentGroupLauncher) {
+function tools(adapter: HarnessAgentGroupLauncher, maxMemberPageBytes?: number) {
   const ledger = createInMemoryTaskLedger();
   return createAgentGroupTools({
     sessionId: "session-1",
@@ -98,7 +98,7 @@ function tools(adapter: HarnessAgentGroupLauncher) {
         maxResultRefs: 4,
       }],
       defaultReductionPolicyHandle: "bounded",
-      limits: { maxMembers: 4, maxDeadlineMs: 60_000, maxJoinWaitMs: 1_000 },
+      limits: { maxMembers: 4, ...(maxMemberPageBytes === undefined ? {} : { maxMemberPageBytes }) },
     }),
   });
 }
@@ -184,6 +184,13 @@ describe("Agent Group workspaces", () => {
       startAgentGroup,
       workspaces: { read: async () => undefined },
     }));
+    const schema = schemaOf(groupTools.start_agent_group);
+    for (const mergePolicy of [
+      [{ glob: "a".repeat(513), policy: "three_way" }],
+      Array.from({ length: 65 }, () => ({ glob: "src/**", policy: "collect" })),
+    ]) {
+      expect(schema.safeParse({ members: twoMembers, mergePolicy }).success).toBe(true);
+    }
     const start = schemaOf(groupTools.start_agent_group);
     expect(start.safeParse({
       members: twoMembers,
@@ -319,6 +326,24 @@ describe("Agent Group workspaces", () => {
     const finished = await execute(groupTools.watch_agent_group, { groupRef }, "watch-finished");
     expect(finished.workspace).toEqual(forked);
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports truncation when a valid workspace outcome exceeds the response byte limit", async () => {
+    const groupTools = tools(launcher(2, {
+      workspaces: { read: async () => ({
+        from: "parent",
+        members: [
+          { memberId: "member_1", merge: "merged" },
+          { memberId: "member_2", merge: "branch", branch: "refs/heads/test", conflictPaths: ["a".repeat(1_000)] },
+        ],
+      }) },
+    }), 1_024);
+    await execute(groupTools.start_agent_group, { members: twoMembers });
+    await expect(execute(groupTools.join_agent_group, { groupRef }, "join-truncated")).resolves.toMatchObject({
+      status: "satisfied",
+      workspace: { from: "parent", members: [{ memberId: "member_1", merge: "merged" }] },
+      workspaceTruncated: true,
+    });
   });
 
   it("omits workspace while the launcher has no outcome, and rejects a malformed one", async () => {

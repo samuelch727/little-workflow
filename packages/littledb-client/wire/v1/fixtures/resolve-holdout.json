@@ -1,0 +1,51 @@
+{
+  "name": "resolve-holdout",
+  "description": "Resolve an older version for a sticky session in the project holdout.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/resolve",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "kind": "harness",
+      "slug": "test-holdout",
+      "channel": "production",
+      "stickyKey": "test-session"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "subjectId": "subject_test_holdout",
+      "versionId": "ver_test_holdout",
+      "number": 2,
+      "status": "retired",
+      "mode": "holdout",
+      "content": {
+        "instructions": "Test holdout."
+      },
+      "channel": "production"
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "kind": "harness",
+      "slug": "test-holdout",
+      "subjectId": "subject_test_holdout",
+      "versionId": "ver_test_holdout",
+      "number": 2,
+      "status": "retired",
+      "mode": "holdout",
+      "content": {
+        "instructions": "Test holdout."
+      },
+      "channel": "production"
+    }
+  }
+}

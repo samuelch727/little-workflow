@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { harnessToolContext } from "../connectors/tool-context.js";
 import { createHarness } from "../create-harness.js";
@@ -13,10 +13,12 @@ import { answerInputRequest, listInputRequests } from "../human-input/answers.js
 import { localHost } from "../local-host/index.js";
 import type { HarnessToolExecutionContext } from "../types.js";
 import { withTempDir } from "../test/temp.js";
-import type { Harness, HarnessTurnContext } from "../types.js";
+import type { Harness, HarnessEvent, HarnessTurnContext } from "../types.js";
 import type { HarnessOutcomeEvent } from "../outcomes/types.js";
 import { startAgentServer, type AgentServerOptions } from "./agent-server.js";
 import { callerResumes } from "./caller-resumes.js";
+import { runCli } from "../cli-core.js";
+import { localTriggerEventPath } from "./local-trigger-event.js";
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
@@ -108,6 +110,7 @@ async function withServer(
       loadHarness: async () => harness,
       ...(setup.hostname === undefined ? {} : { hostname: setup.hostname }),
       ...(setup.token === undefined ? {} : { token: setup.token }),
+      ...(setup.localEventIngress === undefined ? {} : { localEventIngress: setup.localEventIngress }),
       ...(setup.parseExtraBody === undefined ? {} : { parseExtraBody: setup.parseExtraBody }),
       ...(setup.resume === undefined ? {} : { resume: setup.resume }),
       ...(setup.outcomes === undefined ? {} : { outcomes: setup.outcomes }),
@@ -136,6 +139,115 @@ function rawRequest(url: string, options: { method?: string; headers?: Record<st
 }
 
 describe("agent server", () => {
+  it("gives a live tool emitter the wake's owner and suppresses its causal return", async () => {
+    const wake = vi.fn();
+    const publish = vi.fn(async (_input: unknown, options: unknown) => {
+      await harnessToolContext(options).emit!("inventory.updated", { count: 5 });
+      return "sent";
+    });
+    const token = "synthetic-run-publisher";
+    await withServer({ token, localEventIngress: true,
+      files: { "triggers/inventory.ts": `import { on, defineTrigger } from "@little-stack/harness";
+        export default defineTrigger({ when: on("inventory.updated"), then: { prompt: "Handle stock event." } });` },
+      harness: dataDir => createHarness({
+        host: localHost({ dataDir, sandbox: "in-process" }), runtime: { bash: false },
+        tools: { publish: tool({ inputSchema: z.object({}), execute: publish }) },
+        model: model(prompt => toolResult(prompt, "publish") === undefined
+          ? { call: { toolName: "publish", input: {} } } : { text: "Recorded." }),
+        turnOptions: context => { if (context.trigger?.kind === "trigger") wake(context.sessionId); return undefined; },
+      }),
+    }, async server => {
+      await server.harness.sessions.getOrCreate({ id: "owner" });
+      const reply = await post(server.url + localTriggerEventPath, { name: "inventory.updated", data: null, session: "owner" }, { authorization: `Bearer ${token}` });
+      expect(reply.status).toBe(200);
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+      expect(wake.mock.calls).toEqual([["owner"]]);
+    });
+    expect(wake.mock.calls).toEqual([["owner"]]);
+  }, 15_000);
+
+  it("accepts CLI events only when opted in and authenticated and traces the addressed wake", async () => {
+    const secret = "synthetic-cli-event-token";
+    const headers = { authorization: `Bearer ${secret}` };
+    const traces: HarnessTurnContext[] = [];
+    const started: { sessionId: string; metadata: HarnessEvent["metadata"] }[] = [];
+    const file = `import { on, defineTrigger } from "@little-stack/harness"; export default defineTrigger({
+      when: on("inventory.updated"), then: { prompt: "Count synthetic inventory.", session: "another-session" }
+    });`;
+    const build = (dataDir: string) => createHarness({
+      host: localHost({ dataDir, sandbox: "in-process" }), runtime: { bash: false },
+      model: model(() => ({ text: "Synthetic count recorded." })),
+      turnOptions: turn => { traces.push(turn); return undefined; },
+      onEvent: event => {
+        if (event.type === "harness.session.started") started.push({ sessionId: event.sessionId, metadata: event.metadata });
+      },
+    });
+    const setup = { token: secret, harness: build, files: { "triggers/inventory.ts": file } };
+    const body = { name: "inventory.updated", data: { count: 3 }, session: "owner" };
+    await withServer(setup, async server => {
+      expect((await post(server.url + localTriggerEventPath, body, headers)).status).toBe(404);
+    });
+    await withServer({ ...setup, localEventIngress: true }, async (server, logs) => {
+      await server.harness.sessions.getOrCreate({ id: "owner" });
+      expect((await post(server.url + localTriggerEventPath, body)).status).toBe(401);
+      expect((await post(server.url + localTriggerEventPath, body, { ...headers, origin: "https://browser.invalid" })).status).toBe(403);
+      expect((await post(server.url + localTriggerEventPath, { ...body, cause: ["forged"] }, headers)).status).toBe(400);
+      expect((await post(server.url + localTriggerEventPath, { ...body, session: "missing" }, headers)).status).toBe(404);
+      expect(started).toEqual([]);
+      vi.stubEnv("LITTLE_HARNESS_TOKEN", secret);
+      try {
+        expect(await runCli(["emit", body.name, JSON.stringify(body.data), "--session", "owner", "--port", new URL(server.url).port],
+          { stdout: vi.fn(), stderr: vi.fn() })).toBe(0);
+      } finally { vi.unstubAllEnvs(); }
+      await vi.waitFor(() => expect(started).toEqual([{ sessionId: "owner", metadata: expect.objectContaining({
+        triggerKind: "trigger", triggerSource: "inventory", triggerEventId: expect.any(String),
+      }) }]));
+      expect(traces[0]?.trigger?.data).toEqual(body.data);
+      expect(logs.join("\n")).not.toContain(secret);
+    });
+  }, 15_000);
+
+  it("binds trigger tools to local messages and delivers a timed developer trigger", async () => {
+    const trace: Array<Record<string, unknown>> = [];
+    await withServer({
+      harness: (dataDir) => createHarness({
+        host: localHost({ dataDir, sandbox: "in-process" }),
+        triggers: true,
+        runtime: { bash: false },
+        model: model(prompt => {
+          const text = JSON.stringify(prompt);
+          const previous = toolResult(prompt, "set_trigger");
+          if (previous) return { text: JSON.stringify(previous) };
+          if (text.includes("Set inventory")) return {
+            call: { toolName: "set_trigger", input: {
+              id: "inventory", when: { kind: "every", every: "1d" }, then: { prompt: "Review stock." },
+            } },
+          };
+          return { text: "Developer wake received." };
+        }),
+        onEvent: event => {
+          if (event.type === "harness.session.started") trace.push(event.metadata ?? {});
+        },
+      }),
+      files: {
+        "triggers/due.ts": `import { at, defineTrigger } from "@little-stack/harness"; export default defineTrigger({
+          when: at("2026-01-01T00:00:00Z"), check: () => ({ fire: true, data: { fixture: 1 } }),
+          then: { prompt: "Developer wake." }
+        });`,
+      },
+    }, async server => {
+      const reply = await post(`${server.url}/sessions/owner/messages`, { prompt: "Set inventory" });
+      const response = await reply.json() as { text?: string };
+      expect(response.text).toContain('"status":"armed"');
+      await vi.waitFor(() => {
+        expect(trace).toContainEqual(expect.objectContaining({
+          triggerKind: "trigger", triggerSource: "due",
+          triggerRun: expect.objectContaining({ status: "ok", fired: true, callCount: 0 }),
+        }));
+      }, { timeout: 5000 });
+    });
+  }, 15_000);
+
   it("serves messages, Input Type jobs, and lists what it runs", async () => {
     const triggers: unknown[] = [];
     await withServer({

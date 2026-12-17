@@ -510,11 +510,15 @@ type StepScan = {
  * match the `step` root.
  */
 function stepForcesWholeDocument(step: StepRecord): boolean {
-  return (
-    lwirReferencesExpressionRoot(step, "workflow") ||
-    lwirReferencesExpressionRoot(step, "step") ||
-    lwirContainsUnscannableExpression(step)
-  );
+  const { with: config, output, steps, ...fields } = step;
+  const expressionFields = step.uses === "agent.run" ? fields : { ...fields, with: config, output };
+  return lwirReferencesExpressionRoot(expressionFields, "workflow") ||
+    lwirReferencesExpressionRoot(expressionFields, "step") ||
+    lwirContainsUnscannableExpression(expressionFields) ||
+    (Array.isArray(steps) && steps.some((child) => isRecord(child)
+      ? stepForcesWholeDocument(child)
+      : lwirContainsUnscannableExpression(child)));
+
 }
 
 /** Direct influencers contributed by a cone member's own declarations (needs + expressions + routing). */
@@ -589,6 +593,7 @@ function collectSubtreeInfluencers(
   }
 
   for (const field of EXPRESSION_BEARING_FIELDS) {
+    if (field === "with" && step.uses === "agent.run") continue;
     const value = step[field];
     if (value === undefined) {
       continue;

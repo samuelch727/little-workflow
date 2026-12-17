@@ -27,7 +27,7 @@ const FIXED_PLAN_MODEL = Object.freeze({ provider: "little-workflow", modelId: "
 
 type FixedPlanDefinition = Pick<
   CompilableWorkflowDefinition,
-  "id" | "description" | "inputSchema" | "output" | "outputSchema"
+  "id" | "description" | "inputSchema" | "output" | "outputSchema" | "agents" | "models"
 >;
 
 /** Build the planner of a workflow whose plan is fixed: a harness that returns the plan, no model call. */

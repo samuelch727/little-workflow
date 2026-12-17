@@ -10,6 +10,7 @@ export const HARNESS_EVENT_TYPES = [
   "harness.snapshot.code_run",
   "harness.snapshot.warning",
   "harness.code_flow.step",
+  "harness.sub_agent.completed",
   "harness.session.started",
   "harness.session.completed",
   "harness.session.failed",

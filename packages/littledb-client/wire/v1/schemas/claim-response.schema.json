@@ -1,0 +1,627 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "experimentId": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "versionId": {
+            "type": "string"
+          },
+          "repetition": {
+            "type": "number"
+          },
+          "tools": {
+            "type": "string",
+            "enum": [
+              "safe",
+              "live"
+            ]
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "leaseUntil": {
+            "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "$ref": "#/$defs/__schema0"
+                  },
+                  "slug": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "slug"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "number": {
+                    "type": "number"
+                  },
+                  "content": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  },
+                  "externalId": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "model": {
+                    "$ref": "#/$defs/__schema1"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number",
+                  "content"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "input": {},
+                  "expected": {},
+                  "metadata": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "input"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "$ref": "#/$defs/__schema0"
+                },
+                "slug": {
+                  "type": "string"
+                },
+                "versionId": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "model": {
+                  "$ref": "#/$defs/__schema1"
+                }
+              },
+              "required": [
+                "kind",
+                "slug",
+                "versionId",
+                "content"
+              ]
+            }
+          }
+        },
+        "required": [
+          "runId",
+          "experimentId",
+          "traceId",
+          "repetition",
+          "leaseUntil",
+          "subject",
+          "version",
+          "item"
+        ]
+      }
+    }
+  },
+  "required": [
+    "runs"
+  ],
+  "$defs": {
+    "__schema0": {
+      "type": "string",
+      "enum": [
+        "harness",
+        "workflow"
+      ]
+    },
+    "__schema1": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "boolean"
+            },
+            "pdf": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "image",
+            "pdf"
+          ]
+        },
+        "paidBy": {
+          "type": "string",
+          "enum": [
+            "key",
+            "credits"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "version",
+            "agent",
+            "project"
+          ]
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "default",
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "custom": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9-]{1,24}$"
+                }
+              },
+              "required": [
+                "custom"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "reasoningSource": {
+          "type": "string",
+          "enum": [
+            "version",
+            "agent",
+            "none"
+          ]
+        },
+        "context": {
+          "type": "object",
+          "properties": {
+            "limits": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "agent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/__schema4"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "project": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/__schema4"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "summaryModels": {
+              "type": "object",
+              "properties": {
+                "agent": {
+                  "$ref": "#/$defs/__schema13"
+                },
+                "project": {
+                  "$ref": "#/$defs/__schema13"
+                }
+              }
+            },
+            "maxOutputTokens": {
+              "type": "object",
+              "properties": {
+                "agent": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "project": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "required": [
+            "limits",
+            "maxOutputTokens"
+          ]
+        },
+        "contextWindow": {
+          "type": "object",
+          "properties": {
+            "tokens": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "source": {
+              "type": "string",
+              "format": "uri"
+            },
+            "checkedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tokens",
+            "source",
+            "checkedAt"
+          ]
+        },
+        "contextPolicy": {
+          "anyOf": [
+            {
+              "type": "boolean",
+              "const": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "triggerTokens": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "keepLastTurns": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "summaryModel": {
+                  "anyOf": [
+                    {
+                      "type": "boolean",
+                      "const": false
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "maxCompactionCostUsdPerSession": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "triggerTokens"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "paidBy",
+        "source"
+      ]
+    },
+    "__schema2": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/__schema3"
+        },
+        "output": {
+          "$ref": "#/$defs/__schema3"
+        }
+      }
+    },
+    "__schema3": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "you",
+            "learned",
+            "provider",
+            "models.dev",
+            "builtin",
+            "guess"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "checkedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tokens",
+        "source",
+        "checkedAt"
+      ]
+    },
+    "__schema4": {
+      "anyOf": [
+        {
+          "type": "boolean",
+          "const": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "compressAt": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "prepareAt": {
+              "$ref": "#/$defs/__schema7"
+            },
+            "keepRecentTokens": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "summaries": {
+              "$ref": "#/$defs/__schema9"
+            },
+            "summaryModel": {
+              "$ref": "#/$defs/__schema10"
+            },
+            "summaryInstructions": {
+              "$ref": "#/$defs/__schema11"
+            },
+            "maxSummaryCostUsdPerChat": {
+              "$ref": "#/$defs/__schema12"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema5": {
+      "$ref": "#/$defs/__schema6"
+    },
+    "__schema6": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        {}
+      ]
+    },
+    "__schema7": {
+      "anyOf": [
+        {
+          "type": "boolean",
+          "const": false
+        },
+        {
+          "$ref": "#/$defs/__schema6"
+        }
+      ]
+    },
+    "__schema8": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "__schema9": {
+      "type": "boolean"
+    },
+    "__schema10": {
+      "type": "string"
+    },
+    "__schema11": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "__schema12": {
+      "type": "number",
+      "minimum": 0
+    },
+    "__schema13": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "paidBy": {
+          "type": "string",
+          "enum": [
+            "key",
+            "credits"
+          ]
+        },
+        "connection": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "level": {
+              "type": "string",
+              "enum": [
+                "project",
+                "org"
+              ]
+            },
+            "api": {
+              "type": "string",
+              "enum": [
+                "openai",
+                "anthropic"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "name",
+            "level",
+            "api",
+            "version"
+          ]
+        },
+        "price": {
+          "type": "object",
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/__schema14"
+            },
+            "output": {
+              "$ref": "#/$defs/__schema14"
+            },
+            "cacheRead": {
+              "$ref": "#/$defs/__schema14"
+            },
+            "cacheWrite": {
+              "$ref": "#/$defs/__schema14"
+            }
+          },
+          "required": [
+            "input",
+            "output"
+          ]
+        },
+        "limits": {
+          "$ref": "#/$defs/__schema2"
+        }
+      },
+      "required": [
+        "id",
+        "paidBy",
+        "limits"
+      ]
+    },
+    "__schema14": {
+      "type": "number",
+      "minimum": 0
+    }
+  },
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/claim-response.schema.json",
+  "title": "Worker claim response"
+}

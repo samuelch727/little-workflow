@@ -275,6 +275,22 @@ To return to local model selection: restore the demo-model import, const model =
 
 instructions.md is the agent's system prompt when agent.ts omits system; write only instructions intended for the model there. A system field in agent.ts takes precedence. Neither mode installs, logs in to, or deploys LittleDB.
 `;
+  if (isNext) {
+    const agentName = pull?.name ?? "support";
+    desired["LITTLE.md"] += `
+## Connect the browser to a deployed agent
+
+The generated page calls your local Next route. A new LittleDB agent requires a signed user and starts with an empty allowed-origin list. Try a deployed branch with \`littledb chat ${agentName} --branch <branch>\` using your developer sign-in.
+
+If you switch the page to call LittleDB directly, set its exact browser origin, including the scheme and any port. Replace the example with your site's origin and [supply a signed user token from your server](https://little-stack.dev/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server).
+
+\`\`\`sh
+littledb settings set ${agentName} --users signed --allowed-origins '["http://localhost:3000"]'
+\`\`\`
+
+For an intentionally anonymous demo, choose \`--users anonymous\` explicitly and keep the same exact origin. These settings require project write permission.
+`;
+  }
 
   if (isNext) {
     // Next source uses extensionless TS imports so the user's root tsconfig needs

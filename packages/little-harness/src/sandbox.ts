@@ -55,11 +55,13 @@ export {
   emitTrackedMountFileChanges,
   snapshotTrackedMounts,
   type CreateShellRuntimeOptions,
+  type ShellCommandContext,
   type ShellCommandInput,
   type ShellCommandResult,
   type TrackedMountSnapshot,
 } from "./runtime/shell-runtime.js";
 export { TIER_REFUSED_EXIT_CODE } from "./runtime/tiered-runtime.js";
+export { createWorkspaceFileTools, type WorkspaceFileTools, type WorkspaceFileToolsOptions } from "./runtime/workspace-file-tools.js";
 export { resolveSubprocessWorkerPath } from "./sandbox/subprocess/subprocess-sandbox.js";
 export { resolveTraceOptions } from "./trace/options.js";
 export type { ResolvedHarnessTraceOptions } from "./trace/types.js";
@@ -69,6 +71,11 @@ export type {
   CodeBundle,
   CodeEntryPoint,
   CodeIO,
+  CodeInvocationBroker,
+  CodeInvocationInputs,
+  CodeInvocationOperation,
+  CodeInvocationTiming,
+  LegacyCodeIO,
   CodeModuleExport,
   CodeRunFailure,
   CodeRunLimits,

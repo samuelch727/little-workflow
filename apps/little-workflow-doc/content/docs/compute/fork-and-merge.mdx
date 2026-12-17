@@ -279,10 +279,14 @@ failure code and `merge` outcome), and the group's `workspace` policy and
 
 ## From a Harness agent
 
-A model inside a Harness session forks through the `start_agent_group` tool,
-or `spawn_agent` for one child. On a launcher that can fork and merge, which
-`littleComputeAgentGroups()` and the managed-agent runtime both are, the two
-tools take two more optional fields:
+A model inside a Harness session forks through `start_agent_group`, or
+`spawn_agent` for one child. The managed broker takes the group lifetime from
+the parent sandbox lease expiry pinned in the host's materialization plan.
+That cutoff bounds child admission and is part of the durable start identity,
+so a retry or lease renewal cannot extend the group. At expiry the host cancels
+remaining children. `maxWaitMs` only controls when a join reports progress.
+An already admitted exact join can finish within its separate completion budget.
+Workspace-capable launchers also accept these model fields:
 
 | Field | Meaning |
 | --- | --- |

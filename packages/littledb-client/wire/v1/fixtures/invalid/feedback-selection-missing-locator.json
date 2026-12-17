@@ -1,0 +1,11 @@
+{
+  "schema": "feedback-request",
+  "body": {
+    "traceId": "trace_test_1",
+    "thumbs": "down",
+    "selection": {
+      "start": 1,
+      "end": 2
+    }
+  }
+}

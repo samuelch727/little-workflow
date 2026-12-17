@@ -6,11 +6,16 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return { ...fs, lstat: vi.fn(fs.lstat) };
+});
+vi.mock("node:readline/promises", async (importOriginal) => {
+  const readline = await importOriginal<typeof import("node:readline/promises")>();
+  return { ...readline, createInterface: vi.fn(readline.createInterface) };
 });
 
 const bundle = (folder: string, name = "support") => ({
@@ -44,6 +49,7 @@ vi.mock("./git.js", () => ({
     }
   },
 }));
+import { CLI_OR_BUNDLE_TEST_TIMEOUT_MS } from "../test/cli-bundle-timeout.js";
 import { main } from "./main.js";
 import { commandHint } from "./messages.js";
 import { MAX_SOURCE_FILE_BYTES, MAX_SOURCE_FILES } from "../agents/source.js";
@@ -60,6 +66,7 @@ beforeEach(async () => {
     "LITTLEDB_AGENTS_KEY",
     "LITTLEDB_PROJECT",
     "LITTLEDB_API_KEY",
+    "LITTLEDB_SESSION_TOKEN",
     "npm_command",
   ]) {
     vi.stubEnv(name, "");
@@ -125,6 +132,61 @@ test("--version prints the installed package version", async () => {
   expect(stdout()).toBe(`${version}\n`);
 });
 
+test.each([
+  { scope: "one agent", target: "support", path: "/v1/agents/support/secrets" },
+  { scope: "all agents", target: "--all-agents", path: "/v1/secrets" },
+])("lists secret metadata for $scope using the existing read request", async ({ target, path }) => {
+  const url = "https://agents.fixture.invalid";
+  const key = "ldbm_synthetic_test";
+  vi.stubEnv("LITTLEDB_AGENTS_URL", url);
+  vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", key);
+  vi.stubEnv("LITTLEDB_PROJECT", "fixture");
+
+  const updatedAt = "2026-12-07T10:20:30.000Z";
+  const projectWide = target === "--all-agents";
+  const secrets = [
+    {
+      name: "DEMO_USER",
+      ...(projectWide ? {} : { branch: "preview" }),
+      updatedBy: "user:fixture-user",
+      value: "fixture payload",
+    },
+    { name: "DEMO_KEY", updatedBy: "key:fixture-key" },
+    { name: "DEMO_PROJECT_KEY", updatedBy: "agents-key:fixture-project-key" },
+    { name: "DEMO_SYSTEM", updatedBy: "littledb" },
+    { name: "DEMO_LEGACY_NULL", updatedBy: null },
+    { name: "DEMO_LEGACY_MISSING" },
+  ].map((row) => ({ ...row, updatedAt }));
+  const fetch = vi.spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("Unexpected request in secret list fixture"))
+    .mockResolvedValueOnce(Response.json({ secrets }))
+    .mockResolvedValueOnce(Response.json({ error: "Access denied." }, { status: 403 }));
+
+  const stdout = output();
+  const args = ["secrets", "list", target];
+  await main(args);
+  const defaultScope = projectWide ? "every agent" : "all branches";
+  const expected = ([
+    ["DEMO_USER", projectWide ? "every agent" : "preview", "  by a teammate"],
+    ["DEMO_KEY", defaultScope, "  by a key"],
+    ["DEMO_PROJECT_KEY", defaultScope, "  by a key"],
+    ["DEMO_SYSTEM", defaultScope, "  by LittleDB"],
+    ["DEMO_LEGACY_NULL", defaultScope, ""],
+    ["DEMO_LEGACY_MISSING", defaultScope, ""],
+  ] as const)
+    .map(([name, scope, actor]) => `${name.padEnd(30)} ${scope}  2026-12-07 10:20${actor}\n`)
+    .join("");
+  expect(stdout()).toBe(expected);
+
+  await expect(main(args)).rejects.toThrow(/^403: Access denied\.$/);
+  expect(stdout()).toBe(expected);
+  const request = [`${url}${path}`, {
+    method: "GET",
+    headers: { authorization: `Bearer ${key}`, "x-littledb-project": "fixture" },
+  }];
+  expect(fetch.mock.calls).toEqual([request, request]);
+});
+
 test("settings and test-user commands select the production or branch connection", async () => {
   const memoryKeys = { project: "fixture=preview" };
   const token = { user: "u:littledb-test:cli", token: "synthetic-test-token", expiresAt: "2026-12-01T00:10:00Z", connection: "lc_preview" };
@@ -133,7 +195,7 @@ test("settings and test-user commands select the production or branch connection
     : { memoryKeys } }));
   const stdout = output();
   await main(["settings", "show", "patient"]);
-  expect(JSON.parse(stdout())).toEqual({ memoryKeys });
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys, memoryRoles: null });
   await main(["settings", "set", "patient", "--branch", "preview", `--memory-keys=${JSON.stringify(memoryKeys)}`]);
   await main(["test-user", "patient", "--branch", "preview", "--keys", '{"team":"fixture"}', "--name", "Fixture Tester"]);
   expect(stdout()).toContain(token.token);
@@ -147,11 +209,394 @@ test("settings and test-user commands select the production or branch connection
   ]);
 });
 
+function terminalInput(lines: () => AsyncGenerator<string>) {
+  vi.mocked(createInterface).mockReturnValue({ [Symbol.asyncIterator]: lines, close() {} } as unknown as ReturnType<typeof createInterface>);
+}
+
+const fixtureAgents = "https://agents.fixture.invalid";
+const fixtureChatAgent = {
+  productionConnection: "lc_stable", productionUrl: `${fixtureAgents}/c/lc_stable`,
+  branches: [{ name: "preview", connection: "lc_preview", url: `${fixtureAgents}/c/lc_preview` }],
+};
+const fixtureChatToken = (letter: string) => `lut4.c3ludGhldGlj.${letter.repeat(64)}`;
+const finishedChat = () => new Response('data: {"type":"text-start","id":"reply"}\n\ndata: {"type":"text-delta","id":"reply","delta":"fixture reply"}\n\ndata: [DONE]\n\n');
+
+test.each(["terminal", "management"])("named chat renews on its selected connection using %s access", async (signIn) => {
+  if (signIn === "terminal") await saveParityLogin("https://control.fixture.invalid");
+  else {
+    vi.stubEnv("LITTLEDB_AGENTS_URL", fixtureAgents);
+    vi.stubEnv("LITTLEDB_PROJECT", "fixture");
+    vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", "ldbm_management_fixture");
+  }
+  const scope = signIn === "terminal" ? "lc_preview" : "lc_stable";
+  const tokens = [fixtureChatToken("A"), fixtureChatToken("B")];
+  const mints: { at: number; connection: string }[] = [];
+  const turns: { path: string; user: string | null; chatId: string }[] = [];
+  const printed = output();
+  vi.useFakeTimers();
+  const startedAt = Date.now();
+  try {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const headers = new Headers(init?.headers);
+      if (path.startsWith("/v1/")) {
+        expect(headers.get("authorization")).toBe(`Bearer ldbm_${signIn}_fixture`);
+        expect(headers.get("x-littledb-project")).toBe(signIn === "terminal" ? "signed-in" : "fixture");
+        if (path === "/v1/agents/support") return Response.json({ agent: fixtureChatAgent });
+        expect(path).toBe("/v1/agents/support/test-user");
+        expect(init?.redirect).toBe("error");
+        const body = JSON.parse(String(init?.body));
+        expect(body).toEqual({ connection: scope });
+        mints.push({ at: Date.now() - startedAt, connection: body.connection });
+        return Response.json({ connection: scope, user: "u:littledb-test:cli", token: tokens[mints.length - 1],
+          expiresAt: new Date(Date.now() + 600_000).toISOString() });
+      }
+      expect(init?.redirect).toBe("error");
+      expect(headers.has("authorization")).toBe(false);
+      if (path === `/c/${scope}`) return Response.json({ agent: "support", branch: "preview", users: "signed" });
+      const user = headers.get("x-little-user");
+      if (user !== tokens[mints.length - 1]) return Response.json({ error: "signed credential refused" }, { status: 401 });
+      turns.push({ path, user, chatId: JSON.parse(String(init?.body)).chatId });
+      return finishedChat();
+    });
+    terminalInput(async function* () {
+      yield "First question";
+      await vi.advanceTimersByTimeAsync(601_000);
+      yield "Continue the same chat";
+    });
+    await main(["chat", "support", "--chat", "existing-chat", ...(signIn === "terminal" ? ["--branch", "preview"] : [])]);
+    expect(mints).toEqual([{ at: 0, connection: scope }, { at: 540_000, connection: scope }]);
+    expect(turns).toEqual(tokens.map((user) => ({ path: `/c/${scope}/chat`, user, chatId: "existing-chat" })));
+    expect(printed().match(/fixture reply/g)).toHaveLength(2);
+    for (const token of tokens) expect(printed()).not.toContain(token);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(mints).toHaveLength(2);
+  } finally { vi.useRealTimers(); }
+});
+
+test("raw URL chat sends only an anonymous identity and gives local guidance on signed refusal", async () => {
+  const url = "https://visitor.fixture.invalid/c/lc_visitor";
+  let signed = false;
+  const transport = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    expect(new Headers(init?.headers).get("x-little-user")).toMatch(/^anon:terminal-.*-cli$/);
+    expect(new Headers(init?.headers).has("authorization")).toBe(false);
+    expect(init?.redirect).toBeUndefined();
+    if (input === url) return Response.json({ agent: "support", branch: "main", users: signed ? "signed" : "anonymous" });
+    expect(input).toBe(`${url}/chat`);
+    return signed ? Response.json({ error: "This agent needs a signed user token from your backend." }, { status: 401 }) : finishedChat();
+  });
+  terminalInput(async function* () { yield "Hello"; });
+  const printed = output();
+  await main(["chat", url]);
+  expect(printed()).toContain("fixture reply");
+  signed = true;
+  await expect(main(["chat", url])).rejects.toThrow("use littledb chat <agent>");
+  expect(transport.mock.calls.map(([input]) => input)).toEqual([url, `${url}/chat`, url, `${url}/chat`]);
+});
+
+test.each(["denied", "wrong connection", "wrong destination", "changed identity"])("named chat stops safely on %s", async (failure) => {
+  await saveParityLogin("https://control.fixture.invalid");
+  let minted = 0;
+  let sent = 0;
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (input === `${fixtureAgents}/v1/agents/support`) return Response.json({ agent: failure === "wrong destination"
+        ? { ...fixtureChatAgent, productionUrl: "https://foreign.fixture.invalid/c/lc_stable" } : fixtureChatAgent });
+      if (input === `${fixtureAgents}/v1/agents/support/test-user`) {
+        minted++;
+        if (failure === "denied") return Response.json({ error: fixtureChatToken("A") }, { status: 403 });
+        return Response.json({ connection: failure === "wrong connection" ? "lc_other" : "lc_stable",
+          user: minted === 1 ? "u:littledb-test:cli" : "u:littledb-test:other", token: fixtureChatToken("A"),
+          expiresAt: new Date(Date.now() + 600_000).toISOString() });
+      }
+      if (input === fixtureChatAgent.productionUrl) return Response.json({ agent: "support", branch: "main", users: "signed" });
+      expect(input).toBe(`${fixtureChatAgent.productionUrl}/chat`);
+      sent++;
+      return finishedChat();
+    });
+    terminalInput(async function* () {
+      yield "First question";
+      await vi.advanceTimersByTimeAsync(541_000);
+      yield "Second question";
+    });
+    const printed = output();
+    await expect(main(["chat", "support"])).rejects.toThrow(failure === "denied" ? "existing deploy access"
+      : failure === "wrong destination" ? "valid chat URL" : "valid tester credential");
+    expect(minted).toBe(failure === "wrong destination" ? 0 : failure === "changed identity" ? 2 : 1);
+    expect(sent).toBe(failure === "changed identity" ? 1 : 0);
+    expect(printed()).not.toContain(fixtureChatToken("A"));
+  } finally { vi.useRealTimers(); }
+});
+
+test.each([
+  { memoryRoles: ["reader", "team.a"], branch: "preview" },
+  { memoryRoles: [], branch: undefined },
+  { memoryRoles: null, branch: undefined },
+])("settings show distinguishes fixed roles from no override (%#)", async ({ memoryRoles, branch }) => {
+  const memoryKeys = { team: "demo" };
+  const { requests } = await service(() => ({ body: { agent: { name: "demo" }, memoryKeys, memoryRoles, extra: "private" } }));
+  const stdout = output();
+  await main(["settings", "show", "demo", ...(branch ? ["--branch", branch] : [])]);
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys, memoryRoles });
+  expect(requests).toEqual([{
+    method: "GET", path: "/v1/agents/demo/settings" + (branch ? "?branch=preview" : ""), body: undefined,
+  }]);
+});
+
+test("legacy settings show retains the keys-only JSON shape", async () => {
+  await service(() => ({ body: { memoryKeys: {}, memoryRoles: ["reader"] } }));
+  const stdout = output();
+  await main(["settings", "show", "demo"], true);
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys: {} });
+});
+
+test("settings show rejects malformed roles without printing the response", async () => {
+  const { requests } = await service(() => ({ body: { memoryKeys: {}, memoryRoles: ["invalid role"] } }));
+  const stdout = output();
+  await expect(main(["settings", "show", "demo"])).rejects.toThrow("invalid connection memory roles");
+  expect(stdout()).toBe("");
+  expect(requests).toHaveLength(1);
+});
+
+test("settings show displays reported agent access and selected connection memory only", async () => {
+  const agent = { name: "demo", users: "signed", allowedOrigins: [], limits: { maxSteps: 25, internal: "private" }, secret: "private" };
+  const { requests } = await service(() => ({ body: { agent, memoryKeys: {}, memoryRoles: [], secrets: ["private"] } }));
+  const stdout = output();
+  await main(["settings", "show", "demo", "--branch", "preview"]);
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys: {}, memoryRoles: [], users: "signed", allowedOrigins: [], limits: { maxSteps: 25 } });
+  expect(requests).toEqual([{ method: "GET", path: "/v1/agents/demo/settings?branch=preview", body: undefined }]);
+});
+
+test("production access flags reject branch selection, other settings and invalid fields before requesting", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  for (const flags of [
+    ["--branch", "preview", "--users", "signed"], ["--branch=production", "--users", "anonymous"],
+    ["--scope", "branch:preview", "--users", "signed"], ["--users", "signed", "--memory-keys", "{}"],
+    ["--users"], ["--users", "private"], ["--users=signed", "--users=anonymous"],
+    ["--allowed-origins", '"*"'], ["--allowed-origins", '["https://fixture-user@example.com"]'],
+    ["--allowed-origins", '["https://fixture.invalid/path"]'], ["--allowed-origins", '["ftp://fixture.invalid"]'],
+    ["--limits", '{"maxSteps":101}'], ["--limits", '{"maxTurnSeconds":901}'], ["--limits", '{"turnsPerUserPerDay":1.5}'],
+    ["--limits", '{"computeSecondsPerUserPerDay":1}'], ["--limits", '{"maxSteps":1,"__proto__":{}}'], ["--limits", "{}"],
+  ]) await expect(main(["settings", "set", "demo", ...flags])).rejects.toThrow();
+  await expect(main(["settings", "show", "demo", "--users=signed"])).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("production access settings report denials and unconfirmed effects without diagnostics or fallback", async () => {
+  const url = "https://control.fixture.invalid";
+  const savedKey = "ldbm_synthetic_signin";
+  const configDir = join(home, ".config/littledb");
+  await mkdir(configDir, { recursive: true });
+  await writeFile(join(configDir, "config.json"), JSON.stringify({ url, key: savedKey, project: { slug: "fixture" }, scopes: ["read", "deploy"] }));
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"))
+    .mockResolvedValueOnce(Response.json({ error: { message: "private diagnostic" } }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ settings: { users: "anonymous", private: "private diagnostic" } }))
+    .mockResolvedValueOnce(Response.json({ error: "private diagnostic" }, { status: 503 }));
+  const stdout = output();
+  const set = ["settings", "set", "demo", "--users=signed"];
+  await expect(main(set)).rejects.toThrow(/^LittleDB returned HTTP 403\. Check that your credential has project write permission\.$/);
+  const projectKey = "ldb_synthetic_project_write";
+  vi.stubEnv("LITTLEDB_API_KEY", projectKey);
+  await expect(main([...set, "--project", "other"])).rejects.toThrow("A project API key selects its own project");
+  await expect(main(set)).rejects.toThrow(/^LittleDB did not confirm the production agent settings\. Check the current settings before retrying\.$/);
+  await expect(main(set)).rejects.toThrow(/^LittleDB returned HTTP 503\. LittleDB did not confirm the production agent settings\. Check the current settings before retrying\.$/);
+  expect(stdout()).toBe("");
+  function request(key: string, project?: string) {
+    return [`${url}/v1/agents/demo/settings`, {
+      method: "PATCH", body: '{"users":"signed"}', redirect: "error",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json", ...(project ? { "x-littledb-project": project } : {}) },
+    }];
+  }
+  expect(fetch.mock.calls).toEqual([request(savedKey, "fixture"), request(projectKey), request(projectKey)]);
+});
+
+test("compiled CLI keeps improvement hints off JSON stdout and patches access through the production project route", async () => {
+  const page = { traces: [], total: 0, nextOffset: null };
+  const patch = { users: "signed", allowedOrigins: ["https://portal.fixture.invalid"], limits: { maxSteps: 100 } };
+  const { url, requests } = await service((path, _body, _method, headers) => {
+    if (path === "/v1/review/traces?subject=harness%3Ademo" && headers.authorization === "Bearer ldbm_synthetic_signin") return { body: page };
+    if (path === "/v1/agents/demo/settings" && headers.authorization === "Bearer ldbm_synthetic_manage" && headers["x-littledb-project"] === "fixture") {
+      return { body: { settings: { ...patch, limits: { ...patch.limits, maxTurnSeconds: 300 } } } };
+    }
+    return { status: 403, body: { error: "private diagnostic" } };
+  });
+  const configDir = join(home, ".config/littledb");
+  await mkdir(configDir, { recursive: true });
+  await writeFile(join(configDir, "config.json"), JSON.stringify({ url, key: "ldbm_synthetic_signin", project: { slug: "fixture" }, scopes: ["read", "deploy"] }));
+  const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+  const run = (...args: string[]) => promisify(execFile)(process.execPath, [cli, ...args], {
+    env: { HOME: home, LITTLEDB_URL: url, LITTLEDB_AGENTS_URL: "http://127.0.0.1:1", LITTLEDB_MANAGEMENT_KEY: "ldbm_synthetic_manage" },
+    timeout: 10_000,
+  });
+  const traces = ["reviews", "traces", "--subject", "harness:demo"];
+  const { stdout, stderr } = await run(...traces, "--json");
+  expect(JSON.parse(stdout)).toEqual(page);
+  expect(stderr).toBe("Searched production only. Use --environment any to search all environments.\n");
+  expect((await run("reviews", "traces", "--help")).stdout).toContain("--environment production|trial|experiment|any");
+  await expect(run(...traces, "--environment", "development")).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("--environment production|trial|experiment|any") });
+  const set = ["settings", "set", "demo", "--users", patch.users, "--allowed-origins", JSON.stringify(patch.allowedOrigins), "--limits", JSON.stringify(patch.limits), "--project", "fixture"];
+  expect((await run(...set)).stdout).toBe("Production agent settings saved.\n");
+  await expect(run(...set, "--branch", "preview")).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("production only") });
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/review/traces?subject=harness%3Ademo", body: undefined },
+    { method: "PATCH", path: "/v1/agents/demo/settings", body: patch },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
 test("settings and test-user reject malformed arguments without requests", async () => {
   const { requests } = await service(() => ({ body: {} }));
   await expect(main(["settings", "set", "patient", "--memory-keys", "[]"], true)).rejects.toThrow("JSON object");
   await expect(main(["settings", "show", "patient", "--branch", "wrong/branch"], true)).rejects.toThrow("must name a branch");
+  await expect(main(["settings", "show", ".."])).rejects.toThrow("Invalid agent name");
+  await expect(main(["settings", "show", "demo", "--branch"])).rejects.toThrow("branch");
+  await expect(main(["settings", "show", "demo", "--branch", "one", "--branch=two"])).rejects.toThrow("branch");
   await expect(main(["test-user", "patient", "--name"], true)).rejects.toThrow("needs a display name");
+  expect(requests).toEqual([]);
+});
+
+test("the built CLI edits only layer access and sends the planned agent role fields to the selected branch", async () => {
+  const layer = { id: "msp_team", personal: false, access: { roles: [], signedIn: "write", anyone: "write" } };
+  const access = {
+    roles: [{ role: "executive", level: "write" }, { role: "staff", level: "suggest" }],
+    signedIn: "read", anyone: "none",
+  };
+  const roles = ["staff", "team.lead"];
+  const connection = "lc_preview";
+  const token = { user: "u:littledb-test:cli", token: "synthetic-test-token", connection, expiresAt: "2026-12-15T00:10:00Z" };
+  const { url, requests } = await service((path, body, method, headers) => {
+    if (headers.authorization !== "Bearer ldbm_synthetic_test" || headers["x-littledb-project"] !== "fixture")
+      return { status: 403, body: {} };
+    if (path === "/v1/memory/layers/msp_team") return { body: { layer: method === "GET" ? layer : { ...layer, ...body } } };
+    if (path === "/v1/agents/demo/settings?branch=preview") {
+      return { body: body.memoryRoles === null ? { agent: { name: "demo" } } : { memoryRoles: roles } };
+    }
+    if (path === "/v1/agents/demo") return { body: { agent: { branches: [{ name: "preview", connection }] } } };
+    if (path === "/v1/agents/demo/test-user") return { body: token };
+    return { status: 404, body: {} };
+  });
+  const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+  const run = (...args: string[]) => promisify(execFile)(process.execPath, [cli, ...args], {
+    env: { HOME: home, LITTLEDB_URL: url, LITTLEDB_AGENTS_URL: url, LITTLEDB_PROJECT: "fixture", LITTLEDB_MANAGEMENT_KEY: "ldbm_synthetic_test" },
+    timeout: 10_000,
+  });
+  const edit = await run("memory", "layer", "set", layer.id, "--role", "executive=write", "--role", "staff=suggest",
+    "--signed-in", "read", "--anyone", "none");
+  expect(JSON.parse(edit.stdout).layer.access).toEqual(access);
+  const settings = await run("settings", "set", "demo", "--memory-roles", roles.join(","), "--branch", "preview");
+  expect(settings.stdout).toBe("Connection memory roles saved.\n");
+  const clear = await run("settings", "set", "demo", "--clear-memory-roles", "--branch", "preview");
+  expect(clear.stdout).toBe("Fixed connection memory roles cleared.\n");
+  await expect(run("settings", "set", "demo", "--memory-roles", "staff", "--clear-memory-roles"))
+    .rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("--clear-memory-roles") });
+  expect((await run("settings", "--help")).stdout).toContain("settings set <agent> --clear-memory-roles [--branch <b>]");
+  const tester = await run("test-user", "demo", "--branch", "preview", "--roles=staff,team.lead", "--keys", '{"team":"demo"}', "--name", "Tester");
+  expect(JSON.parse(tester.stdout)).toEqual(token);
+  await expect(run("memory", "changes", "approve", "mchg_demo")).rejects.toMatchObject({ code: 1, stdout: "" });
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/memory/layers/msp_team", body: undefined },
+    { method: "PATCH", path: "/v1/memory/layers/msp_team", body: { access } },
+    { method: "PATCH", path: "/v1/agents/demo/settings?branch=preview", body: { memoryRoles: roles } },
+    { method: "PATCH", path: "/v1/agents/demo/settings?branch=preview", body: { memoryRoles: null } },
+    { method: "GET", path: "/v1/agents/demo", body: undefined },
+    { method: "POST", path: "/v1/agents/demo/test-user", body: { connection, roles, keys: { team: "demo" }, name: "Tester" } },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("only an explicit clear sends null, including for an agent named like a project setting", async () => {
+  const { requests } = await service((_path, body) => ({ body }));
+  const stdout = output();
+  const args = ["settings", "set", "sub-agent-code"];
+  await main([...args, "--memory-keys", "{}"]);
+  await main([...args, "--clear-memory-roles"]);
+  expect(requests).toEqual([
+    { method: "PATCH", path: "/v1/agents/sub-agent-code/settings", body: { memoryKeys: {} } },
+    { method: "PATCH", path: "/v1/agents/sub-agent-code/settings", body: { memoryRoles: null } },
+  ]);
+  expect(stdout()).toContain("Fixed connection memory roles cleared.");
+});
+
+test.each([
+  { body: { agent: { name: "demo" }, memoryRoles: [] }, status: 200 },
+  { body: { agent: { name: "demo" }, memoryRoles: ["staff"] }, status: 200 },
+  { body: { agent: { name: "other" }, memoryRoles: null }, status: 200 },
+  { body: {}, status: 200 },
+  { body: { error: "Forbidden" }, status: 403 },
+])("clearing refuses fixed lists, unconfirmed replies and denials without retrying (%#)", async reply => {
+  const { requests } = await service(() => reply);
+  const stdout = output();
+  await expect(main(["settings", "set", "demo", "--branch=dev", "--clear-memory-roles"]))
+    .rejects.toThrow(reply.status === 403 ? "403" : "did not confirm");
+  expect(stdout()).toBe("");
+  expect(requests).toEqual([{
+    method: "PATCH", path: "/v1/agents/demo/settings?branch=dev", body: { memoryRoles: null },
+  }]);
+});
+
+test("clear-memory-roles takes no value or other setting and requires an unambiguous target", async () => {
+  const { requests } = await service(() => ({ body: {} }));
+  const clear = "--clear-memory-roles";
+  for (const args of [
+    [clear, "--memory-roles", "staff"], [clear, "--memory-keys", "{}"], [clear, clear],
+    [clear, "--branch"], [clear, "--branch", "bad/branch"], [clear, "--branch", "dev", "--branch=other"],
+    [clear + "=false"], [clear + "=true"], [clear, "false"],
+  ]) await expect(main(["settings", "set", "demo", ...args])).rejects.toThrow();
+  await expect(main(["settings", "show", "demo", clear])).rejects.toThrow();
+  await expect(main(["settings", "set", "demo", clear], true)).rejects.toThrow();
+  await expect(main(["test-user", "demo", clear])).rejects.toThrow();
+  expect(requests).toEqual([]);
+});
+
+test("planned production role options accept long lists and keep project setting names usable as agents", async () => {
+  const roles = ["a".repeat(63), ...Array.from({ length: 100 }, (_, index) => `0team._-${index}`)];
+  const { requests } = await service(path => ({ body: path.endsWith("/test-user")
+    ? { token: "synthetic-test-token", connection: "lc_production" } : { memoryRoles: [...roles].reverse() } }));
+  output();
+  await main(["settings", "set", "reviewer-schedule", `--memory-roles=${roles.join(",")}`]);
+  await main(["test-user", "demo", "--roles", roles.join(",")]);
+  expect(requests).toEqual([
+    { method: "PATCH", path: "/v1/agents/reviewer-schedule/settings", body: { memoryRoles: roles } },
+    { method: "POST", path: "/v1/agents/demo/test-user", body: { roles } },
+  ]);
+});
+
+test("role commands never retry without roles, change the target or claim an unconfirmed save", async () => {
+  const { requests } = await service(path => path.endsWith("/test-user")
+    ? { status: 403, body: { error: "Forbidden" } }
+    : path.endsWith("/demo") ? { body: { agent: { branches: [] } } }
+    : { body: path.includes("?") ? { memoryRoles: ["other"] } : { memoryKeys: {} } });
+  const stdout = output();
+  for (const args of [[], ["--branch", "preview"]])
+    await expect(main(["settings", "set", "demo", "--memory-roles", "staff", ...args])).rejects.toThrow("did not confirm");
+  await expect(main(["test-user", "demo", "--branch", "absent", "--roles", "staff"])).rejects.toThrow("No matching branch");
+  await expect(main(["test-user", "demo", "--roles", "staff"])).rejects.toThrow("403");
+  expect(requests.map(({ method }) => method)).toEqual(["PATCH", "PATCH", "GET", "POST"]);
+  expect(stdout()).toBe("");
+});
+
+test("test-user never prints a tester credential returned for another branch", async () => {
+  const { requests } = await service(path => ({ body: path.endsWith("/test-user")
+    ? { token: "synthetic-test-token", connection: "lc_other" }
+    : { agent: { branches: [{ name: "preview", connection: "lc_preview" }] } } }));
+  const stdout = output();
+  await expect(main(["test-user", "demo", "--roles", "staff", "--branch", "preview"])).rejects.toThrow("selected connection");
+  expect(requests).toHaveLength(2);
+  expect(stdout()).toBe("");
+});
+
+test("role arguments are explicit, unique, valid and confined to settings and test-user", async () => {
+  const { requests } = await service(() => ({ body: {} }));
+  for (const args of [["settings", "set", "demo", "--memory-roles"], ["test-user", "demo", "--roles"]]) {
+    for (const flags of [
+      [], [""], ["staff,"], ["a,,b"], ["a,a"], ["Staff"], ["a".repeat(64)], ["a, b"], ["staff", "--branch"],
+      ["staff", "--branch", "a", "--branch=b"], ["staff", "--project="], ["a", args.at(-1)!, "b"],
+    ]) await expect(main([...args, ...flags])).rejects.toThrow();
+  }
+  for (const args of [
+    ["settings", "set", "demo", "--memory-keys", "{}", "--memory-roles", "staff"],
+    ["settings", "show", "demo", "--memory-roles", "staff"], ["test-user", "..", "--roles", "staff"],
+    ["test-user", "demo", "--memory-roles", "staff"], ["chat", "demo", "--roles", "executive"],
+  ]) await expect(main(args)).rejects.toThrow();
   expect(requests).toEqual([]);
 });
 
@@ -189,7 +634,7 @@ test("the built agents code-editing command reads the control API and prints its
   expect(requests).toEqual([...Object.keys(states), "missing"].map((agent) => ({
     path: pathFor(agent), method: "GET", body: undefined,
   })));
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 test("agents code-editing rejects invalid arguments before sending a request", async () => {
   const { requests } = await service(() => ({ body: {} }));
@@ -197,7 +642,94 @@ test("agents code-editing rejects invalid arguments before sending a request", a
   await expect(main(["agents", "code-editing", "support", "--enable"])).rejects.toThrow("code-editing <agent>");
   await expect(main(["agents", "code-editing", "support", "off"])).rejects.toThrow("code-editing <agent>");
   await expect(main(["agents", "code-editing", "../support"])).rejects.toThrow("Invalid agent name.");
+  const run = (...args: string[]) => main(["agents", "code-editing", "support", ...args]);
+  await expect(run("--mode", "automatic", "--password", "unsupported")).rejects.toThrow("code-editing <agent>");
+  for (const flags of [
+    ["--mode"], ["--mode", "other"], ["--mode", "off", "--mode", "propose"],
+    ["--surface", "tool"], ["--tool", "lookup"], ["--all-callable-tools"],
+    ["--mode", "off", "--surface", "tool"], ["--mode", "off", "--tool", "lookup"],
+    ["--mode", "off", "--all-callable-tools"], ["--mode", "propose", "--tool", "lookup", "--all-callable-tools"],
+    ["--mode", "propose", "--surface", "--surface", "tool"], ["--mode", "propose", "--tool="],
+    ["--mode", "propose", "--tool", "lookup", "--tool", "lookup"], ["--mode", "off", "--project"],
+  ]) await expect(run(...flags)).rejects.toThrow();
   expect(requests).toEqual([]);
+});
+
+const editingOff = { mode: "off", surfaces: [], callableTools: [] };
+const editingPropose = { mode: "propose", surfaces: ["tool"], callableTools: ["lookup"] };
+const editingState = {
+  eligible: true, installationId: "fixture-install", deploymentSequence: 7, canChange: true, canWiden: true,
+  configured: editingPropose, effective: editingOff,
+  options: {
+    surfaces: [{ id: "tool", available: true }, { id: "beforeReply", available: true }, { id: "flow", available: false }],
+    tools: [{ name: "lookup", callable: true }, { name: "save", callable: false }, { name: "list", callable: true }],
+  },
+};
+
+test("built agents code-editing uses the terminal login and current deployment, replaces only supplied lists, and clears Off", async () => {
+  const path = "/v1/subjects/harness%3Asupport/code-editing";
+  const { url, requests } = await service((_path, body, method, headers) => {
+    fixtureProject(headers, "fixture-project");
+    const configured = requests.length === 1 ? editingOff : editingPropose;
+    return method === "GET" ? { body: { ...editingState, configured, deploymentSequence: requests.length } }
+      : { body: { configured: body.codeEditing, effective: editingOff } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, {});
+  const cases = [
+    { args: ["propose", "--surface", "tool", "--tool", "lookup"], expected: editingPropose },
+    { args: ["propose"], expected: editingPropose },
+    { args: ["propose", "--surface", "beforeReply", "--surface=tool"], expected: { ...editingPropose, surfaces: ["beforeReply", "tool"] } },
+    { args: ["propose", "--tool=list", "--tool", "lookup"], expected: { ...editingPropose, callableTools: ["list", "lookup"] } },
+    { args: ["propose", "--surface", "beforeReply", "--all-callable-tools"],
+      expected: { mode: "propose", surfaces: ["beforeReply"], callableTools: ["lookup", "list"] } },
+    { args: ["off"], expected: editingOff },
+  ];
+  for (const { args, expected } of cases) {
+    const { stdout, stderr } = await cli("agents", "code-editing", "support", "--mode", ...args, "--project", "fixture-project");
+    expect(stderr).toBe("");
+    expect(JSON.parse(stdout)).toEqual({ configured: expected, effective: editingOff });
+  }
+  expect(requests).toEqual(cases.flatMap(({ expected }, i) => [
+    { path, method: "GET", body: undefined },
+    { path, method: "PUT", body: { installationId: editingState.installationId, deploymentSequence: 2 * i + 1, codeEditing: expected } },
+  ]));
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("agents code-editing stops after GET for ineligible agents, incomplete state, missing access or unavailable choices", async () => {
+  let state: unknown = editingState;
+  const { requests } = await service(() => ({ body: state }));
+  const run = (...args: string[]) => main(["agents", "code-editing", "support", "--mode", "propose", ...args]);
+  await expect(run("--tool", "save")).rejects.toThrow("callable");
+  await expect(run("--surface", "flow")).rejects.toThrow("available surface");
+  state = { ...editingState, configured: editingOff };
+  await expect(run()).rejects.toThrow("--surface");
+  state = { ...editingState, canChange: false };
+  await expect(run()).rejects.toThrow("settings access");
+  for (const incomplete of [{ eligible: false, reason: "system" }, { ...editingState, installationId: "" },
+    { ...editingState, deploymentSequence: 0 }]) {
+    state = incomplete;
+    await expect(run()).rejects.toThrow("eligible managed agent");
+  }
+  expect(requests.map(r => r.method)).toEqual(Array(7).fill("GET"));
+});
+
+test("agents code-editing reports promotion, rollout and owner refusals without retrying a write", async () => {
+  const cases = [
+    { status: 409, code: "conflict", message: "The managed installation changed.", expected: /promotion.*run the command again/i },
+    { status: 409, code: "conflict", message: "Stop the reviewer code rollout.", expected: /Stop the reviewer code rollout\.$/ },
+    { status: 403, code: "owner_required", message: "Denied.", expected: /project owner must sign in/i },
+  ];
+  let index = 0;
+  const { requests } = await service((_path, _body, method) => {
+    if (method === "GET") return { body: { ...editingState, configured: editingOff } };
+    const { status, code, message } = cases[index++]!;
+    return { status, body: { error: { code, message } } };
+  });
+  for (const { expected } of cases) {
+    await expect(main(["agents", "code-editing", "support", "--mode", "propose", "--surface", "tool"])).rejects.toThrow(expected);
+  }
+  expect(requests.map(r => r.method)).toEqual(cases.flatMap(() => ["GET", "PUT"]));
 });
 
 function contextCli(url: string, credentials: NodeJS.ProcessEnv = {
@@ -209,6 +741,773 @@ function contextCli(url: string, credentials: NodeJS.ProcessEnv = {
     timeout: 10_000,
   });
 }
+
+async function saveParityLogin(url: string) {
+  await mkdir(join(home, ".config/littledb"), { recursive: true });
+  await writeFile(join(home, ".config/littledb/config.json"), JSON.stringify({
+    url, agentsUrl: "https://agents.fixture.invalid", key: "ldbm_terminal_fixture", project: { slug: "signed-in" },
+  }));
+}
+
+function fixtureProject(headers: IncomingHttpHeaders, project: string) {
+  expect(headers.authorization).toBe("Bearer ldbm_terminal_fixture");
+  expect(headers["x-littledb-project"]).toBe(project);
+}
+
+const personalOrigin = "https://personal.fixture.invalid";
+const workspaceProject = { id: "prj_synthetic", slug: "signed-in", name: "Synthetic" };
+const syntheticTime = "2026-01-01T00:00:00.000Z";
+const syntheticSession = { id: "chat_example", projectId: workspaceProject.id, title: "Synthetic", mode: "ask",
+  status: "idle", rev: 2, stopRequested: false, unread: false, waiting: 0, model: null, costUsd: 0,
+  createdAt: syntheticTime, updatedAt: syntheticTime };
+const syntheticChat = { session: syntheticSession, queued: [], items: [] };
+const chatPath = "/v1/assistant/sessions/chat_example";
+
+test("personal commands select the saved origin, use the right scope and return only response fields", async () => {
+  await saveParityLogin(personalOrigin);
+  vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", "ldbm_ambient_ignored");
+  const stdout = output();
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const counts = { needs: 0, updates: 1, done: 0 };
+  const projects = [{ ...workspaceProject, counts: { agents: 1, workflows: 0, activeIssues: 0, waiting: 0, liveTrials: 0 } }];
+  const view = { id: "view_example", name: "Mine", filters: { owner: "me" }, mine: true, shared: false, can_edit: true,
+    position: 0, created_at: syntheticTime, updated_at: syntheticTime };
+  const ok = { ok: true };
+  const cases: { args: string[]; method: string; path: string; body?: unknown; reply: object; project?: string }[] = [
+    { args: ["inbox", "--tab", "updates", "--limit", "2", "--cursor", "a/b"], method: "GET",
+      path: "/v1/org/inbox?tab=updates&limit=2&cursor=a%2Fb", reply: { counts, items: [], nextCursor: "next" } },
+    { args: ["inbox", "counts", "--scope", "all"], method: "GET", path: "/v1/org/inbox/counts?scope=all", reply: { counts } },
+    ...(["read", "unread", "archive", "restore"] as const).map(action => ({
+      args: ["inbox", action, "issue:x", "issue:y"], method: "POST", path: "/v1/org/inbox/state", reply: ok,
+      body: { ids: ["issue:x", "issue:y"], ...(["read", "unread"].includes(action) ? { read: action === "read" } : { archived: action === "archive" }) },
+    })),
+    { args: ["inbox", "read-all", "--tab", "updates"], method: "POST", path: "/v1/org/inbox/read-all",
+      body: { tab: "updates", scope: "mine" }, reply: { updated: 1 } },
+    { args: ["views"], method: "GET", path: "/v1/org/views", reply: { views: [view] } },
+    { args: ["views", "create", "Mine", "--filters", '{"owner":"me"}'], method: "POST", path: "/v1/org/views",
+      body: { name: "Mine", filters: view.filters }, reply: { view } },
+    { args: ["views", "update", view.id, "--shared", "--position", "2"], method: "PATCH", path: "/v1/org/views/view_example",
+      body: { shared: true, position: 2 }, reply: { view: { ...view, shared: true, position: 2 } } },
+    { args: ["views", "issues", view.id, "--q", "a&b"], method: "GET", path: "/v1/org/issues?view=view_example&q=a%26b",
+      reply: { issues: [], nextCursor: null } },
+    { args: ["views", "counts"], method: "GET", path: "/v1/org/views/project-counts", reply: { projects } },
+    { args: ["views", "counts", "--project", "sample"], method: "GET", path: "/v1/views/project-counts", project: "sample", reply: { projects } },
+    { args: ["views", "remove", view.id], method: "DELETE", path: "/v1/org/views/view_example", reply: ok },
+    { args: ["ask", "list", "--q", "title", "--limit", "4"], method: "GET", path: "/v1/assistant/sessions?limit=4&q=title", reply: { sessions: [] } },
+    { args: ["ask", "create", "--mode", "plan"], method: "POST", path: "/v1/assistant/sessions", body: { mode: "plan" }, reply: syntheticChat },
+    { args: ["ask", "chat_example", "More", "--no-wait", "--project", "sample"], method: "POST", path: chatPath + "/messages",
+      project: "sample", body: { text: "More" }, reply: syntheticChat },
+    { args: ["ask", "show", "chat_example"], method: "GET", path: chatPath, reply: syntheticChat },
+    { args: ["ask", "update", "chat_example", "--title", "New"], method: "PATCH", path: chatPath, body: { title: "New" }, reply: syntheticChat },
+    { args: ["ask", "stop", "chat_example"], method: "POST", path: chatPath + "/stop", reply: syntheticChat },
+    { args: ["ask", "seen", "chat_example"], method: "POST", path: chatPath + "/seen", reply: ok },
+    { args: ["ask", "rate", "chat_example", "0", "up"], method: "POST", path: chatPath + "/ratings", body: { seq: 0, thumbs: "up" },
+      reply: { seq: 0, thumbs: null } },
+    { args: ["ask", "ratings", "chat_example"], method: "GET", path: chatPath + "/ratings", reply: { ratings: [{ seq: 0, thumbs: "down" }] } },
+    { args: ["ask", "remove", "chat_example"], method: "DELETE", path: chatPath, reply: ok },
+  ];
+  for (const { args, method, path, project, body, reply } of cases) {
+    const start = stdout().length;
+    fetch.mockClear().mockResolvedValueOnce(Response.json({ ...reply, privateField: "not for output" }));
+    await main([...args, "--json"]);
+    expect(fetch, path).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(String(url)).toBe(personalOrigin + path);
+    expect(init).toMatchObject({ method, redirect: "manual" });
+    const headers = new Headers(init!.headers);
+    expect(headers.get("authorization")).toBe("Bearer ldbm_terminal_fixture");
+    expect(headers.get("x-littledb-project")).toBe(project ?? (args[0] === "ask" ? "signed-in" : null));
+    expect(init!.body && JSON.parse(String(init!.body))).toEqual(body);
+    expect(JSON.parse(stdout().slice(start))).toEqual(reply);
+  }
+});
+
+test("personal Ask streams advancing frames once, then reconciles the saved answer and sequence", async () => {
+  await saveParityLogin(personalOrigin);
+  const stdout = output();
+  const running = { ...syntheticChat, session: { ...syntheticSession, status: "running" } };
+  const frame = (seq: number, text: string) => Response.json({ status: "running", rev: 3, stopRequested: false, staleAt: null,
+    live: { step: 1, seq, startedAt: syntheticTime, text, thinking: "never print" } });
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"))
+    .mockResolvedValueOnce(Response.json(running))
+    .mockResolvedValueOnce(frame(2, "Par"))
+    .mockResolvedValueOnce(frame(1, "Late"))
+    .mockResolvedValueOnce(frame(3, "Partial"))
+    .mockResolvedValueOnce(Response.json({ rev: 4, status: "idle", stopRequested: false, staleAt: null, live: null }))
+    .mockResolvedValueOnce(Response.json({ ...syntheticChat, session: { ...syntheticSession, rev: 4 },
+      items: [{ kind: "assistant", seq: 5, text: "Partial answer.", at: syntheticTime }] }));
+  await main(["ask", "Synthetic prompt"]);
+  expect(fetch.mock.calls.map(([url]) => String(url).slice(personalOrigin.length))).toEqual([
+    "/v1/assistant/sessions", ...Array(4).fill(chatPath + "/stream"), chatPath,
+  ]);
+  expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body))).toEqual({ message: { text: "Synthetic prompt" } });
+  expect(stdout()).toBe("chat_example\nPartial answer.\nReply 5\n");
+});
+
+test("personal Ask follows a running chat to a waiting state without reading or answering cards", async () => {
+  await saveParityLogin(personalOrigin);
+  const stdout = output();
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"))
+    .mockResolvedValueOnce(Response.json({ ...syntheticChat, session: { ...syntheticSession, status: "running" } }))
+    .mockResolvedValueOnce(Response.json({ rev: 4, status: "waiting", stopRequested: false, staleAt: null, live: null }))
+    .mockResolvedValueOnce(Response.json({ ...syntheticChat, session: { ...syntheticSession, status: "waiting", waiting: 1, rev: 4 },
+      waiting: [{ preview: "never print" }] }));
+  await main(["ask", "stream", "chat_example", "--json"]);
+  expect(JSON.parse(stdout()).session.waiting).toBe(1);
+  expect(stdout()).not.toContain("never print");
+  expect(fetch.mock.calls.map(([url, init]) => [String(url), init!.method])).toEqual(
+    [chatPath, chatPath + "/stream", chatPath].map(path => [personalOrigin + path, "GET"]));
+});
+
+test("personal Ask reports the pending decision conflict without echoing private errors or retrying", async () => {
+  await saveParityLogin(personalOrigin);
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"))
+    .mockResolvedValueOnce(Response.json({ error: { code: "conflict", message: "Respond to pending actions in the app first." } }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: { code: "conflict", message: "Synthetic private message" } }, { status: 409 }));
+  await expect(main(["ask", "stop", "chat_example"])).rejects.toThrow("Respond to pending actions in the app first.");
+  await expect(main(["ask", "chat_example", "New message"])).rejects.toThrow(/^LittleDB API returned HTTP 409\.$/);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("personal commands run through the built executable with an in-memory transport", async () => {
+  await saveParityLogin(personalOrigin);
+  const preload = join(home, "offline.mjs");
+  await writeFile(preload, `
+    globalThis.fetch = async (url, init) => {
+      if (url.href !== "${personalOrigin}/v1/assistant/sessions" || init.method !== "GET" ||
+          init.headers["x-littledb-project"] !== "signed-in" || init.headers.authorization !== "Bearer ldbm_terminal_fixture") {
+        throw new Error("Unexpected request");
+      }
+      return Response.json({ sessions: [${JSON.stringify(syntheticSession)}] });
+    };
+  `);
+  const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, ["--import", preload, cli, "ask", "list"], {
+    env: { HOME: home }, timeout: 10000,
+  });
+  expect(stdout).toBe("chat_example  ask  idle  Synthetic\n");
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("personal help, invalid arguments, attempted approval and mismatched origins never send requests", async () => {
+  await saveParityLogin(personalOrigin);
+  const stdout = output();
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  for (const group of ["inbox", "views", "ask"]) {
+    await main([group, "--help"]);
+    expect(stdout()).toContain("littledb " + group);
+  }
+  for (const args of [
+    ["inbox", "read-all"], ["inbox", "read", "bad"], ["inbox", "--limit", "101"], ["inbox", "--scope", "other"],
+    ["views", "create", "Name", "--filters", '{"bogus":"hidden"}'], ["views", "remove", ".."],
+    ["views", "update", "view_example"], ["views", "update", "view_example", "--shared", "--private"],
+    ["ask", "rate", "chat_example", "-1", "up"], ["ask", "rate", "chat_example", "3", "bad"],
+    ["ask", "decide", "chat_example"], ["ask", "approve", "chat_example"], ["ask", "create", "--mode", "auto"],
+    ["ask", "send", ""], ["ask", "show", "chat_../x"], ["ask", "chat_example"], ["ask", "list", "--limit", "1", "--limit", "2"],
+  ]) await expect(main(args)).rejects.toThrow(/littledb/);
+  vi.stubEnv("LITTLEDB_URL", "https://other.invalid");
+  await expect(main(["ask", "Do not send"])).rejects.toThrow("different LittleDB origin");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("the built CLI sets sub-agent code on and off using the saved login", async () => {
+  const { url, requests } = await service((_path, body, _method, headers) => {
+    fixtureProject(headers, "fixture-project");
+    return { body: { ok: true, settings: { reviewerCodeFormat3: body.reviewerCodeFormat3 } } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, {
+    LITTLEDB_SESSION_TOKEN: "synthetic-unused-session", LITTLEDB_MANAGEMENT_KEY: "ldbm_unused_fixture",
+  });
+  for (const value of ["on", "off"]) {
+    const { stdout, stderr } = await cli("settings", "set", "sub-agent-code", value, "--project", "fixture-project");
+    expect(stdout).toBe(`Sub-agent code is ${value} for fixture-project.\n`);
+    expect(stderr).toBe("");
+  }
+  expect(requests).toEqual([true, false].map(reviewerCodeFormat3 => ({
+    path: "/v1/settings", method: "PATCH", body: { reviewerCodeFormat3 },
+  })));
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("sub-agent code checks its named command and requires a saved sign-in", async () => {
+  const { url, requests } = await service(() => ({ body: {} }));
+  const command = ["settings", "set", "sub-agent-code"];
+  await expect(main(command)).rejects.toThrow("sub-agent-code on|off");
+  await expect(main([...command, "true"])).rejects.toThrow("sub-agent-code on|off");
+  await expect(main([...command, "on", "--project"])).rejects.toThrow("sub-agent-code on|off");
+  await expect(main([...command, "on", "--key", "ldbm_synthetic_test"])).rejects.toThrow("sub-agent-code on|off");
+  vi.stubEnv("LITTLEDB_SESSION_TOKEN", "synthetic-unused-session");
+  await expect(main([...command, "on"])).rejects.toThrow("login");
+  await saveParityLogin(url);
+  await expect(main([...command, "off", "--project", "fixture/other"])).rejects.toThrow("Choose a valid project slug");
+  await expect(main(["settings", "set", "reviewer-code-format-3", "on"])).rejects.toThrow("settings show <agent>");
+  expect(requests).toEqual([]);
+});
+
+test("sub-agent code reports server refusals and verifies that the switch was saved", async () => {
+  const cases = [
+    { status: 403, body: { error: { message: "Ask a project owner to sign in and make this change." } },
+      message: "LittleDB 403: Ask a project owner to sign in and make this change." },
+    { status: 403, body: { error: { message: "Reviewer code format 3 is disabled for this cell." } },
+      message: "LittleDB 403: Reviewer code format 3 is disabled for this cell." },
+    { status: 200, body: { ok: true, settings: { name: "Fixture" } }, message: "This server may not support it." },
+    { status: 200, body: { ok: true, settings: { reviewerCodeFormat3: false } },
+      message: "LittleDB did not confirm the requested sub-agent code setting." },
+    { status: 401, body: { error: { message: "Credential ldbm_terminal_fixture expired." } },
+      message: "LittleDB 401: Credential [redacted] expired." },
+  ];
+  let index = 0;
+  const { url, requests } = await service((_path, _body, _method, headers) => {
+    fixtureProject(headers, "fixture");
+    return cases[index++]!;
+  });
+  await saveParityLogin(url);
+  const stdout = output();
+  for (const { message } of cases) {
+    await expect(main(["settings", "set", "sub-agent-code", "on", "--project", "fixture"])).rejects.toThrow(message);
+  }
+  expect(stdout()).toBe("");
+  expect(requests).toEqual(cases.map(() => ({ path: "/v1/settings", method: "PATCH", body: { reviewerCodeFormat3: true } })));
+});
+
+test("settings set can still set memory keys on an agent named sub-agent-code", async () => {
+  const memoryKeys = { team: "fixture" };
+  const { requests } = await service(() => ({ body: { memoryKeys } }));
+  const stdout = output();
+  await main(["settings", "set", "sub-agent-code", "--memory-keys", JSON.stringify(memoryKeys)]);
+  expect(stdout()).toContain("Connection memory keys saved.");
+  expect(requests).toEqual([{ path: "/v1/agents/sub-agent-code/settings", method: "PATCH", body: { memoryKeys } }]);
+});
+
+test("the built CLI changes only the reviewer schedule with the saved project login", async () => {
+  const schedules = ["off", "runs", "daily", "weekly"];
+  const { url, requests } = await service((_path, body, _method, headers) => {
+    fixtureProject(headers, "fixture-project");
+    const reviewer = { maxCostUsd: 3, maxRequestBytes: 800_000, schedule: body.reviewer.schedule };
+    return { body: { ok: true, settings: { reviewer } } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url);
+  for (const schedule of schedules) {
+    const { stdout, stderr } = await cli("settings", "set", "reviewer-schedule", schedule, "--project", "fixture-project");
+    expect(stdout).toBe(`Reviewer schedule is ${schedule} for fixture-project.\n`);
+    expect(stderr).toBe("");
+  }
+  expect(requests).toEqual(schedules.map(schedule => ({
+    path: "/v1/settings", method: "PATCH", body: { reviewer: { schedule } },
+  })));
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("reviewer schedule rejects ambiguous settings and does not shadow an agent's memory keys", async () => {
+  const memoryKeys = { team: "fixture" };
+  const { requests } = await service(() => ({ body: { memoryKeys } }));
+  const command = ["settings", "set", "reviewer-schedule"];
+  for (const args of [[], ["monthly"], ["runs", "--branch", "preview"], ["off", "--key", "synthetic"],
+    ["weekly", "--project"], ["daily", "--project", "one", "--project=two"], ["off", "--memory-keys", "{}"]]) {
+    await expect(main([...command, ...args])).rejects.toThrow("reviewer-schedule off|runs|daily|weekly");
+  }
+  await expect(main([...command, "runs"])).rejects.toThrow("login");
+  await expect(main([...command, "runs"], true)).rejects.toThrow("settings show <agent>");
+  output();
+  await main([...command, "--memory-keys", JSON.stringify(memoryKeys)]);
+  expect(requests).toEqual([{ path: "/v1/agents/reviewer-schedule/settings", method: "PATCH", body: { memoryKeys } }]);
+});
+
+test("the built CLI edits stored review fields at each scope and shows effective values and sources", async () => {
+  const defaults = { afterRuns: 50, afterFailedRuns: 5, cooldownHours: 6 };
+  const projectVersion = "c".repeat(64), agentVersion = "d".repeat(64);
+  const project = { instructions: "Preserve.", review: { afterRuns: 90 } };
+  const override = { goal: { text: "Keep." }, review: { afterFailedRuns: 0 } };
+  const effectivePolicy = { review: { ...defaults, ...project.review } };
+  const { url, requests } = await service((path, _body, method, headers) => {
+    fixtureProject(headers, "fixture-project");
+    if (method === "PATCH") return { body: { ok: true } };
+    return { body: path === "/v1/settings"
+      ? { settings: { policy: project }, defaults: { policy: { review: defaults } }, effectivePolicy, policyVersion: projectVersion }
+      : { subject: { id: "sub_123" }, policy: { review: { ...effectivePolicy.review, ...override.review } },
+          policyOverride: override, projectPolicy: project, policyVersion: agentVersion } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url);
+  const selected = ["--project", "fixture-project"];
+  const agent = ["--agent", "support", ...selected];
+  const { stdout } = await cli("policy", "show", ...selected);
+  expect(stdout).toContain("review.afterRuns (project) = 90");
+  expect(stdout).toContain("review.afterFailedRuns (default) = 5");
+  expect(stdout).toContain("review.cooldownHours (default) = 6");
+  const json = await cli("policy", "show", ...agent, "--json");
+  expect(JSON.parse(json.stdout)).toEqual({
+    policy: { review: { afterRuns: 90, afterFailedRuns: 0, cooldownHours: 6 } },
+    sources: { "review.afterRuns": ["project"], "review.afterFailedRuns": ["agent"], "review.cooldownHours": ["default"] },
+  });
+  await cli("policy", "set", ...selected, "--review-after-failed-runs", "0", "--review-cooldown-hours", "0.25");
+  await cli("policy", "set", ...agent, "--review-after-runs", "0", "--goal", "Updated.");
+  await cli("policy", "set", ...agent, "--review-after-runs", "500000", "--review-cooldown-hours", "0");
+  const get = (path: string) => ({ path, method: "GET", body: undefined });
+  const settings = get("/v1/settings"), subject = get("/v1/subjects/harness:support");
+  expect(requests).toEqual([
+    settings, subject,
+    settings, { method: "PATCH", path: "/v1/settings", body: { expectedPolicyVersion: projectVersion,
+      policy: { ...project, review: { afterRuns: 90, afterFailedRuns: 0, cooldownHours: 0.25 } } } },
+    subject, { method: "PATCH", path: "/v1/subjects/sub_123", body: { expectedPolicyVersion: agentVersion,
+      policy: { goal: { text: "Updated." }, review: { afterFailedRuns: 0, afterRuns: 0 } } } },
+    subject, { method: "PATCH", path: "/v1/subjects/sub_123", body: { expectedPolicyVersion: agentVersion,
+      policy: { ...override, review: { afterFailedRuns: 0, afterRuns: 500000, cooldownHours: 0 } } } },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("review policy leaves defaults and inherited project fields out of a new override", async () => {
+  const review = { afterRuns: 50, afterFailedRuns: 5, cooldownHours: 6 };
+  const policyVersion = "f".repeat(64);
+  const { url, requests } = await service((path, _body, method, headers) => {
+    fixtureProject(headers, "signed-in");
+    if (method === "PATCH") return { body: { ok: true } };
+    if (path === "/v1/settings") return { body: { settings: {}, effectivePolicy: { review }, policyVersion } };
+    return { body: { subject: { id: "sub_321" }, policy: { review: { ...review, afterRuns: 120 } },
+      projectPolicy: { review: { afterRuns: 120 } }, policyOverride: null, policyVersion } };
+  });
+  await saveParityLogin(url);
+  vi.stubEnv("LITTLEDB_PROJECT", "signed-in");
+  const stdout = output();
+  await main(["policy", "show"]);
+  expect(stdout()).toContain("review.afterRuns (default) = 50");
+  await main(["policy", "set", "--review-after-runs", "120"]);
+  await main(["policy", "set", "--agent", "support", "--review-after-failed-runs", "2"]);
+  expect(requests.filter(r => r.method === "PATCH")).toEqual([
+    { path: "/v1/settings", method: "PATCH", body: { policy: { review: { afterRuns: 120 } }, expectedPolicyVersion: policyVersion } },
+    { path: "/v1/subjects/sub_321", method: "PATCH", body: { policy: { review: { afterFailedRuns: 2 } }, expectedPolicyVersion: policyVersion } },
+  ]);
+});
+
+test("review policy rejects invalid numbers and show edits before making requests", async () => {
+  const { url, requests } = await service(() => ({ body: {} }));
+  await saveParityLogin(url);
+  for (const arg of ["--review-after-runs=1.5", "--review-after-failed-runs=-1", "--review-after-runs=9007199254740992",
+    "--review-cooldown-hours=", "--review-cooldown-hours=-0.5", "--review-cooldown-hours=Infinity", "--review-after-failed-runs=0x10"]) {
+    await expect(main(["policy", "set", arg])).rejects.toThrow("nonnegative");
+  }
+  await expect(main(["policy", "set", "--review-after-runs", "0", "--review-after-runs=4"])).rejects.toThrow("Usage");
+  await expect(main(["policy", "set", "--review-after-runs", "0", "--project=a", "--project=b"])).rejects.toThrow("Usage");
+  await expect(main(["policy", "show", "--review-after-runs", "0"])).rejects.toThrow("Usage");
+  await expect(main(["policy", "set", "--review-cooldown-hours"])).rejects.toThrow("Usage");
+  expect(requests).toEqual([]);
+});
+
+test("the built CLI reports review permission failures, missing support and conflicts without retry", async () => {
+  const policyVersion = "e".repeat(64);
+  let supported = false;
+  let status = 403;
+  const { url, requests } = await service((_path, _body, method, headers) => {
+    fixtureProject(headers, "signed-in");
+    const effectivePolicy = supported ? { review: { afterRuns: 50, afterFailedRuns: 5, cooldownHours: 6 } } : {};
+    if (method === "GET") return { body: { settings: {}, policyVersion, effectivePolicy } };
+    if (status === 200) return { body: { ok: true, settings: { reviewer: { schedule: "off" } } } };
+    return { status, body: { error: { message: status === 409 ? "Policy changed." : "Admin required." } } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, {});
+  const schedule = ["settings", "set", "reviewer-schedule", "runs"];
+  const policy = ["policy", "set", "--review-after-runs", "12"];
+  const failure = (message: string) => ({ code: 1, stdout: "", stderr: expect.stringContaining(message) });
+  await expect(cli(...schedule)).rejects.toMatchObject(failure("LittleDB 403: Admin required."));
+  await expect(cli(...policy)).rejects.toMatchObject(failure("server version"));
+  supported = true;
+  await expect(cli(...policy)).rejects.toMatchObject(failure("LittleDB 403: Admin required."));
+  status = 409;
+  await expect(cli(...policy)).rejects.toMatchObject(failure("LittleDB 409: Policy changed."));
+  status = 200;
+  await expect(cli(...schedule)).rejects.toMatchObject(failure("did not confirm"));
+  expect(requests.map(r => r.method)).toEqual(["PATCH", "GET", "GET", "PATCH", "GET", "PATCH", "PATCH"]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI shows effective policy and clearing an override restores project inheritance", async () => {
+  const project = { goal: { text: "Project guiding goal.", metric: "precision" }, instructions: "Project instructions." };
+  let override: { goal: { text: string }; instructions: string } | null = {
+    goal: { text: "Keep answers short." }, instructions: "Agent instructions.",
+  };
+  const effectivePolicy = { ...project, autoPromote: "none" };
+  const policy = { goal: { text: "Keep answers short.", metric: "precision" }, instructions: "Project instructions.\n\nAgent instructions.", autoPromote: "none" };
+  const policyVersion = "a".repeat(64);
+  const { url, requests } = await service((path, body, method, headers) => {
+    fixtureProject(headers, "signed-in");
+    if (method === "PATCH") {
+      override = body.policy;
+      return { body: { ok: true } };
+    }
+    return { body: path === "/v1/settings" ? { settings: { policy: project }, effectivePolicy } :
+      { subject: { id: "sub_123" }, policy: override ? policy : effectivePolicy, policyOverride: override, projectPolicy: project, policyVersion } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, {});
+  const projectOutput = await cli("policy", "show");
+  expect(projectOutput.stdout).toContain('goal.metric (project) = "precision"');
+  const agentOutput = await cli("policy", "show", "--agent", "support", "--json");
+  expect(JSON.parse(agentOutput.stdout)).toEqual({ policy, sources: {
+    "goal.text": ["agent"], "goal.metric": ["project"], instructions: ["project", "agent"], autoPromote: ["default"],
+  } });
+  const stdout = output();
+  const agent = ["--agent", "support", "--project", "signed-in"];
+  await main(["policy", "set", ...agent, "--clear-goal", "--clear-instructions"]);
+  expect(requests[3]).toEqual({ path: "/v1/subjects/sub_123", method: "PATCH", body: { policy: null, expectedPolicyVersion: policyVersion } });
+  expect(override).toBeNull();
+  const beforeShow = stdout().length;
+  await main(["policy", "show", ...agent, "--json"]);
+  expect(JSON.parse(stdout().slice(beforeShow))).toEqual({ policy: effectivePolicy, sources: {
+    "goal.text": ["project"], "goal.metric": ["project"], instructions: ["project"], autoPromote: ["default"],
+  } });
+  expect(requests.map(request => request.path)).toEqual([
+    "/v1/settings", "/v1/subjects/harness:support", "/v1/subjects/harness:support", "/v1/subjects/sub_123", "/v1/subjects/harness:support",
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI edits the UI policy fields and keeps all other stored fields", async () => {
+  const existing = { goal: { text: "Prior goal", metric: "previous", maxCostRatio: 1.5, objective: "cost" },
+    instructions: "Prior instructions", gates: { minScore: 0.8 }, futureSetting: { value: "preserve" } };
+  const projectVersion = "a".repeat(64);
+  const agentVersion = "b".repeat(64);
+  const { url, requests } = await service((path, _body, method, headers) => {
+    fixtureProject(headers, "signed-in");
+    if (method === "PATCH") return { body: { ok: true } };
+    return { body: path === "/v1/settings" ? { settings: { policy: existing }, policyVersion: projectVersion } :
+      { subject: { id: "sub_123" }, policyOverride: existing, policyVersion: agentVersion } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, {});
+  const file = join(home, "instructions.md");
+  await writeFile(file, "Synthetic file instructions.\n");
+  await cli("policy", "set", "--goal", "A better goal.", "--deciding-score", "precision", "--instructions", `@${file}`);
+  const piped = cli("policy", "set", "--agent", "support", "--clear-goal", "--clear-deciding-score", "--instructions", "-");
+  piped.child.stdin?.end("Synthetic piped instructions.\n");
+  await piped;
+  const stdout = output();
+  await main(["policy", "set", "--clear-instructions", "--project", "signed-in"]);
+  await main(["policy", "set", "--agent", "support", "--instructions", "Synthetic inline instructions.", "--project", "signed-in"]);
+  expect(stdout()).toBe("Project policy saved.\nPolicy saved for support.\n");
+  const { instructions: _instructions, ...cleared } = existing;
+  expect(requests.filter(request => request.method === "PATCH")).toEqual([
+    { method: "PATCH", path: "/v1/settings", body: {
+      policy: { ...existing, goal: { ...existing.goal, text: "A better goal.", metric: "precision" }, instructions: "Synthetic file instructions.\n" },
+      expectedPolicyVersion: projectVersion,
+    } },
+    { method: "PATCH", path: "/v1/subjects/sub_123", body: {
+      policy: { ...existing, goal: { maxCostRatio: 1.5, objective: "cost" }, instructions: "Synthetic piped instructions.\n" },
+      expectedPolicyVersion: agentVersion,
+    } },
+    { method: "PATCH", path: "/v1/settings", body: { policy: cleared, expectedPolicyVersion: projectVersion } },
+    { method: "PATCH", path: "/v1/subjects/sub_123", body: {
+      policy: { ...existing, instructions: "Synthetic inline instructions." }, expectedPolicyVersion: agentVersion,
+    } },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI edits named outcome gates and trial settings without replacing other project fields", async () => {
+  const existing = {
+    goal: { metric: "precision" },
+    gates: { minScore: 0.8, outcomes: [
+      { name: "retained", margin: 0.01 }, { name: "resolved", margin: 0.06 }, { name: "unused-one" }, { name: "unused-two" },
+    ] },
+    evaluation: { repetitions: 3 }, trial: { maxHours: 72 },
+  };
+  const policyVersion = "a".repeat(64);
+  let saved = existing;
+  const { url, requests } = await service((_path, body, method, headers) => {
+    fixtureProject(headers, "signed-in");
+    if (method === "PATCH") {
+      saved = body.policy;
+      return { body: { ok: true } };
+    }
+    return { body: { settings: { policy: saved }, effectivePolicy: saved, policyVersion } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, {});
+  await cli("policy", "set", "--outcome-gate", "resolved=0.02", "--outcome-gate", "verified",
+    "--clear-outcome-gate", "unused-one", "--clear-outcome-gate", "unused-two",
+    "--goal-outcome", "resolved", "--trial", "on", "--trial-min-runs", "50");
+  const outcomes = [{ name: "retained", margin: 0.01 }, { name: "resolved", margin: 0.02 }, { name: "verified" }];
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/settings", body: undefined },
+    { method: "PATCH", path: "/v1/settings", body: { expectedPolicyVersion: policyVersion, policy: {
+      goal: { metric: "precision", outcome: "resolved" },
+      gates: { minScore: 0.8, outcomes },
+      evaluation: { repetitions: 3, trial: true }, trial: { maxHours: 72, minRuns: 50 },
+    } } },
+  ]);
+  const { stdout } = await cli("policy", "show");
+  expect(stdout).toContain(`gates.outcomes (project) = ${JSON.stringify(outcomes, null, 2)}`);
+  const json = await cli("policy", "show", "--json");
+  expect(JSON.parse(json.stdout)).toMatchObject({ policy: { gates: { outcomes } }, sources: { "gates.outcomes": ["project"] } });
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("agent outcome edits preserve inherited gates and can clear the last overridden gate", async () => {
+  const project = { gates: { margin: 0.05, outcomes: [{ name: "inherited" }] }, evaluation: { trial: true } };
+  const policyVersion = "b".repeat(64);
+  let override = { goal: { metric: "precision" }, gates: { requireReview: true }, trial: { minRuns: 45 } };
+  const { url, requests } = await service((_path, body, method) => {
+    if (method === "PATCH") {
+      override = body.policy;
+      return { body: { ok: true } };
+    }
+    return { body: { subject: { id: "sub_123" }, policyOverride: override, projectPolicy: project, policyVersion } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, {});
+  const agent = ["policy", "set", "--agent", "support"];
+  await cli(...agent, "--outcome-gate", "resolved=0.01", "--goal-outcome", "resolved");
+  await cli(...agent, "--outcome-gate", "resolved", "--clear-outcome-gate", "inherited");
+  await cli(...agent, "--clear-outcome-gate", "resolved", "--clear-goal-outcome", "--trial", "off");
+  expect(requests.filter(request => request.method === "PATCH")).toEqual([
+    { method: "PATCH", path: "/v1/subjects/sub_123", body: { expectedPolicyVersion: policyVersion, policy: {
+      goal: { metric: "precision", outcome: "resolved" },
+      gates: { requireReview: true, outcomes: [{ name: "inherited" }, { name: "resolved", margin: 0.01 }] }, trial: { minRuns: 45 },
+    } } },
+    { method: "PATCH", path: "/v1/subjects/sub_123", body: { expectedPolicyVersion: policyVersion, policy: {
+      goal: { metric: "precision", outcome: "resolved" },
+      gates: { requireReview: true, outcomes: [{ name: "resolved" }] }, trial: { minRuns: 45 },
+    } } },
+    { method: "PATCH", path: "/v1/subjects/sub_123", body: { expectedPolicyVersion: policyVersion, policy: {
+      goal: { metric: "precision" }, gates: { requireReview: true, outcomes: [] }, trial: { minRuns: 45 }, evaluation: { trial: false },
+    } } },
+  ]);
+  expect(requests.filter(request => request.method === "GET").map(request => request.path)).toEqual(Array(3).fill("/v1/subjects/harness:support"));
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("policy rejects invalid outcome and trial flags before reading policy", async () => {
+  const { requests } = await service(() => ({ body: {} }));
+  const args = ["policy", "set"];
+  await expect(main([...args, "--goal-outcome", "resolved", "--clear-goal-outcome"])).rejects.toThrow("Choose either");
+  await expect(main([...args, "--outcome-gate", "resolved", "--clear-outcome-gate", "resolved"])).rejects.toThrow("Choose either");
+  await expect(main([...args, "--goal-outcome", " resolved"])).rejects.toThrow("outcome name");
+  for (const gate of ["resolved=", "resolved=-1", "resolved=Infinity", "resolved=1.2oops"]) {
+    await expect(main([...args, "--outcome-gate", gate])).rejects.toThrow("margin");
+  }
+  for (const runs of ["4", "5.5", "Infinity", "9007199254740992"]) {
+    await expect(main([...args, "--trial-min-runs", runs])).rejects.toThrow("whole number of at least 5");
+  }
+  await expect(main([...args, "--trial", "true"])).rejects.toThrow("needs on or off");
+  await expect(main(["policy", "show", "--trial", "on"])).rejects.toThrow("Usage:");
+  expect(requests).toEqual([]);
+});
+
+test("policy edits fail closed on an old server, preserve stale-write errors and reject ambiguous arguments", async () => {
+  let policyVersion: string | undefined;
+  let status = 409;
+  const { url, requests } = await service((_path, _body, method) =>
+    method === "GET" ? { body: { settings: { policy: {} }, policyVersion } } :
+      { status, body: { error: { message: status === 409 ? "The policy changed. Read it again before editing." : "This needs an admin." } } });
+  await saveParityLogin(url);
+  const args = ["policy", "set", "--goal", "Synthetic goal."];
+  await expect(main([...args, "--clear-goal"])).rejects.toThrow("Choose either");
+  await expect(main(["policy", "set", "--instructions", "@no-such-synthetic-file"])).rejects.toThrow("Could not read");
+  await expect(main(["policy", "show", "--agent", "../fixture"])).rejects.toThrow("Invalid agent name.");
+  await expect(main(args)).rejects.toThrow("did not supply a policy version");
+  expect(requests.map(request => request.method)).toEqual(["GET"]);
+  policyVersion = "a".repeat(64);
+  await expect(main(args)).rejects.toThrow("LittleDB 409: The policy changed.");
+  status = 403;
+  await expect(main(args)).rejects.toThrow("LittleDB 403: This needs an admin.");
+  expect(requests.map(request => request.method)).toEqual(["GET", "GET", "PATCH", "GET", "PATCH"]);
+});
+
+test("the built CLI promotes with the saved login and the current production pointer, with no stale retry", async () => {
+  let stale = false;
+  const { url, requests } = await service((_path, _body, method, headers) => {
+    fixtureProject(headers, "fixture");
+    if (method === "GET") return { body: { agent: { productionBranch: "main", production: { id: "dep_1" }, productionUrl: "https://fixture.invalid/c/current" } } };
+    if (stale) return { status: 409, body: { error: { message: "Production changed. Refresh and try again." } } };
+    return { body: { branch: { name: "main", deployment: { number: 2 }, production: true } } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, {});
+  const args = ["promote", "support", "dev", "--project", "fixture"];
+  expect((await cli(...args)).stdout).toContain("production URL: https://fixture.invalid/c/current");
+  stale = true;
+  await expect(cli(...args)).rejects.toMatchObject({ stderr: expect.stringContaining("LittleDB 409: Production changed.") });
+  const expected = { productionBranch: "main", productionDeploymentId: "dep_1" };
+  expect(requests).toEqual([false, true].flatMap(() => [
+    { method: "GET", path: "/v1/agents/support", body: undefined },
+    { method: "POST", path: "/v1/agents/support/promote", body: { from: "dev", expected } },
+  ]));
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI maps all eight sub-agent reads to the project-scoped control API", async () => {
+  const subjectId = "sub_00000000000000000000000000";
+  const traceId = "fixture/trace?#";
+  const runId = "child:run-1";
+  const hash = `sha256:${"a".repeat(64)}`;
+  const versionId = "ver_fixture";
+  const definition = { name: "Check", instructions: "Use synthetic records.", calledBy: [{ kind: "flow", name: "flow" }] };
+  const target = "agent:Check";
+  const run = { traceId, runId, kind: "named", name: "Check", specHash: hash, costUsd: null, includedInParent: true };
+  const counts = {
+    runCount: 1,
+    effortCounts: [{ effort: "low", runCount: 1 }],
+    modelChosenByCounts: [{ modelFrom: "role", modelSelectedBy: "agent", runCount: 1 }],
+    effortChosenByCounts: [{ effortFrom: "call", runCount: 1 }],
+  };
+  const tracePath = "/v1/traces/fixture%2Ftrace%3F%23/sub-agents";
+  const subjectPath = "/v1/subjects/harness%3Asupport";
+  const routes = [
+    {
+      args: ["agents", "sub-agents", "support", "--window", "30", "--version", versionId, "--sort", "count", "--limit", "1"],
+      path: `${subjectPath}/sub-agents?versionId=ver_fixture&window=30&sort=count&limit=1`,
+      body: { versionId, summary: { turns: 1, turnsWithSubAgents: 1, costComplete: false }, named: [definition], workflows: [], inline: [], nextCursor: null },
+    },
+    {
+      args: ["agents", "sub-agent", subjectId, "Check", "--version", versionId],
+      path: `/v1/subjects/${subjectId}/sub-agents/Check?versionId=ver_fixture`,
+      body: { versionId, definition, target },
+    },
+    {
+      args: ["agents", "sub-agent-runs", "harness:support", "Check", "--limit", "2", "--cursor", "r+/="],
+      path: `${subjectPath}/sub-agents/Check/runs?limit=2&cursor=r%2B%2F%3D`,
+      body: { runs: [run], counts, nextCursor: null },
+    },
+    {
+      args: ["agents", "sub-agent-runs", "support", "--one-off", hash],
+      path: `${subjectPath}/sub-agents/inline/sha256%3A${"a".repeat(64)}/runs`,
+      body: { runs: [{ ...run, kind: "inline", name: null }], nextCursor: null },
+    },
+    {
+      args: ["agents", "sub-agent-sources", "support", "Check", "--source", "evals", "--version", versionId, "--limit", "50"],
+      path: `${subjectPath}/sub-agents/Check/sources?versionId=ver_fixture&limit=50&source=evals`,
+      body: { target, source: "evals", standaloneEvals: "unavailable", items: [], nextCursor: "another-page" },
+    },
+    {
+      args: ["traces", "sub-agents", traceId, "--limit", "1", "--cursor", "previous"],
+      path: `${tracePath}?limit=1&cursor=previous`,
+      body: { runs: [run], childCostUsd: 0.025, childCostComplete: false, nextCursor: null },
+    },
+    {
+      args: ["traces", "sub-agent", traceId, runId],
+      path: `${tracePath}/child%3Arun-1`,
+      body: { run, payload: { instructions: null, prompt: { text: "fixture" }, output: false, outputSchema: null } },
+    },
+    ...["offline", "proposal", "trial"].map((source) => ({
+      args: ["agents", "sub-agent-evidence", "support", "Check", "--version", versionId,
+        "--trace-id", traceId, "--run-id", runId, "--source", source, "--source-id", "fixture-id"],
+      path: `${subjectPath}/sub-agent-evidence?versionId=ver_fixture&source=${source}&sourceId=fixture-id&traceId=fixture%2Ftrace%3F%23&runId=child%3Arun-1&target=agent%3ACheck`,
+      body: { target, versionId, traceId, source, sourceId: "fixture-id",
+        manifestHash: source === "proposal" ? null : "fixture-hash", run, payload: { input: "fixture", output: null } },
+    })),
+  ];
+  const { url, requests } = await service((path, _body, method, headers) => {
+    if (method !== "GET" || headers.authorization !== "Bearer ldbm_synthetic_test" || headers["x-littledb-project"] !== "selected") {
+      return { status: 403, body: { error: { message: "Fixture project read required." } } };
+    }
+    const route = routes.find((entry) => entry.path === path);
+    return route ? { body: route.body } : { status: 404, body: { error: { message: "Unexpected fixture route." } } };
+  });
+  const credentials = { LITTLEDB_MANAGEMENT_KEY: "ldbm_synthetic_test", LITTLEDB_PROJECT: "fixture" };
+  const commands = routes.map(({ args }) => [...args, "--project", "selected", "--json"]);
+  const entry = new URL("../../dist/cli/main.js", import.meta.url);
+  // Reuse one compiled CLI instance for the JSON reads. The loopback server
+  // still checks each request, and this avoids a fresh Node startup per route.
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+    "--input-type=module", "--eval", `
+      const [entry, batch] = process.argv.slice(1);
+      const { main } = await import(entry);
+      for (const args of JSON.parse(batch)) {
+        await main(args);
+        process.stdout.write("\\x1e");
+      }
+    `,
+    entry.href, JSON.stringify(commands),
+  ], {
+    env: { HOME: home, LITTLEDB_URL: url, ...credentials },
+    timeout: 5_000,
+  });
+  expect(stderr).toBe("");
+  const results = stdout.split("\x1e");
+  expect(results.pop()).toBe("");
+  expect(results.map((result) => JSON.parse(result))).toEqual(routes.map(({ body }) => body));
+
+  const trace = routes[5]!;
+  const human = await contextCli(url, credentials)(...trace.args, "--project", "selected");
+  expect(human.stderr).toBe("");
+  expect(human.stdout).toContain("Child cost USD: 0.025");
+  expect(human.stdout).toContain("Child cost complete: false");
+  expect(requests).toEqual([...routes, trace].map(({ path }) => ({ path, method: "GET", body: undefined })));
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI follows only the one-off index and retains the first page metrics", async () => {
+  const cursor = "snapshot+/=&%";
+  const firstPage = {
+    versionId: "ver_fixture",
+    summary: { turns: 6, childCostUsd: 0.1 },
+    named: [{ name: "Check", runCount: 2, costUsd: 0.07, costComplete: true, improving: { proposalId: "prp_fixture", status: "open" } }],
+    workflows: [{ handle: "child", runCount: 1, costUsd: 0.03, costComplete: true }],
+    inline: [{ specHash: `sha256:${"a".repeat(64)}`, avgCostUsd: 0.02, keepProposalId: null }],
+    nextCursor: cursor,
+  };
+  const continuation = {
+    versionId: firstPage.versionId,
+    summary: null,
+    named: [{ name: "Check", runCount: null, costUsd: null, costComplete: false, improving: null }],
+    workflows: [{ handle: "child", runCount: null, costUsd: null, costComplete: false }],
+    inline: [{ specHash: `sha256:${"b".repeat(64)}`, avgCostUsd: null, keepProposalId: "prp_keep" }],
+    nextCursor: null,
+  };
+  const base = "/v1/subjects/harness%3Asupport/sub-agents?versionId=ver_fixture&window=1&sort=count&limit=1";
+  const nextPath = `${base}&cursor=snapshot%2B%2F%3D%26%25`;
+  let expired = false;
+  const { url, requests } = await service((path, _body, method, headers) => {
+    if (method !== "GET" || headers.authorization !== "Bearer ldb_synthetic_test" || headers["x-littledb-project"] !== undefined) {
+      return { status: 403, body: { error: "Fixture project key required." } };
+    }
+    if (path === base) return { body: firstPage };
+    if (path === nextPath && !expired) return { body: continuation };
+    return { status: 409, body: { error: { message: "The retained sub-agent groups changed." } } };
+  });
+  const cli = contextCli(url, { LITTLEDB_API_KEY: "ldb_synthetic_test" });
+  const args = ["agents", "sub-agents", "support", "--window", "1", "--version", "ver_fixture", "--sort", "count", "--limit", "1", "--json"];
+  expect(JSON.parse((await cli(...args)).stdout)).toEqual(firstPage);
+  expect(JSON.parse((await cli(...args, "--cursor", cursor)).stdout)).toEqual(continuation);
+  expect(JSON.parse((await cli(...args, "--all")).stdout)).toEqual({
+    ...firstPage,
+    inline: [...firstPage.inline, ...continuation.inline],
+    nextCursor: null,
+  });
+  await expect(cli(...args, "--cursor", "stale")).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: expect.stringContaining("Reopen the first page by running the command again without --cursor."),
+  });
+  expired = true;
+  await expect(cli(...args, "--all")).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: expect.stringContaining("Reopen the first page by rerunning the command."),
+  });
+  expect(requests.map(({ path }) => path)).toEqual([base, nextPath, base, nextPath, `${base}&cursor=stale`, base, nextPath]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("sub-agent reads reject invalid selectors and scoped evidence never falls back to the trace payload", async () => {
+  const { url, requests } = await service((_path, _body, _method, headers) => headers["x-littledb-project"] === "fixture"
+    ? { status: 404, body: { error: "Pinned sub-agent evidence not found." } }
+    : { status: 403, body: { error: "Project read required." } });
+  const cli = contextCli(url);
+  const evidence = ["agents", "sub-agent-evidence", "support", "Check", "--version", "ver_fixture",
+    "--trace-id", "trace", "--run-id", "run", "--source", "offline"];
+  for (const [args, error] of [
+    [["agents", "sub-agents", "support", "--window", "14"], "--window must be 1, 7, or 30."],
+    [["agents", "sub-agents", "support", "--sort", "oldest"], "--sort must be recent or count."],
+    [["agents", "sub-agents", "support", "--all", "--cursor", "resume"], "--all cannot be used with --cursor."],
+    [["agents", "sub-agent-runs", "support"], "Usage: littledb agents sub-agent-runs"],
+    [["agents", "sub-agent-runs", "support", "Check", "--one-off", "hash"], "Usage: littledb agents sub-agent-runs"],
+    [["agents", "sub-agent-sources", "support", "Check", "--source", "evals", "--limit", "51"], "--limit must be an integer from 1 to 50."],
+    [["traces", "sub-agents", ".."], "cannot be a URL dot segment"],
+    [["traces", "sub-agent", "trace", "run", "--cursor"], "Unknown flag --cursor"],
+    [evidence, "Usage: littledb agents sub-agent-evidence"],
+    [[...evidence, "--source-id"], "--source-id needs a value."],
+  ] as const) {
+    await expect(main([...args])).rejects.toThrow(error);
+  }
+  expect(requests).toEqual([]);
+  const args = [...evidence, "--source-id", "exp_fixture", "--json"];
+  await expect(cli(...args)).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: expect.stringContaining("LittleDB 404: Pinned sub-agent evidence not found."),
+  });
+  await expect(cli(...args, "--project", "other")).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: expect.stringContaining("LittleDB 403: Project read required."),
+  });
+  const path = "/v1/subjects/harness%3Asupport/sub-agent-evidence?versionId=ver_fixture&source=offline&sourceId=exp_fixture&traceId=trace&runId=run&target=agent%3ACheck";
+  expect(requests).toEqual(Array.from({ length: 2 }, () => ({ path, method: "GET", body: undefined })));
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 test("the built CLI lists model limit provenance and only changes selected overrides", async () => {
   const checkedAt = "2026-12-01";
@@ -251,7 +1550,7 @@ test("the built CLI lists model limit provenance and only changes selected overr
     body: { agentModels: { default: model, newModelCheck: false, models: [entry, otherEntry] } },
   });
   expect(requests).toEqual([get, get, get, patch({ ...modelEntry, contextTokens: 64000 }), get, patch({ ...modelEntry, outputTokens: null })]);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 test("the built CLI keeps model limits and checks when editing the model list", async () => {
   const old = { id: "fixture/old", paidBy: "key", sweep: false, contextTokens: 64000, outputTokens: 3000 };
@@ -267,7 +1566,7 @@ test("the built CLI keeps model limits and checks when editing the model list", 
     { agentModels: { default: other.id, newModelCheck: false, models: [other, old] } },
     { agentModels: { default: other.id, newModelCheck: false, models: [other] } },
   ]);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 test("the built CLI reads and updates project and agent context using the settled wire shape", async () => {
   const project = { contextPolicy: { keepRecentTokens: 2000, summaries: true }, maxOutputTokens: 8000 };
@@ -320,7 +1619,134 @@ test("the built CLI reads and updates project and agent context using the settle
     put({ contextPolicy: false, maxOutputTokens: 3000 }),
     put({ contextPolicy: null, maxOutputTokens: null }),
   ]);
-}, 30_000);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI prints effective summary settings with provenance and keeps full JSON", async () => {
+  const preview = `Keep the first report.\n${"x".repeat(56)}😀`;
+  const instructions = `${preview}Unprinted ending.`;
+  const project = {
+    contextPolicy: { prepareAt: "80%", summaryModel: "fixture/summary", summaryInstructions: instructions },
+    contextFrom: "project", maxOutputTokens: null, maxOutputFrom: "default",
+    prepareAtFrom: "default", summaryModelFrom: "project", summaryInstructionsFrom: "project",
+    preparation: { tokens: 12_800 },
+  };
+  const inherited = { agent: {}, effective: { ...project, preparation: { tokens: 25_600 } } };
+  const agent = {
+    agent: { contextPolicy: { prepareAt: false, summaryModel: "same", summaryInstructions: "" } },
+    effective: {
+      ...project, contextPolicy: { prepareAt: false, summaryModel: "same", summaryInstructions: "" },
+      contextFrom: "agent", prepareAtFrom: "agent", summaryModelFrom: "agent", summaryInstructionsFrom: "agent",
+      preparation: { tokens: false },
+    },
+  };
+  const conflict = {
+    agent: { contextPolicy: { prepareAt: 9000, compressAt: "90%" } },
+    effective: {
+      ...project, contextPolicy: { prepareAt: 9000, compressAt: "90%", summaryModel: "same" },
+      contextFrom: "agent", prepareAtFrom: "agent", summaryModelFrom: "default", summaryInstructionsFrom: "default",
+      preparation: { tokens: false, reason: "prepare_point_not_below_compress_point" },
+    },
+  };
+  const { url } = await service(path => ({ body: path === "/v1/settings"
+    ? { settings: { contextPolicy: { summaryModel: "fixture/summary", summaryInstructions: instructions } }, contextSettings: { effective: project } }
+    : { agents: [{ slug: "support", context: inherited }, { slug: "disabled", context: agent }, { slug: "conflict", context: conflict }] },
+  }));
+  const run = contextCli(url);
+  const human = (await run("context")).stdout;
+  expect(human).toContain("Prepare at      80% (12800 tokens) (LittleDB's default)");
+  expect(human).toContain("Summary model   fixture/summary (project)");
+  expect(human).toContain(`Summary instructions  ${JSON.stringify(preview)}… (${Array.from(instructions).length} characters) (project)`);
+  expect(human).not.toContain("Unprinted ending.");
+  expect(JSON.parse((await run("context", "--json")).stdout)).toEqual(project);
+  const inheritedHuman = (await run("context", "--agent", "support")).stdout;
+  expect(inheritedHuman).toContain("Prepare at      80% (25600 tokens) (LittleDB's default, used where the agent's code sets none)");
+  expect(inheritedHuman).toContain("Summary model   fixture/summary (project, used where the agent's code sets none)");
+  expect(JSON.parse((await run("context", "--agent", "support", "--json")).stdout)).toEqual(inherited);
+  const disabled = (await run("context", "--agent", "disabled")).stdout;
+  expect(disabled).toContain("Prepare at      off (agent)");
+  expect(disabled).toContain("Summary model   same (agent)");
+  expect(disabled).toContain("Summary instructions  none (agent)");
+  expect((await run("context", "--agent", "conflict")).stdout).toContain(
+    "Prepare at      off (preparation point is at or above compression) (agent)",
+  );
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI sets summary controls at each scope and preserves raw policy and output caps", async () => {
+  type Saved = { contextPolicy: Record<string, unknown>; maxOutputTokens: number };
+  const project: Saved = { contextPolicy: { compressAt: "93%", keepRecentTokens: 4200 }, maxOutputTokens: 7000 };
+  const agent: Saved = { contextPolicy: { compressAt: 15_000, summaries: true, maxSummaryCostUsdPerChat: 0 }, maxOutputTokens: 3000 };
+  const file = join(home, "summary instructions.txt");
+  const fileContents = "  Keep exact wording.\nKeep timing too.\n";
+  await writeFile(file, fileContents);
+  const effective = (saved: Saved) => ({
+    ...saved, contextPolicy: { prepareAt: "80%", summaryModel: "same", ...saved.contextPolicy },
+  });
+  const { url, requests } = await service((path, body, method) => {
+    if (method === "GET" && path === "/v1/settings") return { body: { settings: project, contextSettings: { effective: effective(project) } } };
+    if (method === "GET" && path === "/v1/agent-models") {
+      return { body: { agents: [{ slug: "support", context: { agent, effective: effective(agent) } }] } };
+    }
+    if (method === "PATCH" && path === "/v1/settings") Object.assign(project, body);
+    else if (method === "PUT" && path === "/v1/subjects/harness%3Asupport/context") Object.assign(agent, body);
+    else return { status: 404, body: { error: { message: "Unexpected fixture route." } } };
+    return { body: {} };
+  });
+  const run = contextCli(url);
+  const projectFields = { ...project.contextPolicy };
+  const agentFields = { ...agent.contextPolicy };
+  const model = "fixture/Vendor/Summary";
+  const sentinels = ["--prepare-at", "off", "--summary-model", "same", "--summary-instructions", "none"];
+  const disabled = { prepareAt: false, summaryModel: "same", summaryInstructions: "" };
+  await run("context", "set", "--summary-instructions-file", file);
+  await run("context", "set", "--prepare-at", "72.5%", "--summary-model", model, "--summary-instructions", "Keep source dates.");
+  await run("context", "set", ...sentinels);
+  await run("context", "set", "--agent", "support", "--summary-instructions-file", file);
+  await run("context", "set", "--agent", "support", "--prepare-at", "12000", "--summary-model", model, "--summary-instructions", "Keep exact numbers.");
+  await run("context", "set", "--agent", "support", "--keep", "2000", "--max-output", "3100");
+  await run("context", "set", "--agent", "support", ...sentinels);
+  expect(requests.map(({ method }) => method)).toEqual([
+    "GET", "PATCH", "GET", "PATCH", "GET", "PATCH", "GET", "PUT", "GET", "PUT", "GET", "PUT", "GET", "PUT",
+  ]);
+  expect(requests.filter(({ method }) => method !== "GET").map(({ body }) => body)).toEqual([
+    { contextPolicy: { ...projectFields, summaryInstructions: fileContents } },
+    { contextPolicy: { ...projectFields, prepareAt: "72.5%", summaryModel: model, summaryInstructions: "Keep source dates." } },
+    { contextPolicy: { ...projectFields, ...disabled } },
+    { contextPolicy: { ...agentFields, summaryInstructions: fileContents } },
+    { contextPolicy: { ...agentFields, prepareAt: 12000, summaryModel: model, summaryInstructions: "Keep exact numbers." } },
+    { contextPolicy: { ...agentFields, prepareAt: 12000, summaryModel: model, summaryInstructions: "Keep exact numbers.", keepRecentTokens: 2000 }, maxOutputTokens: 3100 },
+    { contextPolicy: { ...agentFields, ...disabled, keepRecentTokens: 2000 } },
+  ]);
+  expect(project.maxOutputTokens).toBe(7000);
+  expect(agent.maxOutputTokens).toBe(3100);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI reports the server's summary-policy refusals", async () => {
+  const modelRefusal = '"fixture/Unlisted" is not on this project\'s agent models (fixture/Allowed). Add it in Settings, Agent models, first.';
+  const prepareRefusal = "prepareAt (90%) must be below compressAt (90%).";
+  const lengthRefusal = "Too big: expected string to have <=4000 characters";
+  const { url } = await service((path, body, method) => {
+    if (method === "GET") return { body: path === "/v1/settings"
+      ? { settings: { contextPolicy: { compressAt: "90%" } } }
+      : { agents: [{ slug: "support", context: { agent: { contextPolicy: { compressAt: "90%" } } } }] } };
+    const policy = body.contextPolicy;
+    const [message, field, detail] = policy.summaryModel
+      ? [modelRefusal, "summaryModel", modelRefusal]
+      : policy.prepareAt
+        ? [prepareRefusal, "prepareAt", prepareRefusal]
+        : ["Invalid request", "summaryInstructions", lengthRefusal];
+    return { status: 400, body: { error: { message, details: [{ path: `contextPolicy.${field}`, message: detail }] } } };
+  });
+  const run = contextCli(url);
+  await expect(run("context", "set", "--summary-model", "fixture/Unlisted")).rejects.toMatchObject({
+    code: 1, stderr: expect.stringContaining(`LittleDB 400: ${modelRefusal}`),
+  });
+  await expect(run("context", "set", "--agent", "support", "--prepare-at", "90%")).rejects.toMatchObject({
+    code: 1, stderr: expect.stringContaining(`LittleDB 400: ${prepareRefusal}`),
+  });
+  await expect(run("context", "set", "--agent", "support", "--summary-instructions", "x".repeat(4001))).rejects.toMatchObject({
+    code: 1, stderr: expect.stringContaining(`LittleDB 400: Invalid request contextPolicy.summaryInstructions: ${lengthRefusal}`),
+  });
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 test("the built CLI exposes LittleDB refusals and stops on rejected reads", async () => {
   const { url, requests } = await service((path, _body, method, headers) => {
@@ -346,7 +1772,7 @@ test("the built CLI exposes LittleDB refusals and stops on rejected reads", asyn
   await expect(run("ldb_write")("context", "set", "--agent", "missing", "--off")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("LittleDB 404: Subject not found.") });
   await expect(run("ldb_admin")("context", "set", "--off")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("LittleDB 400: Invalid settings.") });
   expect(requests.map(({ method }) => method)).toEqual(["GET", "PATCH", "PUT", "GET", "PUT", "PUT", "PATCH"]);
-}, 30_000);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 test("the built CLI refuses invalid context and model flags without HTTP requests", async () => {
   const { url, requests } = await service(() => ({ body: {} }));
@@ -356,19 +1782,41 @@ test("the built CLI refuses invalid context and model flags without HTTP request
   await expect(run("context", "set", "--inherit", "--max-output", "2000")).rejects.toMatchObject({ code: 1 });
   await expect(run("context", "set", "--off", "--compress-at", "90%")).rejects.toMatchObject({ code: 1 });
   await expect(run("context", "set", "--compress-at", "101%")).rejects.toMatchObject({ code: 1 });
+  await expect(run("context", "set", "--prepare-at", "80.25%")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("--prepare-at needs a percentage") });
+  await expect(run("context", "set", "--prepare-at", "0")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("--prepare-at needs a whole token count") });
+  for (const flag of ["--prepare-at", "--summary-model", "--summary-instructions", "--summary-instructions-file"]) {
+    await expect(run("context", "set", flag)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(`${flag} needs a value`) });
+  }
+  await expect(run("context", "set", "--summary-instructions", "none", "--summary-instructions-file", "example.md"))
+    .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Use either --summary-instructions or --summary-instructions-file.") });
+  await expect(run("context", "set", "--inherit", "--summary-model", "same")).rejects.toMatchObject({ code: 1 });
+  await expect(run("context", "set", "--off", "--prepare-at", "off")).rejects.toMatchObject({ code: 1 });
   await expect(run("models", "limit", "fixture/model", "--context", "10000001")).rejects.toMatchObject({ code: 1 });
   await expect(run("models", "limit", "fixture/model")).rejects.toMatchObject({ code: 1 });
   expect(requests).toEqual([]);
-}, 30_000);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
-test("the built CLI prints exact context and model-limit help without HTTP requests", async () => {
+test("the built CLI prints exact context and model help without HTTP requests", async () => {
   const { url, requests } = await service(() => ({ body: {} }));
   const run = contextCli(url);
   const usages = [
     ["models limits [--json]", "Show each allowed model's context window, output limit, and sources.", ["models", "limits"]],
     ["models limit <provider/model> [--context <tokens|auto>] [--output <tokens|auto>]", "Set at least one model limit. Use auto to clear that override.", ["models", "limit"]],
+    ["models upkeep [--agent <ref>] [--json]", "Show effective rules, their sources, this month's test spend, and recent runs.", ["models", "upkeep"]],
+    ["models upkeep set [--agent <ref>] [--preset never-worse|trade|better|current|ask|off] [--floor <pct>] [--paths cheaper,better,successor|none] [--discover list|providers] [--schedule on-change|daily|weekly|manual] [--quality <0-1|live>] [--cost <ratio>] [--latency <ratio>] [--prefer cheapest|best|newest] [--switch auto|ask] [--test-budget <usd|none>] [--reset <field>] [--inherit] [--yes] [--json]", "Apply a preset or adjust individual fields. Trade needs a percentage floor. Reset accepts comma-separated field names. Use --agent with --inherit to follow the project.", ["models", "upkeep", "set"]],
+    ["models upkeep run --agent <ref> [--json]", "Start an upkeep pass now and show each candidate's outcome.", ["models", "upkeep", "run"]],
+    ["models events [--since <date>] [--json]", "List catalog events for this project. Use an ISO date or timestamp with --since.", ["models", "events"]],
     ["context [--agent <name>] [--json]", "Show the project or agent context policy, output cap, and their sources.", ["context"]],
-    ["context set [--agent <name>] [--compress-at <tokens|N%>] [--keep <tokens>] [--summaries on|off] [--max-summary-cost <usd>] [--max-output <tokens|none>] [--off|--inherit]", "Change the named settings. Use --off to turn compression off, --inherit alone to clear the policy and output cap, or --max-output none to clear only the project output cap.", ["context", "set"]],
+    [
+      "context set [--agent <name>] [--compress-at <tokens|N%>] [--prepare-at <tokens|N%|off>] [--keep <tokens>] [--summaries on|off] [--summary-model <id|same>] [--summary-instructions <text|none> | --summary-instructions-file <path>] [--max-summary-cost <usd>] [--max-output <tokens|none>] [--off|--inherit]",
+      [
+        "Change the named settings. Use --off to turn compression off, --inherit alone to clear the policy and output cap, or --max-output none to clear only the project output cap.",
+        "Use --prepare-at off to disable early preparation. Agents with MCP servers currently summarize only at the compression point.",
+        "Use --summary-model same for the agent's own model. A summary model ID must be on the project's model list and available to the organization. If the gateway refuses it at runtime (for example, if the cell does not offer Claude on credits), the agent's own model writes the summary.",
+        "Use --summary-instructions none to clear extra instructions, or --summary-instructions-file to read them from a UTF-8 file. Instructions can be up to 4,000 characters.",
+      ].join("\n"),
+      ["context", "set"],
+    ],
   ] as const;
   const globalHelp = (await run("--help")).stdout;
   for (const [usage, summary, args] of usages) {
@@ -378,6 +1826,320 @@ test("the built CLI prints exact context and model-limit help without HTTP reque
       stderr: "",
     });
   }
+  expect(requests).toEqual([]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+const upkeepSubject = "/v1/subjects/harness%3Asupport";
+const upkeepProjectPolicy = {
+  goal: { objective: "cost", text: "Keep the fixture affordable" },
+  gates: { margin: 0.1, maxCostRatio: 1.05, maxLatencyRatio: 1.1 },
+  instructions: "Retain the project instructions",
+  modelUpkeep: { paths: ["cheaper"], switch: "ask", testBudgetUsdPerMonth: 12 },
+};
+const upkeepDefaults = { policy: { goal: { objective: "quality" }, gates: { margin: 0.05, maxCostRatio: 1.2, maxLatencyRatio: 1.5 } } };
+const upkeepRun = {
+  id: "mur_fixture",
+  at: "2026-12-04T10:01:00.000Z",
+  trigger: "manual",
+  liveModel: "fixture/live",
+  status: "filed",
+  runs: 8,
+  forced: false,
+  tokens: { input: 100, output: 30 },
+  testCostUsd: 0.42,
+  candidates: [
+    { model: "fixture/testing", path: "cheaper", outcome: "testing", forced: false, why: "Filed an experiment.", proposalId: "prop_fixture", experimentId: "exp_fixture" },
+    { model: "fixture/switched", path: "successor", outcome: "switched", forced: true, why: "Passed each gate." },
+    { model: "fixture/failed", path: "better", outcome: "failed", forced: false, why: "Missed the quality bar." },
+    { model: "fixture/rejected", path: "cheaper", outcome: "rejected", forced: false, why: "A person rejected it." },
+    { model: "fixture/waiting", path: "successor", outcome: "waiting", forced: false, why: "Waiting for a person." },
+    { model: "fixture/skipped", outcome: "skipped", forced: false, why: "Does not support tool calls." },
+  ],
+};
+const upkeepAgent = {
+  slug: "support",
+  name: "Support",
+  own: { schedule: "daily" },
+  from: "agent",
+  fromFields: {
+    paths: "project", discover: "default", schedule: "agent", prefer: "default", switch: "project",
+    testBudgetUsdPerMonth: "project",
+    accept: { quality: "default", cost: "default", latency: "default" },
+  },
+  effective: {
+    paths: ["cheaper"], discover: "list", schedule: "daily", prefer: "cheapest", switch: "ask",
+    testBudgetUsdPerMonth: 12, accept: { cost: { atMost: 1.05 }, latency: { atMost: 1.1 } },
+  },
+  gates: { margin: 0.1 },
+  liveModel: "fixture/live",
+  runs: [upkeepRun, {
+    id: "mur_older", at: "2026-12-03T01:02:00.000Z", trigger: "event", status: "nothing", liveModel: "fixture/old",
+    runs: 4, forced: false, eventIds: ["mce_fixture"], candidates: [], why: "No model qualified.",
+  }],
+  spend: { monthUsd: 4.25, budgetUsd: 12 },
+  dataset: { cases: 16, score: null },
+};
+
+test("the built CLI reads project and agent upkeep with field sources and candidate outcomes", async () => {
+  const noLive = { ...upkeepAgent, slug: "new-agent", name: "New Agent", liveModel: null, runs: [] };
+  const overview = { project: upkeepProjectPolicy.modelUpkeep, spend: upkeepAgent.spend, agents: [upkeepAgent, noLive] };
+  const { url, requests } = await service((path) => ({
+    body: path === "/v1/model-upkeep" ? overview : path === "/v1/settings"
+      ? { settings: { policy: upkeepProjectPolicy }, defaults: upkeepDefaults }
+      : noLive,
+  }));
+  const run = contextCli(url);
+  expect(JSON.parse((await run("models", "upkeep", "--json")).stdout)).toEqual(overview);
+  const human = (await run("models", "upkeep")).stdout;
+  expect(human).toContain("Quality: gate margin 0.1 (default)");
+  expect(human).toContain("Cost ceiling: 1.05x (default)");
+  expect(human).toContain("Schedule: daily (agent)");
+  expect(human).toContain("Paths: cheaper (project)");
+  expect(human).toContain("$4.25 / $12.00");
+  expect(human.indexOf("mur_fixture")).toBeLessThan(human.indexOf("mur_older"));
+  for (const candidate of upkeepRun.candidates) {
+    const path = candidate.path ?? "no path";
+    expect(human).toContain(`${candidate.model} (${path}${candidate.forced ? ", forced" : ""}) · ${candidate.outcome} · ${candidate.why}`);
+  }
+  const ref = "sub_01aaaaaaaaaaaaaaaaaaaaaaaa";
+  expect(JSON.parse((await run("models", "upkeep", "--agent", ref, "--json")).stdout)).toEqual(noLive);
+  const agent = (await run("models", "upkeep", "--agent", "harness:new-agent")).stdout;
+  expect(agent).toContain("live model: none");
+  expect(agent).toContain("No recent upkeep runs.");
+  expect(requests.map(({ path }) => path)).toEqual([
+    "/v1/model-upkeep", "/v1/model-upkeep", "/v1/settings",
+    `/v1/subjects/${ref}/model-upkeep`, "/v1/subjects/harness%3Anew-agent/model-upkeep",
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test.each([
+  ["never-worse", [], { paths: ["cheaper"], accept: { quality: { atLeast: "live" } }, prefer: "cheapest", switch: "auto" }],
+  ["trade", ["--floor", "92.5%"], { paths: ["cheaper"], accept: { quality: { atLeast: 0.925 } }, prefer: "cheapest", switch: "auto" }],
+  ["better", [], { paths: ["better"], accept: { cost: { atMost: 1 } }, prefer: "best", switch: "auto" }],
+  ["current", [], { paths: ["successor"], accept: { quality: { atLeast: "live" } }, prefer: "newest", switch: "auto" }],
+  ["ask", [], { paths: ["cheaper", "better", "successor"], switch: "ask" }],
+  ["off", [], { paths: [] }],
+])("models upkeep set --preset %s preserves the stored project policy", async (preset, args, block) => {
+  const project = { ...upkeepProjectPolicy, evaluation: { repetitions: 3 } };
+  const savedPolicy = { ...project, modelUpkeep: block };
+  const overview = { project: block, spend: { monthUsd: 4.25, budgetUsd: null }, agents: [] };
+  const { requests } = await service((path, _body, method) => ({
+    body: path === "/v1/model-upkeep" ? overview : method === "GET"
+      ? { settings: { policy: project }, defaults: upkeepDefaults }
+      : { ok: true, settings: { policy: savedPolicy } },
+  }));
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const stdout = output();
+  await main(["models", "upkeep", "set", "--preset", preset, ...args, "--yes", "--json"]);
+  expect(JSON.parse(stdout())).toEqual(overview);
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/settings", body: undefined },
+    { method: "PATCH", path: "/v1/settings", body: { policy: savedPolicy } },
+    { method: "GET", path: "/v1/model-upkeep", body: undefined },
+  ]);
+});
+
+test("models upkeep edits individual agent fields, resets them, and follows the project without overwriting unrelated settings", async () => {
+  const other = { autonomy: { mode: "review" }, instructions: "Retain the agent instructions" };
+  let stored: Record<string, unknown> | null = { ...other, modelUpkeep: { schedule: "daily" } };
+  const { requests } = await service((path, body, method) => {
+    if (path === "/v1/settings") return { body: { settings: { policy: upkeepProjectPolicy }, defaults: upkeepDefaults } };
+    if (path.endsWith("/model-upkeep")) return { body: {
+      ...upkeepAgent, effective: { ...upkeepAgent.effective, schedule: "manual" },
+    } };
+    if (method === "GET") return { body: { subject: { kind: "harness" }, policy: upkeepProjectPolicy, policyOverride: stored } };
+    stored = body.policy;
+    return { body: { ok: true } };
+  });
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const stdout = output();
+  const set = (...args: string[]) => main(["models", "upkeep", "set", "--agent", "support", ...args]);
+  await set("--paths", "cheaper,better,successor", "--discover", "providers", "--schedule", "manual",
+    "--quality", "0", "--cost", "0", "--latency", "1.8", "--prefer", "newest", "--switch", "auto", "--test-budget", "none", "--yes");
+  const modelUpkeep = {
+    paths: ["cheaper", "better", "successor"], discover: "providers", schedule: "manual", prefer: "newest", switch: "auto",
+    testBudgetUsdPerMonth: null, accept: { quality: { atLeast: 0 }, cost: { atMost: 0 }, latency: { atMost: 1.8 } },
+  };
+  expect(stored).toEqual({ ...other, modelUpkeep });
+  expect(stdout()).toContain("Schedule: manual (agent)");
+  await set("--reset", "quality, test-budget", "--yes");
+  const { testBudgetUsdPerMonth: _budget, accept: { quality: _quality, ...accept }, ...retained } = modelUpkeep;
+  expect(stored).toEqual({ ...other, modelUpkeep: { ...retained, accept } });
+  await set("--inherit", "--yes");
+  expect(stored).toEqual(other);
+
+  stored = { modelUpkeep: { paths: [] } };
+  await set("--inherit", "--yes");
+  expect(stored).toBeNull();
+  expect(requests.filter(({ method }) => method === "PATCH").map(({ path }) => path)).toEqual(Array(4).fill(upkeepSubject));
+});
+
+test("the built CLI confirms loosened changes and surfaces server permission or value refusals", async () => {
+  const { url, requests } = await service((_path, body, method) => ({
+    status: method === "PATCH" ? body.policy.modelUpkeep.accept ? 400 : 403 : 200,
+    body: method === "PATCH" ? body.policy.modelUpkeep.accept
+      ? { error: { code: "bad_request", message: "This project does not allow the requested value." } }
+      : { error: { code: "owner_required", message: "Ask a project owner to sign in and make this change." } }
+      : { settings: { policy: upkeepProjectPolicy }, defaults: upkeepDefaults },
+  }));
+  const run = contextCli(url);
+  const set = (...args: string[]) => run("models", "upkeep", "set", ...args);
+  await expect(set("--switch", "auto", "--json")).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: expect.stringMatching(/This change loosens the model upkeep rule\. It would allow switching without a person\.[\s\S]*Pass --yes/),
+  });
+  expect(requests.map(({ method }) => method)).toEqual(["GET"]);
+  await expect(set("--switch", "auto", "--yes", "--json")).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: expect.stringContaining("LittleDB 403: Ask a project owner to sign in and make this change."),
+  });
+  await expect(set("--quality", "live")).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: expect.stringContaining("LittleDB 400: This project does not allow the requested value."),
+  });
+  expect(requests.map(({ method }) => method)).toEqual(["GET", "GET", "PATCH", "GET", "PATCH"]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("interactive upkeep writes only after approval and a fresh policy read", async () => {
+  let policy = { ...upkeepProjectPolicy };
+  const { requests } = await service((path, _body, method) => ({
+    body: method === "PATCH" ? { ok: true } : path === "/v1/model-upkeep"
+      ? { project: policy.modelUpkeep, spend: upkeepAgent.spend, agents: [] }
+      : { settings: { policy }, defaults: upkeepDefaults },
+  }));
+  const descriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  output();
+  const set = () => main(["models", "upkeep", "set", "--test-budget", "20", "--json"]);
+  const close = vi.fn();
+  const answer = (value: () => string) => {
+    vi.mocked(createInterface).mockReturnValueOnce({ question: async () => value(), close } as unknown as ReturnType<typeof createInterface>);
+  };
+  try {
+    answer(() => "no");
+    await expect(set()).rejects.toThrow("Model upkeep change cancelled.");
+    answer(() => {
+      policy = { ...policy, instructions: "Edited while the prompt was open" };
+      return "yes";
+    });
+    await expect(set()).rejects.toThrow("The stored policy changed while you were confirming.");
+    expect(requests.map(({ method }) => method)).toEqual(["GET", "GET", "GET"]);
+    answer(() => "y");
+    await set();
+    expect(requests.find(({ method }) => method === "PATCH")?.body).toEqual({
+      policy: { ...policy, modelUpkeep: { ...policy.modelUpkeep, testBudgetUsdPerMonth: 20 } },
+    });
+    expect(close).toHaveBeenCalledTimes(3);
+  } finally {
+    if (descriptor) Object.defineProperty(process.stdin, "isTTY", descriptor);
+    else Reflect.deleteProperty(process.stdin, "isTTY");
+  }
+});
+
+test("the built CLI prints a 201 upkeep run and reports both kinds of 409 without retrying", async () => {
+  const conflicts = ["This agent has no live version to compare.", "The live version changed while the pass was running. Run upkeep again."];
+  let reply = 0;
+  const { url, requests } = await service(() => {
+    const message = conflicts[reply++ - 2];
+    return message ? { status: 409, body: { error: { code: "conflict", message } } } : { status: 201, body: upkeepRun };
+  });
+  const run = contextCli(url);
+  const now = (...args: string[]) => run("models", "upkeep", "run", "--agent", "support", ...args);
+  expect(JSON.parse((await now("--json")).stdout)).toEqual(upkeepRun);
+  expect((await now()).stdout).toContain("fixture/skipped (no path) · skipped · Does not support tool calls.");
+  for (const message of conflicts) {
+    await expect(now()).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining(`LittleDB 409: ${message}`) });
+  }
+  expect(requests).toEqual(Array(4).fill({ method: "POST", path: `${upkeepSubject}/model-upkeep/run`, body: undefined }));
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI preserves legacy catalog event output and normalizes the since filter", async () => {
+  const event = {
+    publicId: "mce_fixture", at: "2026-12-04T01:02:00.000Z", kind: "cheaper", provider: "openai",
+    model: "fixture", modelId: "openai/fixture", facts: { provider: "openai", id: "openai/fixture", model: "fixture" },
+    price: { input: 1, output: 2 }, previousPrice: { input: 2, output: 4 }, catalogRevision: "catalog-fixture",
+  };
+  const { url, requests } = await service(() => ({ body: { events: [event] } }));
+  const run = contextCli(url);
+  expect(JSON.parse((await run("models", "events", "--json")).stdout)).toEqual({ events: [event] });
+  expect((await run("models", "events", "--since", "2026-12-04")).stdout).toBe(
+    `${event.at} · cheaper · openai/fixture · $1.00/$2.00 per M tokens in/out (was $2.00/$4.00)\n`,
+  );
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/model-catalog/events", body: undefined },
+    { method: "GET", path: "/v1/model-catalog/events?since=2026-12-04T00%3A00%3A00.000Z", body: undefined },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI prints catalog assessments under their events and passes the response through in JSON", async () => {
+  const event = {
+    publicId: "mce_release", at: "2026-12-04T01:02:00.000Z", kind: "added", modelId: "fixture/new",
+    assessment: {
+      summary: "A faster model for support agents.\nIt supports tool calls.",
+      replaces: "fixture/old", fits: ["cheaper", "successor"], credits: { offer: true, why: "Fixture rationale." },
+      version: "fixture-version", traceId: "fixture-trace", at: "2026-12-04T01:03:00.000Z",
+    },
+  };
+  const unassessed = { publicId: "mce_cheaper", at: event.at, kind: "cheaper", modelId: "fixture/unassessed" };
+  const retiring = {
+    publicId: "mce_retiring", at: event.at, kind: "deprecated", modelId: "fixture/old",
+    assessment: { ...event.assessment, summary: "Move existing support agents to the new model.", replaces: "fixture/new", fits: ["successor"] },
+  };
+  const payload = { events: [event, unassessed, retiring] };
+  const { url, requests } = await service(() => ({ body: payload }));
+  const run = contextCli(url);
+  expect((await run("models", "events")).stdout).toBe([
+    `${event.at} · added · fixture/new`,
+    "  A faster model for support agents.",
+    "  It supports tool calls.",
+    "  Replaces: fixture/old",
+    "  Fits: cheaper, successor",
+    `${unassessed.at} · cheaper · fixture/unassessed`,
+    `${retiring.at} · deprecated · fixture/old`,
+    "  Move existing support agents to the new model.",
+    "  Replacement: fixture/new",
+    "  Fits: successor",
+    "",
+  ].join("\n"));
+  expect(JSON.parse((await run("models", "events", "--json")).stdout)).toEqual(payload);
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/model-catalog/events", body: undefined },
+    { method: "GET", path: "/v1/model-catalog/events", body: undefined },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the built CLI prints a synthetic catalog assessment with no replacement or matching paths", async () => {
+  const event = {
+    publicId: "mce_synthetic", at: "2026-12-04T01:02:00.000Z", kind: "removed", modelId: "fixture/retired",
+    assessment: {
+      summary: "The retired model has no known replacement.", replaces: null, fits: [],
+      credits: null, version: "fixture-version", traceId: "fixture-trace", at: "2026-12-04T01:03:00.000Z",
+    },
+  };
+  const { url, requests } = await service(() => ({ body: { events: [event] } }));
+  const run = contextCli(url);
+  expect((await run("models", "events")).stdout).toBe([
+    `${event.at} · removed · fixture/retired`,
+    "  The retired model has no known replacement.",
+    "  Fits: none",
+    "",
+  ].join("\n"));
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/model-catalog/events", body: undefined },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("model upkeep and events reject invalid flags before sending any requests", async () => {
+  const { requests } = await service(() => ({ body: {} }));
+  const set = (...args: string[]) => main(["models", "upkeep", "set", ...args]);
+  await expect(set("--preset", "trade")).rejects.toThrow("--floor <pct>");
+  await expect(set("--preset", "trade", "--floor", "101")).rejects.toThrow("number from 0 to 100");
+  await expect(set("--paths", "better,better")).rejects.toThrow("each path at most once");
+  await expect(set("--reset", "quality", "--quality", "live")).rejects.toThrow("either an adjustment or --reset");
+  await expect(set("--inherit")).rejects.toThrow("--inherit needs --agent");
+  await expect(set("--agent", "support", "--inherit", "--cost", "1")).rejects.toThrow("--inherit by itself");
+  await expect(set("--paths", "none", "--agent")).rejects.toThrow("--agent needs a value");
+  await expect(main(["models", "upkeep", "run"])).rejects.toThrow("--agent <ref>");
+  await expect(main(["models", "upkeep", "--agent", "workflow:support"])).rejects.toThrow("--agent needs an agent slug");
+  await expect(main(["models", "events", "--since", "2026-02-30"])).rejects.toThrow("--since needs an ISO date");
   expect(requests).toEqual([]);
 });
 
@@ -642,7 +2404,7 @@ export default createHarness({ host: localHost() });\n`);
   expect(requests[5]?.body.manifest).toMatchObject({ managed: true, managedKnowledge: true,
     source: [agentFile, sourceEntry("instructions.md", Buffer.from(instructions))] });
   expect(await readFolder()).toEqual(pulled);
-}, 30_000);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 test.each([
   { fields: { kind: "future", sha256: undefined }, error: "Unknown knowledge export file kind" },
@@ -748,6 +2510,19 @@ test.each([false, true])(
     expect(printed()).not.toContain("--rotate-tracing-key.");
   },
 );
+test.each(["new", "redeployed", "open"])("deployment access guidance for a %s agent", async (kind) => {
+  const reply = deployed(undefined);
+  reply.deployment.number = kind === "redeployed" ? 2 : 1;
+  Object.assign(reply.agent, { users: kind === "open" ? "anonymous" : "signed", allowedOrigins: kind === "open" ? ["*"] : [] });
+  const { requests } = await service(() => ({ body: reply }));
+  const printed = output();
+  await main(["deploy", home, "--no-source", "--branch", "dev"]);
+  const command = `littledb settings set support --users anonymous --allowed-origins '["https://app.example"]'`;
+  expect(printed().includes("This agent is private")).toBe(kind === "new");
+  expect(printed().includes(command)).toBe(kind === "new");
+  expect(requests.map(({ method, path }) => [method, path])).toEqual([["POST", "/v1/agents/support/deployments"]]);
+});
+
 test("a workspace rotates the project's key only on its first deployment", async () => {
   fixtureGit(home, "init", "-q");
   const { requests } = await service(() => ({
@@ -885,7 +2660,7 @@ test("piped chat failure exits the compiled command with status one", async () =
   );
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("The model key is not set.");
-}, 30_000);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 test("a failed first workspace deployment never repeats a requested rotation", async () => {
   fixtureGit(home, "init", "-q");
@@ -1034,6 +2809,414 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.8 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.9 status support",
   );
+});
+
+test("trigger commands use the LittleDB project origin and keep the owner-qualified address", async () => {
+  const receipt = { status: "queued", runId: "run_fixture", wakeId: "wake_fixture" };
+  const { url, requests } = await service(() => ({ body: receipt }));
+  vi.stubEnv("LITTLEDB_AGENTS_URL", "https://agents.fixture.invalid");
+  const stdout = output();
+  const owner = "u:fixture/a";
+  const target = "/v1/agents/support/triggers/u%3Afixture%2Fa/check";
+  const options = ["--owner", owner, "--scope", "branch:dev", "--json"];
+  await main(["triggers", "run", "support", "check", ...options, "--fire", "--url", url]);
+  expect(JSON.parse(stdout())).toEqual(receipt);
+  await main(["triggers", "show", "support", "check", ...options, "--source"]);
+  await main(["triggers", "logs", "support", "check", ...options, "--cursor", "next&owner=fixture"]);
+  for (const command of ["pause", "resume", "approve", "decline", "remove"]) {
+    await main(["triggers", command, "support", "check", ...options]);
+  }
+  await main(["triggers", "approval", "support", "ask", "--scope", "branch:dev", "--json"]);
+  expect(requests).toEqual([
+    { method: "POST", path: target + "/run?scope=branch%3Adev", body: { fire: true } },
+    { method: "GET", path: target + "/snapshot?scope=branch%3Adev", body: undefined },
+    { method: "GET", path: target + "/logs?cursor=next%26owner%3Dfixture&scope=branch%3Adev", body: undefined },
+    ...["pause", "resume", "approve", "decline"].map(action => ({
+      method: "POST", path: target + "/" + action + "?scope=branch%3Adev", body: undefined,
+    })),
+    { method: "DELETE", path: target + "?scope=branch%3Adev", body: undefined },
+    { method: "PUT", path: "/v1/agents/support/triggers/approval?scope=branch%3Adev", body: { mode: "ask" } },
+  ]);
+});
+
+test("trigger list forwards filters and prints the complete JSON page", async () => {
+  const capBlock = { reason: "project_cap", resetsAt: Date.parse("2027-01-01T00:00:00.000Z") };
+  const page = { approval: "ask", summary: {}, items: [
+    { kind: "trigger", id: "check", owner: "u:fixture/a", scope: "production", status: "armed", checkStatus: "deferred", capBlock },
+  ], nextCursor: "next" };
+  const { requests } = await service(() => ({ body: page }));
+  const stdout = output();
+  await main(["triggers", "support", "--owner", "u:fixture/a", "--status", "armed", "--scope", "production", "--json"]);
+  expect(JSON.parse(stdout())).toEqual(page);
+  expect(requests).toEqual([{ method: "GET", path: "/v1/agents/support/triggers?scope=production&status=armed&owner=u%3Afixture%2Fa", body: undefined }]);
+  await main(["triggers", "support"]);
+  expect(stdout()).toContain('trigger check  armed  owner "u:fixture/a"  scope production  project cap resets at 2027-01-01T00:00:00.000Z');
+});
+
+test("trigger detail and logs retain the cap reason and epoch milliseconds in both output modes", async () => {
+  const capBlock = { reason: "user_cap", resetsAt: Date.parse("2026-12-11T00:00:00.000Z") };
+  const detail = { id: "check", status: "armed", checkStatus: "deferred", capBlock };
+  const log = { at: "2026-12-10T12:00:00.000Z", status: "deferred", capBlock };
+  const logs = { items: [log], nextCursor: null };
+  await service(path => ({ body: path.includes("/logs?") ? logs : detail }));
+  const stdout = output();
+  const address = ["support", "check", "--owner", "u:fixture", "--scope", "branch:dev"];
+  await main(["triggers", "show", ...address]);
+  expect(JSON.parse(stdout())).toEqual(detail);
+  await main(["triggers", "logs", ...address]);
+  expect(stdout()).toContain(JSON.stringify(log));
+  const start = stdout().length;
+  await main(["triggers", "logs", ...address, "--json"]);
+  expect(JSON.parse(stdout().slice(start))).toEqual(logs);
+});
+
+test("trigger force requires an owner and sends one request when project write is denied", async () => {
+  const { requests } = await service(() => ({ status: 403, body: { error: { message: "Project write required." } } }));
+  await expect(main(["triggers", "run", "support", "check", "--fire"])).rejects.toThrow(/owner/);
+  await expect(main(["triggers", "show", "support", "check", "--owner", "u:fixture", "--fire"])).rejects.toThrow(/Unknown triggers flag/);
+  expect(requests).toHaveLength(0);
+  await expect(main(["triggers", "run", "support", "check", "--owner", "u:fixture", "--fire"])).rejects.toThrow(/Project write required/);
+  expect(requests).toHaveLength(1);
+});
+
+test("trigger writes use the saved terminal login and its selected project", async () => {
+  await mkdir(join(home, ".config/littledb"), { recursive: true });
+  await writeFile(join(home, ".config/littledb/config.json"), JSON.stringify({
+    url: "https://control.fixture.invalid", key: "ldbm_terminal_fixture",
+    agentsUrl: null, project: { slug: "fixture" }, scopes: ["read", "deploy"],
+  }));
+  const fetch = vi.spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("Unexpected network request"))
+    .mockResolvedValueOnce(Response.json({ status: "queued", runId: "run_fixture" }, { status: 202 }));
+  const stdout = output();
+  await main(["triggers", "run", "support", "check", "--owner", "u:fixture", "--scope", "branch:dev", "--fire", "--json"]);
+  expect(JSON.parse(stdout())).toEqual({ status: "queued", runId: "run_fixture" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith(
+    "https://control.fixture.invalid/v1/agents/support/triggers/u%3Afixture/check/run?scope=branch%3Adev",
+    expect.objectContaining({
+      method: "POST", body: JSON.stringify({ fire: true }),
+      headers: expect.objectContaining({ authorization: "Bearer ldbm_terminal_fixture", "x-littledb-project": "fixture" }),
+    }),
+  );
+});
+
+test("trigger scope defaults only when absent and rejects conflicting or empty flags before sending", async () => {
+  const page = { approval: "ask", summary: {}, items: [], nextCursor: null };
+  const { requests } = await service(() => ({ body: page }));
+  output();
+  await expect(main(["triggers", "support", "--scope="])).rejects.toThrow(/Invalid trigger scope/);
+  await expect(main(["triggers", "support", "--scope", "production", "--scope=branch:dev"])).rejects.toThrow(/Choose one trigger scope/);
+  await expect(main(["triggers", "approval", "support", "ask", "--scope", "branch:outside/dev"])).rejects.toThrow(/Invalid trigger scope/);
+  expect(requests).toHaveLength(0);
+  await main(["triggers", "support", "--json"]);
+  await main(["triggers", "approval", "support", "ask", "--json"]);
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/agents/support/triggers", body: undefined },
+    { method: "PUT", path: "/v1/agents/support/triggers/approval", body: { mode: "ask" } },
+  ]);
+});
+
+test("built organization and project commands use the saved origin, keep scope and print only selected fields", async () => {
+  const createdAt = "2026-01-01T00:00:00.000Z";
+  const organization = { id: "org1", slug: "sample", name: "Sample" };
+  const project = { id: "prj_sample", slug: "sandbox", name: "Sandbox", createdAt };
+  const keys = [{ id: "mkey_fixture", scopes: ["read"], status: "active", createdAt, expiresAt: null, lastUsedAt: null, revokedAt: null }];
+  const events = [{ at: createdAt, action: "project_created", targetType: "project" }];
+  const days = [{ date: "2026-01-01", totalUsd: 0.01, calls: 1, inputTokens: 3, outputTokens: 5,
+    reviews: 0, reviewGate: 0, judges: 0.01, themes: 0, guardrails: 0, assistant: 0 }];
+  const extra = { key: "ldbm_synthetic_private", hash: "private", prefix: "private", terminal: { device: "private" },
+    email: "private@example.test", data: { private: true }, targetId: "private", actor: "private", settings: { private: true } };
+  const cases = [
+    { args: ["orgs", "create", "Sample", "--slug", "sample"], method: "POST", path: "/v1/org",
+      body: { name: "Sample", slug: "sample" }, reply: { organization, project }, output: { organization, project: { id: project.id, name: project.name, slug: project.slug } } },
+    { args: ["orgs", "rename", "Sample"], method: "PATCH", path: "/v1/org", body: { name: "Sample" }, reply: { organization } },
+    { args: ["projects"], path: "/v1/org/projects", reply: { projects: [{ ...project, ...extra }] }, output: { projects: [project] } },
+    { args: ["projects", "create", "Sandbox", "--slug", "sandbox"], method: "POST", path: "/v1/org/projects",
+      body: { name: "Sandbox", slug: "sandbox" }, reply: { project } },
+    { args: ["projects", "show", "--project", "sandbox"], path: "/v1/settings?projectOnly=true", selected: "sandbox",
+      reply: { project: { ...project, role: "owner", ...extra } }, output: { project: { ...project, role: "owner" } } },
+    { args: ["projects", "members"], path: "/v1/members", selected: "signed-in",
+      reply: { members: [{ role: "member", count: 3, ...extra }] }, output: { members: [{ role: "member", count: 3 }] } },
+    { args: ["projects", "rename", "Sandbox"], method: "PATCH", path: "/v1/settings", selected: "signed-in",
+      body: { name: "Sandbox" }, reply: { ok: true, ...extra }, output: { ok: true } },
+    { args: ["keys", "list"], path: "/v1/org/management-keys", reply: { keys: [{ ...keys[0], ...extra, name: "private" }] }, output: { keys } },
+    { args: ["audit", "--limit", "1"], path: "/v1/org/audit?limit=1",
+      reply: { events: [{ ...events[0], ...extra }], nextCursor: "YQ" }, output: { events, nextCursor: "YQ" } },
+    { args: ["audit", "--project", "sandbox", "--cursor", "YQ"], path: "/v1/audit?history=true&cursor=YQ", selected: "sandbox",
+      reply: { events, nextCursor: null } },
+    { args: ["spend", "--by-day", "--from", "2026-01-01", "--to", "2026-01-01"], selected: "signed-in",
+      path: "/v1/usage/spend?byDay=true&from=2026-01-01&to=2026-01-01", reply: { days } },
+    { args: ["spend", "--by-day", "--from", "2025-01-01", "--to", "2026-02-06"], selected: "signed-in",
+      path: "/v1/usage/spend?byDay=true&from=2025-01-01&to=2026-02-06", reply: { days } },
+  ];
+  const headers: IncomingHttpHeaders[] = [];
+  const { url, requests } = await service((_path, _body, _method, h) => {
+    headers.push(h);
+    return { body: cases[headers.length - 1]?.reply };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, { LITTLEDB_MANAGEMENT_KEY: "ldbm_unused_fixture" });
+  for (const [index, row] of cases.entries()) {
+    const { stdout, stderr } = await cli(...row.args, "--json");
+    expect(stderr).toBe("");
+    expect(JSON.parse(stdout)).toEqual(row.output ?? row.reply);
+    expect(requests[index]).toEqual({ path: row.path, method: row.method ?? "GET", body: row.body });
+    expect(headers[index]?.authorization).toBe("Bearer ldbm_terminal_fixture");
+    expect(headers[index]?.["x-littledb-project"]).toBe(row.selected);
+  }
+  expect(requests).toHaveLength(cases.length);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("spend --by-day sends ranges longer than 400 days unchanged and respects server validation", async () => {
+  const { url, requests } = await service(() => ({ status: 400, body: { error: { code: "bad_request" } } }));
+  await saveParityLogin(url);
+  await expect(main(["spend", "--by-day", "--from", "2025-01-01", "--to", "2026-02-06"]))
+    .rejects.toThrow("LittleDB API returned HTTP 400");
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/usage/spend?byDay=true&from=2025-01-01&to=2026-02-06", body: undefined },
+  ]);
+});
+
+test("spend --by-day rejects a reversed range before sending a request", async () => {
+  const { url, requests } = await service(() => ({ body: { days: [] } }));
+  await saveParityLogin(url);
+  await expect(main(["spend", "--by-day", "--from", "2026-02-06", "--to", "2025-01-01"]))
+    .rejects.toThrow("Usage: littledb spend --by-day");
+  expect(requests).toEqual([]);
+});
+
+test("administration help and invalid or out-of-scope operations do not contact a service", async () => {
+  const { url, requests } = await service(() => ({ body: {} }));
+  const stdout = output();
+  await main(["help"]);
+  for (const command of ["projects", "orgs", "keys", "audit", "spend"]) {
+    await main([command, "--help"]);
+    expect(stdout()).toContain(`Usage: littledb ${command}`);
+  }
+  await expect(main(["keys", "list"])).rejects.toThrow("login");
+  await saveParityLogin(url);
+  for (const args of [
+    ["keys", "create"], ["keys", "revoke", "fixture"], ["projects", "delete", "fixture"], ["orgs", "create", " "],
+    ["orgs", "rename", "Fixture", "--slug", "new"], ["projects", "create", "Fixture"], ["projects", "show", "--project", "../other"],
+    ["projects", "rename", "Fixture", "--policy", "{}"], ["audit", "--project"], ["audit", "--limit", "101"],
+    ["audit", "--cursor", "invalid&cursor"], ["audit", "--project", "one", "--project", "two"], ["spend"],
+    ["spend", "--by-day", "--to", "2026-02-30"], ["spend", "--by-day", "--from", "2026-02-10", "--to", "2026-02-01"],
+  ]) await expect(main(args)).rejects.toThrow("Usage:");
+  vi.stubEnv("LITTLEDB_URL", "https://elsewhere.invalid");
+  await expect(main(["orgs", "rename", "Fixture"])).rejects.toThrow("different LittleDB origin");
+  expect(requests).toEqual([]);
+});
+
+test("admin commands hide unexpected key fields and response errors, and surface the next audit cursor", async () => {
+  const responses = [
+    { body: { events: [{ at: "2026-01-01T00:00:00.000Z", action: "setup", targetType: null, actor: "private" }], nextCursor: "YQ" } },
+    { body: { keys: [{ id: "ldbm_terminal_fixture" }] } },
+    { status: 403, body: { error: { message: "private" } } },
+    { status: 307, body: { error: "private" } },
+  ];
+  const { url } = await service(() => responses.shift()!);
+  await saveParityLogin(url);
+  const stdout = output();
+  await main(["audit"]);
+  expect(stdout()).toContain("Next page with --cursor YQ");
+  expect(stdout()).not.toContain("private");
+  await expect(main(["keys", "list", "--json"])).rejects.toThrow(/^LittleDB returned an invalid response\.$/);
+  await expect(main(["keys", "list", "--verbose"])).rejects.toThrow(/^LittleDB API returned HTTP 403\. The saved sign-in lacks permission for this request\.$/);
+  await expect(main(["projects", "list"])).rejects.toThrow("Redirects are disabled.");
+});
+
+test("review propose and proposal preserve the brief and pair titles in risk order", async () => {
+  const brief = {
+    problem: "Refunds start too early",
+    counts: [{ label: "Late deliveries", failing: 2, of: 3 }, { label: "On time", failing: 0, of: 5 }],
+    risk: "Some returns may need manual checks",
+  };
+  const proposal = { id: "prp_fixture", status: "open", brief };
+  const input = { subject: "harness:desk", title: "Use delivery dates", changes: { system: "Fixture" }, brief };
+  const review = { summary: "Check exceptions", risks: ["Missing dates", "Extra checks"], riskTitles: ["Timing", "Workload"] };
+  const { requests } = await service((_path, _body, method) => ({
+    body: { proposal: method === "POST" ? proposal : { ...proposal, review, evidence: ["private quote"] }, candidate: "private candidate" },
+  }));
+  const path = join(home, "proposal.json");
+  await writeFile(path, JSON.stringify(input));
+  const stdout = output();
+  await main(["review", "propose", path, "--run", "rvw_fixture"]);
+  await main(["review", "proposal", "prp_fixture"]);
+  expect(requests).toEqual([
+    { method: "POST", path: "/v1/review/proposals", body: { ...input, reviewRunId: "rvw_fixture" } },
+    { method: "GET", path: "/v1/proposals/prp_fixture", body: undefined },
+  ]);
+  for (const line of [brief.problem, "Late deliveries 2 of 3", "On time 0 of 5", brief.risk]) {
+    expect(stdout().split(line)).toHaveLength(3);
+  }
+  expect(stdout()).toContain("Timing: Missing dates\n- Workload: Extra checks");
+  expect(stdout()).not.toContain("private");
+});
+
+test("legacy proposals print risks without guessed titles or extra reads", async () => {
+  const { requests } = await service(() => ({
+    body: { proposal: { id: "prp_old", title: "Older proposal", status: "passed", review: { summary: "Watch", risks: ["A concern"] } } },
+  }));
+  const stdout = output();
+  await main(["review", "proposal", "prp_old"]);
+  expect(stdout()).toBe("prp_old · Older proposal · passed\nReview: Watch\n- A concern\n");
+  expect(requests).toHaveLength(1);
+});
+
+test("review rejects malformed files and paths before a request", async () => {
+  const { requests } = await service(() => ({ body: {} }));
+  const path = join(home, "bad.json");
+  await writeFile(path, "private malformed payload");
+  await expect(main(["review", "propose", path])).rejects.toThrow("Could not read the proposal file as JSON.");
+  await expect(main(["review", "proposal", "../traces"])).rejects.toThrow("Invalid proposal id");
+  expect(requests).toEqual([]);
+});
+
+test("the built CLI reuses proposal detail without printing unrelated content and scopes queue and review reads", async () => {
+  const page = {
+    comments: [{ id: "comment", author: "Tester", body: "Check the color.", createdAt: "2026-01-01", secret: "never-print" }],
+    memberOf: { id: "bundle", title: "Colors", status: "evaluating" }, bundle: null,
+    proposal: { gateReport: { gates: [{ id: "combining" }] } }, candidate: { instructions: "never-print" },
+  };
+  const { url, requests } = await service(path => ({ body: path.includes("proposals") ? page : { items: [] } }));
+  await saveParityLogin(url);
+  const cli = contextCli(url, {});
+  const comments = await cli("proposals", "comments", "proposal");
+  expect(JSON.parse(comments.stdout)).toEqual({ comments: [{
+    id: "comment", author: "Tester", body: "Check the color.", createdAt: "2026-01-01",
+  }] });
+  const membership = await cli("queue", "--proposal", "proposal");
+  expect(JSON.parse(membership.stdout)).toEqual({ bundle: null, memberOf: page.memberOf, combining: true });
+  output();
+  await main(["queue", "--subject", "harness:desk"]);
+  await main(["reviews", "coverage"]);
+  await main(["reviews", "traces", "--subject", "harness:desk", "--score-name", "match", "--min-score", "0",
+    "--since-hours", "8", "--feedback", "negative", "--limit", "4", "--offset", "0"]);
+  expect(requests.map(r => r.path)).toEqual([
+    "/v1/proposals/proposal", "/v1/proposals/proposal", "/v1/queue?subject=harness%3Adesk", "/v1/reviews/coverage",
+    "/v1/review/traces?subject=harness%3Adesk&scoreName=match&minScore=0&sinceHours=8&feedback=negative&limit=4&offset=0",
+  ]);
+  expect(requests.every(r => r.method === "GET")).toBe(true);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("terminal drafts, annotations and installation commands target only their scoped endpoints", async () => {
+  const { url, requests } = await service((path, body, method, headers) => {
+    fixtureProject(headers, "fixture");
+    if (path.endsWith("/flags")) return { body: { id: "scr_hf_a", anchor: null, ...body, secret: "never-print" } };
+    if (path.endsWith("/installation")) return { body: { installation: { installationId: "inst4", hash: "demo", config: {}, secret: "never-print" } } };
+    return { body: method === "DELETE" ? { ok: true } : { items: [] } };
+  });
+  await saveParityLogin(url);
+  const stdout = output();
+  const selection = { quote: "blue", path: "text" };
+  await main(["guardrails", "draft", "Keep blue.", "--subject", "harness:desk", "--project", "fixture"]);
+  await main(["traces", "flag", "t:1", "--span", "s", "--comment", "Check color.", "--expected", "green",
+    "--selection", JSON.stringify(selection), "--project", "fixture"]);
+  await main(["installations", "show", "harness:desk", "--project", "fixture"]);
+  await main(["installations", "revoke", "harness:desk", "inst4", "--project", "fixture"]);
+  expect(stdout()).not.toMatch(/never-print|Check color/);
+  expect(requests).toEqual([
+    { method: "POST", path: "/v1/guardrails/compile", body: { text: "Keep blue.", subject: "harness:desk" } },
+    { method: "POST", path: "/v1/traces/t%3A1/flags", body: { spanId: "s", comment: "Check color.", expected: "green", selection } },
+    { method: "GET", path: "/v1/subjects/harness%3Adesk/installation", body: undefined },
+    { method: "DELETE", path: "/v1/subjects/harness%3Adesk/installations/inst4", body: undefined },
+  ]);
+});
+
+test("the built CLI creates an agent and saves stored knowledge with the supplied version", async () => {
+  const { url, requests } = await service((path, _body, _method, headers) => {
+    fixtureProject(headers, "signed-in");
+    return { body: path.endsWith("knowledge") ? { versionId: "ver2", number: 2, data: "never-print" }
+      : { agent: { id: "agt1", name: "desk", subject: { id: "sub1", slug: "desk" }, debug: "never-print" }, tracing: "never-print" } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, {});
+  const files = [{ path: "red.txt", bytes: 3, sha256: "a".repeat(64), type: "text/plain", text: null }];
+  await writeFile(join(home, "notes"), "Synthetic instructions.");
+  await writeFile(join(home, "files"), JSON.stringify(files));
+  const create = await cli("agents", "create", "desk", "--instructions", "@" + join(home, "notes"), "--model", "demo/model");
+  const save = await cli("agents", "knowledge", "desk", "--files", "@" + join(home, "files"), "--expected-version", "ver1");
+  expect(create.stdout + save.stdout).not.toMatch(/never-print|Synthetic instructions/);
+  expect(JSON.parse(save.stdout)).toEqual({ versionId: "ver2", number: 2 });
+  expect(requests).toEqual([
+    { method: "POST", path: "/v1/agents", body: { name: "desk", model: "demo/model", instructions: "Synthetic instructions." } },
+    { method: "PUT", path: "/v1/agents/desk/knowledge", body: { expectedVersionId: "ver1", files } },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("test-user pins the selected connection and deployment, never retries or emits a mismatched token", async () => {
+  const path = "/v1/agents/desk";
+  const agent = { name: "desk", productionConnection: "lc_stable", production: { id: "dep1" },
+    branches: [{ name: "preview", connection: "lc_preview", deployment: { id: "dep2" } }] };
+  const signed = { user: "u:littledb-test:fixture", token: "lut3.Zml4dHVyZQ." + "x".repeat(43),
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), chatId: "try-memory:" + crypto.randomUUID() };
+  const { url, requests } = await service((route, body, _method, headers) => {
+    fixtureProject(headers, "target");
+    if (route === path) return { body: { agent } };
+    return { body: { ...signed, connection: body.connection, memoryEnv: body.connection === "lc_preview" ? "qa" : "production", extra: "never-print" } };
+  });
+  await saveParityLogin(url);
+  vi.stubEnv("LITTLEDB_AGENTS_URL", "https://unused.fixture.invalid");
+  const stdout = output();
+  const args = ["test-user", "desk", "--memory-env", "qa", "--project", "target"];
+  await main([...args, "--branch", "preview", "--keys", '{"team":"fiction"}', "--name", "Tester"]);
+  expect(JSON.parse(stdout())).toEqual({ ...signed, connection: "lc_preview", memoryEnv: "qa" });
+  const before = stdout();
+  await expect(main(args)).rejects.toThrow("unexpected response");
+  await expect(main([...args, "--branch", "absent"])).rejects.toThrow("No matching deployment");
+  expect(stdout()).toBe(before);
+  expect(requests.map(r => r.path)).toEqual([path, path + "/test-user", path, path + "/test-user", path]);
+  expect(requests[1]?.body).toEqual({
+    memoryEnv: "qa", connection: "lc_preview", expectedDeploymentId: "dep2", keys: { team: "fiction" }, name: "Tester",
+  });
+  expect(requests[3]?.body).toEqual({ memoryEnv: "qa", connection: "lc_stable", expectedDeploymentId: "dep1" });
+});
+
+test("organization memory requests follow cursors on the saved organization and expose no decision command", async () => {
+  const row = { id: "req1", sourceProjectId: "project", partId: "part1", part: "general", requestedAt: 1, projectId: null,
+    change: { kind: "save", title: "Colors", text: "Blue" }, requester: { kind: "reviewer", reviewId: "rev1" }, baseRevisionId: null };
+  const { url, requests } = await service((path, _body, _method, headers) => {
+    expect(headers.authorization).toBe("Bearer ldbm_terminal_fixture");
+    expect(headers["x-littledb-project"]).toBeUndefined();
+    return { body: path.includes("?") ? { items: [{ ...row, extra: "never-print" }], nextCursor: null } : { items: [], nextCursor: "next" } };
+  });
+  await saveParityLogin(url);
+  const stdout = output();
+  await main(["org", "memory", "requests", "--json"]);
+  expect(JSON.parse(stdout())).toEqual({ items: [row] });
+  await expect(main(["org", "memory", "requests", "--project", "other"])).rejects.toThrow();
+  await expect(main(["org", "memory", "requests", "approve"])).rejects.toThrow();
+  expect(requests.map(r => r.path)).toEqual(["/v1/org/memory/requests", "/v1/org/memory/requests?cursor=next"]);
+});
+
+test("malformed authoring commands, unsafe paths and origin changes fail before a request", async () => {
+  const { url, requests } = await service(() => ({ body: {} }));
+  await saveParityLogin(url);
+  for (const args of [
+    ["queue"], ["queue", "--subject", "desk", "--proposal", "p"], ["proposals", "comments", ".."],
+    ["reviews", "traces", "--run-id", "x"], ["guardrails", "draft", "x"],
+    ["traces", "flag", "a", "--span", "b", "--comment", "private", "--selection", '{"quote":"x","owner":1}'],
+    ["installations", "register", "desk"], ["installations", "revoke", "desk"], ["installations", "show", "../x"],
+    ["agents", "create", "desk", "--instructions", "text", "--model", "m", "--tool", "x"],
+    ["agents", "knowledge", "desk", "--files", "[]"], ["agents", "knowledge", "desk", "--files", "[{}]", "--expected-version", "v"],
+    ["test-user", "desk", "--memory-env", "production"], ["test-user", "desk", "--memory-env"],
+    ["test-user", "desk", "--memory-env", "qa", "--memory-env", "other"],
+    ["test-user", "desk", "--memory-env", "qa", "--url", url],
+  ]) await expect(main(args)).rejects.toThrow();
+  vi.stubEnv("LITTLEDB_URL", "https://other.fixture.invalid");
+  await expect(main(["reviews", "coverage"])).rejects.toThrow("different LittleDB origin");
+  expect(requests).toEqual([]);
+});
+
+test("a rejected write omits service diagnostics and never retries", async () => {
+  const { url, requests } = await service(() => ({ status: 409, body: { error: { message: "never-print-private-input" } } }));
+  await saveParityLogin(url);
+  const stdout = output();
+  await expect(main(["agents", "knowledge", "desk", "--files", "[]", "--expected-version", "stale"])).rejects.toThrow(
+    /^LittleDB returned HTTP 409\. Reload the current version or deployment before retrying\.$/);
+  expect(stdout()).toBe("");
+  expect(requests).toHaveLength(1);
 });

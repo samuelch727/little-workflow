@@ -15,6 +15,7 @@ const ROOT_VALUES = [
   "createToolRegistry",
   "defineWorkflow",
   "dynamicWorkflows",
+  "emit",
   "gradeRun",
   "isRunFailedError",
   "listRunGrades",
@@ -70,6 +71,7 @@ describe("package entry points", () => {
       "./internals",
       "./lwir",
       "./package.json",
+      "./workerd",
     ]);
     for (const [subpath, target] of Object.entries(pkg.exports)) {
       if (subpath === "./package.json") continue;

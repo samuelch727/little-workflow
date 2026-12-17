@@ -103,6 +103,12 @@ export function turnToolBudget(budgets: HarnessWorkflowBudgets, warnings: Harnes
   return { [TOOL_BUDGET]: new ToolBudget(budgets, warnings) };
 }
 
+/** Preserve the parent's gate without copying any of its invocation-specific capabilities. */
+export function inheritTurnToolBudget(context: object) {
+  const gate = (context as { [TOOL_BUDGET]?: ToolBudget })[TOOL_BUDGET];
+  return gate === undefined ? {} : { [TOOL_BUDGET]: gate };
+}
+
 export function executeWithToolBudget<T>(context: object, name: string, signal: AbortSignal | undefined, invoke: (signal: AbortSignal | undefined) => Promise<T>): Promise<T> {
   const gate = (context as { [TOOL_BUDGET]?: ToolBudget })[TOOL_BUDGET];
   return gate ? gate.run(name, signal, invoke) : invoke(signal);

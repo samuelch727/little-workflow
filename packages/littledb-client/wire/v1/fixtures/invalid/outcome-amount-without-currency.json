@@ -1,0 +1,9 @@
+{
+  "schema": "outcome-request",
+  "body": {
+    "sessionId": "sess-1",
+    "name": "order",
+    "label": "won",
+    "amount": 129.5
+  }
+}

@@ -2,7 +2,7 @@
 
 Install `createHarnessCodeHooks(registry, options)` with the same
 `createHarnessSnapshotRegistry()` instance you pass as `executionRegistry`.
-Set `createHarness({ codeHooks, ... })` and pass a format 2
+Set `createHarness({ codeHooks, ... })` and pass a format 3
 `HarnessCodeExecutionSnapshot` to `generateHarness` or `streamHarness`.
 Use `codeHooks.snapshot()` to stamp admitted owner content and a compiled ESM
 bundle. Serve immutable artifacts by `bundleHash` and recheck the installation,
@@ -40,14 +40,56 @@ A hook snapshot uses the installed tool access policy when the same registry has
 a code-tool installation. A version cannot combine these code surfaces. Hook turns with protected content
 do not stage chat, spool tool results, or record model/tool payloads and hashes.
 They require text-only input without durable replay, compaction, connectors,
-persistent mounts, inbox or parked continuation. A format 2 turn with no active
+persistent mounts, inbox or parked continuation. A code snapshot with no active
 hook or result policy retains the ordinary loop. A format 1 snapshot remains valid.
 
 Use a qualified `CodeRunner` for actual code. The host lends neither tool authority
-nor credentials, and requests a wall deadline of at most one second, capped by the
-turn's deadline. CPU and memory limit enforcement depend on the host adapter. On
+nor credentials. Standalone and managed hooks default to a ten-minute ceiling.
+An installed shorter wall or the remaining turn can end either invocation
+earlier. CPU and memory enforcement depend on the host adapter. On
 expiry the hook ignores late results and closes its handle. An adapter that cannot
 confirm termination reports unconfirmed cancellation.
+
+## Managed host authority
+
+Signed format 2 hook versions can still rebuild and execute with their original format and pins.
+The `runner` and `createFreshRunner` options use the hook ABI, which has no
+sub-agent capability.
+The hook's execution window includes the authority recheck immediately before
+the runner and the full `CodeRunner.run()` call. If that adapter performs its own
+authority I/O inside `run()`, that I/O also counts against the window.
+
+A managed registry can opt in with `managedAuthority` in place of `runner` and
+`createFreshRunner`. Set its `timeoutMs` to a finite per-operation budget
+(1–10,000 ms). The SDK applies this budget to the hook's trusted host checks,
+artifact lookup, and runner preparation and confirmation. During the run, the
+turn's absolute deadline caps each phase. Admission uses the same per-operation
+budget and the caller's cancellation signal.
+
+1. `prepareRun({ bundle, entry, surface, fresh }, io)` checks live authority for
+   the exact installation, deployment, version, bundle, principal and session
+   before returning a single-use host invocation. Use independent isolation
+   when `fresh` is true.
+2. The invocation's `run(bundle, entry, input, deniedIO, limits, signal)`
+   receives the projected input and its own execution deadline, bounded by the
+   installed wall and the turn deadline. Forward this signal and deadline to the
+   execution host. Keep slow authorization I/O in the trusted phases. The
+   isolate receives only the projected input and the denied tool handle.
+3. The invocation's `assertCurrent(io)` rereads live authority and verifies the
+   exact binding used at preparation. Throw on refusal, revocation, or
+   mismatch. The SDK still rechecks live registry and tool authority and
+   applies the result policy before disclosure. Do not reuse a prior positive
+   authorization decision.
+
+Each `CodeHookHostIO` carries an absolute `deadlineAtMs` and an `AbortSignal`.
+The registry and hook `assertCurrent`, hook `loadModules`, and installed code
+tool `assertCurrent`, `authorize`, `mode`, and `classify` callbacks receive it
+as their last argument. Managed capability authorization and catalog reads
+receive the same fields on their context. Forward both through host I/O,
+including through any RPC transport to its remote requests. The SDK closes each
+signal at phase completion and discards results that arrive after cancellation
+or expiry. The host authority budget is an installation setting and leaves
+snapshot pins and runner limits intact.
 
 ## Synthetic inventory example
 
@@ -95,6 +137,7 @@ const codeHooks = createHarnessCodeHooks(registry, {
   runner, loadModules: () => modules, assertCurrent: () => {},
   limits: { cpuMs: 10, memoryBytes: 1_000_000, outputBytes: 1_024 },
   toolchain: { compilerHash: stamp, compilerOptionsHash: stamp, runnerAbiHash: stamp, typesModuleHash: stamp },
+  format3Toolchain: { compilerHash: stamp, compilerOptionsHash: stamp, runnerAbiHash: stamp, typesModuleHash: stamp },
   policy: { capabilityPolicyHash: stamp, fallbackPolicyHash: stamp, flowPolicyHash: stamp, limitsPolicyHash: stamp },
   tools: {
     inventory: {
@@ -138,7 +181,7 @@ const model = new MockLanguageModelV3({
 });
 const base = registry.admit({ harnessFormat: 1, files: {}, system: "Check inventory." }).content;
 const executionSnapshot = await codeHooks.snapshot({
-  ...base, harnessFormat: 2,
+  ...base, harnessFormat: 3,
   code: {
     files: modules, tools: [],
     shapers: [{ tool: "inventory", file: "inventory.ts", export: "shape" }],

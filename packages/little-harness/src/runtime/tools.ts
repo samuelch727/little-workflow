@@ -2,6 +2,10 @@ import { combineToolSignals, executeWithToolBudget } from "../execution/tool-bud
 import type { ToolSet } from "ai";
 import { ASK_FOR_CALL, type CallAwareAsk } from "../human-input/tool.js";
 import { sha256Hex } from "../ids.js";
+import type { AgentToolInvocation } from "../sub-agents/turn.js";
+import type { Agents } from "../sub-agents/contract.js";
+import { HarnessInputError } from "../errors.js";
+import { toolEffect } from "../tool-effects.js";
 import { runWithCallerToolContext } from "./step-tools.js";
 import type {
   FileRef,
@@ -28,25 +32,45 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
     get(toolCallId: string): { invocationId?: string | undefined } | undefined;
   },
   beforeDisclosure?: (toolName: string) => Promise<void>,
+  beforePrepare?: () => void | Promise<void>,
+  checkMemoryTool?: (run: () => PromiseLike<unknown> | unknown) => Promise<unknown>,
+  agentInvocation?: (input: AgentToolInvocation<TExtraBody>) => {
+    agents: Agents;
+    finish(success: boolean): Promise<void>;
+  } | undefined,
 ): TTools {
   const wrapped: Record<string, unknown> = {};
+  const { turnToolGate, emitStepTool: _emitStepTool, ...toolOptions } = ctx;
 
   for (const [name, harnessTool] of Object.entries(tools)) {
+    if (turnToolGate !== undefined && harnessTool.type === "provider" && toolEffect(tools, name) !== "read") {
+      throw new HarnessInputError("toolGate cannot guard a provider-defined tool.", { toolName: name });
+    }
     const original = harnessTool as Record<string, unknown>;
     const execute = original.execute;
+    const toModelOutput = harnessTool.toModelOutput;
+    const stubIds = toModelOutput === undefined ? undefined : new Set<string>();
     wrapped[name] = {
       ...original,
+      ...(toModelOutput === undefined ? {} : {
+        toModelOutput(this: typeof harnessTool, request: Parameters<typeof toModelOutput>[0]) {
+          if (stubIds?.has(request.toolCallId) !== true) return toModelOutput.call(this, request);
+          return typeof request.output === "string"
+            ? { type: "text", value: request.output }
+            : { type: "json", value: JSON.parse(JSON.stringify(request.output) ?? "null") };
+        },
+      }),
       execute:
         typeof execute === "function"
           ? async (input: unknown, options: unknown) => {
-              const executeOptions: Record<string, unknown> = { ...(isObject(options) ? options : {}), ...ctx };
+              const executeOptions: Record<string, unknown> = { ...(isObject(options) ? options : {}), ...toolOptions };
               const toolCallId = typeof executeOptions.toolCallId === "string" ? executeOptions.toolCallId : undefined;
               // A model tool call runs only after the session log acknowledged its start, so a
               // rerun of the run can always tell that it ran.
-              await ctx.beforeInvocation?.();
+              await (beforePrepare ?? ctx.beforeInvocation)?.();
               ctx.abortSignal?.throwIfAborted();
               await modelToolStarts?.acknowledgeToolStart(toolCallId, name);
-              await ctx.beforeInvocation?.();
+              await (beforePrepare ?? ctx.beforeInvocation)?.();
               ctx.abortSignal?.throwIfAborted();
               // Read only after the start gate chose this call's occurrence. Keep it off ctx:
               // workflows inherit ctx, while their steps have their own idempotencyKey.
@@ -72,6 +96,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
               const replayState = ctx.toolReplay?.get(toolCallId);
               if (replayState?.replay.kind === "completed") {
                 await beforeDisclosure?.(name);
+                if (replayState.replay.stubbed && toolCallId !== undefined) stubIds?.add(toolCallId);
                 return replayState.replay.result;
               }
               if (replayState?.replay.kind === "failed") {
@@ -86,9 +111,50 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                 isObject(options) ? options.abortSignal as AbortSignal | undefined : undefined,
                 ctx.abortSignal,
               );
+              if (turnToolGate !== undefined) {
+                executionSignal?.throwIfAborted();
+                const checkCurrent = async () => {
+                  executionSignal?.throwIfAborted();
+                  await (beforePrepare ?? ctx.beforeInvocation)?.();
+                  executionSignal?.throwIfAborted();
+                };
+                const decision = await turnToolGate.decide(tools, name, input, toolCallId, checkCurrent);
+                if (decision.action === "stub") {
+                  await beforeDisclosure?.(name);
+                  if (toolCallId !== undefined) stubIds?.add(toolCallId);
+                  return decision.result;
+                }
+              }
               const result = await executeWithToolBudget(ctx, name, executionSignal, (abortSignal) => {
                 const callContext = { ...ctx, abortSignal };
-                return runWithCallerToolContext(callContext, () => execute(input, { ...executeOptions, abortSignal }));
+                const run = async () => {
+                  if (turnToolGate !== undefined) {
+                    await (beforePrepare ?? ctx.beforeInvocation)?.();
+                    abortSignal?.throwIfAborted();
+                  }
+                  const child = agentInvocation?.({
+                    name,
+                    replaying: replayState?.replay.kind === "inflight",
+                    invocationId: typeof executeOptions.invocationId === "string" ? executeOptions.invocationId : undefined,
+                    toolCallId: typeof executeOptions.toolCallId === "string" ? executeOptions.toolCallId : undefined,
+                    stepId: modelToolPosition?.modelStepId,
+                    context: callContext,
+                    signal: abortSignal,
+                  });
+                  let success = false;
+                  try {
+                    const output = await runWithCallerToolContext(callContext, () => execute(input, {
+                      ...executeOptions, abortSignal, ...(child === undefined ? {} : { agents: child.agents }),
+                    }));
+                    success = true;
+                    return output;
+                  } finally {
+                    await child?.finish(success);
+                  }
+                };
+                return checkMemoryTool && (name === "bash" || name === "write_file" || name === "delete_file")
+                  ? checkMemoryTool(run)
+                  : run();
               });
               await beforeDisclosure?.(name);
               return spoolToolResultIfNeeded(name, result, executeOptions, ctx);

@@ -18,6 +18,13 @@ export type HarnessTurnLimits = {
   readonly maxCostUsd?: number;
   /** How long a run may take, in milliseconds, from when it starts. Then it stops with `Interrupted`. */
   readonly deadlineMs?: number;
+  /** Trusted worst-case price of the exact child request, including all billable usage. */
+  readonly subAgentMaxCostUsd?: (attempt: {
+    readonly model: string;
+    readonly provider: string;
+    readonly effort: import("../reasoning.js").HarnessReasoning;
+    readonly request: Parameters<Exclude<import("ai").LanguageModel, string>["doGenerate"]>[0];
+  }) => number | undefined;
   /** What one model call cost, in US dollars. Harness has no price table, so the app passes one. */
   readonly price?: (call: { readonly model: string; readonly usage: LanguageModelUsage }) => number;
   /**

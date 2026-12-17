@@ -2,7 +2,9 @@ import { errorCauses, safeMessage } from "./network-diagnostics.js";
 import { createChatsApi, type LittleDBChats } from "./chats/client.js";
 import { createMemoryChatFetch } from "./chats/memory.js";
 import { RedactionError, type Redact } from "./redact.js";
+import { createHostedWorkflows, type LittleDBWorkflows } from "./workflow/hosted-client.js";
 import { createPlanUploads } from "./workflow/plans.js";
+import { createShapeUploads } from "./shape-uploads.js";
 import type { IngestBatch, ScoreSource } from "./contract.js";
 import { createExporter, type ExporterStats, type LittleDBErrorHandler } from "./exporter.js";
 import {
@@ -14,6 +16,9 @@ import {
   type FeedbackRetracted,
   type RetractFeedbackOptions,
 } from "./feedback.js";
+import {
+  createOutcomeApi, outcomeId, type OutcomeInput, type OutcomeReceipt, type OutcomeRetracted, type RetractOutcomeOptions,
+} from "./outcome.js";
 import { createOutcomeSink, type LittleDBOutcomeSink, type OutcomeSinkOptions } from "./harness/outcome-sink.js";
 import {
   createHarnessTracer,
@@ -37,8 +42,9 @@ import {
   type DefaultOverrides,
 } from "./managed.js";
 import { createManagedMemory, createMemoryLinks, type ManagedMemory } from "./memory.js";
+import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "./memory-environment.js";
 import { createResolver, type CodeChange, type Content, type Resolution, type ResolveInput } from "./resolve.js";
-import { AgentWorkflowListSchema } from "./contract.js";
+import { AgentWorkflowListSchema, OutcomeBatchSchema, ShapeUploadReceiptSchema } from "./contract.js";
 import { sha256Hex } from "./util.js";
 import { createEvalWorker, type EvalWorker, type EvalWorkerOptions } from "./worker.js";
 import {
@@ -117,6 +123,7 @@ export type LittleDB = {
   readonly captureContent?: boolean | undefined;
   /** Server-side stored chats, using a project key with the chats scope. */
   readonly chats: LittleDBChats;
+  readonly workflows: LittleDBWorkflows;
   /** Prove ingest/read access without changing project data. Authentication records key usage. */
   check(options?: ConnectionCheckOptions): Promise<ConnectionCheckResult>;
   /**
@@ -174,6 +181,12 @@ export type LittleDB = {
    * API key: `authorize` names the user, the handler forwards with the key.
    */
   feedbackHandler(options: FeedbackHandlerOptions): (request: Request) => Promise<Response>;
+  /** Send one backend-reported result for a whole session and await its receipt. */
+  outcome(input: OutcomeInput): Promise<OutcomeReceipt>;
+  /** Send one atomic batch of session outcomes and receive receipts in input order. */
+  outcomes(inputs: readonly OutcomeInput[]): Promise<OutcomeReceipt[]>;
+  /** Explicitly withdraw a previously reported outcome by its receipt id. */
+  retractOutcome(id: string, options?: RetractOutcomeOptions): Promise<OutcomeRetracted>;
   /** A harness outcome sink: chat reactions and reported outcomes become user feedback. */
   outcomeSink(options?: OutcomeSinkOptions): LittleDBOutcomeSink;
   /** Call any other `/v1` endpoint (datasets, experiments, proposals). Throws `LittleDBError`. */
@@ -222,7 +235,7 @@ export function createLittleDB(options: LittleDBOptions): LittleDB {
   return createLittleDBClient(options, false);
 }
 
-function createLittleDBClient(options: LittleDBOptions, offline: boolean): LittleDB {
+function createLittleDBClient(options: LittleDBOptions, offline: boolean, memoryEnvironment?: string): LittleDB {
   if (typeof options.apiKey !== "string" || options.apiKey.length === 0) {
     throw new TypeError("createLittleDB needs an apiKey.");
   }
@@ -242,9 +255,20 @@ function createLittleDBClient(options: LittleDBOptions, offline: boolean): Littl
     ...(options.maxQueue === undefined ? {} : { maxQueue: options.maxQueue }),
   });
   const plans = createPlanUploads(transport, onError);
+  // A project key defines this scope. Retain its fingerprint in the process-wide queue.
+  const shapeUploads = offline ? undefined : createShapeUploads(
+    JSON.stringify([transport.baseUrl, sha256Hex(options.apiKey)]),
+    async (hash, schema) => {
+      const receipt = ShapeUploadReceiptSchema.parse(await transport.request("PUT", `/output-shapes/${encodeURIComponent(hash)}`, schema));
+      if (receipt.hash !== hash) throw new LittleDBError("LittleDB acknowledged a different output shape hash.", 200, "unexpected_response");
+    },
+    onError,
+  );
+  const shapeDeps = shapeUploads === undefined ? {} : { shapeUploads };
   const feedbackApi = createFeedbackApi({ transport, exporter, redact: options.redact });
   const resolver = createResolver({
     transport,
+    ...shapeDeps,
     onError,
     ...(options.resolveCacheTtlMs === undefined ? {} : { cacheTtlMs: options.resolveCacheTtlMs }),
     ...(options.revalidateMs === undefined ? {} : { revalidateMs: options.revalidateMs }),
@@ -257,10 +281,10 @@ function createLittleDBClient(options: LittleDBOptions, offline: boolean): Littl
   const turnTraceIds = createTurnTraceIds();
   // Which memory revisions each turn loaded, and which message and trace saved a memory.
   const memoryLinks = createMemoryLinks();
-  const memory = createManagedMemory({ transport, onError, links: memoryLinks, offline });
-  const harnessTracer = (tracerOptions: HarnessTracerOptions) => createHarnessTracer(tracerOptions, { exporter, onError, turnTraceIds, memoryLinks });
+  const memory = createManagedMemory({ transport, onError, links: memoryLinks, offline, memoryEnvironment });
+  const harnessTracer = (tracerOptions: HarnessTracerOptions) => createHarnessTracer(tracerOptions, { exporter, onError, turnTraceIds, memoryLinks, ...shapeDeps });
   const tracingWorld = <W extends WorldLike>(inner: W, worldOptions: TracingWorldOptions) =>
-    createTracingWorld(inner, worldOptions, { exporter, onError, turnTraceIds, plans });
+    createTracingWorld(inner, worldOptions, { exporter, onError, turnTraceIds, plans, ...shapeDeps });
   const evalWorker = (workerOptions: EvalWorkerOptions) => createEvalWorker(workerOptions, { transport, exporter, onError, redact: options.redact });
   const agentWorkflowRegistry = (registryOptions: AgentWorkflowRegistryOptions) =>
     createAgentWorkflowRegistry(registryOptions, { transport, onError, tracingWorld });
@@ -279,6 +303,7 @@ function createLittleDBClient(options: LittleDBOptions, offline: boolean): Littl
   return {
     captureContent: options.captureContent,
     chats: createChatsApi(transport),
+    workflows: createHostedWorkflows(transport),
     async check(checkOptions = {}) {
       for (const [method, path, scope] of [["POST", "/ingest", "ingest"], ["GET", "/subjects", "read"]] as const) {
         try {
@@ -347,10 +372,11 @@ function createLittleDBClient(options: LittleDBOptions, offline: boolean): Littl
     feedback: (input) => feedbackApi.feedback(input),
     retractFeedback: (id, options) => feedbackApi.retractFeedback(id, options),
     feedbackHandler: (handlerOptions) => createFeedbackHandler(handlerOptions, { ...feedbackApi, onError }),
+    ...createOutcomeApi(transport, options.redact),
     outcomeSink: (sinkOptions = {}) => createOutcomeSink(sinkOptions, { ...feedbackApi, onError }),
     request: (method, path, body) => transport.request(method, path.startsWith("/") ? path : `/${path}`, body),
-    flush: async () => { await Promise.all([plans.flush(), exporter.flush()]); },
-    shutdown: async () => { await Promise.all([plans.shutdown(), exporter.shutdown()]); },
+    flush: async () => { await Promise.all([plans.flush(), exporter.flush(), shapeUploads?.flush()]); },
+    shutdown: async () => { await Promise.all([plans.shutdown(), exporter.shutdown(), shapeUploads?.shutdown()]); },
     stats: () => exporter.stats(),
   };
 }
@@ -383,23 +409,37 @@ const offlineFetch: typeof fetch = async (input, init) => {
   if (method === "GET" && path === "/v1/agent-workflows") return answer(200, { workflows: [] });
   if (method === "POST" && path === "/v1/worker/claim") return answer(200, { runs: [] });
   if (method === "POST" && path === "/v1/feedback") return answer(201, { traceId: typeof body.traceId === "string" ? body.traceId : "offline", scores: [] });
+  if (method === "POST" && path === "/v1/outcomes") {
+    const parsed = OutcomeBatchSchema.safeParse(body);
+    if (!parsed.success) return answer(400, { error: { code: "bad_request", message: "Invalid outcome batch" } });
+    return answer(201, { outcomes: parsed.data.outcomes.map(item => {
+      // Offline receipts for trace targets use the trace id as a local stand-in.
+      const sessionKey = item.sessionId ?? item.traceId!;
+      return { id: item.id ?? outcomeId(sessionKey, item.name), sessionKey, revision: item.revision ?? null };
+    }) });
+  }
+  if (method === "DELETE" && /^\/v1\/outcomes\/[^/]+$/u.test(path)) return answer(200, { removed: 0 });
   return answer(200, {});
 };
 
 /**
  * The client for `LITTLEDB_URL` and `LITTLEDB_API_KEY`. With no `LITTLEDB_URL` it is offline:
- * every resolve answers your bootstrap, traces, scores and feedback are dropped, and managed
- * memory mounts no layers.
+ * every resolve answers your bootstrap, traces, scores, feedback and outcomes are dropped, and managed
+ * memory mounts no layers. `LITTLEDB_MEMORY_ENV` sets the default for `db.memory.layers()`.
  */
 export function littleDBFromEnv(
   options: Omit<LittleDBOptions, "url" | "apiKey"> = {},
   env: Readonly<Record<string, string | undefined>> = (globalThis as { process?: { env?: Readonly<Record<string, string | undefined>> } }).process?.env ?? {},
 ): LittleDB & { readonly offline: boolean } {
+  const memoryEnvironment = env.LITTLEDB_MEMORY_ENV;
+  if (memoryEnvironment !== undefined && !isMemoryEnvironmentName(memoryEnvironment)) {
+    throw new TypeError(`LITTLEDB_MEMORY_ENV must match ${MEMORY_ENVIRONMENT_PATTERN}.`);
+  }
   const url = env.LITTLEDB_URL;
   if (url === undefined || url.length === 0) {
     const url = "http://littledb.offline";
     const apiKey = "offline";
-    const db = createLittleDBClient({ ...options, redact: undefined, url, apiKey, fetch: offlineFetch }, true);
+    const db = createLittleDBClient({ ...options, redact: undefined, url, apiKey, fetch: offlineFetch }, true, memoryEnvironment);
     const chats = createChatsApi(createTransport({ url, apiKey, fetch: createMemoryChatFetch() }), () => {
       if (env.NODE_ENV === "production") throw new Error("Stored chats require LITTLEDB_URL in production.");
       if (!warnedAboutLocalChats) {
@@ -411,7 +451,7 @@ export function littleDBFromEnv(
   }
   const apiKey = env.LITTLEDB_API_KEY;
   if (apiKey === undefined || apiKey.length === 0) {
-    throw new TypeError("LITTLEDB_URL is set but LITTLEDB_API_KEY is not. `littledb dev` prints a local key.");
+    throw new TypeError("LITTLEDB_URL is set but LITTLEDB_API_KEY is not. Get a project API key from your project settings in LittleDB, or use the tracing key printed by `littledb deploy`.");
   }
-  return { ...createLittleDB({ ...options, url, apiKey }), offline: false };
+  return { ...createLittleDBClient({ ...options, url, apiKey }, false, memoryEnvironment), offline: false };
 }

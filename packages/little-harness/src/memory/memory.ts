@@ -11,12 +11,15 @@ import type {
 
 export const DEFAULT_MEMORY_HARNESS_DIR = "/persistent/memory";
 export const DEFAULT_MEMORY_MAX_INDEX_BYTES = 8000;
+// Pinned bodies are paid for in the model's input on every turn.
+const DEFAULT_MAX_PINNED = 8;
+const DEFAULT_MAX_PINNED_BYTES = 4000;
 /** Most characters of `instructions` one memory may show every turn. */
 export const MAX_MEMORY_INSTRUCTIONS_CHARS = 4096;
 const MAX_MEMORY_GUIDE_CHARS = 6000;
 /** Characters of a memory shown in the index; the rest stays in its file. */
 export const MEMORY_INDEX_SUMMARY_CHARS = 600;
-/** Larger files are listed by name only, so a stray upload is not read every turn. */
+/** Stray uploads are listed by name only. */
 const MAX_SUMMARIZED_FILE_BYTES = 1024 * 1024;
 
 export type ResolvedHarnessMemory<TExtraBody = unknown> = {
@@ -76,6 +79,12 @@ export function resolveMemoryLayer<TExtraBody>(
   if (!Number.isInteger(maxIndexBytes) || maxIndexBytes <= 0) {
     throw new HarnessInputError("Memory maxIndexBytes must be a positive integer.", { maxIndexBytes });
   }
+  for (const name of ["maxPinned", "maxPinnedBytes"] as const) {
+    const limit = options[name];
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) {
+      throw new HarnessInputError(`Memory ${name} must be a non-negative integer.`, { [name]: limit });
+    }
+  }
   if (options.description !== undefined && typeof options.description !== "string") {
     throw new HarnessInputError("Memory description must be a string.", { harnessDir });
   }
@@ -102,6 +111,10 @@ export function resolveMemoryLayer<TExtraBody>(
   if (options.canWrite !== undefined && typeof options.canWrite !== "function") {
     throw new HarnessInputError("Memory canWrite must be a function.", { harnessDir });
   }
+  if (options.savePolicy !== undefined &&
+      (typeof options.savePolicy?.waits !== "boolean" || typeof options.savePolicy?.pinsWait !== "boolean")) {
+    throw new HarnessInputError("Memory savePolicy needs boolean waits and pinsWait.", { harnessDir });
+  }
   const hasSource = options.sourceDir !== undefined;
   const hasBackend = options.backend !== undefined;
   if (hasSource === hasBackend) {
@@ -114,7 +127,11 @@ export function resolveMemoryLayer<TExtraBody>(
   const config: ResolvedHarnessMemoryConfig = {
     harnessDir,
     commit,
+    ...(options.savePolicy === undefined ? {} : { savePolicy: options.savePolicy }),
     maxIndexBytes,
+    ...(options.maxPinned === undefined ? {} : { maxPinned: options.maxPinned }),
+    ...(options.maxPinnedBytes === undefined ? {} : { maxPinnedBytes: options.maxPinnedBytes }),
+    ...(options.pins === undefined ? {} : { pins: options.pins }),
     skill: options.skill !== false,
   };
   const description = options.description?.trim();
@@ -134,6 +151,7 @@ export function resolveMemoryLayer<TExtraBody>(
   if (options.backend) {
     const backend = options.backend;
     persistentDir = { harnessDir, commit, load: (loadOptions) => backend.load(loadOptions) };
+    if (backend.checkPins) persistentDir.checkPins = backend.checkPins;
     if (backend.includeTurnId) persistentDir.includeTurnId = true;
     if (backend.store) {
       const store = backend.store;
@@ -161,6 +179,23 @@ export type MemorySystemContext = {
   text: string | undefined;
   warnings: HarnessWarning[];
 };
+
+function memoryAccessNote(config: ResolvedHarnessMemoryConfig, writable: boolean, hasMemorySkill: boolean): string {
+  if (!writable) {
+    return "This memory is read-only in this conversation: use it, but do not change it. " +
+      "If someone asks you to change it, say you can't here.";
+  }
+  const lines = [config.savePolicy?.waits
+    ? "Your changes here are suggestions. Each waits for a person in Review. Say you suggested it. Never say you saved it."
+    : "You may change this memory in this conversation."];
+  if (config.savePolicy?.pinsWait) {
+    lines.push("A request to pin a memory here waits for a person. Say you requested the pin. Never say you pinned it.");
+  }
+  if (config.skill && hasMemorySkill) {
+    lines.push("Read the memory skill before you save, change or forget anything here.");
+  }
+  return lines.join(" ");
+}
 
 /**
  * What the model sees about memory every turn: for each memory, where it is, what it holds,
@@ -199,17 +234,19 @@ export async function buildMemorySystemContext(
         },
       });
     }
+    if (index.pinsOmitted > 0) {
+      warnings.push({
+        code: "policy_warning",
+        message: `Memory ${config.harnessDir} moved ${index.pinsOmitted} pins to the top of its file list. Unpin a file or shorten its text.`,
+        metadata: { reason: "memory_pins_truncated", harnessDir: config.harnessDir, omitted: index.pinsOmitted },
+      });
+    }
     const lines = [
       `## ${config.harnessDir}`,
       config.description,
-      writable
-        ? "You may change this memory in this conversation." +
-          (config.skill && options.hasMemorySkill
-            ? " Read the memory skill before you save, change or forget anything here."
-            : "")
-        : "This memory is read-only in this conversation: use it, but do not change it. " +
-          "If someone asks you to change it, say you can't here.",
+      memoryAccessNote(config, writable, options.hasMemorySkill),
       config.instructions,
+      index.pins,
       index.text,
     ].filter((value): value is string => typeof value === "string" && value.length > 0);
     sections.push(lines.join("\n"));
@@ -217,7 +254,7 @@ export async function buildMemorySystemContext(
   return { text: sections.join("\n\n"), warnings };
 }
 
-type MemoryIndex = { text: string; shown: number; omitted: number };
+type MemoryIndex = { text: string; pins?: string; pinsOmitted: number; shown: number; omitted: number };
 
 async function buildMemoryIndex(
   files: FileWriter,
@@ -240,8 +277,42 @@ async function buildMemoryIndex(
     .map((entry) => ({ ...entry, relative: entry.path.slice(config.harnessDir.length + 1) }))
     .filter((entry) => !entry.relative.split("/").some((part) => part.startsWith(".")))
     .sort((left, right) => (left.relative < right.relative ? -1 : left.relative > right.relative ? 1 : 0));
-  const remaining = new Map(byPath.map((entry) => [entry.relative, entry]));
-  const memoryFiles = [];
+  const explicit = config.pins === undefined ? undefined : new Map(config.pins.map(pin => [pin.path, pin]));
+  const full: string[] = [];
+  const pinned = new Set<string>();
+  const spill: typeof byPath = [];
+  const summaries = new Map<string, string | undefined>();
+  let pinnedBytes = 0;
+  for (const file of byPath) {
+    if (explicit && !explicit.has(file.relative)) continue;
+    const content = (await files.read(file.path)).content;
+    const body = memoryPinnedBody(content);
+    const summary = () => content.byteLength > MAX_SUMMARIZED_FILE_BYTES ? undefined : memorySummary(content);
+    if (body === undefined) {
+      summaries.set(file.relative, summary());
+      continue;
+    }
+    const bodyBytes = utf8Bytes(body);
+    if (full.length >= (config.maxPinned ?? DEFAULT_MAX_PINNED) ||
+        pinnedBytes + bodyBytes > (config.maxPinnedBytes ?? DEFAULT_MAX_PINNED_BYTES)) {
+      summaries.set(file.relative, summary());
+      spill.push(file);
+      continue;
+    }
+    const author = explicit?.get(file.relative);
+    const by = author?.by?.replace(/\s+/g, " ").trim();
+    const date = author?.at === undefined ? undefined : new Date(author.at);
+    const at = date && !Number.isNaN(date.valueOf()) ? date.toISOString().slice(0, 10) : undefined;
+    const who = [by, at].filter(Boolean).join(", ");
+    full.push(`- ${file.relative}${who ? ` (${who})` : ""}\n${body}`);
+    pinnedBytes += bodyBytes;
+    pinned.add(file.relative);
+  }
+
+  const spillPaths = new Set(spill.map(file => file.relative));
+  const remaining = new Map(byPath.filter(file => !pinned.has(file.relative) && !spillPaths.has(file.relative))
+    .map(file => [file.relative, file]));
+  const memoryFiles = [...spill];
   for (const relative of index ?? []) {
     const entry = remaining.get(relative);
     if (entry === undefined) continue;
@@ -249,8 +320,10 @@ async function buildMemoryIndex(
     remaining.delete(relative);
   }
   memoryFiles.push(...remaining.values());
+  const pinBlock = full.length ? { pins: ["Always in view (in full):", ...full].join("\n") } : {};
+  const pinsOmitted = spill.length;
   if (memoryFiles.length === 0) {
-    return { text: "No memories yet.", shown: 0, omitted: 0 };
+    return { ...pinBlock, pinsOmitted, text: full.length ? "" : "No memories yet.", shown: 0, omitted: 0 };
   }
 
   const header = "Files (one line each):";
@@ -262,7 +335,7 @@ async function buildMemoryIndex(
       omitted += 1;
       continue;
     }
-    const summary =
+    const summary = summaries.has(file.relative) ? summaries.get(file.relative) :
       file.bytes !== undefined && file.bytes > MAX_SUMMARIZED_FILE_BYTES
         ? undefined
         : memorySummary((await files.read(file.path)).content);
@@ -278,7 +351,15 @@ async function buildMemoryIndex(
   if (omitted > 0) {
     lines.push(`- … ${omitted} more not shown. Before you say you don't know something, search them with search_files.`);
   }
-  return { text: [header, ...lines].join("\n"), shown: memoryFiles.length - omitted, omitted };
+  return { ...pinBlock, pinsOmitted, text: [header, ...lines].join("\n"), shown: memoryFiles.length - omitted, omitted };
+}
+
+/** A bare top-level `pinned: true` selects the complete text after frontmatter. */
+export function memoryPinnedBody(content: Uint8Array): string | undefined {
+  if (content.includes(0)) return undefined;
+  const { frontmatter, body } = splitFrontmatter(new TextDecoder().decode(content));
+  return frontmatter !== undefined && /^pinned:[ \t]*([^\r\n]*)/m.exec(frontmatter)?.[1]?.trim() === "true"
+    ? body : undefined;
 }
 
 /**
@@ -303,7 +384,7 @@ export function memorySummary(content: Uint8Array): string | undefined {
 
 function splitFrontmatter(text: string): { frontmatter: string | undefined; body: string } {
   const normalized = text.replace(/^﻿/, "");
-  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(normalized);
+  const match = /^---[ \t]*\r?\n((?:[^\n]*\n)*?)---[ \t]*(?:\r?\n|$)/.exec(normalized);
   if (!match) {
     return { frontmatter: undefined, body: normalized };
   }

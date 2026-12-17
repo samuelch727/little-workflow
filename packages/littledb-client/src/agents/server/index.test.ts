@@ -4,15 +4,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createContext, runInContext } from "node:vm";
+import { createHmac } from "node:crypto";
 import { build } from "esbuild";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { signUserToken } from "./index.js";
+import { CLI_OR_BUNDLE_TEST_TIMEOUT_MS } from "../../test/cli-bundle-timeout.js";
+import { sendAgentEvent, signUserToken } from "./index.js";
 
-// Synthetic plan #348 vectors 1 and 3, as committed in LittleDB #355.
+// Synthetic SHA-384 vectors using the same claims as plan #348 vectors 1 and 3.
 const secret = "test-user-secret-not-a-real-one";
-const chatVector = "lut3.eyJzdWIiOiJ1c2VyLTEiLCJhdWQiOiJzdXBwb3J0LW1haW4iLCJpYXQiOjE3OTUwMDAwMDAsImV4cCI6MTc5NTAwMDMwMH0.S4ev3Bf4HqBZgWEj-8pk87MeysfDxv-yxuyya0sEKuo";
-const deleteVector = "lut3.eyJzdWIiOiJ1c2VyLTEiLCJhdWQiOiJzdXBwb3J0LW1haW4iLCJpYXQiOjE3OTUwMDAwMDAsImV4cCI6MTc5NTAwMDA2MCwianRpIjoianRpLTAwMDAwMDAxIiwidXNlIjoiZGVsZXRlIiwib3AiOiJvcC0wMDAwMDAwMSJ9.vPlvwyHdL8dj4DB80-hjMfIINhS7bB-an556uc-c8Jw";
+const chatVector = "lut4.eyJzdWIiOiJ1c2VyLTEiLCJhdWQiOiJzdXBwb3J0LW1haW4iLCJpYXQiOjE3OTUwMDAwMDAsImV4cCI6MTc5NTAwMDMwMH0.URrSk6QlPPDRr9wT3M9u5bgvaKNRlEkcINng6xoUFwxrhVCw41XO8QKtqnTTj6Pu";
+const deleteVector = "lut4.eyJzdWIiOiJ1c2VyLTEiLCJhdWQiOiJzdXBwb3J0LW1haW4iLCJpYXQiOjE3OTUwMDAwMDAsImV4cCI6MTc5NTAwMDA2MCwianRpIjoianRpLTAwMDAwMDAxIiwidXNlIjoiZGVsZXRlIiwib3AiOiJvcC0wMDAwMDAwMSJ9.nAi7tHYcZKqUl73n6FhTFZr-zqjCc015hIqfauYOqWyJz_Yp9QDZZcKO_YbrLifG";
 const nowSeconds = 1_795_000_000;
 const options = { user: "user-1", connection: "support-main" };
 const deletion = {
@@ -22,7 +24,26 @@ const deletion = {
   use: "delete" as const,
   op: "op-00000001",
 };
-const invalidClaims = /^Invalid lut3 token claims\.$/;
+const invalidClaims = /^Invalid lut4 token claims\.$/;
+
+it("signs the exact event bytes and surfaces a retryable response without following redirects", async () => {
+  const event = { id: "synthetic-event", event: "stock.updated", data: { count: 5 }, userToken: "synthetic-proof" };
+  const response = await sendAgentEvent("https://agents.example/c/lc_fixture/", secret, event, {
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      const body = await request.text();
+      const timestamp = request.headers.get("x-littledb-timestamp");
+      const digest = createHmac("sha384", secret).update(`${timestamp}.${body}`).digest("hex");
+      expect(request.url).toBe("https://agents.example/c/lc_fixture/webhooks/http");
+      expect(request.redirect).toBe("error");
+      expect(JSON.parse(body)).toEqual(event);
+      expect(request.headers.get("x-littledb-signature")).toBe(`sha384=${digest}`);
+      return new Response(null, { status: 503, headers: { "Retry-After": "7" } });
+    },
+  });
+  expect(response.status).toBe(503);
+  expect(response.headers.get("Retry-After")).toBe("7");
+});
 
 describe("signUserToken", () => {
   // Compare equality without printing the tokens on failure.
@@ -37,6 +58,34 @@ describe("signUserToken", () => {
 
   it("matches the fixed-clock deletion vector", async () => {
     expect(await signUserToken(secret, deletion, nowSeconds) === deleteVector).toBe(true);
+  });
+
+  it("keeps omitted roles byte-compatible and signs explicit lists within the existing token size limit", async () => {
+    expect(await signUserToken(secret, { ...options, roles: undefined }, nowSeconds) === chatVector).toBe(true);
+    const many = ["0", "a".repeat(63), ...Array.from({ length: 100 }, (_, i) => `1.team_${i}-staff`)];
+    for (const roles of [[], many]) {
+      const token = await signUserToken(secret, { ...options, roles }, nowSeconds);
+      expect(JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")).roles).toEqual(roles);
+    }
+    const oversized = Array.from({ length: 300 }, () => "a".repeat(63));
+    await expect(signUserToken(secret, { ...options, roles: oversized }, nowSeconds)).rejects.toThrow(invalidClaims);
+  });
+
+  it("signs only the role names it checked", async () => {
+    const inherited = Object.assign(Object.create({ roles: ["executive"] }), options);
+    await expect(signUserToken(secret, inherited, nowSeconds)).rejects.toThrow(invalidClaims);
+    const roles = Object.assign(["staff"], { toJSON: () => ["executive"] });
+    const token = await signUserToken(secret, { ...options, roles }, nowSeconds);
+    expect(JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")).roles).toEqual(["staff"]);
+  });
+
+  it.each<[string, unknown]>([
+    ["null", null], ["a string", "staff"], ["an object", { staff: true }],
+    ["a non-string", ["staff", 1]], ["a sparse array", Array(2)], ["an empty role", [""]],
+    ["uppercase", ["Staff"]], ["a leading separator", [".staff"]], ["whitespace", [" staff"]],
+    ["a newline", ["staff\n"]], ["a slash", ["staff", "team/staff"]], ["an overlong role", ["a".repeat(64)]],
+  ])("rejects roles containing %s without disclosing the input", async (_description, roles) => {
+    await expect(signUserToken(secret, { ...options, roles: roles as string[] }, nowSeconds)).rejects.toThrow(invalidClaims);
   });
 
   it("includes signed memory keys and the name when supplied", async () => {
@@ -101,7 +150,7 @@ describe("signUserToken", () => {
   ];
   it.each(invalidSecrets)("refuses a %s secret with a fixed error", async (_name, value) => {
     await expect(signUserToken(value as string, options, nowSeconds)).rejects.toThrow(
-      /^A non-empty lut3 secret is required\.$/,
+      /^A non-empty lut4 secret is required\.$/,
     );
   });
 
@@ -198,7 +247,7 @@ describe("built agents/server export", () => {
       .flatMap((input) => input.imports)
       .filter((entry) => entry.original === specifier);
     expect(imports.map((entry) => resolve(packageRoot, entry.path))).toEqual([join(dist, artifact)]);
-  });
+  }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
   it("keeps the built browser client isolated from the server entry", async () => {
     const clientEntry = join(packageRoot, "dist", "agents", "client", "index.js");
@@ -222,7 +271,7 @@ describe("built agents/server export", () => {
       .map((input) => resolve(packageRoot, input))
       .filter((input) => serverArtifacts.includes(input));
     expect(serverImports, "built agents/client imports the signer or its browser stub").toEqual([]);
-  });
+  }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
   it("signs both vectors in the built workerd bundle with Web Crypto globals", async () => {
     const result = await bundleServerEntry(["workerd", "worker", "browser"]);
@@ -234,7 +283,9 @@ describe("built agents/server export", () => {
     const { signUserToken: signInBundle } = context.littleDbServer as { signUserToken: typeof signUserToken };
     expect(await signInBundle(secret, options, nowSeconds) === chatVector).toBe(true);
     expect(await signInBundle(secret, deletion, nowSeconds) === deleteVector).toBe(true);
-  });
+    const withRoles = { ...options, roles: ["staff"] as const };
+    expect(await signInBundle(secret, withRoles, nowSeconds) === await signUserToken(secret, withRoles, nowSeconds)).toBe(true);
+  }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
   const declarationCases: [string, ts.ModuleResolutionKind, ts.ModuleKind][] = [
     ["bundler", ts.ModuleResolutionKind.Bundler, ts.ModuleKind.ESNext],

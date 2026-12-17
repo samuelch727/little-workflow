@@ -27,7 +27,7 @@ export type ModelReplay<TResponse = unknown> =
 export type ToolReplay =
   | { readonly kind: "none" }
   | { readonly kind: "inflight"; readonly callId: string }
-  | { readonly kind: "completed"; readonly result: unknown; readonly callId?: string }
+  | { readonly kind: "completed"; readonly result: unknown; readonly callId?: string; readonly stubbed?: true }
   | { readonly kind: "failed"; readonly error: unknown; readonly callId?: string };
 
 /** Which recorded call a lookup may match, beyond its tool, arguments and step. */
@@ -249,10 +249,10 @@ function replayOfStarted(
       stringProperty(event.payload, "callId") === callId
     );
     if (succeeded !== undefined && succeeded.payload.resultUndefined === true) {
-      return { kind: "completed", result: undefined, callId };
+      return { kind: "completed", result: undefined, callId, ...(succeeded.payload.stubbed === true ? { stubbed: true } : {}) };
     }
     if (succeeded !== undefined && Object.hasOwn(succeeded.payload, "result")) {
-      return { kind: "completed", result: succeeded.payload.result, callId };
+      return { kind: "completed", result: succeeded.payload.result, callId, ...(succeeded.payload.stubbed === true ? { stubbed: true } : {}) };
     }
     const failed = events.find((event) =>
       event.sequence > current.sequence &&

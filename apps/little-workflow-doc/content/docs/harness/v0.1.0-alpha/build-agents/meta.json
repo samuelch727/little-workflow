@@ -12,6 +12,7 @@
     "generating-and-streaming",
     "agent-folders",
     "serving-agents",
+    "triggers",
     "chat-connectors",
     "email-connector",
     "outcomes",
@@ -19,6 +20,7 @@
     "asking-a-person",
     "workflows",
     "dynamic-workflows",
+    "sub-agents",
     "agent-groups"
   ]
 }

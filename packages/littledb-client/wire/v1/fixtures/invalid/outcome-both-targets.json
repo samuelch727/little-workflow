@@ -1,0 +1,9 @@
+{
+  "schema": "outcome-request",
+  "body": {
+    "sessionId": "sess-1",
+    "traceId": "trace_test_1",
+    "name": "resolved",
+    "value": 1
+  }
+}

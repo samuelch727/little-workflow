@@ -1,5 +1,6 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import { withEffect } from "../tool-effects.js";
 import { HarnessInputError } from "../errors.js";
 import {
   HARNESS_AGENT_GROUP_MAX_LIFETIME_PAGE_CALLS,
@@ -66,8 +67,7 @@ const DEFAULT_LIMITS: ResolvedHarnessAgentGroupLimits = Object.freeze({
   maxMembers: 32,
   maxPromptBytes: 64 * 1_024,
   maxGroupPromptBytes: 2 * 1_024 * 1_024,
-  maxDeadlineMs: 24 * 60 * 60 * 1_000,
-  maxJoinWaitMs: 5 * 60 * 1_000,
+  joinWaitMs: 300_000,
   maxMemberPageChanges: 128,
   maxMemberPageBytes: 256 * 1_024,
   maxMemberCursorBytes: 2_048,
@@ -119,17 +119,11 @@ export function resolveAgentGroupsOptions(
       64 * 1_024 * 1_024,
       "maxGroupPromptBytes",
     ),
-    maxDeadlineMs: boundedInteger(
-      options.limits?.maxDeadlineMs ?? DEFAULT_LIMITS.maxDeadlineMs,
-      1,
-      30 * 24 * 60 * 60 * 1_000,
-      "maxDeadlineMs",
-    ),
-    maxJoinWaitMs: boundedInteger(
-      options.limits?.maxJoinWaitMs ?? DEFAULT_LIMITS.maxJoinWaitMs,
+    joinWaitMs: boundedInteger(
+      options.limits?.joinWaitMs ?? DEFAULT_LIMITS.joinWaitMs,
       0,
-      24 * 60 * 60 * 1_000,
-      "maxJoinWaitMs",
+      Number.MAX_SAFE_INTEGER,
+      "joinWaitMs",
     ),
     maxMemberPageChanges: boundedInteger(
       options.limits?.maxMemberPageChanges ?? DEFAULT_LIMITS.maxMemberPageChanges,
@@ -245,15 +239,13 @@ export function createAgentGroupTools(config: Readonly<{
   );
   const memberSchema = z.object({
     name: z.string().regex(MEMBER_NAME).optional(),
-    purpose: z.string().max(2_048).optional(),
+    purpose: z.string().optional(),
     prompt: z.string().min(1),
     profileHandle: profileHandleSchema,
   }).strict();
   const baseLaunchControls = {
     reductionPolicyHandle: reductionPolicyHandleSchema.optional(),
     joinPolicyHandle: joinPolicyHandleSchema.optional(),
-    deadlineMs: z.number().int().positive().max(config.agents.limits.maxDeadlineMs).optional(),
-    onDeadline: z.enum(["cancel_pending", "return_terminal", "fail_group"]).optional(),
   } as const;
   // `from` and `mergePolicy` exist only for a launcher that can fork and
   // merge; every other launcher keeps its exact tool schema.
@@ -261,22 +253,26 @@ export function createAgentGroupTools(config: Readonly<{
   const launchControls = (supportsWorkspaces
     ? { ...baseLaunchControls, ...workspaceControls() }
     : baseLaunchControls) as typeof baseLaunchControls;
-  const groupRefSchema = z.string().min(1).max(OPAQUE_REF_MAX_BYTES);
-  const pageCursorSchema = z.string().min(1).max(config.agents.limits.maxMemberCursorBytes).optional();
+  const groupRefSchema = z.string().min(1);
+  const maxWaitSchema = z.number().int().nonnegative().optional().describe(
+    `Milliseconds to wait before rechecking. Omit to use the developer default (${config.agents.limits.joinWaitMs} ms). ` +
+    "Members continue running when the wait expires.",
+  );
+  const pageCursorSchema = z.string().min(1).optional();
   const pageControls = {
     pageCursor: pageCursorSchema,
     afterSequence: z.number().int().nonnegative().optional(),
-    pageSize: z.number().int().positive().max(config.agents.limits.maxMemberPageChanges).optional(),
+    pageSize: z.number().int().positive().optional(),
   } as const;
 
   return {
-    start_agent_group: tool({
+    start_agent_group: withEffect(tool({
       description:
         "Atomically start an ordered group of isolated agents using declared profile handles. " +
         "Resource, secret, tool, network, and priority values cannot be requested directly." +
         (supportsWorkspaces ? START_WORKSPACE_DESCRIPTION : ""),
       inputSchema: z.object({
-        members: z.array(memberSchema).min(1).max(config.agents.limits.maxMembers),
+        members: z.array(memberSchema).min(1),
         ...launchControls,
       }).strict(),
       execute: async (input, executionOptions) => launchGroup(config, {
@@ -291,11 +287,9 @@ export function createAgentGroupTools(config: Readonly<{
           ? {}
           : { reductionPolicyHandle: input.reductionPolicyHandle }),
         ...(input.joinPolicyHandle === undefined ? {} : { joinPolicyHandle: input.joinPolicyHandle }),
-        ...(input.deadlineMs === undefined ? {} : { deadlineMs: input.deadlineMs }),
-        ...(input.onDeadline === undefined ? {} : { onDeadline: input.onDeadline }),
       }, executionOptions),
-    }),
-    spawn_agent: tool({
+    }), "write"),
+    spawn_agent: withEffect(tool({
       description: "Start one isolated agent; this is exactly a one-member Agent Group lowering." +
         (supportsWorkspaces ? SPAWN_WORKSPACE_DESCRIPTION : ""),
       inputSchema: z.object({
@@ -315,19 +309,16 @@ export function createAgentGroupTools(config: Readonly<{
             ? {}
             : { reductionPolicyHandle: input.reductionPolicyHandle }),
           ...(input.joinPolicyHandle === undefined ? {} : { joinPolicyHandle: input.joinPolicyHandle }),
-          ...(input.deadlineMs === undefined ? {} : { deadlineMs: input.deadlineMs }),
-          ...(input.onDeadline === undefined ? {} : { onDeadline: input.onDeadline }),
         }, executionOptions, "spawn_agent");
         return {
           status: "started" as const,
           groupRef: launched.groupRef,
           member: launched.members[0],
-          deadlineAt: launched.deadlineAt,
         };
       },
-    }),
+    }), "write"),
     ...(observationMode === "legacy_snapshot" ? {
-      watch_agent_group: tool({
+      watch_agent_group: withEffect(tool({
       description: "Read bounded status and summaries for one Agent Group owned by this session." +
         (supportsWorkspaces ? WATCH_WORKSPACE_DESCRIPTION : ""),
       inputSchema: z.object({ groupRef: groupRefSchema }).strict(),
@@ -346,21 +337,21 @@ export function createAgentGroupTools(config: Readonly<{
             : await readWorkspace(config, group, group.tasks.length, executionOptions)),
         };
       },
-      }),
-      join_agent_group: tool({
+      }), "write"),
+      join_agent_group: withEffect(tool({
       description:
         "Wait for the configured Agent Group join policy for a bounded interval and return only bounded reductions." +
         (supportsWorkspaces ? JOIN_WORKSPACE_DESCRIPTION : ""),
       inputSchema: z.object({
         groupRef: groupRefSchema,
-        maxWaitMs: z.number().int().nonnegative().max(config.agents.limits.maxJoinWaitMs).optional(),
+        maxWaitMs: maxWaitSchema,
       }).strict(),
       execute: async ({ groupRef, maxWaitMs }, executionOptions) => {
         const group = await ownedGroup(config, groupRef);
         const result = await config.agents.launcher.joinAgentGroup({
           ...controlRequest(config, "join_agent_group", group, executionOptions),
           groupRef: asGroupRef(groupRef),
-          maxWaitMs: maxWaitMs ?? config.agents.limits.maxJoinWaitMs,
+          maxWaitMs: maxWaitMs ?? config.agents.limits.joinWaitMs,
         });
         const safe = validateJoin(result, group);
         await projectObservations(config.ledger, group, safe, {
@@ -373,12 +364,12 @@ export function createAgentGroupTools(config: Readonly<{
           ...await readWorkspace(config, group, group.tasks.length, executionOptions),
         };
       },
-      }),
-      cancel_agent_group: tool({
+      }), "write"),
+      cancel_agent_group: withEffect(tool({
       description: "Cancel non-terminal members of one Agent Group owned by this session.",
       inputSchema: z.object({
         groupRef: groupRefSchema,
-        reason: z.string().max(512).optional(),
+        reason: z.string().optional(),
       }).strict(),
       execute: async ({ groupRef, reason }, executionOptions) => {
         const group = await ownedGroup(config, groupRef);
@@ -397,9 +388,9 @@ export function createAgentGroupTools(config: Readonly<{
         });
         return presentCancel(safe);
       },
-      }),
+      }), "write"),
     } : {
-      watch_agent_group: tool({
+      watch_agent_group: withEffect(tool({
         description: "Read a bounded aggregate and gap-free page of member changes for one Agent Group." +
           (supportsWorkspaces ? WATCH_WORKSPACE_DESCRIPTION : ""),
         inputSchema: z.object({ groupRef: groupRefSchema, ...pageControls }).strict(),
@@ -415,28 +406,30 @@ export function createAgentGroupTools(config: Readonly<{
           await projectPagedObservations(config.ledger, group, safe, bound.callIdentity);
           return {
             ...presentPagedObservation(safe),
+            ...bound.appliedLimits,
             ...(isActiveGroup(safe.status)
               ? {}
               : await readWorkspace(config, group, group.state.memberCount, executionOptions)),
           };
         },
-      }),
-      join_agent_group: tool({
+      }), "write"),
+      join_agent_group: withEffect(tool({
         description:
           "Apply the bounded join once, then read its stored aggregate and gap-free member-change pages." +
           (supportsWorkspaces ? JOIN_WORKSPACE_DESCRIPTION : ""),
         inputSchema: z.object({
           groupRef: groupRefSchema,
-          maxWaitMs: z.number().int().nonnegative().max(config.agents.limits.maxJoinWaitMs).optional(),
+          maxWaitMs: maxWaitSchema,
           operationRef: groupRefSchema.optional(),
           ...pageControls,
         }).strict(),
         execute: async ({ groupRef, maxWaitMs, operationRef, pageCursor, afterSequence, pageSize }, executionOptions) => {
           const group = await ownedPagedGroup(config, groupRef);
+          if (operationRef !== undefined) validOpaqueRef(operationRef, "operationRef");
           if (operationRef !== undefined && maxWaitMs !== undefined) {
             throw new HarnessInputError("Continuing an Agent Group join cannot change maxWaitMs.");
           }
-          const effectiveMaxWaitMs = maxWaitMs ?? config.agents.limits.maxJoinWaitMs;
+          const effectiveMaxWaitMs = maxWaitMs ?? config.agents.limits.joinWaitMs;
           const bound = await pageRequest(config, group, "join_agent_group", "join", executionOptions, {
             ...(pageCursor === undefined ? {} : { pageCursor }),
             ...(afterSequence === undefined ? {} : { afterSequence }),
@@ -460,7 +453,7 @@ export function createAgentGroupTools(config: Readonly<{
             }))
             : undefined;
           if (beginReservation?.outcome === "conflict" && beginReservation.operationRef !== undefined) {
-            return presentPagedJoinRecovery(group.groupRef, beginReservation.operationRef);
+            return { ...presentPagedJoinRecovery(group.groupRef, beginReservation.operationRef), ...bound.appliedLimits };
           }
           if (beginReservation?.outcome === "conflict" || beginReservation?.outcome === "inconsistent") {
             throw new HarnessInputError(
@@ -469,7 +462,7 @@ export function createAgentGroupTools(config: Readonly<{
             );
           }
           if (beginReservation?.phase === "ref_bound" && beginReservation.operationRef !== undefined) {
-            return presentPagedJoinRecovery(group.groupRef, beginReservation.operationRef);
+            return { ...presentPagedJoinRecovery(group.groupRef, beginReservation.operationRef), ...bound.appliedLimits };
           }
           const expectedOperationRef = operationRef ?? beginReservation?.operationRef;
           let result: HarnessJoinAgentGroupPageCallResult;
@@ -483,7 +476,7 @@ export function createAgentGroupTools(config: Readonly<{
             });
           } catch (error) {
             if (expectedOperationRef !== undefined) {
-              return presentPagedJoinRecovery(group.groupRef, expectedOperationRef);
+              return { ...presentPagedJoinRecovery(group.groupRef, expectedOperationRef), ...bound.appliedLimits };
             }
             const racedReservation = await reservationLedger.reserveAgentGroupJoinBegin({
               sessionId: group.state.sessionId,
@@ -496,7 +489,7 @@ export function createAgentGroupTools(config: Readonly<{
             });
             const safeRacedReservation = validateJoinBeginReservationResult(racedReservation);
             if (safeRacedReservation.operationRef !== undefined) {
-              return presentPagedJoinRecovery(group.groupRef, safeRacedReservation.operationRef);
+              return { ...presentPagedJoinRecovery(group.groupRef, safeRacedReservation.operationRef), ...bound.appliedLimits };
             }
             throw error;
           }
@@ -531,7 +524,7 @@ export function createAgentGroupTools(config: Readonly<{
                 safe,
                 bound.callIdentity,
               );
-              return presentPagedJoinPending(safe);
+              return { ...presentPagedJoinPending(safe), ...bound.appliedLimits };
             }
             const safe = validatePagedOperation(result, group, bound.request, "join", expectedOperationRef);
             await bindImmutableOperationResult(
@@ -562,6 +555,7 @@ export function createAgentGroupTools(config: Readonly<{
             }
             return {
               ...presentPagedJoin(safe),
+              ...bound.appliedLimits,
               ...(resolved
                 ? await readWorkspace(config, group, group.state.memberCount, executionOptions)
                 : {}),
@@ -588,17 +582,18 @@ export function createAgentGroupTools(config: Readonly<{
             throw error;
           }
         },
-      }),
-      cancel_agent_group: tool({
+      }), "write"),
+      cancel_agent_group: withEffect(tool({
         description: "Apply cancellation once, then read its stored aggregate and gap-free member-change pages.",
         inputSchema: z.object({
           groupRef: groupRefSchema,
-          reason: z.string().max(512).optional(),
+          reason: z.string().optional(),
           operationRef: groupRefSchema.optional(),
           ...pageControls,
         }).strict(),
         execute: async ({ groupRef, reason, operationRef, pageCursor, afterSequence, pageSize }, executionOptions) => {
           const group = await ownedPagedGroup(config, groupRef);
+          if (operationRef !== undefined) validOpaqueRef(operationRef, "operationRef");
           if (operationRef !== undefined && reason !== undefined) {
             throw new HarnessInputError("Continuing Agent Group cancellation cannot change its reason.");
           }
@@ -640,9 +635,9 @@ export function createAgentGroupTools(config: Readonly<{
               true,
             );
           }
-          return presentPagedCancel(safe);
+          return { ...presentPagedCancel(safe), ...bound.appliedLimits };
         },
-      }),
+      }), "write"),
     }),
   };
 }
@@ -658,8 +653,6 @@ type LaunchInput = Readonly<{
   members: readonly ModelMember[];
   reductionPolicyHandle?: string;
   joinPolicyHandle?: string;
-  deadlineMs?: number;
-  onDeadline?: "cancel_pending" | "return_terminal" | "fail_group";
   from?: "parent" | "project";
   mergePolicy?: readonly HarnessAgentGroupMergePolicy[];
 }>;
@@ -686,14 +679,14 @@ function workspaceControls() {
       "Where children start: parent (default) is a copy of your current files; project is the Project head.",
     ),
     mergePolicy: z.array(z.object({
-      glob: z.string().min(1).max(MAX_MERGE_GLOB_BYTES).describe(
+      glob: z.string().min(1).describe(
         "Repository-relative path pattern: ** spans directories, * stays within one; a pattern without / matches at any depth.",
       ),
       policy: z.enum(["three_way", "collect", "owner"]),
       owner: z.string().regex(MEMBER_ID).optional().describe(
         "Required for owner: the member id (member_1 is the first member) that alone may write matching paths.",
       ),
-    }).strict()).min(1).max(MAX_MERGE_POLICIES).optional().describe(
+    }).strict()).min(1).optional().describe(
       "Ordered per-path merge rules; the first rule matching a path decides how members' changes to it merge back.",
     ),
   } as const;
@@ -816,13 +809,16 @@ function configuredHandleSchema(
 
 async function launchGroup(
   config: Parameters<typeof createAgentGroupTools>[0],
-  input: LaunchInput,
+  requested: LaunchInput,
   executionOptions: unknown,
   launcherHandle = "start_agent_group",
 ) {
-  if (input.members.length < 1 || input.members.length > config.agents.limits.maxMembers) {
-    throw new HarnessInputError("Agent Group member count is outside the configured bound.");
+  if (requested.members.length < 1) {
+    throw new HarnessInputError("Agent Group requires at least one member.");
   }
+  const memberLimit = config.agents.limits.maxMembers;
+  const input = { ...requested, members: requested.members.slice(0, memberLimit) };
+  const appliedLimits = requested.members.length > memberLimit ? { memberLimitApplied: memberLimit } : {};
   const profiles = input.members.map((member) => {
     boundedText(member.prompt, config.agents.limits.maxPromptBytes, "agent prompt");
     const profile = config.agents.profilesByHandle[member.profileHandle];
@@ -855,8 +851,6 @@ async function launchGroup(
   const joinPolicy = resolvedJoinPolicy(configuredJoinPolicy, input.members.length);
   const workspace = workspaceAsk(config, input);
   const execution = requiredExecutionIdentity(executionOptions);
-  const deadlineMs = input.deadlineMs ?? Math.min(30 * 60 * 1_000, config.agents.limits.maxDeadlineMs);
-  const onDeadline = input.onDeadline ?? "cancel_pending";
   const callIdentity = `agc_${stableHash({
     domain: "little-harness.agent-group-call.v1",
     sessionId: config.sessionId,
@@ -865,12 +859,10 @@ async function launchGroup(
     toolCallId: execution.toolCallId,
     modelStepId: execution.modelStepId,
     sequenceIndex: execution.sequenceIndex,
-    members: input.members,
+    members: requested.members,
     profiles,
     reductionPolicy,
     joinPolicy,
-    deadlineMs,
-    onDeadline,
     // Only an ask changes the identity, so groups without one keep theirs.
     ...(workspace === undefined ? {} : { workspace }),
   }, { format: "base32hex" }).slice(0, 40)}`;
@@ -888,7 +880,6 @@ async function launchGroup(
     joinPolicy,
     reductionPolicy,
   );
-  const deadlineAt = new Date(Date.parse(tasks[0]!.createdAt) + deadlineMs).toISOString();
   const acceptedGroupRef = tasks[0]!.externalAgentGroupRef;
   if (acceptedGroupRef !== undefined && tasks.every((task, memberIndex) =>
     task.externalAgentGroupRef === acceptedGroupRef &&
@@ -906,7 +897,7 @@ async function launchGroup(
       })),
       joinPolicyHandle: joinPolicy.handle,
       reductionPolicyHandle: reductionPolicy.handle,
-      deadlineAt,
+      ...appliedLimits,
     };
   }
   let started: HarnessStartAgentGroupResult;
@@ -929,8 +920,6 @@ async function launchGroup(
       }))),
       joinPolicy,
       reductionPolicy,
-      deadlineAt,
-      onDeadline,
       ...(workspace === undefined ? {} : { workspace }),
       ...(config.abortSignal === undefined ? {} : { abortSignal: config.abortSignal }),
     })), tasks);
@@ -974,7 +963,7 @@ async function launchGroup(
     })),
     joinPolicyHandle: joinPolicy.handle,
     reductionPolicyHandle: reductionPolicy.handle,
-    deadlineAt,
+    ...appliedLimits,
   };
 }
 
@@ -1055,7 +1044,7 @@ async function readWorkspace(
   group: Readonly<{ groupRef: HarnessExternalAgentGroupRef; scopeIdentity: string }>,
   memberCount: number,
   executionOptions: unknown,
-): Promise<Readonly<{ workspace?: HarnessAgentGroupWorkspace }>> {
+): Promise<Readonly<{ workspace?: HarnessAgentGroupWorkspace; workspaceTruncated?: true }>> {
   const workspaces = config.agents.launcher.workspaces;
   if (workspaces === undefined) return {};
   const value = await workspaces.read(Object.freeze({
@@ -1063,20 +1052,14 @@ async function readWorkspace(
     groupRef: group.groupRef,
   }));
   if (value === undefined) return {};
-  return {
-    workspace: validateWorkspace(
-      value,
-      memberCount,
-      Math.min(MAX_WORKSPACE_BYTES, config.agents.limits.maxMemberPageBytes),
-    ),
-  };
+  return presentWorkspace(value, memberCount, Math.min(MAX_WORKSPACE_BYTES, config.agents.limits.maxMemberPageBytes));
 }
 
-function validateWorkspace(
+function presentWorkspace(
   value: HarnessAgentGroupWorkspace,
   memberCount: number,
   maximumBytes: number,
-): HarnessAgentGroupWorkspace {
+) {
   const invalid = () => new HarnessInputError("Agent launcher returned an invalid workspace outcome.");
   assertExactKeys(value, ["from", "reason", "members"], "workspace outcome");
   if (value.from !== "parent" && value.from !== "project") throw invalid();
@@ -1119,15 +1102,22 @@ function validateWorkspace(
         : { conflictPaths: Object.freeze([...member.conflictPaths]) }),
     });
   });
-  const workspace = Object.freeze({
+  const workspace: HarnessAgentGroupWorkspace = {
     from: value.from,
     ...(value.reason === undefined ? {} : { reason: value.reason }),
-    members: Object.freeze(members),
-  });
-  if (utf8Bytes(canonicalJson(workspace)) > maximumBytes) {
-    throw new HarnessInputError("Agent launcher returned a workspace outcome above its byte bound.");
+    members: [],
+  };
+  let bytes = utf8Bytes(canonicalJson(workspace));
+  let included = 0;
+  for (const member of members) {
+    bytes += utf8Bytes(canonicalJson(member)) + Number(included > 0);
+    if (bytes > maximumBytes) break;
+    included++;
   }
-  return workspace;
+  return {
+    workspace: Object.freeze({ ...workspace, members: Object.freeze(members.slice(0, included)) }),
+    ...(included < members.length ? { workspaceTruncated: true as const } : {}),
+  };
 }
 
 async function reserveAgentTasks(
@@ -1531,6 +1521,7 @@ async function pageRequest(
   request: HarnessAgentGroupPageRequest;
   callIdentity: string;
   mutationInputDigest: string;
+  appliedLimits: { pageSizeApplied?: number };
 }>> {
   if ((input.pageCursor === undefined) !== (input.afterSequence === undefined) ||
       (input.afterSequence !== undefined &&
@@ -1542,7 +1533,9 @@ async function pageRequest(
   const pageCursor = input.pageCursor === undefined
     ? undefined
     : validCursor(input.pageCursor, config.agents.limits.maxMemberCursorBytes, "pageCursor");
-  const maximumChanges = input.pageSize ?? config.agents.limits.maxMemberPageChanges;
+  const pageLimit = config.agents.limits.maxMemberPageChanges;
+  const maximumChanges = Math.min(input.pageSize ?? pageLimit, pageLimit);
+  const appliedLimits = input.pageSize !== undefined && input.pageSize > pageLimit ? { pageSizeApplied: pageLimit } : {};
   const base = controlRequest(config, handle, group, executionOptions);
   const requestIdempotencyKey = `agp_${stableHash({
     domain: "little-harness.agent-group-page-request.v2",
@@ -1606,7 +1599,7 @@ async function pageRequest(
     maximumBytes: config.agents.limits.maxMemberPageBytes,
     maximumCursorBytes: config.agents.limits.maxMemberCursorBytes,
   });
-  return Object.freeze({ request, callIdentity: base.callIdentity, mutationInputDigest });
+  return Object.freeze({ request, callIdentity: base.callIdentity, mutationInputDigest, appliedLimits });
 }
 
 function operationKey(
@@ -2825,7 +2818,7 @@ function isTerminalTask(task: HarnessTaskRecord): boolean {
 function terminalMessage(observation: HarnessAgentMemberObservation): string {
   if (observation.status === "succeeded") return "Agent member completed.";
   if (observation.status === "cancelled") return "Agent member cancelled.";
-  if (observation.status === "timed_out") return "Agent member deadline elapsed.";
+  if (observation.status === "timed_out") return "Agent member timed out.";
   return "Agent member failed.";
 }
 

@@ -1,0 +1,7 @@
+{
+  "schema": "outcome-request",
+  "body": {
+    "name": "resolved",
+    "value": 1
+  }
+}

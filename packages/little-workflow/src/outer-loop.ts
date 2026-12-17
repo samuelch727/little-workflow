@@ -7,6 +7,7 @@ import {
   type SuperviseDecision,
   type SuperviseOuterLoopState,
 } from "./compiler.js";
+import type { ToolPermissions } from "./permission.js";
 import type { ToolRegistry } from "./tool-registry.js";
 import type { FailedRunResult, LocalWorld, UnplannedRunResult, WorkflowRunProgressEvent } from "./authoring.js";
 import type { BashCapabilities } from "./bash-tool.js";
@@ -38,6 +39,7 @@ export type RunOuterLoopOptions = {
   readonly planner: PlannerAdapter;
   readonly tools?: ToolRegistry;
   readonly mcp?: HarnessMcpConfig;
+  readonly permissions?: ToolPermissions;
   readonly maxAttempts?: number;
   readonly maxOuterCycles: number;
   readonly signal?: AbortSignal;
@@ -265,6 +267,7 @@ async function runOuterLoopLocked(
         ...(cycleDraftPlanner === undefined ? {} : { planner: cycleDraftPlanner }),
         tools: options.tools,
         mcp: options.mcp,
+        permissions: options.permissions,
         maxAttempts: options.maxAttempts,
         runId,
         signal: options.signal,

@@ -1,3 +1,5 @@
+import type { AgentSpec, NamedAgent } from "@little-stack/harness";
+import { agentModelSlot, agentModelSlots, isWorkflowAgentRunner, workflowAgentDefinitions } from "./workflow-agents.js";
 import { getSchemaValidator as getAjv } from "./schema-validator.js";
 import {
   runWorkflowHarnessWithSession,
@@ -55,6 +57,7 @@ import {
   registerWorkflowVersion,
   validateAlphaJsonSchema,
   validateLwir,
+  validateLwirInputFields,
   type LwirStep,
   type LwirStepOutput,
   type LwirValidationFinding,
@@ -141,7 +144,9 @@ export type CompilerOutputMode =
     };
 
 export type CapabilityManifest = {
-  readonly stepTypes: readonly ["ai.generate", "tool.call", "code.run", "parallel", "decision"];
+  readonly stepTypes: readonly LwirStep["uses"][];
+  readonly agents?: readonly NamedAgent[];
+  readonly agentPolicy?: string;
   readonly toolSelection: ToolSelectionPolicy;
   readonly tools: readonly ToolSnapshot[];
   readonly models: readonly ModelSlotSnapshot[];
@@ -294,6 +299,7 @@ export type OrchestrationRequestOptions = {
   readonly promptNote?: string;
   readonly bash?: BashCapabilities;
   readonly mcpCapabilities?: unknown;
+  readonly supportsSuspension?: boolean;
 };
 
 export type WorkflowCompileResult = {
@@ -379,6 +385,7 @@ export type WorkflowVersionLock = {
 
 const ALPHA_STEP_TYPES = [
   "ai.generate",
+  "agent.run",
   "tool.call",
   "code.run",
   "parallel",
@@ -493,8 +500,14 @@ export function toOrchestrationRequest(
   const inputHash = sha256Digest(input);
   const plannedInputStructure = concreteInputStructure(input);
   const plannedInputStructureHash = sha256Digest(plannedInputStructure);
+  const canRunAgents = isWorkflowAgentRunner(workflow.worker?.agentRunner);
+  const agents = canRunAgents ? workflowAgentDefinitions(workflow.agents) : [];
+  const stepTypes: LwirStep["uses"][] = ALPHA_STEP_TYPES.filter((type) => canRunAgents || type !== "agent.run");
+  if (options.supportsSuspension) stepTypes.push("wait", "approval");
   const capabilityManifest = {
-    stepTypes: ALPHA_STEP_TYPES,
+    stepTypes,
+    ...(agents.length === 0 ? {} : { agents }),
+    ...(canRunAgents && workflow.policy !== undefined ? { agentPolicy: workflow.policy } : {}),
     toolSelection: workflow.toolSelection ?? "planner_selected",
     tools,
     models: models.map((entry) => entry.snapshot),
@@ -605,7 +618,8 @@ export async function compileWorkflow(
     // entry added, instead of costing a repair call. A fixed plan runs as its author wrote it.
     const lwir = fixedPlan ? unwrappedPlannerOutput.lwir : inferStepNeeds(unwrappedPlannerOutput.lwir);
     const validation = validateLwir(lwir);
-    const findings = validation.valid ? validateRequestBinding(lwir, request) : validation.findings;
+    // Legacy one-shot plans bind to concrete input and use the boolean true sentinel.
+    const findings = validation.valid ? validateRequestBinding(lwir, request, request.inputSchema !== true) : validation.findings;
     const findingSnapshot = deepFreeze(canonicalClone(findings));
     const lwirSnapshot = snapshotRevisionValue(lwir, findingSnapshot);
     const record: CompilerRevision = deepFreeze({
@@ -655,7 +669,7 @@ export async function compileWorkflow(
   const synthesized = synthesizeSimpleLwir(request);
   if (synthesized !== undefined) {
     const validation = validateLwir(synthesized);
-    const findings = validation.valid ? validateRequestBinding(synthesized, request) : validation.findings;
+    const findings = validation.valid ? validateRequestBinding(synthesized, request, request.inputSchema !== true) : validation.findings;
     if (findings.length === 0) {
       const record: CompilerRevision = deepFreeze({
         revision: revisions.length + 1,
@@ -911,6 +925,15 @@ export function buildPlanningContext(request: OrchestrationRequest): string {
   const lines: string[] = [];
   lines.push("Available capabilities for this workflow (use ONLY these ids — never invent model or tool ids):");
   lines.push(`- model slots (set as a step's with.model): ${manifest.modelSlots.length === 0 ? "(none)" : manifest.modelSlots.join(", ")}`);
+  if (manifest.stepTypes.includes("agent.run")) {
+    if (manifest.agents?.length) {
+      lines.push(`- named agents (use a literal name in agent.run and list it in permissions.agents): ${JSON.stringify(
+        manifest.agents.map(({ name, description, model, tools }) => ({ name, description, model, tools })),
+      )}`);
+    }
+    lines.push("agent.run takes a literal with.agent (name or inline definition), optional with.model (required without an agent model), optional with.effort, and a JSON input prompt. Include the selected slot in permissions.models and the agent's tools in permissions.tools.");
+  }
+  lines.push("ai.generate also accepts with.effort.");
   if (manifest.tools.length === 0) {
     lines.push("- tools (set as a tool.call step's with.tool): (none)");
   } else {
@@ -924,6 +947,9 @@ export function buildPlanningContext(request: OrchestrationRequest): string {
     }
   }
   lines.push(`- step types (a step's uses): ${manifest.stepTypes.join(", ")}`);
+  if (manifest.stepTypes.includes("wait")) {
+    lines.push("Use wait or approval only when the workflow calls for it. Wait takes exactly one of with.until (ISO timestamp with timezone) or with.durationMs. Approval accepts an optional literal with.message and with.show from earlier step outputs. Rejection ends the run. These steps declare no input, output, or repair.");
+  }
   lines.push("");
   // Left to itself a planner model paraphrases a stated policy into its own cut-offs, and a case
   // the policy never covered gets a rule nobody wrote.
@@ -1757,6 +1783,7 @@ function validateSchemaForRequest(
 function validateRequestBinding(
   lwir: unknown,
   request: OrchestrationRequest,
+  checkInputFields: boolean,
 ): readonly LwirValidationFinding[] {
   const findings: LwirValidationFinding[] = [];
   if (!isRecord(lwir)) {
@@ -1802,6 +1829,8 @@ function validateRequestBinding(
     );
   }
 
+  if (checkInputFields) findings.push(...validateLwirInputFields(lwir.steps, request.inputSchema));
+
   const allowedModels = new Set(request.capabilityManifest.modelSlots);
   const allowedWorkflowTools = new Set(
     request.capabilityManifest.toolSelection === "explicit_only"
@@ -1840,7 +1869,12 @@ function validateRequestBinding(
     "binding.network_disallowed",
     findings,
   );
+  const boundAgents = new Map(request.capabilityManifest.agents?.map((agent) => [agent.name, agent]));
+  validatePermissionSubset(lwir.permissions, "agents", new Set(boundAgents.keys()), "binding.agent_disallowed", findings);
+  const modelSlots = agentModelSlots(request.capabilityManifest.models);
   validateBoundStepReferences(lwir.steps, "$.steps", allowedModels, allowedWorkflowTools, findings);
+  validateBoundAgentSteps(lwir.steps, "$.steps", lwir.permissions, modelSlots, boundAgents,
+    request.capabilityManifest.stepTypes.includes("agent.run"), findings);
 
   return findings;
 }
@@ -1862,21 +1896,27 @@ export function isFixedPlanPlanner(planner: unknown): boolean {
  * the tools and model slots the steps reference.
  */
 export function fixedPlanLwir(
-  workflow: Pick<CompilableWorkflowDefinition, "id" | "description" | "inputSchema" | "output" | "outputSchema">,
+  workflow: Pick<CompilableWorkflowDefinition, "id" | "description" | "inputSchema" | "output" | "outputSchema" | "agents" | "models">,
   steps: readonly LwirStep[],
 ): LwirWorkflow {
   const inputSchema = workflow.inputSchema === undefined ? true : normalizeSchema(workflow.inputSchema);
   const outputSchema = requestedOutputSchema(compileOutputMode(workflow as CompilableWorkflowDefinition));
   const tools = new Set<string>();
   const models = new Set<string>();
-  collectFixedPlanCapabilities(steps, tools, models);
+  const agents = new Set<string>();
+  collectFixedPlanCapabilities(steps, tools, models, agents,
+    new Map(workflow.agents?.map((agent) => [agent.name, agent])),
+    resolveModelSlots(workflow.models ?? []));
   return {
     apiVersion: "littleworkflow.dev/v0.1",
     kind: "Workflow",
     metadata: stripUndefined({ name: workflow.id, description: workflow.description }),
     input: { schema: inputSchema },
     output: { schema: outputSchema },
-    permissions: { models: [...models].sort(), tools: [...tools].sort(), secrets: [], network: [] },
+    permissions: {
+      models: [...models].sort(), tools: [...tools].sort(), secrets: [], network: [],
+      ...(agents.size === 0 ? {} : { agents: [...agents].sort() }),
+    },
     steps,
   };
 }
@@ -1886,20 +1926,39 @@ export function fixedPlanLwir(
  * walked (each step's own `with.tool`, `with.model` and fixer model, then a parallel body's
  * `steps`); argument values are data, even when they look like steps.
  */
-function collectFixedPlanCapabilities(steps: unknown, tools: Set<string>, models: Set<string>): void {
+function collectFixedPlanCapabilities(
+  steps: unknown,
+  tools: Set<string>,
+  models: Set<string>,
+  agents: Set<string>,
+  definitions: ReadonlyMap<string, NamedAgent>,
+  slots: Parameters<typeof agentModelSlot>[1],
+): void {
   if (!Array.isArray(steps)) return;
   for (const step of steps) {
     if (!isRecord(step)) continue;
     const config = isRecord(step.with) ? step.with : {};
     if (step.uses === "tool.call" && typeof config.tool === "string") tools.add(config.tool);
     if (step.uses === "ai.generate" && typeof config.model === "string") models.add(config.model);
+    if (step.uses === "agent.run") {
+      const reference = config.agent;
+      if (typeof reference === "string") agents.add(reference);
+      const spec = typeof reference === "string" ? definitions.get(reference) : reference;
+      const agent = isRecord(spec) ? spec : {};
+      const slot = typeof config.model === "string" ? config.model
+        : agentModelSlot(typeof agent.model === "string" ? agent.model : undefined, slots)?.slotId;
+      if (slot !== undefined) models.add(slot);
+      for (const tool of Array.isArray(agent.tools) ? agent.tools : []) {
+        if (typeof tool === "string") tools.add(tool);
+      }
+    }
     const onFailure = isRecord(step.onFailure) ? step.onFailure : {};
     if (isRecord(onFailure.fixer) && typeof onFailure.fixer.model === "string") models.add(onFailure.fixer.model);
-    collectFixedPlanCapabilities(step.steps, tools, models);
+    collectFixedPlanCapabilities(step.steps, tools, models, agents, definitions, slots);
   }
 }
 
-function requestedOutputSchema(output: CompilerOutputMode): NormalizedSchemaDescriptor {
+export function requestedOutputSchema(output: CompilerOutputMode): NormalizedSchemaDescriptor {
   switch (output.mode) {
     case "text":
       return { type: "string" };
@@ -1916,7 +1975,7 @@ function requestedOutputSchema(output: CompilerOutputMode): NormalizedSchemaDesc
 
 function validatePermissionSubset(
   permissions: unknown,
-  key: "models" | "tools" | "secrets" | "network",
+  key: "models" | "tools" | "agents" | "secrets" | "network",
   allowedValues: ReadonlySet<string>,
   code: string,
   findings: LwirValidationFinding[],
@@ -1985,6 +2044,47 @@ function validateBoundStepReferences(
     }
     validateBoundStepReferences(step.steps, `${stepPath}.steps`, allowedModels, allowedWorkflowTools, findings);
   }
+}
+
+function validateBoundAgentSteps(
+  steps: unknown,
+  path: string,
+  permissions: unknown,
+  slots: Parameters<typeof agentModelSlot>[1],
+  definitions: ReadonlyMap<string, NamedAgent>,
+  canRunAgents: boolean,
+  findings: LwirValidationFinding[],
+): void {
+  if (!Array.isArray(steps)) return;
+  const permissionsShape = isRecord(permissions) ? permissions : {};
+  const allowedModels = Array.isArray(permissionsShape.models) ? permissionsShape.models : [];
+  const allowedTools = Array.isArray(permissionsShape.tools) ? permissionsShape.tools : [];
+  steps.forEach((step: LwirStep, index) => {
+    const stepPath = `${path}[${index}]`;
+    if (step.uses === "agent.run") {
+      if (!canRunAgents) {
+        findings.push(bindingFinding("binding.agent_runner_unavailable", `${stepPath}.uses`,
+          "agent.run requires a bound worker.agentRunner."));
+        return;
+      }
+      const reference = step.with?.agent;
+      const spec = typeof reference === "string" ? definitions.get(reference) : reference as AgentSpec;
+      if (spec === undefined) return; // The permissions binding reports missing names.
+      const slot = step.with?.model ?? agentModelSlot(spec.model, slots)?.slotId;
+      if (typeof slot !== "string" || !allowedModels.includes(slot)) {
+        findings.push(bindingFinding("binding.model_disallowed", `${stepPath}.with.model`,
+          "The agent's effective model must resolve to an installed slot in permissions.models."));
+      }
+      for (const tool of spec.tools ?? []) {
+        if (!allowedTools.includes(tool)) {
+          findings.push(bindingFinding("binding.tool_disallowed", `${stepPath}.with.agent`,
+            `Agent tool '${tool}' is not in permissions.tools.`));
+        }
+      }
+    }
+    if (step.steps !== undefined) validateBoundAgentSteps(step.steps, `${stepPath}.steps`,
+      permissions, slots, definitions, canRunAgents, findings);
+  });
 }
 
 function bindingFinding(code: string, path: string, message: string): LwirValidationFinding {

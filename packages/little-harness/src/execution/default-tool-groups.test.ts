@@ -10,7 +10,8 @@ import type { CreateHarnessOptions, HarnessHost, HarnessEvent } from "../types.j
 import type { HarnessWorkflow } from "../workflows.js";
 import { generateHarness } from "./generate-harness.js";
 
-const tasks = ["list_tasks", "get_task", "task_result", "await_tasks", "set_task_wakeup"];
+const shellTasks = ["check_task", "await_tasks", "set_task_wakeup", "cancel_task"];
+const tasks = ["list_tasks", "get_task", "task_result", ...shellTasks];
 const workflows = ["list_workflows", "get_workflow", "get_workflow_task", "get_workflow_run"];
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } };
 const custom = tool({ description: "A custom tool.", inputSchema: z.object({}), execute: async () => "ok" });
@@ -38,11 +39,11 @@ async function offered(host: HarnessHost, options: Partial<CreateHarnessOptions>
   return { names, bytes: Buffer.byteLength(JSON.stringify(definitions[0])), prompts };
 }
 
-it.each(["local", "virtual"] as const)("sends exactly custom and bash by default on %s, including empty workflows", async kind => {
+it.each(["local", "virtual"] as const)("offers bash and its task controls by default on %s, including empty workflows", async kind => {
   await withTempDir(async dir => {
     const host = kind === "local" ? localHost({ dataDir: dir }) : virtualHost();
-    expect((await offered(host)).names).toEqual(["bash", "custom"]);
-    expect((await offered(host, { workflows: [] })).names).toEqual(["bash", "custom"]);
+    expect((await offered(host)).names).toEqual(["bash", "custom", ...shellTasks].sort());
+    expect((await offered(host, { workflows: [] })).names).toEqual(["bash", "custom", ...shellTasks].sort());
     const before = await offered(host, { taskTools: true, workflowTools: true });
     const after = await offered(host);
     expect(before.names).toEqual(["bash", "custom", ...tasks, ...workflows].sort());
@@ -57,7 +58,7 @@ it.each([
   ["hidden human input", { humanInput: { tool: false } }, tasks],
   ["hidden human input without tasks", { humanInput: { tool: false }, taskTools: false }, []],
   ["explicit tasks", { taskTools: true }, tasks],
-  ["explicit workflows", { workflowTools: true }, workflows],
+  ["explicit workflows", { workflowTools: true }, [...workflows, ...shellTasks]],
   ["disabled workflows with workflow", { workflowTools: false, workflows: [workflow] }, ["sample", ...tasks]],
   ["disabled tasks with workflow", { taskTools: false, workflows: [workflow] }, ["sample", ...workflows]],
 ] as const)("offers the exact %s group to the model", async (_label, options, expected) => {
@@ -66,11 +67,11 @@ it.each([
   });
 });
 
-it("dynamic workflows alone offer their own tools, not inspection or task tools", async () => {
+it("dynamic workflows add their own tools beside the default shell tools", async () => {
   const result = await offered(virtualHost(), { dynamicWorkflows: { enabled: true, factory: {
     compile: () => { throw new Error("not called"); }, define: () => { throw new Error("not called"); },
   } } });
-  expect(result.names).toEqual(["bash", "custom", "define_workflow", "run_ad_hoc_plan", "search_authored_plans"].sort());
+  expect(result.names).toEqual(["bash", "custom", "define_workflow", "run_ad_hoc_plan", "search_authored_plans", ...shellTasks].sort());
 });
 
 it("rejects contradictory task configuration and retains reserved names", async () => {
@@ -96,7 +97,7 @@ it("host-reserved tool tasks do not change defaults, but explicit task tools can
       input: {}, inputHash: "sha256:input", sessionDataDir: dir, originTurnId: "host-turn", parentTurnId: "host-turn",
       reservationScopeId: "host-scope", reservationOrder: 0, scopeSize: 1, capabilitySnapshot: { implementationHash: "sha256:tool" },
     });
-    expect((await offered(host)).names).toEqual(["bash", "custom"]);
+    expect((await offered(host)).names).toEqual(["bash", "custom", ...shellTasks].sort());
     const explicit = await offered(host, { taskTools: true }, launch.task.taskId);
     expect(explicit.names).toEqual(["bash", "custom", ...tasks].sort());
     expect(explicit.prompts[1]).toContain("host-reserved task");
@@ -105,9 +106,9 @@ it("host-reserved tool tasks do not change defaults, but explicit task tools can
 });
 
 
-it("agents alone offer group and task tools without workflow tools", async () => {
+it("agentGroups alone offers group and task tools without workflow tools", async () => {
   const unused = async (): Promise<never> => { throw new Error("launcher must not be called"); };
-  const result = await offered(virtualHost(), { agents: {
+  const result = await offered(virtualHost(), { agentGroups: {
     launcher: { startAgentGroup: unused, watchAgentGroup: unused, joinAgentGroup: unused, cancelAgentGroup: unused },
     profiles: [{ handle: "worker", resourcesHandle: "cpu", secretsHandle: "none", toolsHandle: "code", networkHandle: "none", priorityHandle: "interactive" }],
     joinPolicies: [{ handle: "all", policy: { kind: "all_success" } }], defaultJoinPolicyHandle: "all",

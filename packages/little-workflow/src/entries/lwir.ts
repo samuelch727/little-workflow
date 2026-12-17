@@ -9,6 +9,7 @@ export {
   validateLwir,
 } from "../lwir.js";
 export type {
+  AgentRunStep,
   LwirOutputMode,
   LwirStep,
   LwirStepFixerConfig,

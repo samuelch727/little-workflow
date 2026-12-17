@@ -1,6 +1,7 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 
+import { withEffect } from "../tool-effects.js";
 import { HarnessInputError } from "../errors.js";
 import { harnessExecutionContext } from "../tasks/types.js";
 import { stableHash } from "../utils/canonical-hash.js";
@@ -11,6 +12,11 @@ import type {
 } from "./types.js";
 
 export const HARNESS_CHECKPOINT_TOOL_NAMES = ["checkpoint"] as const;
+
+// Checkpoint writers can persist these lengths in the managed milestone store.
+const MAX_LABEL_LENGTH = 120;
+const MAX_RATIONALE_LENGTH = 4_096;
+const MAX_EVIDENCE_IDS = 64;
 
 const CheckpointResultSchema = z.strictObject({
   protocolVersion: z.literal("little-harness.checkpoints.v1"),
@@ -54,20 +60,31 @@ export function createCheckpointTools(config: Readonly<{
   ) throw new HarnessInputError("Harness checkpoint tool configuration is invalid.");
 
   return {
-    checkpoint: tool({
+    checkpoint: withEffect(tool({
       description:
         "Request a durable milestone for the current workspace and session position. " +
         "The control plane chooses the checkpoint tier; this tool cannot claim verification.",
       inputSchema: z.strictObject({
-        label: z.string().min(1).max(120),
+        label: z.string().min(1),
         kind: z.enum(["goal_reached", "pre_risky_op"])
           .default("goal_reached"),
-        rationale: z.string().max(4_096).optional(),
-        evidenceArtifactIds: z.array(z.string().min(1).max(512))
-          .max(64).default([]),
+        rationale: z.string().optional(),
+        evidenceArtifactIds: z.array(z.string().min(1)).default([]),
       }),
       execute: async (input, executionOptions) => {
         const execution = requiredExecutionIdentity(executionOptions);
+        const label = input.label.length > MAX_LABEL_LENGTH
+          ? input.label.slice(0, MAX_LABEL_LENGTH).replace(/[\uD800-\uDBFF]$/u, "")
+          : input.label;
+        const rationale = input.rationale !== undefined && input.rationale.length > MAX_RATIONALE_LENGTH
+          ? input.rationale.slice(0, MAX_RATIONALE_LENGTH).replace(/[\uD800-\uDBFF]$/u, "")
+          : input.rationale;
+        const evidenceArtifactIds = Object.freeze(input.evidenceArtifactIds.slice(0, MAX_EVIDENCE_IDS));
+        const truncated = [
+          ...(label !== input.label ? ["label"] : []),
+          ...(rationale !== input.rationale ? ["rationale"] : []),
+          ...(evidenceArtifactIds.length < input.evidenceArtifactIds.length ? ["evidenceArtifactIds"] : []),
+        ];
         const callIdentity = `ckpt_${stableHash({
           domain: "little-harness.checkpoint-call.v1",
           sessionId: config.sessionId,
@@ -87,14 +104,12 @@ export function createCheckpointTools(config: Readonly<{
               modelStepId: execution.modelStepId,
               sequenceIndex: execution.sequenceIndex,
               callIdentity,
-              label: input.label,
+              label,
               kind: input.kind,
-              ...(input.rationale === undefined
+              ...(rationale === undefined
                 ? {}
-                : { rationale: input.rationale }),
-              evidenceArtifactIds: Object.freeze([
-                ...input.evidenceArtifactIds,
-              ]),
+                : { rationale }),
+              evidenceArtifactIds,
               ...(config.abortSignal === undefined
                 ? {}
                 : { abortSignal: config.abortSignal }),
@@ -134,9 +149,10 @@ export function createCheckpointTools(config: Readonly<{
           tier: result.tier,
           disposition: result.disposition,
           ...(result.warning === undefined ? {} : { warning: result.warning }),
+          ...(truncated.length === 0 ? {} : { truncated }),
         });
       },
-    }),
+    }), "write"),
   };
 }
 

@@ -49,10 +49,18 @@ exact pinned bundle bytes, without arbitrary filesystem reads or truncation.
 Generate and stream get independent per-turn tools, descriptions, files and hook
 parameters. Selected `prepareStep` and `compaction` handlers may prune an ordered
 subset of existing messages and restrict optional tools; they cannot change the
-model or protected system text. `stopWhen` adds a stop; `turnLimits` can only
-lower installed numeric ceilings, preserving the installed accounting callbacks.
+model or protected system text. `stopWhen` adds a stop. `turnLimits` hooks can
+tighten step and cost ceilings. Harness ignores a legacy `deadlineMs` in hook
+output and uses any deadline in the installed registry's `turnLimits`.
 Per-call loop overrides and tool subsets are refused; put those decisions in the
 admitted content/registered hooks before calculating the execution hash.
+
+On format 1, 2 and 3 model turns, `triggers: true` and a session-bound
+`PreparedTurn.triggerStore` add four host tools to the presented catalog.
+The model can call `list_triggers` and `test_trigger` (reads) and, on live
+turns, `set_trigger` and `remove_trigger` (writes). A test or shadow host
+sets `triggerMode: "test"` to refuse both writes with `test_run`. These tools
+stay outside the versioned tool selection and the reviewer code broker.
 
 The managed SDK registry can install three optional capabilities. Pass its
 `capabilityPins` as the `toolState` and `memorySnapshot` inputs to
@@ -119,14 +127,16 @@ reviewable vendored manifest and every text payload hash before generation; chan
 refused rather than silently overwritten. Both packages run the same conformance
 vectors. Updating the pin requires an explicit reviewed artifact update.
 
-## Code tools in format 2
+## Reviewer code in format 3
 
 Install a `CodeToolInstallation` with `createHarnessSnapshotRegistry({ code, ... })`.
+Supply the format 3 declaration and ABI pins in `code.format3.toolchain`
+and a runner with `runFormat3`.
 An owner can install the same managed MCP, memory and human-input bindings for
 code-tool snapshots. The managed pins are part of the code installation policy.
 Call `registry.admitCode(request)` to validate a `HarnessCodeVersionRequest` and
 stamp the existing owner tool and hook definitions. `registry.codeSnapshot(content,
-context)` pins the result. Pass that format 2 `executionSnapshot` to either
+context)` pins the result. Pass that format 3 `executionSnapshot` to either
 `generateHarness` or `streamHarness`. Format 1 uses `admit` and `snapshot`.
 
 The request's `code.files` contains version-relative TypeScript sources. Its
@@ -146,16 +156,104 @@ separately. Verification also checks the exact current installation and the host
 policy, model, toolchain and state pins. The host's `assertCurrent` and `authorize`
 callbacks bind these checks to the authenticated principal, tenant/project,
 deployment and session or evaluation claim and attempt. Each invocation gets an
-expiring handle and an absolute deadline capped by the enclosing turn. The host
-classifies the operation and destination. Live broker dispatch is read-only.
+expiring handle and an absolute deadline capped by the enclosing turn. Standalone
+and managed code tools default to a ten-minute ceiling. The installer can set a
+shorter wall. An authorized raw read fallback uses the remaining turn time and
+the installed wall. The local format 3 runners pause the code wall during an
+admitted agent wait once the guest has no runnable work. The owner’s turn
+deadline and cancellation still apply. A turn without an absolute deadline retains a one-second
+raw fallback ceiling. The host classifies the operation and destination. Live
+broker dispatch is read-only.
+
+Code policy pins commit to the effective wall. Fresh standalone code snapshots
+pin the current default or the installer's explicit wall. Signed format 2
+snapshots retain the legacy rebuild path, reader and ABI. With the
+same standalone installation, a historical snapshot using the omitted
+one-second default can still verify with its original exact policy pin and
+runs with a one-second wall, subject to the earlier turn deadline. The same
+rule applies to standalone hooks and their attached tool policy. Verification
+reconstructs the historical policy from the current owner configuration and
+checks the full identity and current authority. The digest identifies the
+policy and carries no admission timestamp.
+
+For a native-only managed format 2 snapshot, an installation can supply
+`managedToolAuthority` when the capability authorizer checks the same live scope
+as `assertCurrent`. The host prepares the exact code tool and confirms delivery in
+separately bounded, cancelable phases. The prepared host checks current authority immediately before each
+brokered read and after the read before returning its result to the runner. The
+SDK applies the installed route policy and keeps its checks at model dispatch and
+tool-result delivery. Installations with MCP, memory, human input, approvals,
+registered hooks, logical-turn accounting or raw fallbacks use the ordinary path.
 A direct model call can use a named installed human-input tool when the host
 grants the call and classifies it as write. Its `ask` request, delivery and answer
 use the managed capability authorizer. A parked `ask` reuses the snapshot
 continuation and verifies its original scope and attached memory receipts.
 Replay, shadow and workshop dispatch mutating or unknown operations only through
 the host's synthetic or recorded stub. Durable session-log replay of a code snapshot
-requires a qualified result and effect receipt adapter. Shapers, fillers and flow
-require their own admission and dispatch implementations.
+requires a qualified result and effect receipt adapter. The hook installation
+handles shapers and fillers under its separate result and reply policy.
+
+A format 3 tool or flow entry may list named `spawns` from `code.agents`.
+The agent's tools must fit the entry's `calls` and the installed owner grant.
+Declare `spawnsInline: true` to allow inline specs and tool-free `agents.generate`.
+A format 3 `flow` names a single export with explicit `calls`. It receives the
+turn's JSON input or latest user text and returns a draft reply. The installed
+format 3 flow policy checks the live invocation and screens the reply before delivery.
+The flow and tool brokers use the installed `ReviewerCodeAgentAuthority` for
+scoped, metered agent dispatch and its journal. The host receives a separate
+tool handle for each admitted child. Child tool calls use the turn’s tool
+budget and the child’s live grant. The local code runner schedules parallel
+branches in input order. The legacy format 2 step-list flow keeps its original
+reader, executor and signed snapshot bytes.
+
+For durable format 3 invocation continuation, set `code.format3.invocations`.
+`createReviewerCodeInvocationStore(store, rootDir)` from
+`@little-stack/harness/host` supplies this port for a durable JSON store with
+atomic locking and durable writes. Both code tools and flows prepare the trusted
+clock and branch seed before module evaluation. They pass the same inputs to
+`ReviewerCodeInvocation.inputs` and `runFormat3`. Reopening requires the same
+session, turn, origin run, invocation and tool-call identity, verified snapshot,
+entry and checked input. If omitted, the invocation uses fresh, in-memory clock
+and seed values.
+
+The installed `ReviewerCodeAgentAuthority.open` returns an `authorityHash`
+binding the principal, scope, effective grants and model binding. For a durable
+invocation it also returns `dispatchOnce(operation, tools, claim)` and
+`settle(binding, operation)`. The SDK checks current authority, reserves the
+branch position and then calls the owner. The claim binds the invocation and
+its exact operation fingerprint. Before any effect or charge, the owner
+atomically claims the exact slot in its independent attempt ledger, keyed by
+invocation and branch position. The owner compares the fingerprint and any
+supplied absence fence, checks live authority and applies the parent monetary
+limit, child budget and scoped tool grants. It records terminal evidence for
+both results and dispatch refusals, including budget and authorization
+refusals. An existing owner claim bars a second dispatch or charge.
+
+`settle` checks current authorization and disclosure, then reads the matching
+receipt from the owner ledger. It returns the ledger's
+`ReviewerCodeSettlement` with its stable receipt ID and authorized value. The
+lookup derives the receipt binding from its persisted record. The SDK invocation
+store keeps fingerprints and receipt digests.
+
+A prior SDK reservation starts with settlement lookup. If the independent owner
+ledger can prove the exact slot was never claimed, `settle` can return
+`ReviewerCodeDispatchAbsence` with an owner fence. The SDK may then call
+`dispatchOnce` with that absence proof. The owner's atomic claim compares the
+fence against the current empty slot, so concurrent resumes can dispatch at
+most once. A confirmed SDK receipt always requires matching terminal evidence.
+Missing or incomplete owner storage, a pending owner claim, a mismatched record,
+and uncertainty about an effect all fail closed. The lookup performs no effects
+or charges. Keep owner invocation identity and clock/seed binding across
+restarts and use a durable ledger that distinguishes confirmed empty slots from
+missing records or an unavailable ledger. A lost dispatch response alone never
+proves absence.
+
+After authoritative settlement, replay reuses the recorded child result and
+continues with the same branch positions. The SDK checks that all recorded
+positions were visited before releasing the draft.
+The existing session-log replay gate still applies to `generateHarness` and
+`streamHarness`. A managed host must supply its continuation and receipt producer
+before enabling format 3 for those turns.
 
 Use `import type` from `@little-stack/harness/code-types` in TypeScript modules.
 The `harness.snapshot.code_run` trace event records the bundle hash, duration,

@@ -2,7 +2,7 @@ import type { SnapshotDigest } from "../execution-snapshot.js";
 import type { Json } from "../harness-contract-v1/harness.js";
 import type {
   CodeBundle, CodeFallbackDecision, CodeHookInputs, CodeRunLimits, CodeRunner, DeclaredOutput,
-  HarnessCodeExecutionSnapshot,
+  LegacyHarnessCodeExecutionSnapshot,
 } from "../reviewer-code-contract.js";
 
 export type CodeFlowValue = Json;
@@ -118,7 +118,7 @@ export type CodeFlowTrace = {
 );
 
 export type PinnedCodeFlow = {
-  readonly snapshot: HarnessCodeExecutionSnapshot<Readonly<Record<string, unknown>>>;
+  readonly snapshot: LegacyHarnessCodeExecutionSnapshot<Readonly<Record<string, unknown>>>;
   readonly bundle: CodeBundle;
   readonly policy: CodeFlowPolicy;
   readonly scope: CodeFlowScope;

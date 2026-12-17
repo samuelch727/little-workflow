@@ -277,7 +277,9 @@ it("never asks the host about an error inside a stream that began", async () => 
       c.enqueue({ type: "error", error: new APICallError({ message: "Overloaded", url: "https://provider.invalid/model", requestBodyValues: {}, statusCode: 529, isRetryable: true }) });
       c.close();
     } }) }) });
-    const create = () => createHarness({ host: localHost({ dataDir: dir }), model, runtime: { bash: false }, turnLimits: {
+    const create = () => createHarness({ host: {
+      ...localHost({ dataDir: dir }), withModelAttempt: (_, invoke) => invoke(() => { asked++; return true; }),
+    }, model, runtime: { bash: false }, turnLimits: {
       accounting: "logical-turn", maxSteps: 4, maxCostUsd: 3, price: () => .1, refusedBeforeEffect: () => { asked++; return true; },
     } });
     const options = { session: "s", runId: "root", prompt: "Go" };
@@ -295,7 +297,9 @@ it.each(["generate", "stream"] as const)("never asks the host about an abort aft
     const controller = new AbortController();
     const abort = () => { controller.abort(new DOMException("Stopped after provider entry", "AbortError")); throw controller.signal.reason; };
     const model = new MockLanguageModelV3({ doGenerate: async () => abort(), doStream: async () => abort() });
-    const harness = createHarness({ host: localHost({ dataDir: dir }), model, runtime: { bash: false }, turnLimits: {
+    const harness = createHarness({ host: {
+      ...localHost({ dataDir: dir }), withModelAttempt: (_, invoke) => invoke(() => { asked++; return true; }),
+    }, model, runtime: { bash: false }, turnLimits: {
       accounting: "logical-turn", maxSteps: 4, maxCostUsd: 3, price: () => .1, refusedBeforeEffect: () => { asked++; return true; },
     } });
     const options = { harness, session: "s", runId: "root", prompt: "Go", abortSignal: controller.signal };
@@ -341,5 +345,112 @@ it.each(["generate", "stream"] as const)("fails with the limit's own reason when
     const options = { harness, session: "s", runId: "root", prompt: "Go", onEvent: (event: { type: string; metadata?: unknown }) => { events.push(event); } };
     await expect(mode === "generate" ? generateHarness(options) : streamHarness(options).finished).rejects.toMatchObject({ name: "BudgetStateUnavailable", reason: "BudgetStateUnavailable" });
     expect(events.find(event => event.type === "harness.session.failed")?.metadata).toMatchObject({ reason: "BudgetStateUnavailable" });
+  });
+});
+
+it.each(["generate", "stream"] as const)("binds a transport refusal to just one reserved occurrence (%s)", async mode => {
+  await withTempDir(async dir => {
+    const rejection = new APICallError({ message: "Sensitive fixture", url: "https://provider.invalid",
+      requestBodyValues: {}, statusCode: 503, isRetryable: true, responseHeaders: { "retry-after-ms": "0" } });
+    // Replaying even the same Error on a later occurrence cannot reuse the first proof.
+    const model = flaky(rejection, 2);
+    const attempts: string[] = [];
+    const harness = createHarness({ host: {
+      ...localHost({ dataDir: dir }),
+      withModelAttempt: (attempt, invoke) => {
+        attempts.push(attempt.occurrenceId);
+        return invoke(error => attempt.occurrenceId === "root:model:1" && error === rejection);
+      },
+    }, model: model.model, runtime: { bash: false }, turnLimits: {
+      accounting: "logical-turn", maxSteps: 4, maxCostUsd: 3, price: () => .1,
+      refusedBeforeEffect: () => true, // A transport veto is final.
+    } });
+    const options = { harness, session: "s", runId: "root", prompt: "Go", maxRetries: 2 };
+    await expect(mode === "generate" ? generateHarness(options) : streamHarness(options).finished)
+      .rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+    expect(attempts).toEqual(["root:model:1", "root:model:2"]);
+    expect(model.calls()).toBe(2);
+    const state = await harness.config.host.durable!.turnBudgets!.inspect(ref);
+    expect(state).toMatchObject({ steps: 2, costUsd: 0, receipts: [
+      { state: "refused", refusal: "host-attested" }, { state: "reserved" },
+    ] });
+    expect(JSON.stringify(state)).not.toContain("Sensitive fixture");
+  });
+});
+
+it.each(["defer", "throw"] as const)("uses the owner hook only on explicit transport deferral (%s)", async decision => {
+  await withTempDir(async dir => {
+    const model = flaky();
+    const harness = createHarness({ host: {
+      ...localHost({ dataDir: dir }),
+      withModelAttempt: (_, invoke) => invoke(() => {
+        if (decision === "throw") throw new Error("Missing evidence");
+        return undefined;
+      }),
+    }, model: model.model, runtime: { bash: false }, turnLimits: {
+      accounting: "logical-turn", maxSteps: 3, maxCostUsd: 3, price: () => .1, refusedBeforeEffect: anthropicLike,
+    } });
+    const result = generateHarness({ harness, session: "s", runId: "root", prompt: "Go" });
+    if (decision === "defer") await expect(result).resolves.toMatchObject({ status: "completed" });
+    else await expect(result).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+    expect(model.calls()).toBe(decision === "defer" ? 2 : 1);
+  });
+});
+
+it("never dispatches twice under one transport scope", async () => {
+  await withTempDir(async dir => {
+    const model = flaky(undefined, 0);
+    const harness = createHarness({ host: {
+      ...localHost({ dataDir: dir }),
+      withModelAttempt: async (_, invoke) => { await invoke(); return invoke(); },
+    }, model: model.model, runtime: { bash: false }, turnLimits: {
+      accounting: "logical-turn", maxSteps: 3, maxCostUsd: 3, price: () => .1,
+    } });
+    await expect(generateHarness({ harness, session: "s", runId: "root", prompt: "Go" }))
+      .rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+    expect(model.calls()).toBe(1);
+    expect((await harness.config.host.durable!.turnBudgets!.inspect(ref)).receipts[0]).toMatchObject({ state: "reserved" });
+  });
+});
+
+it("counts an acknowledged estimated debit once across restarts and rejects a changed settlement", async () => {
+  await withTempDir(async dataDir => {
+    const ledger = localHost({ dataDir }).durable!.turnBudgets!;
+    await ledger.open(ref, { maxSteps: 4, maxCostUsd: 1 }, { create: true });
+    const call = { runId: "root", model: "provider/model", upperMicros: 600_000 };
+    const occurrenceId = await ledger.reserve(ref, call);
+    const receipt = { occurrenceId, estimated: true as const, debitMicros: 600_000, costUsd: .6, pricedModel: "model",
+      responseDigest: `sha256:${"b".repeat(64)}`, usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14,
+        inputTokenDetails: { noCacheTokens: undefined, cacheReadTokens: undefined, cacheWriteTokens: undefined },
+        outputTokenDetails: { textTokens: undefined, reasoningTokens: undefined } } };
+    await expect(ledger.settle(ref, { ...receipt, costUsd: .1, debitMicros: 100_000 })).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+    await ledger.settle(ref, receipt);
+    const cold = localHost({ dataDir }).durable!.turnBudgets!;
+    await cold.settle(ref, receipt);
+    await expect(cold.refuse!(ref, { occurrenceId })).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+    await expect(cold.settle(ref, { ...receipt, costUsd: .1 })).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+    await expect(cold.reserve(ref, { runId: "root", model: "other/model" })).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+    await expect(cold.reserve(ref, { ...call, upperMicros: 400_001 })).rejects.toMatchObject({ reason: "CostLimitExceeded" });
+    expect(await cold.inspect(ref)).toMatchObject({ steps: 1, costUsd: .6, receipts: [{ state: "settled", estimated: true }] });
+    await expect(cold.reserve(ref, { ...call, upperMicros: 400_000 })).resolves.toBe("root:model:2");
+  });
+});
+
+it("includes a settled child and the larger owner price before granting the next hold", async () => {
+  await withTempDir(async dataDir => {
+    const ledger = localHost({ dataDir }).durable!.turnBudgets!;
+    await ledger.open(ref, { maxSteps: 4, maxCostUsd: 1 }, { create: true });
+    const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2,
+      inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      outputTokenDetails: { textTokens: 1, reasoningTokens: 0 } };
+    const responseDigest = `sha256:${"c".repeat(64)}`;
+    const agent = { runId: "child", index: 0, upperUsd: .2, callUsd: .2 };
+    await ledger.agents!.reserve(ref, agent);
+    await ledger.agents!.close(ref, agent, { usage, responseDigest, costUsd: .2 });
+    const call = { runId: "root", model: "provider/model", upperMicros: 500_000 };
+    const occurrenceId = await ledger.reserve(ref, call);
+    await ledger.settle(ref, { occurrenceId, usage, pricedModel: "model", costUsd: .4, debitMicros: 300_000, responseDigest });
+    await expect(ledger.reserve(ref, { ...call, upperMicros: 400_001 })).rejects.toMatchObject({ reason: "CostLimitExceeded" });
+    await expect(ledger.reserve(ref, { ...call, upperMicros: 400_000 })).resolves.toBe("root:model:2");
   });
 });

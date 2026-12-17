@@ -89,6 +89,24 @@ async function harnessWith(onEvent: Parameters<typeof createHarness>[0]["onEvent
 }
 
 describe("harnessTracer", () => {
+  it("records stand-in reason, stubbed state and effects on LittleDB tool spans", async () => {
+    const { event, fake } = recordLiveSpans({ captureContent: true });
+    const call = { toolName: "counter", toolCallId: "c1", input: captured('{"label":"one"}') };
+    await event("harness.session.started");
+    await event("harness.tool_call.started", call);
+    await event("harness.tool_call.succeeded", {
+      ...call, effect: "write", stubbed: true, stubReason: "write", output: captured('{"test":true}'),
+    });
+    await event("harness.tool_call.succeeded", { toolName: "read", toolCallId: "c2", effect: "read" });
+    const tools = [...fake.spans.values()].filter(span => span.type === "tool");
+    expect(tools).toMatchObject([
+      { name: "counter", input: { label: "one" }, output: { test: true },
+        attributes: { effect: "write", stubbed: true, stubReason: "write" } },
+      { name: "read", attributes: { effect: "read" } },
+    ]);
+    expect(tools.find(span => span.name === "read")?.attributes).not.toHaveProperty("stubbed");
+  });
+
   it("snapshots userIdFor once for every row of a turn, including a terminal trace update", async () => {
     const fake = fakeLittleDB();
     const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch });

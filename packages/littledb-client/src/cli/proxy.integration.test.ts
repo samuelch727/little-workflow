@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
+import { CLI_OR_BUNDLE_TEST_TIMEOUT_MS } from "../test/cli-bundle-timeout.js";
 
 // Every credential in this file is synthetic. Child environments are allowlisted.
 const username = "synthetic-proxy-user";
@@ -18,6 +19,10 @@ const cli = join(packageDir, "dist/cli.js");
 const bootstrap = pathToFileURL(join(packageDir, "dist/cli/proxy.js")).href;
 // Allow the installed Node matrix to run the compiled CLI with one stable test driver.
 const cliNode = process.env.LITTLEDB_CLI_TEST_NODE ?? process.execPath;
+const cliProcessTimeoutMs = 15_000;
+// Give each subprocess its full watchdog budget plus time for the local fixture and assertions.
+const singleRunTestTimeoutMs = cliProcessTimeoutMs + 5_000;
+const twoRunTestTimeoutMs = 2 * cliProcessTimeoutMs + 5_000;
 let homeDir: string;
 let origin: string;
 let proxyUrl: string;
@@ -155,7 +160,10 @@ async function run(args: string[], extra: NodeJS.ProcessEnv = {}, input = "", en
   const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn(cliNode, [...execArgs, entry, ...args], { env: cleanEnv(extra), stdio: "pipe" });
     let stdout = "", stderr = "";
-    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("Local compiled CLI did not finish in 15 seconds")); }, 15_000);
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`Local compiled CLI did not finish in ${cliProcessTimeoutMs / 1_000} seconds`));
+    }, cliProcessTimeoutMs);
     child.stdout.on("data", (data) => { stdout += String(data); });
     child.stderr.on("data", (data) => { stderr += String(data); });
     child.once("error", reject);
@@ -181,7 +189,7 @@ test("compiled login, approval polling and saved credentials use the authenticat
   expect(refused).toBe(0);
   expect(paths).toEqual(["/api/cli/config", "/api/cli/logins", "/api/cli/logins/poll"]);
   expect(JSON.parse(await readFile(join(homeDir, ".config/littledb/config.json"), "utf8")).key).toBe(key);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test.each(["NO_PROXY", "no_proxy"])("%s explicitly bypasses a proxy with wrong credentials", async (name) => {
   const result = await run([...loginArgs(), "--key", key], {
     HTTP_PROXY: proxyAddress(wrongPassword), HTTPS_PROXY: proxyAddress(wrongPassword),
@@ -191,7 +199,7 @@ test.each(["NO_PROXY", "no_proxy"])("%s explicitly bypasses a proxy with wrong c
   expect(accepted).toBe(0);
   expect(refused).toBe(0);
   expect(paths).toHaveLength(2);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test.each(["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"])("%s alone triggers startup and proxy authentication", async (name) => {
   // An HTTPS-only proxy setting triggers startup; HTTP fetch still follows HTTP_PROXY.
   const http = name.toLowerCase() === "http_proxy";
@@ -202,7 +210,7 @@ test.each(["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"])("%s alone 
   expect(result.code).toBe(0);
   expect(accepted > 0).toBe(http);
   expect(paths).toHaveLength(2);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test.each([false, true])("wrong password exits one with safe causes and proxy hint (verbose=%s)", async (verbose) => {
   const result = await run([...loginArgs(), ...(verbose ? ["--verbose"] : [])], {
     HTTP_PROXY: proxyAddress(wrongPassword), HTTPS_PROXY: proxyAddress(wrongPassword),
@@ -215,12 +223,12 @@ test.each([false, true])("wrong password exits one with safe causes and proxy hi
   expect(refused).toBeGreaterThan(0);
   expect(paths).toEqual([]);
   if (verbose) expect(result.stderr).toContain("error.cause.cause");
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test("explicitly disabled proxy environment stays disabled", async () => {
   const result = await run([...loginArgs(), "--key", key], { NODE_USE_ENV_PROXY: "0", HTTP_PROXY: proxyAddress(wrongPassword) });
   expect(result.code).toBe(0);
   expect(accepted + refused).toBe(0);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test("piped multiline chat consumes streamed replies through re-execution", async () => {
   const result = await run(["chat", origin], {}, "first\nsecond\n");
   expect(result).toMatchObject({ code: 0, signal: null, stderr: "" });
@@ -228,7 +236,7 @@ test("piped multiline chat consumes streamed replies through re-execution", asyn
   expect(paths).toEqual(["/", "/chat", "/chat"]);
   expect(bodies.slice(1).map((body: any) => body.message.parts[0].text)).toEqual(["first", "second"]);
   expect(accepted).toBeGreaterThan(0);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test("polling connection failures retain their safe underlying cause", async () => {
   rejectPoll = true;
   const result = await run([...loginArgs(), "--verbose"]);
@@ -236,20 +244,20 @@ test("polling connection failures retain their safe underlying cause", async () 
   expect(result.stderr).toContain("Sign-in interrupted");
   expect(result.stderr).toContain("fetch failed");
   expect(result.stderr).toContain("error.cause.cause");
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test("chat POST failures retain their underlying cause and exit one", async () => {
   rejectChat = true;
   const result = await run(["chat", origin, "--verbose"], {}, "hello\n");
   expect(result.code).toBe(1);
   expect(result.stderr).toContain(`Request to ${origin} failed`);
   expect(result.stderr).toContain("fetch failed");
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test("re-execution preserves child exit codes, signals and Node exec arguments", async () => {
   const fixture = join(homeDir, "bootstrap.mjs");
   await writeFile(fixture, `import { withEnvironmentProxy } from ${JSON.stringify(bootstrap)};\nawait withEnvironmentProxy(async () => {\nif (process.argv[2] === 'signal') process.kill(process.pid, 'SIGTERM');\nelse process.exitCode = process.execArgv.includes('--no-warnings') ? 7 : 9;\n});\n`);
   expect(await run([], {}, "", fixture, ["--no-warnings"])).toMatchObject({ code: 7, signal: null });
   expect(await run(["signal"], {}, "", fixture)).toMatchObject({ code: null, signal: "SIGTERM" });
-});
+}, twoRunTestTimeoutMs);
 test("compiled deploy uploads its bundle and source through the authenticated proxy", async () => {
   expect((await run([...loginArgs(), "--key", key])).code).toBe(0);
   const folder = join(homeDir, "support");
@@ -269,7 +277,7 @@ test("compiled deploy uploads its bundle and source through the authenticated pr
   expect(paths.filter((path) => path === sourceRoute)).toHaveLength(2);
   expect((bodies[paths.lastIndexOf(sourceRoute)] as Buffer).toString()).toContain("Synthetic local fixture");
   expect(accepted).toBeGreaterThan(1);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test("compiled deploy ships a bounded, native-free workflow folder bundle", async () => {
   expect((await run([...loginArgs(), "--key", key])).code).toBe(0);
   const folder = join(homeDir, "support");
@@ -293,7 +301,7 @@ test("compiled deploy ships a bounded, native-free workflow folder bundle", asyn
   // The fixed-plan fixture is about 2.5 MiB with portable Workflow and Bash. Leave room for
   // patch-level SDK growth while catching a return to the original 7+ MiB bundle.
   expect(Buffer.byteLength(body.bundle)).toBeLessThan(3 * 1024 * 1024);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test.each(["bad host:8", "127.0.0.1:999999"])("invalid proxy addresses are rejected before Node can print URL credentials", async (host) => {
   const invalid = `http://${username}:${encodeURIComponent(password)}@${host}`;
   const result = await run(loginArgs(), { HTTP_PROXY: invalid, HTTPS_PROXY: invalid });
@@ -301,7 +309,7 @@ test.each(["bad host:8", "127.0.0.1:999999"])("invalid proxy addresses are rejec
   expect(result.stderr).toContain("Use a valid http or https proxy URL");
   expect(result.stderr.trim().split("\n")).toHaveLength(1);
   expect(paths).toEqual([]);
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test.each([false, true])("compiled error output strips raw and encoded URL credentials (encoded=%s)", async (encoded) => {
   const raw = `http://${username}:${password}@${new URL(proxyUrl).host}`;
   responseError = `${encoded ? encodeURIComponent(proxyAddress()) : raw} ${key}`;
@@ -309,11 +317,11 @@ test.each([false, true])("compiled error output strips raw and encoded URL crede
   expect(result.code).toBe(1);
   expect(result.stderr).toContain(encoded ? "***%40" : "***@");
   expect(result.stderr).toContain("[redacted]");
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test("automatic startup retains unrelated process warnings", async () => {
   const fixture = join(homeDir, "warning.mjs");
   await writeFile(fixture, `import { withEnvironmentProxy } from ${JSON.stringify(bootstrap)};\nawait withEnvironmentProxy(async () => { process.emitWarning('Synthetic retained warning', { code: 'LOCAL_TEST_WARNING' }); });\n`);
   const result = await run([], {}, "", fixture);
   expect(result.code).toBe(0);
   expect(result.stderr).toContain("LOCAL_TEST_WARNING");
-});
+}, singleRunTestTimeoutMs);

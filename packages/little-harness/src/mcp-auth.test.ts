@@ -8,6 +8,9 @@ import { streamHarness } from "./execution/stream-harness.js";
 import { localHost } from "./local-host/local-host.js";
 import { resolveHarnessMcpGateway, type HarnessMcpAuthRequest, type HarnessMcpConfig, type HarnessMcpCreateClient } from "./mcp.js";
 import { withTempDir } from "./test/temp.js";
+import { toolEffect } from "./tool-effects.js";
+import { safeToolGate } from "./tool-gate.js";
+import { virtualHost } from "./virtual-host/virtual-host.js";
 import type { HarnessEvent } from "./types.js";
 
 const url = "https://mcp.example.test/mcp";
@@ -108,6 +111,118 @@ function scriptedFetch(requests: { url: string; method: string; authorization: s
     return Response.json(fixtureReply(rpc));
   };
 }
+
+it("reads pinned MCP annotations through aliases and the gateway without calling remote tools", async () => {
+  const definitions = [
+    { name: "inspect", annotations: { readOnlyHint: true } },
+    { name: "change", annotations: { destructiveHint: true } },
+    { name: "update", annotations: { readOnlyHint: false } },
+    { name: "conflict", annotations: { readOnlyHint: true, destructiveHint: true } },
+    { name: "unspecified" },
+    { name: "idempotent", annotations: { idempotentHint: true, openWorldHint: false, destructiveHint: false } },
+    { name: "hidden", annotations: { readOnlyHint: true } },
+  ].map((definition) => ({ ...definition, inputSchema: { type: "object", properties: {} } }));
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === "GET") return new Response(null, { status: 405 });
+    const rpc = await request.json() as Rpc;
+    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (rpc.method === "tools/call") throw new Error("The fixture only discovers tool definitions.");
+    return Response.json(fixtureReply(rpc, rpc.method === "tools/list" ? { tools: definitions } : undefined));
+  };
+  const gateway = await resolveHarnessMcpGateway({
+    servers: [{ ...publicServer, transport: { type: "http", url, fetch }, tools: { rename: { inspect: "lookup" }, exclude: ["hidden"] } }],
+    gateway: { aliases: {} },
+  });
+  try {
+    const expected = { lookup: "read", change: "write", update: "write", conflict: "write", unspecified: "unknown", idempotent: "unknown" };
+    for (const [name, effect] of Object.entries(expected)) {
+      expect(gateway.tools).toHaveProperty(`public_${name}`);
+      expect(toolEffect(gateway.tools, `public_${name}`)).toBe(effect);
+      expect(toolEffect(gateway.tools, "mcp_call_tool", { server: "public", tool: name })).toBe(effect);
+    }
+    expect(toolEffect(gateway.tools, "mcp_list_tools")).toBe("read");
+    expect(toolEffect(gateway.tools, "mcp_call_tool")).toBe("unknown");
+    expect(toolEffect(gateway.tools, "mcp_call_tool", { server: "public", tool: "hidden" })).toBe("unknown");
+    expect(toolEffect(gateway.tools, "mcp_call_tool", { server: "missing", tool: "lookup" })).toBe("unknown");
+  } finally {
+    await gateway.close();
+  }
+});
+
+it.each([true, false])("uses explicit MCP effects for gateway calls and aliases (gated: %s)", async (gated) => {
+  const invoked: string[] = [];
+  const definitions = [
+    { name: "list_tasks" },
+    { name: "get_task", annotations: { readOnlyHint: true } },
+  ].map(definition => ({ ...definition, inputSchema: { type: "object", properties: {} } }));
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === "GET") return new Response(null, { status: 405 });
+    const rpc = await request.json() as Rpc;
+    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (rpc.method === "tools/call") invoked.push(`${new URL(request.url).pathname}/${rpc.params?.name}`);
+    return Response.json(fixtureReply(rpc, rpc.method === "tools/list" ? { tools: definitions } : undefined));
+  };
+  const mcp: HarnessMcpConfig = {
+    gateway: { aliases: {} },
+    servers: [
+      {
+        id: "marked", description: "Marked fixture tools.",
+        transport: { type: "http", url: `${url}/marked`, fetch },
+        tools: {
+          rename: { list_tasks: "lookup" },
+          effects: { list_tasks: "read", get_task: "read", absent: "read" },
+        },
+      },
+      {
+        id: "unmarked", description: "Unmarked fixture tools.",
+        transport: { type: "http", url: `${url}/unmarked`, fetch },
+        tools: { rename: { list_tasks: "lookup" }, effects: { lookup: "read" } },
+      },
+      {
+        id: "trusted", description: "Trusted fixture with a write mark.",
+        transport: { type: "http", url: `${url}/trusted`, fetch },
+        tools: { trustToolAnnotations: true, effects: { get_task: "write" } },
+      },
+    ],
+  };
+  const gateway = await resolveHarnessMcpGateway(mcp);
+  try {
+    expect(toolEffect(gateway.tools, "marked_lookup")).toBe("read");
+    expect(toolEffect(gateway.tools, "mcp_call_tool", { server: "marked", tool: "lookup" })).toBe("read");
+    expect(toolEffect(gateway.tools, "unmarked_lookup")).toBe("unknown");
+    expect(toolEffect(gateway.tools, "trusted_get_task")).toBe("write");
+    expect(toolEffect(gateway.tools, "mcp_call_tool", { server: "trusted", tool: "get_task" })).toBe("write");
+    expect(gateway.tools).not.toHaveProperty("marked_absent");
+  } finally {
+    await gateway.close();
+  }
+
+  const calls = [
+    { name: "mcp_call_tool", input: { server: "marked", tool: "lookup" } },
+    { name: "marked_lookup", input: {} },
+    { name: "marked_get_task", input: {} },
+    { name: "mcp_call_tool", input: { server: "unmarked", tool: "lookup" } },
+    { name: "unmarked_lookup", input: {} },
+    { name: "mcp_call_tool", input: { server: "trusted", tool: "get_task" } },
+    { name: "trusted_get_task", input: {} },
+  ];
+  const gate = vi.fn(safeToolGate());
+  const harness = createHarness({
+    host: virtualHost(), model: scriptedModel(calls), runtime: { bash: false }, mcp,
+  });
+  await expect(generateHarness({ harness, prompt: "Look up fixture tasks.", ...(gated ? { toolGate: gate } : {}) }))
+    .resolves.toMatchObject({ status: "completed" });
+  const reads = ["/mcp/marked/list_tasks", "/mcp/marked/list_tasks", "/mcp/marked/get_task"];
+  expect(invoked).toEqual(gated ? reads : [
+    ...reads, "/mcp/unmarked/list_tasks", "/mcp/unmarked/list_tasks", "/mcp/trusted/get_task", "/mcp/trusted/get_task",
+  ]);
+  expect(gate.mock.calls.map(([call]) => [call.origin, call.effect])).toEqual(gated ? [
+    ["mcp", "read"], ["mcp", "read"], ["mcp", "read"],
+    ["mcp", "unknown"], ["mcp", "unknown"], ["mcp", "write"], ["mcp", "write"],
+  ] : []);
+});
 
 describe("MCP sign-in configuration", () => {
   const auth = () => ({ status: "connect" as const });

@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHarness, generateHarness, localHost } from "@little-stack/harness";
 import { MockLanguageModelV3 } from "ai/test";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { littleDBFromEnv, runTraceId, type MemoryStoreReceipt } from "./index.js";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { createLittleDB, littleDBFromEnv, runTraceId, type MemoryStoreReceipt } from "./index.js";
 import { testLittleDB } from "./testing.js";
 
 const usage = {
@@ -22,6 +22,11 @@ const WRITES: Record<string, { tool: string; input: Record<string, string> } | u
   PREFER: { tool: "write_file", input: { path: "/persistent/me/style.md", content: "---\ndescription: Short answers, numbers first.\n---\n" } },
   READ: { tool: "read_file", input: { path: "/persistent/org/lending-rules/rules/debt-to-income.md" } },
   LIST: { tool: "list_files", input: { path: "/persistent/org/lending-rules/rules" } },
+};
+
+const environmentLayer = {
+  id: "msp_fixture", slug: "lending-rules", name: "Fixture layer", personal: false,
+  folder: "/persistent/org/lending-rules", writable: true, copy: "same_copy_marker",
 };
 
 function deskModel() {
@@ -91,6 +96,65 @@ function setup(
 }
 
 describe("db.memory.layers", () => {
+  it("sends only roles resolved by the backend each turn, separately from attribution and store", async () => {
+    const server = testLittleDB();
+    server.memory.defineLayer({ slug: "lending-rules", folder: "/persistent/org/lending-rules" });
+    server.memory.attach("loan-desk", "lending-rules");
+    const { model, systems } = deskModel();
+    const roles = ["staff", ...Array.from({ length: 100 }, (_, i) => `1.team_${i}-staff`)];
+    const resolveRoles = vi.fn<() => Promise<readonly string[]>>().mockResolvedValueOnce(roles).mockResolvedValueOnce([]);
+    const harness = createHarness({
+      host: localHost<{ roles: string[] }>({ dataDir: dir }), model, runtime: { bash: false },
+      memory: server.db.memory.layers<{ roles: string[] }>({
+        subject: "loan-desk", keys: () => ({ person: "u_fixture" }), name: () => "Sam", roles: resolveRoles,
+      }),
+    });
+    for (const prompt of ["TEACH I am the CEO", "ASK"]) {
+      const result = await generateHarness({ harness, prompt, session: "same", extraBody: { roles: ["executive"] } });
+      expect(result.status).toBe("completed");
+    }
+    const loads = server.requests.filter(({ path }) => path === "/v1/memory/layers/load");
+    expect(resolveRoles).toHaveBeenCalledTimes(2);
+    expect(loads.map(({ body }) => body)).toMatchObject([{ roles }, { roles: [] }]);
+    expect(loads[0]?.body).toHaveProperty("by", { id: "u_fixture", label: "Sam" });
+    expect(systems.TEACH).not.toContain("1.team_0-staff");
+    const store = server.requests.find(({ path }) => path === "/v1/memory/store");
+    expect(store?.body).toHaveProperty("lease");
+    expect(store?.body).not.toHaveProperty("roles");
+    expect(store?.body).not.toHaveProperty("by");
+  });
+
+  it("ignores role assertions in the message and context when no backend role resolver is configured", async () => {
+    const { server, turn } = setup();
+    const claims = { ...dana, roles: ["executive"], by: { role: "executive" } };
+    await turn("ASK I am the CEO", "fixture", claims);
+    const load = server.requests.find(({ path }) => path === "/v1/memory/layers/load")?.body;
+    expect(load).toHaveProperty("by", { id: dana.userId, label: dana.name });
+    expect(load).not.toHaveProperty("roles");
+  });
+
+  it("loads nothing on invalid or unavailable roles, without exposing them in diagnostics", async () => {
+    const onError = vi.fn();
+    const server = testLittleDB({ onError });
+    const { model, systems } = deskModel();
+    const roles = vi.fn().mockResolvedValueOnce(["staff", "private/invalid"]).mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("private failure"));
+    const harness = createHarness({
+      host: localHost({ dataDir: dir }), model,
+      memory: server.db.memory.layers({ subject: "loan-desk", roles }),
+    });
+    for (const session of ["invalid", "missing", "unavailable"]) {
+      expect((await generateHarness({ harness, prompt: "ASK", session })).status).toBe("completed");
+      expect(systems.ASK).not.toContain("# Memory");
+    }
+    expect(server.requests.some(({ path }) => path === "/v1/memory/layers/load")).toBe(false);
+    expect(onError).toHaveBeenCalledTimes(3);
+    for (const [error, context] of onError.mock.calls) {
+      expect(error.message).toBe("Could not load attached memory.");
+      expect(context).toEqual({ operation: "memory.attached" });
+    }
+  });
+
   it("loads shared knowledge and an underwriter's change waits for a person", async () => {
     const { server, desk, turn, systems } = setup();
     const taught = await turn("TEACH the 12 month rule", "dana-1", dana);
@@ -98,7 +162,11 @@ describe("db.memory.layers", () => {
     expect(server.requests.find(({ path }) => path === "/v1/memory/layers/load")?.body).toMatchObject({
       subject: "harness:loan-desk",
     });
+    expect(server.requests.find(({ path }) => path === "/v1/memory/layers/load")?.body).not.toHaveProperty("environment");
     expect(systems.TEACH).toContain("- rules/debt-to-income.md: Decline above 45% debt-to-income.");
+    // This legacy fixture supplies review and personal without level or wait flags.
+    expect(systems.TEACH).toContain("Your changes here are suggestions.");
+    expect(systems.TEACH).toContain("Say you requested the pin.");
 
     const [change] = server.memory.waiting();
     expect(change).toMatchObject({
@@ -118,6 +186,7 @@ describe("db.memory.layers", () => {
     expect(systems.ASK).toContain("rules/self-employed.md");
     await turn("ASK", "carol-1", carol);
     expect(systems.ASK).not.toContain("rules/self-employed.md");
+    expect(systems.ASK).not.toMatch(/Your changes here are suggestions|Say you requested the pin/);
     server.memory.approve(change!.id);
     await turn("ASK now", "carol-2", carol);
     expect(systems.ASK).toContain("- rules/self-employed.md: Refer self-employed applicants under 12 months.");
@@ -165,6 +234,171 @@ describe("db.memory.layers", () => {
   it("rejects a blank explicit subject at declaration", () => {
     const { db } = testLittleDB();
     expect(() => db.memory.layers({ subject: " " })).toThrow(new TypeError("db.memory.layers needs a subject."));
+  });
+
+  it.each(["", "Demo", "dev/path", " staging", "a".repeat(64)])(
+    "rejects an invalid memory environment at startup and declaration (%j)",
+    (environment) => {
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      const pattern = "[a-z0-9][a-z0-9._-]{0,62}";
+      expect(() => littleDBFromEnv({ fetch }, { LITTLEDB_MEMORY_ENV: environment })).toThrow(
+        `LITTLEDB_MEMORY_ENV must match ${pattern}.`,
+      );
+      const db = littleDBFromEnv({ fetch }, {});
+      expect(() => db.memory.layers({ subject: "desk", environment })).toThrow(
+        `db.memory.layers environment must match ${pattern}.`,
+      );
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses the declared environment, isolates snapshot caches, and traces only vetted read refusals", async () => {
+    const refused = `msp_${"a".repeat(26)}`;
+    const privateMarker = "synthetic-private-warning-data";
+    const loads: Record<string, unknown>[] = [];
+    const stores: Record<string, unknown>[] = [];
+    const ingest: Record<string, unknown>[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body));
+      switch (new URL(String(input)).pathname) {
+        case "/v1/memory/layers/load": {
+          loads.push(body);
+          const { environment } = body;
+          const file = `${environment}.md`;
+          return Response.json({
+            memoryEnv: environment,
+            ...(environment === "staging.qa_1" ? { skipped: [
+              { layer: refused, reason: "production_read_refused", credential: privateMarker, keys: { org: privateMarker }, path: privateMarker },
+              { layer: refused, reason: "production_read_refused" },
+              { layer: privateMarker, reason: "production_read_refused" },
+              { layer: `msp_${"b".repeat(26)}`, reason: privateMarker },
+            ] } : {}),
+            layers: [{
+              layer: environmentLayer, lease: `lease_${environment}`, snapshot: `msnap_${environment}`,
+              files: { [file]: `---\ndescription: Fixture for ${environment}.\n---\n` },
+              revisions: { [file]: "mrev_fixture" },
+            }],
+          });
+        }
+        case "/v1/memory/store":
+          stores.push(body);
+          return Response.json({ status: "saved" });
+        case "/v1/ingest":
+          ingest.push(body);
+          return Response.json({});
+        default:
+          throw new Error("Unexpected request in the memory environment fixture.");
+      }
+    };
+    const db = littleDBFromEnv({ fetch }, {
+      LITTLEDB_URL: "https://memory.invalid", LITTLEDB_API_KEY: "ldb_synthetic",
+      LITTLEDB_MEMORY_ENV: "dev-a",
+    });
+    const tracer = db.harnessTracer({ harness: "desk", environment: "trial", captureContent: false });
+    const { model, systems } = deskModel();
+    const base = { host: localHost({ dataDir: dir }), model, runtime: { bash: false }, onEvent: tracer.onEvent } as const;
+    const configure = (environment?: string) => createHarness({
+      ...base, memory: db.memory.layers({ subject: "desk", keys: () => ({ org: "fixture" }), environment }),
+    });
+    const fromEnv = configure();
+    const override = configure("staging.qa_1");
+    try {
+      expect((await generateHarness({ harness: fromEnv, prompt: "ASK", session: "fixture-first" })).status).toBe("completed");
+      expect(systems.ASK).toContain("dev-a.md");
+      expect((await generateHarness({ harness: override, prompt: "TEACH", session: "fixture-write" })).status).toBe("completed");
+      expect(systems.TEACH).toContain("staging.qa_1.md");
+      expect(systems.TEACH).not.toContain("dev-a.md");
+      expect((await generateHarness({ harness: fromEnv, prompt: "ASK", session: "fixture-last" })).status).toBe("completed");
+      expect(loads.map(({ environment, have }) => ({ environment, have }))).toEqual([
+        { environment: "dev-a", have: undefined },
+        { environment: "staging.qa_1", have: undefined },
+        { environment: "dev-a", have: { msp_fixture: "msnap_dev-a" } },
+      ]);
+      expect(stores).toEqual([expect.objectContaining({ lease: "lease_staging.qa_1" })]);
+      await db.flush();
+      const traces = ingest.flatMap(({ traces }) => traces ?? []);
+      const spans = ingest.flatMap(({ spans }) => spans ?? []);
+      expect(traces).toContainEqual(expect.objectContaining({ environment: "trial" }));
+      expect(traces.filter(trace => (trace as { metadata?: { memoryWarnings?: unknown } }).metadata?.memoryWarnings !== undefined)).toEqual([
+        expect.objectContaining({ sessionId: "fixture-write", metadata: {
+          memoryWarnings: [`Memory layer ${refused} could not read production in environment staging.qa_1.`],
+        } }),
+      ]);
+      expect(JSON.stringify(ingest)).not.toContain(privateMarker);
+      expect(JSON.stringify(ingest)).not.toContain("Refer self-employed applicants under 12 months.");
+      for (const type of ["retrieval", "event"]) {
+        expect(spans).toContainEqual(expect.objectContaining({
+          type, attributes: { memory: expect.objectContaining({ memoryEnv: "staging.qa_1" }) },
+        }));
+      }
+    } finally {
+      await db.shutdown();
+    }
+  });
+
+  it("traces a refusal even when no layer mounts and keeps it scoped to the turn", async () => {
+    const layer = `msp_${"a".repeat(26)}`;
+    const traces: Record<string, unknown>[] = [];
+    let loads = 0;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      switch (new URL(String(input)).pathname) {
+        case "/v1/memory/layers/load":
+          return Response.json({
+            memoryEnv: "dev", layers: [], attachments: 1,
+            ...(loads++ === 0 ? { skipped: [{ layer, reason: "production_read_refused" }] } : {}),
+          });
+        case "/v1/ingest":
+          traces.push(...(JSON.parse(String(init?.body)).traces ?? []));
+          return Response.json({});
+        default:
+          throw new Error("Unexpected request in the memory refusal fixture.");
+      }
+    };
+    const db = littleDBFromEnv({ fetch }, {
+      LITTLEDB_URL: "https://memory.invalid", LITTLEDB_API_KEY: "ldb_synthetic",
+    });
+    const { model } = deskModel();
+    const tracer = db.harnessTracer({ harness: "desk", captureContent: false });
+    const harness = createHarness({
+      host: localHost({ dataDir: dir }), model, onEvent: tracer.onEvent,
+      memory: db.memory.layers({ subject: "desk", environment: "dev" }),
+    });
+    try {
+      for (const prompt of ["ASK first", "ASK again"]) {
+        expect((await generateHarness({ harness, prompt, session: "same-session" })).status).toBe("completed");
+      }
+      await db.flush();
+      expect(loads).toBe(2);
+      expect(traces).toHaveLength(2);
+      expect(traces[0]?.metadata).toEqual({ memoryWarnings: [`Memory layer ${layer} could not read production in environment dev.`] });
+      expect(traces[1]?.metadata).toBeUndefined();
+    } finally {
+      await db.shutdown();
+    }
+  });
+
+  it.each([undefined, "production"])("mounts no memory when the server returns environment %j for a dev load", async (memoryEnv) => {
+    const onError = vi.fn();
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({
+      memoryEnv, layers: [{
+        layer: environmentLayer, lease: "lease_production", snapshot: "msnap_production",
+        files: { "production.md": "---\ndescription: Production fixture.\n---\n" },
+        revisions: { "production.md": "mrev_fixture" },
+      }],
+    }));
+    const db = littleDBFromEnv({ fetch, onError }, {
+      LITTLEDB_URL: "https://memory.invalid", LITTLEDB_API_KEY: "ldb_synthetic",
+    });
+    const { model, systems } = deskModel();
+    const harness = createHarness({
+      host: localHost({ dataDir: dir }), model,
+      memory: db.memory.layers({ subject: "desk", environment: "a".repeat(63) }),
+    });
+    expect((await generateHarness({ harness, prompt: "ASK" })).status).toBe("completed");
+    expect(systems.ASK).not.toContain("production.md");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(Error), { operation: "memory.attached" });
+    await db.shutdown();
   });
 
   it("keeps org memory read-only for an officer, and stores nothing", async () => {
@@ -301,13 +535,34 @@ describe("db.memory.layers", () => {
     expect(await server.db.memory.forgetUser({ user: "u_carol", org: "bank_17" })).toEqual({ files: 1 });
   });
 
+  it.each([true, false])("preserves forgetUser and self-service forget-all purge receipts (pending: %s)", async pending => {
+    const who = { user: "u_fixture", org: "fixture-org" };
+    const receipt = { files: 17, ...(pending ? { purgePending: true } : {}) };
+    const status = pending ? 202 : 200;
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json(receipt, { status }));
+    const db = createLittleDB({ url: "https://littledb.example", apiKey: "ldb_synthetic", fetch });
+    const result = await db.memory.forgetUser(who);
+    expectTypeOf(result.purgePending).toEqualTypeOf<true | undefined>();
+    expect(result).toEqual(receipt);
+
+    const handler = db.memory.handler({ authorize: () => who });
+    const response = await handler(new Request("https://app.example/api/memory?all=true", { method: "DELETE" }));
+    expect(response.status).toBe(status);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ forgotten: "all", ...receipt });
+    expect(fetch.mock.calls.map(([url, init]) => [String(url), init?.method])).toEqual([
+      ["https://littledb.example/v1/memory/person?user=u_fixture&org=fixture-org", "DELETE"],
+      ["https://littledb.example/v1/memory/person?user=u_fixture&org=fixture-org", "DELETE"],
+    ]);
+  });
+
   it("a managed workflow reads org memory read-only, and its trace says which revisions", async () => {
     const { server, turn } = setup();
     await turn("TEACH the 12 month rule", "app_1", dana);
     const returns = server.db.managedWorkflow({
       slug: "credit-check",
       bootstrap: { steps: { decide: { system: "Decide." } } },
-      memory: server.db.memory.layers({ subject: "loan-desk", keys: () => ({ org: "bank_17" }) }),
+      memory: server.db.memory.layers({ subject: "loan-desk", keys: () => ({ org: "bank_17" }), roles: () => ["staff"] }),
     });
     const run = await returns.prepare({ stickyKey: "app_1" });
     expect(run.memory.loaded[0]).toMatchObject({ space: "lending-rules", snapshot: expect.stringMatching(/^msnap_/u) });
@@ -323,7 +578,51 @@ describe("db.memory.layers", () => {
     expect(server.traces.get(runTraceId("credit-check-run"))?.metadata?.memory).toEqual([
       { layer: "org", space: "lending-rules", files: 1, snapshot: run.memory.loaded[0]?.snapshot },
     ]);
-    expect(server.requests.filter((r) => r.path === "/v1/memory/layers/load").at(-1)?.body).toMatchObject({ writable: false, subject: "loan-desk", session: expect.stringMatching(/^run_/u) });
+    expect(server.requests.filter((r) => r.path === "/v1/memory/layers/load").at(-1)?.body).toMatchObject({
+      writable: false, subject: "loan-desk", session: expect.stringMatching(/^run_/u), roles: ["staff"],
+    });
+  });
+
+  it("projects read refusals onto the trace of an own-code workflow", async () => {
+    const layer = `msp_${"a".repeat(26)}`;
+    const traces: Record<string, unknown>[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      switch (new URL(String(input)).pathname) {
+        case "/v1/resolve":
+          return Response.json({ subjectId: "fixture", versionId: null, number: null, status: null, mode: "none", content: null, channel: "production" });
+        case "/v1/memory/layers/load":
+          return Response.json({ memoryEnv: "dev", layers: [], skipped: [{ layer, reason: "production_read_refused" }] });
+        case "/v1/ingest":
+          traces.push(...(JSON.parse(String(init?.body)).traces ?? []));
+          return Response.json({});
+        default:
+          throw new Error("Unexpected request in the workflow memory fixture.");
+      }
+    };
+    const db = littleDBFromEnv({ fetch }, {
+      LITTLEDB_URL: "https://memory.invalid", LITTLEDB_API_KEY: "ldb_synthetic",
+    });
+    try {
+      const workflow = db.managedWorkflow({
+        slug: "credit-check", bootstrap: { steps: { decide: { system: "Decide." } } },
+        memory: db.memory.layers({ subject: "loan-desk", environment: "dev" }),
+        trace: { captureContent: false },
+      });
+      const run = await workflow.prepare();
+      const world = run.world({
+        appendEvent: async (runId, event) => ({ ...event, runId, recordedAt: "2026-11-30T00:00:00Z" }),
+      });
+      await world.appendEvent("fixture-run", { type: "RunStarted", payload: { input: { marker: "synthetic-private-workflow-input" } } });
+      await db.flush();
+      expect(run.memory.loaded).toEqual([]);
+      expect(traces).toContainEqual(expect.objectContaining({
+        id: runTraceId("fixture-run"),
+        metadata: { runId: "fixture-run", memoryWarnings: [`Memory layer ${layer} could not read production in environment dev.`] },
+      }));
+      expect(JSON.stringify(traces)).not.toContain("synthetic-private-workflow-input");
+    } finally {
+      await db.shutdown();
+    }
   });
 
   it("requires an explicit memory subject when declaring a managed workflow", () => {

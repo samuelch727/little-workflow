@@ -21,6 +21,7 @@ import { skill } from "../skills/skill.js";
 import { withTempDir } from "../test/temp.js";
 import type { HarnessEvent } from "../types.js";
 import { generateHarness } from "./generate-harness.js";
+import { resumeParked } from "./resume-parked.js";
 
 const mcpResolverMock = vi.hoisted(() => ({
   resolveHarnessMcpGateway: vi.fn(),
@@ -512,7 +513,7 @@ describe("generateHarness", () => {
         "await_tasks",
         "set_task_wakeup",
       ]));
-      expect(seenToolNames).not.toContain("cancel_task");
+      expect(seenToolNames).toEqual(expect.arrayContaining(["check_task", "cancel_task"]));
     });
   });
 
@@ -570,6 +571,43 @@ describe("generateHarness", () => {
       await expect(host.durable!.continuations.get(result.continuationId)).resolves.toMatchObject({
         parkedToolCallIds: ["tool_await"],
       });
+    });
+  });
+
+  it("lets the model await a running bash command and resume with its ordinary output", async () => {
+    await withTempDir(async (dir) => {
+      const host = localHost({ dataDir: dir, sandbox: "in-process" });
+      let calls = 0;
+      const model = new MockLanguageModelV3({
+        doGenerate: async (request) => {
+          calls += 1;
+          const response = { usage, warnings: [] };
+          if (calls === 1) {
+            return {
+              ...response,
+              content: [{ type: "tool-call", toolCallId: "run", toolName: "bash", input: '{"command":"sleep 0.5; printf complete"}' }],
+              finishReason: { unified: "tool-calls", raw: "tool-calls" },
+            };
+          }
+          if (calls === 2) {
+            expect(JSON.stringify(request.prompt)).toContain('"status":"running"');
+            return {
+              ...response,
+              content: [{ type: "tool-call", toolCallId: "wait", toolName: "await_tasks", input: '{"taskIds":["task_1"],"mode":"all"}' }],
+              finishReason: { unified: "tool-calls", raw: "tool-calls" },
+            };
+          }
+          expect(JSON.stringify(request.prompt)).toContain('"stdout":"complete"');
+          return {
+            ...response, content: [{ type: "text", text: "done" }], finishReason: { unified: "stop", raw: "stop" },
+          };
+        },
+      });
+      const harness = createHarness({ host, model, runtime: { codeRuns: { capMs: 5_000, checkInMs: 20 } } });
+      await expect(generateHarness({ harness, session: "bash-task", prompt: "Run the sample." }))
+        .resolves.toMatchObject({ status: "parked", pending: { taskIds: ["task_1"] } });
+      await expect(resumeParked({ harness, sessionId: "bash-task" }))
+        .resolves.toMatchObject({ failed: [], resumed: [{ result: { status: "completed", text: "done" } }] });
     });
   });
 

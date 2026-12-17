@@ -1,11 +1,16 @@
 import { wrapLanguageModel, type LanguageModel, type LanguageModelUsage, type PrepareStepFunction } from "ai";
 import { HarnessInputError } from "../errors.js";
 import { sha256Digest } from "../events/durability.js";
-import type { HarnessOrchestrationServices } from "../types.js";
-import { budgetUncertain } from "../local-host/turn-budget-ledger.js";
+import type { HarnessHost, HarnessOrchestrationServices } from "../types.js";
+import { budgetUncertain, checkModelAdmission } from "../local-host/turn-budget-ledger.js";
 import { isKnownBudgetUsage } from "./turn-budget.js";
-import type { HarnessTurnBudgetRef } from "./turn-budget.js";
+import type { HarnessTurnBudgetLedger, HarnessTurnBudgetRef } from "./turn-budget.js";
+import { combineToolSignals } from "./tool-budget.js";
 import type { HarnessTurnLimits } from "./turn-limits.js";
+
+// A cancelled stream can release the session while its priced receipt is still
+// being written. A retry creates new middleware, even on the same host.
+const pendingWrites = new WeakMap<HarnessTurnBudgetLedger, Map<string, Set<Promise<void>>>>();
 
 export async function logicalTurnBudget(input: {
   readonly limits: HarnessTurnLimits | undefined;
@@ -17,12 +22,13 @@ export async function logicalTurnBudget(input: {
   readonly priorEvents: readonly { readonly type: string }[];
   readonly signal?: AbortSignal;
   readonly beforeInvocation?: () => void | Promise<void>;
+  readonly modelBilling?: HarnessHost["modelBilling"];
+  readonly withModelAttempt?: HarnessHost["withModelAttempt"];
 }) {
   const active = input.limits?.accounting === "logical-turn";
   if (!active && input.budgetRef === undefined) return undefined;
   if (!active) budgetUncertain("A resumed logical turn cannot downgrade its budget accounting mode.");
-  const ledger = input.services?.turnBudgets;
-  if (!ledger) budgetUncertain("Logical-turn limits require a host with turn-budget persistence.");
+  const ledger = input.services?.turnBudgets ?? budgetUncertain("Logical-turn limits require a host with turn-budget persistence.");
   const ref = input.budgetRef === undefined
     ? { version: "lh.turn-budget.v1", sessionId: input.sessionId, originRunId: input.runId } as const
     : input.budgetRef as HarnessTurnBudgetRef;
@@ -33,14 +39,121 @@ export async function logicalTurnBudget(input: {
     create: !input.resumed && !input.priorEvents.some(event => event.type === "harness.model.called" || event.type === "harness.model.responded"),
   });
   // Only the provider call's own rejection may be attested, and only by the host. An abort, an
-  // error inside a stream that began, or a stream without usage never reaches the hook.
-  const refuseIfAttested = async (error: unknown, occurrenceId: string, provider: { readonly provider: string; readonly modelId: string }) => {
-    const attest = limits.refusedBeforeEffect;
-    if (!attest || !ledger.refuse || input.signal?.aborted || isAbort(error)) return;
-    let refused = false;
-    try { refused = attest(error, { provider: provider.provider, modelId: provider.modelId }) === true; } catch { refused = false; }
-    if (refused) await ledger.refuse(ref, { occurrenceId });
-  };
+  // error inside a stream that began, or a stream without usage never reaches the verifier.
+  async function invoke<T>(occurrenceId: string, provider: { provider: string; modelId: string },
+    send: () => PromiseLike<T>, signal?: AbortSignal): Promise<T> {
+    const call = { provider: provider.provider, modelId: provider.modelId };
+    let started = false;
+    const once = async (verify?: (error: unknown) => boolean | undefined) => {
+      if (started) budgetUncertain("A model occurrence cannot dispatch twice.");
+      started = true;
+      await input.beforeInvocation?.();
+      signal?.throwIfAborted();
+      try { return await send(); }
+      catch (error) {
+        if (ledger.refuse && !signal?.aborted && !isAbort(error)) {
+          let refused = false;
+          try {
+            const decision = verify?.(error);
+            refused = decision === undefined ? limits.refusedBeforeEffect?.(error, call) === true : decision === true;
+          } catch { /* Missing evidence keeps the reservation held. */ }
+          if (refused && !signal?.aborted) await ledger.refuse(ref, { occurrenceId });
+        }
+        throw error;
+      }
+    };
+    return input.withModelAttempt && ledger.refuse
+      ? input.withModelAttempt({ ...call, occurrenceId }, once)
+      : once();
+  }
+  const key = JSON.stringify([ref.sessionId, ref.originRunId]);
+  const writes = pendingWrites.get(ledger) ?? new Map<string, Set<Promise<void>>>();
+  pendingWrites.set(ledger, writes);
+  function settleResponse(response: Parameters<HarnessTurnBudgetLedger["settle"]>[1], signal?: AbortSignal, billing?: Billing): Promise<void> {
+    // Only wait on actual writes. A bare reservation may be orphaned.
+    const pending = writes.get(key) ?? new Set<Promise<void>>();
+    writes.set(key, pending);
+    const settlement = Promise.resolve()
+      .then(async () => {
+        if (!billing) return ledger.settle(ref, response);
+        const debitMicros = await billing.confirmedDebit();
+        return ledger.settle(ref, { ...response, debitMicros, costUsd: Math.max(response.costUsd, debitMicros / 1e6) });
+      })
+      .finally(() => {
+        pending.delete(settlement);
+        if (!pending.size) writes.delete(key);
+      });
+    pending.add(settlement);
+    return waitForBudgetWrite(settlement, signal);
+  }
+  async function waitForParentSettlement(signal?: AbortSignal): Promise<void> {
+    while (writes.has(key)) {
+      const pending = writes.get(key)!;
+      await waitForBudgetWrite(Promise.all(pending).then(() => undefined), signal);
+    }
+    signal?.throwIfAborted();
+  }
+  async function reserve(provider: { provider: string; modelId: string }, signal?: AbortSignal, upperMicros?: number) {
+    await input.beforeInvocation?.();
+    while (limits.maxCostUsd !== undefined && writes.has(key)) {
+      await waitForParentSettlement(signal);
+      // A trusted guard may have changed during the write.
+      await input.beforeInvocation?.();
+    }
+    signal?.throwIfAborted();
+    return ledger.reserve(ref, { runId: input.runId, model: `${provider.provider}/${provider.modelId}`,
+      ...(upperMicros === undefined ? {} : { upperMicros }) });
+  }
+  type Billing = NonNullable<ReturnType<NonNullable<HarnessHost["modelBilling"]>>>;
+  async function dispatch<T>(handle: object, provider: { provider: string; modelId: string },
+    send: () => PromiseLike<T>, signal?: AbortSignal) {
+    const billing = limits.maxCostUsd === undefined ? undefined : input.modelBilling?.(handle);
+    if (!billing) {
+      const occurrenceId = await reserve(provider, signal);
+      return { occurrenceId, billing, result: await invoke(occurrenceId, provider, send, signal) };
+    }
+    if (!ledger.boundedDebits) budgetUncertain("The host ledger cannot enforce a model debit bound.");
+    let occurrenceId: string | undefined;
+    let requested = false;
+    let started = false;
+    const authorize = async (upperMicros: number) => {
+      if (!started || requested || !Number.isSafeInteger(upperMicros) || upperMicros <= 0)
+        budgetUncertain("Invalid or duplicate model hold.");
+      requested = true;
+      occurrenceId = await reserve(provider, signal, upperMicros);
+      await input.beforeInvocation?.();
+      signal?.throwIfAborted();
+      return occurrenceId;
+    };
+    await waitForParentSettlement(signal);
+    checkModelAdmission(await ledger.inspect(ref));
+    await input.beforeInvocation?.();
+    signal?.throwIfAborted();
+    try {
+      const result = await billing.run(authorize, async () => {
+        if (started) budgetUncertain("A model occurrence cannot dispatch twice.");
+        started = true;
+        return await send();
+      });
+      if (!occurrenceId) budgetUncertain("The provider bypassed model admission.");
+      return { occurrenceId, billing, result };
+    } catch (error) {
+      // Record an initial local refusal (or unknown transport failure) even
+      // when the gateway did not get as far as requesting a paid hold.
+      if (!requested && started) occurrenceId = await reserve(provider, signal, 0);
+      if (!occurrenceId || signal?.aborted || isAbort(error)) throw error;
+      const proof = billing.rejection(error);
+      if (proof === "refused") await ledger.refuse?.(ref, { occurrenceId });
+      else if (proof?.estimated === true && requested && !signal?.aborted) {
+        const { inputTokens, outputTokens, debitMicros } = proof;
+        const usage = knownUsage({ inputTokens: { total: inputTokens }, outputTokens: { total: outputTokens } });
+        const pricedModel = provider.modelId;
+        await settleResponse({ occurrenceId, estimated: true, debitMicros, costUsd: debitMicros / 1e6, usage, pricedModel,
+          responseDigest: responseDigest({ occurrenceId, estimated: true, debitMicros, usage, pricedModel }) });
+      }
+      throw error;
+    }
+  }
   const wrapped = new WeakMap<object, LanguageModel>();
   const wrapModel = (model: LanguageModel): LanguageModel => {
     if (typeof model !== "object" || model === null || !("doGenerate" in model) || !("doStream" in model)) budgetUncertain("Logical-turn budgets require a concrete provider model handle, including prepareStep model overrides.");
@@ -49,30 +162,18 @@ export async function logicalTurnBudget(input: {
     const metered = wrapLanguageModel({
       model: model as Parameters<typeof wrapLanguageModel>[0]["model"],
       middleware: {
-        async wrapGenerate({ doGenerate, model: provider }) {
-          await input.beforeInvocation?.();
-          input.signal?.throwIfAborted();
-          const occurrenceId = await ledger.reserve(ref, { runId: input.runId, model: `${provider.provider}/${provider.modelId}` });
-          await input.beforeInvocation?.();
-          input.signal?.throwIfAborted();
-          let result: Awaited<ReturnType<typeof doGenerate>>;
-          try { result = await doGenerate(); }
-          catch (error) { await refuseIfAttested(error, occurrenceId, provider); throw error; }
+        async wrapGenerate({ doGenerate, model: provider, params }) {
+          const signal = combineToolSignals(input.signal, params.abortSignal);
+          const { occurrenceId, billing, result } = await dispatch(model, provider, doGenerate, signal);
           const usage = knownUsage(result.usage);
           const pricedModel = priceIdentity(result.response?.modelId, provider.modelId);
           const costUsd = price(limits, pricedModel, usage);
-          await ledger.settle(ref, { occurrenceId, usage, costUsd, pricedModel, responseDigest: responseDigest({ usage, pricedModel, finishReason: result.finishReason, responseId: result.response?.id ?? null }) });
+          await settleResponse({ occurrenceId, usage, costUsd, pricedModel, responseDigest: responseDigest({ usage, pricedModel, finishReason: result.finishReason, responseId: result.response?.id ?? null }) }, undefined, billing);
           return result;
         },
-        async wrapStream({ doStream, model: provider }) {
-          await input.beforeInvocation?.();
-          input.signal?.throwIfAborted();
-          const occurrenceId = await ledger.reserve(ref, { runId: input.runId, model: `${provider.provider}/${provider.modelId}` });
-          await input.beforeInvocation?.();
-          input.signal?.throwIfAborted();
-          let result: Awaited<ReturnType<typeof doStream>>;
-          try { result = await doStream(); }
-          catch (error) { await refuseIfAttested(error, occurrenceId, provider); throw error; }
+        async wrapStream({ doStream, model: provider, params }) {
+          const signal = combineToolSignals(input.signal, params.abortSignal);
+          const { occurrenceId, billing, result } = await dispatch(model, provider, doStream, signal);
           let settled = false;
           let pricedModel = priceIdentity(undefined, provider.modelId);
           return { ...result, stream: result.stream.pipeThrough(new TransformStream({
@@ -82,7 +183,11 @@ export async function logicalTurnBudget(input: {
                 if (settled) budgetUncertain("The model stream produced more than one usage receipt.");
                 const usage = knownUsage(part.usage);
                 const costUsd = price(limits, pricedModel, usage);
-                await ledger.settle(ref, { occurrenceId, usage, costUsd, pricedModel, responseDigest: responseDigest({ usage, pricedModel, finishReason: part.finishReason }) });
+                // AI SDK starts dependent tools on model-call-end. Settle before forwarding
+                // the finish, so neither the ledger nor the child needs the other to run first.
+                await settleResponse({ occurrenceId, usage, costUsd, pricedModel,
+                  responseDigest: responseDigest({ usage, pricedModel, finishReason: part.finishReason }),
+                }, signal, billing);
                 settled = true;
               }
               controller.enqueue(part);
@@ -100,6 +205,8 @@ export async function logicalTurnBudget(input: {
   };
   return {
     ref,
+    ledger,
+    waitForParentSettlement,
     wrapModel,
     wrapPrepareStep(prepare: PrepareStepFunction<any> | undefined): PrepareStepFunction<any> {
       return async context => {
@@ -108,6 +215,22 @@ export async function logicalTurnBudget(input: {
       };
     },
   };
+}
+
+/** Cancellation ends the wait while the trusted write still accounts for observed spend. */
+async function waitForBudgetWrite(write: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (signal === undefined) return write;
+  let abort!: () => void;
+  try {
+    await Promise.race([write, new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+    })]);
+    signal.throwIfAborted();
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
 }
 
 function priceIdentity(reported: unknown, configured: string): string {
@@ -124,7 +247,7 @@ function price(limits: HarnessTurnLimits, model: string, usage: LanguageModelUsa
   return cost;
 }
 
-function knownUsage(raw: unknown): LanguageModelUsage {
+export function knownUsage(raw: unknown): LanguageModelUsage {
   const usage = raw as { inputTokens?: { total?: number; noCache?: number; cacheRead?: number; cacheWrite?: number }; outputTokens?: { total?: number; text?: number; reasoning?: number } } | undefined;
   const input = usage?.inputTokens;
   const output = usage?.outputTokens;
@@ -146,7 +269,8 @@ function isAbort(error: unknown): boolean { return error instanceof Error && (er
 function validCount(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
 
 /** Cancellation/required-record fences also apply without opting into persistent budgets. */
-export function modelInvocationGuard(input: { readonly signal?: AbortSignal; readonly beforeInvocation?: () => void | Promise<void>; readonly requireConcrete?: boolean }) {
+export function modelInvocationGuard(input: { readonly signal?: AbortSignal; readonly beforeInvocation?: () => void | Promise<void>;
+  readonly beforePrepare?: () => void | Promise<void>; readonly requireConcrete?: boolean }) {
   const wrapped = new WeakMap<object, LanguageModel>();
   const guard = async () => { await input.beforeInvocation?.(); input.signal?.throwIfAborted(); };
   const wrapModel = (model: LanguageModel): LanguageModel => {
@@ -167,7 +291,10 @@ export function modelInvocationGuard(input: { readonly signal?: AbortSignal; rea
     wrapPrepareStep(prepare: PrepareStepFunction<any> | undefined): PrepareStepFunction<any> {
       return async context => {
         const result = await prepare?.(context);
-        await guard();
+        if (input.beforePrepare) {
+          await input.beforePrepare();
+          input.signal?.throwIfAborted();
+        } else await guard();
         return result?.model === undefined ? result : { ...result, model: wrapModel(result.model) };
       };
     },

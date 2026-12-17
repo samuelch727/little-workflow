@@ -167,10 +167,16 @@ See [Experiments and the eval worker](/docs/littledb/experiments) to add items a
 | `GET /v1/proposals` | `read` | List proposals. Filter by subject, status or tab. |
 | `GET /v1/proposals/:id` | `read` | Read a proposal and the issues it addresses. |
 | `POST /v1/proposals` | `write` | Send `subject`, `title` and either full `candidate` content or top-level `changes`. You can associate evidence and issues. |
+| `POST /v1/review/proposals` | `write` | File a reviewer proposal. Include a `reviewRunId` to link it to a run. |
 | `GET /v1/issues` | `read` | List issues by subject, severity or state. |
 | `GET /v1/issues/:ref` | `read` | Read an issue by ID or number, with its runs and fixes. |
 | `POST /v1/issues` | `write` | Send `subject` and `title`. You can add a `summary`, `severity` and `traceIds` from the same subject. |
 | `PATCH /v1/issues/:ref` | `write` | Edit issue details, such as its title, summary or severity. |
+
+Use `littledb review propose proposal.json [--run <reviewRunId>]` to file a reviewer proposal and
+`littledb review proposal <id>` to check it. A proposal can include a `brief` with a one-line
+`problem`, the proposer's `counts` by group (each with `label`, `failing` and `of`), and a one-line
+`risk`. The CLI pairs each concern in `review.risks` with its title in `review.riskTitles` when supplied.
 
 Create an issue for an existing harness. You’ll get `201` and the issue object.
 
@@ -215,6 +221,29 @@ curl --fail-with-body --silent --show-error \
 ```
 
 You’ll see the agent’s versions and branches when managed agents are configured. See [Connect a website](/docs/littledb/managed-agents/website) to send a chat message using the agent’s connection URL.
+
+## 9. Organization memory CLI parity
+
+These endpoints use the signed-in organization selected with `x-littledb-org`.
+The CLI sends its saved terminal credential. Organization management keys can
+read shared memory with `read` and change it with `manage`. Personal memory
+requires a browser-approved terminal sign-in. Project keys cannot use these routes.
+
+| Route | CLI equivalent |
+| --- | --- |
+| `GET /api/org/memory?part=general`, `?part=project&projectId=<id>`, or `?part=personal` | `org memory list` or `me memory list` |
+| `GET /api/org/memory/:memoryId` | `org memory show` or `me memory show` |
+| `POST /api/org/memory` with a save | `org memory add`, `org memory edit`, or `me memory edit` |
+| `POST /api/org/memory` with a removal | `org memory remove` or `me memory remove` |
+| `POST /api/org/memory/:memoryId/pin` | `org memory pin` or `org memory unpin` |
+| `GET /api/org/memory/:memoryId/history` | `org memory history` |
+| `POST /api/org/memory/:memoryId/restore` | `org memory restore` |
+| `POST /api/org/memory/pause` | `me memory pause` or `me memory resume` |
+
+For a project part, the CLI resolves the slug to a public project ID through
+`GET /api/org/projects`. Request decisions require a browser session. See
+[memory commands](/docs/littledb/cli#manage-ask-littledb-and-reviewer-memory) for
+command syntax and JSON output.
 
 ## Limits
 

@@ -209,6 +209,7 @@ function agents(
   launcher: TestLauncher,
   maxMembers: number,
   limitOverrides: Partial<{
+    joinWaitMs: number;
     maxMemberPageChanges: number;
     maxMemberPageBytes: number;
     maxMemberCursorBytes: number;
@@ -237,8 +238,6 @@ function agents(
       maxMembers,
       maxPromptBytes: 16,
       maxGroupPromptBytes: Math.max(maxMembers * 2, 1_024),
-      maxDeadlineMs: 60_000,
-      maxJoinWaitMs: 1_000,
       maxMemberPageChanges: 1_000,
       maxMemberPageBytes: 4 * 1_024 * 1_024,
       maxMemberCursorBytes: 256,
@@ -711,16 +710,17 @@ describe("paged Agent Group tools", () => {
         { ...baseLauncher, watchAgentGroupPage },
         2,
         ledger,
+        { maxMemberPageChanges: 2 },
       );
       await launch(groupTools.start_agent_group, 2);
 
       const first = await execute(groupTools.watch_agent_group, {
         groupRef,
-        pageSize: 2,
+        pageSize: 999,
       }, `jr-member-page-${backend}`);
       const replay = await execute(groupTools.watch_agent_group, {
         groupRef,
-        pageSize: 2,
+        pageSize: 999,
       }, `jr-member-page-${backend}`);
 
       expect(first).toEqual(replay);
@@ -729,6 +729,7 @@ describe("paged Agent Group tools", () => {
       expect(replayedPages[1]!.pageDigest).toBe(replayedPages[0]!.pageDigest);
       expect(projectionOutcomes).toEqual(["applied", "replayed"]);
       expect(first).toMatchObject({
+        pageSizeApplied: 2,
         aggregateVersion: 2,
         status: "running",
         memberPage: {
@@ -742,6 +743,7 @@ describe("paged Agent Group tools", () => {
         },
       });
       expect(watchAgentGroupPage).toHaveBeenCalledTimes(2);
+      expect(watchAgentGroupPage.mock.calls[0]![0].maximumChanges).toBe(2);
       expect(await ledger.getAgentGroupPageState?.({ sessionId: "paged-session", groupRef }))
         .toMatchObject({ aggregateVersion: 2, groupStatus: "running", aggregate: runningAggregate(2) });
     },
@@ -2685,7 +2687,12 @@ describe("paged Agent Group tools", () => {
       .toMatchObject({ outcome: "conflict", operationRef: result.operationRef });
   });
 
-  it("returns a durable pending join reference without inventing a deadline result", async () => {
+  it.each([
+    { limits: {}, wait: {}, beginWait: 300_000, continuationWait: 300_000 },
+    { limits: { joinWaitMs: 12_000 }, wait: { maxWaitMs: 10 }, beginWait: 10, continuationWait: 12_000 },
+  ])("returns a durable pending join reference after a $beginWait ms wait", async ({
+    limits, wait, beginWait, continuationWait,
+  }) => {
     const pendingRefs = new Map<string, string>();
     const joinAgentGroupPage = vi.fn(async (request: Parameters<NonNullable<
       TestLauncher["joinAgentGroupPage"]
@@ -2762,12 +2769,12 @@ describe("paged Agent Group tools", () => {
       });
     });
     const { launcher } = pagedLauncher(1, { joinAgentGroupPage });
-    const groupTools = tools(launcher, 1, createInMemoryTaskLedger());
+    const groupTools = tools(launcher, 1, createInMemoryTaskLedger(), limits);
     await launch(groupTools.tools.start_agent_group, 1);
 
     const first = await execute(groupTools.tools.join_agent_group, {
       groupRef,
-      maxWaitMs: 10,
+      ...wait,
     }, "pending-join-begin");
     expect(first).toMatchObject({
       status: "queued",
@@ -2794,6 +2801,9 @@ describe("paged Agent Group tools", () => {
     }, "pending-join-continue");
     expect(replay.operation).toEqual(continued.operation);
     expect(joinAgentGroupPage).toHaveBeenCalledTimes(3);
+    expect(joinAgentGroupPage.mock.calls.map(([request]) => request.maxWaitMs)).toEqual([
+      beginWait, continuationWait, continuationWait,
+    ]);
     expect(joinAgentGroupPage).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({

@@ -9,12 +9,12 @@ Your `HarnessAgentGroupLauncher` adapter can target any runtime that implements 
 
 This separation keeps the model-facing surface stable while the execution layer can scale independently.
 The five generated names remain reserved for user tools, but they appear in the resolved manifest and model
-toolset only when `agents` is configured.
+toolset only when `agentGroups` is configured.
 
 > **Experimental entry point.** The launcher port, its request and result types, the
 > `HarnessAgentGroup*Error` classes, the protocol-version constants and the task-ledger projection types
 > come from `@little-stack/harness/agents`, which may change between alpha releases. App code that only
-> passes a ready-made launcher (for example Little Compute's) to `createHarness({ agents })` needs nothing
+> passes a ready-made launcher (for example Little Compute's) to `createHarness({ agentGroups })` needs nothing
 > from it; `HarnessAgentGroupsOptions` is exported from the root.
 >
 > The three error classes extend `LittleHarnessError`, so one `instanceof LittleHarnessError` check
@@ -38,7 +38,7 @@ const launcher: HarnessAgentGroupLauncher = {
 const harness = createHarness({
   host: localHost(),
   model,
-  agents: {
+  agentGroups: {
     launcher,
     profiles: [{
       handle: "repo-worker",
@@ -72,8 +72,6 @@ const harness = createHarness({
       maxMembers: 32,
       maxPromptBytes: 65_536,
       maxGroupPromptBytes: 2_097_152,
-      maxDeadlineMs: 3_600_000,
-      maxJoinWaitMs: 30_000,
     },
   },
 });
@@ -321,10 +319,23 @@ matching verifier/check-set handles, and a bounded timestamp. Bare booleans, mis
 under other policies are rejected. Receipt material stays internal; the model sees only derived
 `verified: true`. Join `terminal`/`deadline` dispositions are also checked against actual member state.
 
-`join_agent_group` waits only for `maxWaitMs` within the configured ceiling. It returns the bounded snapshot or
-aggregate/change page;
-it does not invent an implicit cross-turn continuation. Use the launcher/scheduler and session integration for
-durable wakeups that must outlive a turn.
+`join_agent_group` waits up to `maxWaitMs` for a recheck. Omit it to use
+`agents.limits.joinWaitMs`, which defaults to 300,000 ms (five minutes). Pass
+`0` to check immediately. A paged join continuation uses the configured wait
+while reading the existing operation. Little Compute caps each wire wait at five minutes.
+The children keep running when a wait expires. Use `watch_agent_group` to check
+progress and `cancel_agent_group` to stop children. Use the launcher/scheduler
+and session integration for durable wakeups that must outlive a turn.
+
+Harness omits `deadlineAt` and `onDeadline` from model starts. Managed Little
+Compute uses the parent sandbox lease expiry pinned in its materialization
+plan. The host cancels remaining children at that expiry. A join's `maxWaitMs`
+only controls when the caller gets progress.
+
+If a start exceeds `maxMembers`, Harness starts the first members in order and
+reports `memberLimitApplied`. Paged calls that ask for more changes than
+`maxMemberPageChanges` report `pageSizeApplied`. A workspace result reports
+`workspaceTruncated` when member outcomes exceed its response byte budget.
 
 Atomic start-binding and full observation-projection methods are optional task-ledger capabilities. Existing
 custom orchestration services remain compatible while `agents` is absent; configuring `agents` requires both.

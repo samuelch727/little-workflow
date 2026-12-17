@@ -40,12 +40,13 @@ export function runPlanFromEvents(
   options: { readonly workflowVersionId: string; readonly fixedPlan: boolean },
 ): RunPlan {
   const decision = [...events].reverse().find((event) => event.type === "PlannerReuseDecisionRecorded")?.payload;
-  const plannerCalled = !options.fixedPlan && events.some((event) => event.type === "PlannerStarted");
+  const keptPlan = events.some(event => event.type === "RunStarted" && event.payload.keptPlan === true);
+  const plannerCalled = !keptPlan && !options.fixedPlan && events.some((event) => event.type === "PlannerStarted");
   const rationale = typeof decision?.rationale === "string" ? decision.rationale : undefined;
   const previousWorkflowVersionId = typeof decision?.candidateWorkflowVersionId === "string"
     ? decision.candidateWorkflowVersionId
     : undefined;
-  const kind: RunPlan["kind"] = options.fixedPlan
+  const kind: RunPlan["kind"] = keptPlan ? "kept" : options.fixedPlan
     ? "fixed"
     : decision?.decisionKind === "reuse_unchanged"
       ? "kept"

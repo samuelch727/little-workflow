@@ -15,6 +15,7 @@ import { normalizeSchema } from "./schema.js";
 import { RunFailedError, runWorkflow as runWorkflowCore } from "./runtime.js";
 import { isFixedPlanPlanner } from "./fixed-plan.js";
 import { defaultWorldForHarness } from "./harness-default-world.js";
+import { withWorkflowTriggerEvents } from "./trigger-events.js";
 
 export type HarnessWorkflowSchemaMarkerOptions = {
   readonly allowUntypedInput?: boolean;
@@ -56,6 +57,12 @@ export function asHarnessWorkflow(
     }),
     executionMode,
     definitionIdentity,
+    shapeDefinition: {
+      id: workflow.id,
+      inputSchema: workflow.inputSchema,
+      output: workflow.output,
+      outputSchema: workflow.outputSchema,
+    },
     async runForHarness(input: unknown, ctx: HarnessWorkflowRunContext): Promise<HarnessWorkflowExecution> {
       const unsupported = validateHarnessRunContext(ctx, executionMode);
       if (unsupported !== undefined) return unsupported;
@@ -66,7 +73,7 @@ export function asHarnessWorkflow(
           input as never,
           runDefaults,
         );
-        const result = await runWorkflowCore({
+        const result = await withWorkflowTriggerEvents(ctx.emitTriggerEvent, () => runWorkflowCore({
           ...runOptions,
           world: runDefaults.world ?? defaultWorldForHarness(ctx),
           runId: ctx.reservedRunId as never,
@@ -76,7 +83,7 @@ export function asHarnessWorkflow(
           ...(isFixedPlanPlanner(workflow.planner) && ctx.observation.observeToolStep !== undefined
             ? { observeToolStep: step => ctx.observation.observeToolStep?.(step) }
             : {}),
-        });
+        }));
         if (result.status === "completed") {
           return {
             protocolVersion: 1,

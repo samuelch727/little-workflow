@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import type { IFileSystem } from "just-bash";
 import { jsonSchema, tool, type FlexibleSchema, type ToolExecutionOptions, type ToolSet } from "ai";
+import { withEffect } from "./tool-effects.js";
 import { HarnessInputError } from "./errors.js";
+import { tryHarnessToolContext } from "./connectors/tool-context.js";
+import type { TriggerEventSink } from "./triggers/contract.js";
 import {
   runWithWorkflowRunSlot,
   WorkflowQueueOverflowError,
@@ -160,6 +163,8 @@ export type HarnessWorkflowRunContext = {
     readonly fs?: IFileSystem;
   };
   readonly abortSignal?: AbortSignal | undefined;
+  /** Host-owned event publishing for a workflow running inside a verified live turn. */
+  readonly emitTriggerEvent?: TriggerEventSink;
   readonly executionBudget?: unknown;
   readonly inheritance: HarnessWorkflowInheritancePolicy;
   readonly capabilities?: HarnessChildCapabilities;
@@ -240,7 +245,19 @@ export type HarnessWorkflow = {
   readonly inputSchema?: HarnessWorkflowInputSchema | undefined;
   readonly executionMode: "inline" | "durable";
   readonly definitionIdentity: HarnessWorkflowDefinitionIdentity;
+  /** Authored input and final output declarations, available when inspecting an agent folder. */
+  readonly shapeDefinition?: {
+    readonly id: string;
+    readonly inputSchema?: unknown;
+    readonly output?: unknown;
+    readonly outputSchema?: unknown;
+  } | undefined;
   readonly inheritancePolicy?: HarnessWorkflowInheritancePolicy | undefined;
+  /**
+   * Declares that this inline adapter dispatches its tool calls exclusively through the
+   * inherited Harness capabilities. Guarded turns require this declaration before launch.
+   */
+  readonly toolDispatch?: "inherited";
   runForHarness(input: unknown, ctx: HarnessWorkflowRunContext): Promise<HarnessWorkflowExecution>;
   prepareForHarness?(
     input: unknown,
@@ -261,6 +278,7 @@ export type ResolveHarnessWorkflowToolsOptions = {
   readonly fs?: IFileSystem;
   readonly abortSignal?: AbortSignal | undefined;
   readonly parentSnapshot?: HarnessWorkflowParentSnapshot | undefined;
+  readonly requireInheritedToolDispatch?: boolean | undefined;
   /**
    * The session's workflow-run admission budgets. All workflow tools of a session share one
    * bound (see `utils/workflow-concurrency.ts`), so a model emitting N parallel workflow tool
@@ -438,10 +456,17 @@ export function resolveHarnessWorkflowTools(
     const inputSchema = toolInputSchemaFromWorkflowMarker(workflow.inputSchema);
     const inheritance = workflowInheritancePolicy(workflow.inheritancePolicy);
     const capabilities = resolveWorkflowInheritance(inheritance, options.parentSnapshot ?? {});
-    tools[name] = tool({
+    tools[name] = withEffect(tool({
       description: workflowToolDescription(workflow),
       inputSchema,
       execute: async (input, executeOptions) => {
+        if (options.requireInheritedToolDispatch &&
+            (workflow.executionMode !== "inline" || workflow.toolDispatch !== "inherited")) {
+          throw new HarnessInputError(
+            "Guarded turns require an inline workflow that dispatches tools through inherited Harness capabilities.",
+            { workflowId: workflow.id },
+          );
+        }
         const ctx = workflowRunContext(workflow, name, options, executeOptions, inheritance, capabilities);
         // Admission control for the tool-call path: the slot is held only around the run
         // itself, so validation/compaction never occupies a slot. Excess parallel calls wait
@@ -483,7 +508,7 @@ export function resolveHarnessWorkflowTools(
         }
         return compactWorkflowExecution(execution);
       },
-    });
+    }), "write");
   }
   return tools;
 }
@@ -497,6 +522,7 @@ function workflowRunContext(
   capabilities: HarnessChildCapabilities,
 ): HarnessWorkflowRunContext {
   const toolCallId = executeOptions.toolCallId ?? `${workflowHandle}_manual`;
+  const emit = tryHarnessToolContext(executeOptions)?.emitTriggerEvent;
   return {
     protocolVersion: 1,
     workflowId: workflow.id,
@@ -510,6 +536,7 @@ function workflowRunContext(
     reservedRunId: reservedWorkflowRunId(workflowHandle, toolCallId),
     persistence: { dataDir: options.dataDir, ...(options.fs === undefined ? {} : { fs: options.fs }) },
     abortSignal: executeOptions.abortSignal ?? options.abortSignal,
+    ...(emit === undefined ? {} : { emitTriggerEvent: (name, data, key) => emit(name, data, JSON.stringify([options.originTurnId, toolCallId, key])) }),
     inheritance,
     capabilities,
     observation: {

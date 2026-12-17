@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { jsonSchema, tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import type { HarnessWorkflowRunContext } from "@little-stack/harness";
@@ -54,7 +54,7 @@ it("compiles a valid single-tool plan and runs it once", async () => {
     input: { v: 1 },
     outputSchema: true,
     allowed: { tools: ["echo"], models: ["default"], bash: false },
-    limits: { maxSteps: 8, maxRuntimeMs: 120_000 },
+    limits: { maxSteps: 8 },
   });
   expect(result.ok).toBe(true);
   if (!result.ok) return;
@@ -138,7 +138,10 @@ it("stores a one-shot plan's run in the World the factory was given", async () =
   expect(started?.payload.trigger).toEqual({ kind: "harness", sessionId: "s", turnId: "t", toolCallId: "call_1" });
 });
 
-it("fails an over-budget run with causeCode 'timeout' (enforces maxRuntimeMs)", async () => {
+it.each([
+  { maxRuntimeMs: 50, status: "failed", causeCode: "timeout" },
+  { maxRuntimeMs: undefined, status: "cancelled", causeCode: "cancelled" },
+])("preserves $causeCode with maxRuntimeMs $maxRuntimeMs", async ({ maxRuntimeMs, status, causeCode }) => {
   const dataDir = await mkdtemp(join(tmpdir(), "adhoc-timeout-"));
   dirs.push(dataDir);
   const factory = littleWorkflowDynamicWorkflowFactory();
@@ -153,13 +156,12 @@ it("fails an over-budget run with causeCode 'timeout' (enforces maxRuntimeMs)", 
     input: {},
     outputSchema: true,
     allowed: { tools: [], models: ["default"], bash: false },
-    // Tiny budget so the hanging model step trips the runtime timeout deterministically.
-    limits: { maxSteps: 8, maxRuntimeMs: 50 },
+    limits: { maxSteps: 8, ...(maxRuntimeMs === undefined ? {} : { maxRuntimeMs }) },
   });
   expect(compiled.ok).toBe(true);
   if (!compiled.ok) return;
-  // A model whose generation never settles until the run is aborted by the runtime timeout.
-  // The workflow harness streams its model calls, so the mock hangs in doStream.
+  const controller = new AbortController();
+  // The model hangs until the developer's timeout or the caller's cancellation.
   const hangingModel = new MockLanguageModelV3({
     provider: "test",
     modelId: "hang",
@@ -174,11 +176,12 @@ it("fails an over-budget run with causeCode 'timeout' (enforces maxRuntimeMs)", 
           },
           { once: true },
         );
+        if (maxRuntimeMs === undefined) queueMicrotask(() => controller.abort());
       }),
   });
-  const exec = await compiled.workflow.runForHarness(
-    {},
-    ctx(dataDir, {
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  try {
+    const runContext = ctx(dataDir, {
       tools: {},
       mcpTools: {},
       bash: {},
@@ -188,10 +191,14 @@ it("fails an over-budget run with causeCode 'timeout' (enforces maxRuntimeMs)", 
       mounts: [],
       permissions: { approvalPolicy: "reject_ask" },
       models: { default: hangingModel },
-    }),
-  );
-  expect(exec.status).toBe("failed");
-  if (exec.status === "failed") expect(exec.causeCode).toBe("timeout");
+    });
+    const exec = await compiled.workflow.runForHarness({}, { ...runContext, abortSignal: controller.signal });
+    expect(exec).toMatchObject({ status, causeCode });
+    if (maxRuntimeMs === undefined) expect(timeout).not.toHaveBeenCalledWith(120_000);
+    else expect(timeout).toHaveBeenCalledWith(maxRuntimeMs);
+  } finally {
+    timeout.mockRestore();
+  }
 });
 
 it("rejects a plan that references a tool outside the allowed set", () => {

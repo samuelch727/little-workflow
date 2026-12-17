@@ -1,0 +1,69 @@
+{
+  "name": "ingest-start",
+  "description": "Flush a running trace, two spans and one score as one batch.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/ingest",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "traces": [
+        {
+          "id": "trace_test_1",
+          "name": "Test turn",
+          "status": "running",
+          "sessionId": "session_test_1",
+          "startTime": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "spans": [
+        {
+          "traceId": "trace_test_1",
+          "id": "span_test_root",
+          "name": "Test agent",
+          "type": "agent",
+          "startTime": "2026-01-02T03:04:05.000Z"
+        },
+        {
+          "traceId": "trace_test_1",
+          "id": "span_test_child",
+          "parentId": "span_test_root",
+          "name": "Test lookup",
+          "type": "tool",
+          "startTime": "2026-01-02T03:04:05.000Z",
+          "endTime": "2026-01-02T03:04:06.000Z"
+        }
+      ],
+      "scores": [
+        {
+          "id": "score_test_initial",
+          "traceId": "trace_test_1",
+          "name": "ready",
+          "value": 1,
+          "source": "app"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "traces": 1,
+      "spans": 2,
+      "scores": 1
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "queued": 0,
+      "sent": 4,
+      "dropped": 0
+    }
+  }
+}

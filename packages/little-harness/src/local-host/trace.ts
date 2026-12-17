@@ -28,6 +28,10 @@ export class LocalTrace {
   async append<TEventType extends HarnessTraceEventType>(
     event: HarnessEvent<TEventType>,
   ): Promise<HarnessEvent<TEventType>> {
+    if (event.type === "harness.sub_agent.completed" && event.eventId !== undefined) {
+      const previous = await findTerminalEvent(this.traceFile, event.eventId);
+      if (previous !== undefined) return previous as HarnessEvent<TEventType>;
+    }
     const enriched = enrichTraceEvent(event, await this.nextSequence(), this.traceOptions);
     await mkdir(dirname(this.traceFile), { recursive: true });
     await appendFile(this.traceFile, `${JSON.stringify(enriched)}\n`, "utf8");
@@ -59,6 +63,26 @@ export function enrichTraceEvent<TEventType extends HarnessTraceEventType>(
     sequence: event.sequence ?? sequence,
     metadata: sanitizeTraceValue(event.metadata ?? {}, traceOptions).value,
   }) as HarnessEvent<TEventType>;
+}
+
+// The committed child outcome can retry trace delivery after an interrupted append acknowledgement.
+async function findTerminalEvent(traceFile: string, eventId: string): Promise<HarnessEvent | undefined> {
+  let text: string;
+  try { text = await readFile(traceFile, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  for (const line of text.split("\n")) {
+    if (!line.includes(eventId)) continue;
+    let record: unknown;
+    try { record = JSON.parse(line); }
+    catch { continue; }
+    if (typeof record === "object" && record !== null && "eventId" in record && record.eventId === eventId) {
+      return validateTraceEvent(record) as HarnessEvent;
+    }
+  }
+  return undefined;
 }
 
 async function readLastSequence(traceFile: string): Promise<number> {

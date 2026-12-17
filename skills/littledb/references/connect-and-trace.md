@@ -51,22 +51,26 @@ try {
 ```
 
 Set `LITTLEDB_URL` and `LITTLEDB_API_KEY` in the app's environment. With no URL,
-`littleDBFromEnv()` is offline: resolve returns bootstrap, traces/scores/feedback
-are not sent, and the SDK mounts no managed memory. For local folders use
+`littleDBFromEnv()` is offline: resolve returns bootstrap, traces, scores, feedback and
+session outcomes are not sent, and the SDK mounts no managed memory. For local folders use
 Harness's `memory: { sourceDir }`. A URL with no API key throws.
 `db.offline` distinguishes these cases.
 
 For explicit configuration, import `createLittleDB` from the package root and
 pass `{ url, apiKey }`; optional `fetch` selects your app's transport. Keep the
-API key on the backend. `ingest` permits traces/scores; `read` is also needed
+API key on the backend. `ingest` permits traces, scores and session outcomes; `read` is also needed
 for resolution. The app preset with only `ingest` cannot resolve versions.
 
 For Harness memory, pass `db.memory.layers({ keys })` to
 `createHarness` with the `db.managedHarness` turn hook. Supply `subject` for a
 harness without that hook. Resolve keys from authorized backend context and
 attach layers in LittleDB. Pass every verified key your application knows so new layers can
-load on the next new turn. For a custom host, call
-`db.memory.attached({ subject, session, keys })` and mount the returned memory
+load on the next new turn. On servers with layer access, use the optional
+`roles` callback to look up verified backend roles each turn. Return `[]` for
+no roles and throw if the lookup fails. A browser, chat message or model
+cannot grant access. For a custom host, call
+`db.memory.attached({ subject, session, keys, roles })` with the verified
+list when available and mount the returned memory
 for one turn. The built-in memory skill carries each
 layer's guide. A mounted layer's optional `copy` is an opaque reference for
 equality comparisons. Cached files complete a delta only when the fresh
@@ -89,6 +93,10 @@ it already holds. Loads without a listing use path order.
 
 Set `onStore` on `layers()` or `attached()` to receive a `MemoryStoreReceipt` for each
 writable store. Status is `saved`, `waiting`, `unchanged`, or `not_saved`.
+On servers with layer access, Harness uses the load's `level`, `waits` and
+`pinsWait` to explain review before the reply. Describe a change that waits
+for a person as a suggestion. An agent's shared pin request still needs
+approval even if the file's receipt says `saved`.
 Files carry relative paths, `put` or `delete` operations, and revision IDs
 when known. Waiting and unsaved changes report null revisions.
 Unchanged stores have no files. Callback errors go to `onError`.

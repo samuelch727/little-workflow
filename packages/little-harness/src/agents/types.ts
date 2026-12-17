@@ -49,8 +49,8 @@ export type HarnessAgentGroupLimits = Readonly<{
   maxMembers: number;
   maxPromptBytes: number;
   maxGroupPromptBytes: number;
-  maxDeadlineMs: number;
-  maxJoinWaitMs: number;
+  /** Wait in milliseconds when a join omits maxWaitMs. Defaults to 300,000. */
+  joinWaitMs?: number;
   /** Maximum member changes returned by one paged observation. */
   maxMemberPageChanges?: number;
   /** Maximum canonical UTF-8 bytes occupied by one paged result envelope. */
@@ -61,8 +61,9 @@ export type HarnessAgentGroupLimits = Readonly<{
 
 export type ResolvedHarnessAgentGroupLimits = Omit<
   HarnessAgentGroupLimits,
-  "maxMemberPageChanges" | "maxMemberPageBytes" | "maxMemberCursorBytes"
+  "joinWaitMs" | "maxMemberPageChanges" | "maxMemberPageBytes" | "maxMemberCursorBytes"
 > & Readonly<{
+  joinWaitMs: number;
   maxMemberPageChanges: number;
   maxMemberPageBytes: number;
   maxMemberCursorBytes: number;
@@ -141,8 +142,9 @@ export type HarnessStartAgentGroupRequest = Readonly<{
   members: readonly HarnessAgentMemberLaunch[];
   joinPolicy: HarnessAgentJoinPolicyProfile;
   reductionPolicy: HarnessAgentReductionPolicy;
-  deadlineAt: string;
-  onDeadline: HarnessAgentDeadlineDisposition;
+  /** Used by trusted host launches. Model tool launches omit both deadline fields. */
+  deadlineAt?: string;
+  onDeadline?: HarnessAgentDeadlineDisposition;
   /** The model's workspace ask; only sent to a launcher with `workspaces`. */
   workspace?: HarnessAgentGroupWorkspaceAsk;
   abortSignal?: AbortSignal;
@@ -221,6 +223,7 @@ export type HarnessWatchAgentGroupResult = Readonly<{
 }>;
 
 export type HarnessJoinAgentGroupRequest = HarnessWatchAgentGroupRequest & Readonly<{
+  /** Observation interval in milliseconds. Expiry does not cancel group members. */
   maxWaitMs: number;
 }>;
 
@@ -316,6 +319,7 @@ export type HarnessWatchAgentGroupPageResult = Readonly<{
 }>;
 
 export type HarnessJoinAgentGroupPageRequest = HarnessAgentGroupPageRequest & Readonly<{
+  /** Observation interval in milliseconds. Expiry does not cancel group members. */
   maxWaitMs: number;
   operationIdempotencyKey: string;
   operationRef?: string;

@@ -66,6 +66,11 @@ bundle size, tools/client tools and skills. Dry-run builds a workspace with no
 login or upload; it processes the project's trusted imports. Inspect warnings
 and the bundle locally, without posting proprietary code or embedded values.
 
+Before relying on guarded experiments, declare each server tool with
+`withEffect(tool, "read" | "write")` from `@little-stack/harness`. Use `read`
+only for read-only implementations. `littledb build` and `littledb deploy`
+warn about undeclared server tools, which guarded experiments treat like writes.
+
 ## Deploy and inspect
 
 With `LITTLEDB_URL` set to your LittleDB URL:
@@ -133,9 +138,20 @@ printf '%s\n' 'Say hello in one sentence.' | npx @little-stack/littledb@alpha ch
 
 Interactive chat quits on an empty line. Piped input sends each nonblank line
 as a message. `--chat <id>` continues a chat; `--context <json>` supplies
-application context. `-m` does not send chat text. The app's Agents page also
-provides agent inspection/chat when available. CLI chat uses an anonymous
-terminal identity; it does not mint your site's signed users.
+application context. `-m` does not send chat text. Named CLI chat uses the
+developer's existing deploy access to obtain and renew a ten-minute tester
+credential for the selected connection, keeping the same tester and chat ID.
+Raw URL chat is anonymous and requires an agent set up to accept visitors.
+The console's **Try it** uses the signed-in developer's tester identity.
+
+New agents require signed users and start with no allowed browser origins.
+For a website, configure the exact origins and use its backend-signed users.
+For a deliberately anonymous demo, use a caller with project write permission
+and replace the example origin with the site's exact origin.
+
+```sh
+npx @little-stack/littledb@alpha settings set support --users anonymous --allowed-origins '["https://app.example"]'
+```
 
 Secrets are read from stdin or hidden terminal input, never value arguments:
 
@@ -202,15 +218,41 @@ display name the person is known by. Never use a private name. The SDK signs the
 token without encrypting it, so anyone who holds it, including the browser, can
 read its claims.
 
+For a managed service that verifies memory roles, sign `roles` as an array
+of names from authenticated backend state. Each name must match
+`[a-z0-9][a-z0-9._-]{0,62}`. A connection's fixed roles replace the whole
+signed list. Never use browser context, a message or model output to grant
+a role. Omit `roles` for older services.
+
 When a managed chat loads personal memory, the planned managed-agent integration
 will use the name in the personal folder description in the person's own chat.
 It will also use the name as their label in LittleDB's People view, where
 authorized members of the project team can see it.
 
+Use `chat.send({ text, files })` with `File` or `Blob` items, or
+`{ data: Uint8Array | ArrayBuffer, mediaType, filename? }` items. The browser
+client uploads them before the message and sends chat-scoped references.
+AI SDK's `useChat` can pass a file picker's `FileList` directly to
+`sendMessage({ text, files })` when using `agent.transport()`. For a separate
+uploader or preview, use `agent.uploadFile(chatId, file)` or
+`agent.readFile(chatId, part)`. Supported formats are PNG, JPEG, WebP, GIF, and
+PDF. In browsers, PNG, JPEG, and WebP default to a maximum side of 2,576 pixels.
+On a size refusal with a byte limit, the browser tries to fit the image as a
+JPEG and retries once. This drops embedded metadata such as photo location. The
+client remembers the reported limit for later uploads and uses it to fit all the
+files in a `chat.send` message before upload. GIF and PDF uploads keep their
+original bytes, and an oversized PDF is refused. Set `resizeImages: false` on
+the client or upload to send the original bytes and disable fitting, or set
+`resizeImages: { maxSide }` to change the maximum side in pixels. The agent's
+reply is text.
+
 After `await chat.send(text)`, inspect `chat.status`, `chat.error` and
 `chat.errorDetails`: send failures are retained on the chat. A
-`LittleAgentError` exposes status, code and `retryAfterSeconds`. The client
-also offers `transport()` for AI SDK chat hooks and history/chat-list methods.
+`LittleAgentError` exposes status, code, `retryAfterSeconds`, and the reported
+attachment limit in `maxBytes`, when available. `littledb chat --file` uploads
+the original bytes and prints the limit on a size refusal when the service
+reports it. The client also offers `transport()` for AI SDK chat hooks and
+history/chat-list methods.
 Assistant metadata can carry `littledb.traceId` for feedback.
 
 ```sh

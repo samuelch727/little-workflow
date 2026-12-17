@@ -1,0 +1,47 @@
+{
+  "name": "outcome-stale",
+  "description": "A lower revision returns a successful stale receipt.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/outcomes",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "outcomes": [
+        {
+          "sessionId": "sess-1",
+          "name": "resolved",
+          "value": 1,
+          "revision": 2
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "outcomes": [
+        {
+          "id": "out_0a4c2b627b3e110f480c3b70d39e7056",
+          "sessionKey": "sess-1",
+          "revision": 3,
+          "stale": true
+        }
+      ]
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "id": "out_0a4c2b627b3e110f480c3b70d39e7056",
+      "sessionKey": "sess-1",
+      "revision": 3,
+      "stale": true
+    }
+  }
+}

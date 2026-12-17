@@ -5,6 +5,7 @@ export { LittleDBError, apiBase } from "./http.js";
 export type { BeginChatOptions, ChatPage, ChatReceipt, ChatSummary, ChatTurn, LittleDBChats, StoredChat } from "./chats/client.js";
 export type { LittleDBErrorHandler, ExporterStats } from "./exporter.js";
 export type { CodeChange, Content, ContentSchema, Resolution, ResolveInput } from "./resolve.js";
+export { declaredShapes, harnessOutputShape, normalizeShape, shapeHash } from "./output-shape.js";
 export type {
   DefaultOverrides,
   ManagedHarness,
@@ -51,6 +52,14 @@ export {
   type RetractFeedbackOptions,
 } from "./feedback.js";
 export {
+  checkOutcome,
+  outcomeId,
+  type OutcomeInput,
+  type OutcomeReceipt,
+  type OutcomeRetracted,
+  type RetractOutcomeOptions,
+} from "./outcome.js";
+export {
   turnTraceId,
   type HarnessEventLike,
   type HarnessTracer,
@@ -81,13 +90,21 @@ export type {
   ClaimedPin,
   CodeState,
   CompleteRun,
+  DeclaredShapes,
   Environment,
   FeedbackRequest,
   IngestBatch,
+  OutcomeRequest,
+  OutputShape,
   ResolveMode,
+  ResolvedSummaryModel,
   ScoreInput,
   ScoreSource,
+  ShapeHash,
+  ShapeKey,
+  ShapeSides,
   SpanInput,
+  SpanShapeAttributes,
   SubjectKind,
   TraceInput,
   Trigger,
@@ -96,3 +113,5 @@ export type {
 } from "./contract.js";
 
 export { redactStrings, RedactionError, type Redact, type RedactItem, type RedactStringContext, type RedactionReason } from "./redact.js";
+
+export type { HostedWorkflowApproval, HostedWorkflowOutputs, HostedWorkflowOutput, HostedWorkflowRun, HostedWorkflowRunOptions, LittleDBWorkflows } from "./workflow/hosted-client.js";

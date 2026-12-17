@@ -29,7 +29,8 @@ import type {
   HarnessWorkspaceSpec,
   JsonObject,
 } from "../types.js";
-import { createShellRuntime } from "./shell-runtime.js";
+import { codeRunDeadlineMessage } from "./code-run-limits.js";
+import { createShellRuntime, hostBudget, type ShellCommandInput } from "./shell-runtime.js";
 import { createRuntimeToolBridge, type RuntimeToolBridge } from "./tool-bridge.js";
 import { hasJustBashNodeBuild, justBashNodeExport } from "./just-bash-builds.js";
 import { SubtreeFs } from "./subtree-fs.js";
@@ -37,8 +38,7 @@ import { SubtreeFs } from "./subtree-fs.js";
 type DirentEntry = Awaited<ReturnType<NonNullable<IFileSystem["readdirWithFileTypes"]>>>[number];
 type ReadFileOption = Parameters<IFileSystem["readFile"]>[1];
 type WriteFileOption = Parameters<IFileSystem["writeFile"]>[2];
-type RuntimeShellInput = { command: string; cwd?: string; timeoutMs?: number };
-type RuntimeShellExecutionInput = RuntimeShellInput & { cwd: string; env: Record<string, string> };
+type RuntimeShellExecutionInput = ShellCommandInput & { cwd: string; env: Record<string, string> };
 
 /**
  * Assembles the just-bash virtual filesystem for a workspace spec: canonical mounts (with
@@ -202,11 +202,14 @@ async function startJustBashSandbox(
   }), tier0DeniedCommands(options)));
   let currentCwd = workspace.workingDir;
   let currentEnv = bash.getEnv();
+  let commandQueue: Promise<unknown> = Promise.resolve();
 
   return createShellRuntime({
     workspace,
     toolBridge,
     runtime,
+    abortSignal: options.abortSignal,
+    supportsCommandAbort: true,
     ...(nodeBuild ? {} : { hints: [BROWSER_BUILD_HINT] }),
     emit: options.emit,
     emitToolEvents: options.emitToolEvents,
@@ -214,19 +217,26 @@ async function startJustBashSandbox(
     files: options.files,
     tier: "tier-0",
     provider: "just-bash",
-    async execute(input, context) {
-      const executionInput: RuntimeShellExecutionInput = {
-        ...input,
-        cwd: input.cwd ?? currentCwd,
-        env: currentEnv,
-      };
-      const result = await toolBridgeScope.run(
-        { parentToolCallId: context.toolCallId },
-        () => execBashSafely(bash, executionInput, options.abortSignal),
-      );
-      currentEnv = result.env;
-      currentCwd = result.env.PWD ?? executionInput.cwd;
-      return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
+    execute(input, context) {
+      const command = commandQueue.then(async () => {
+        context.abortSignal.throwIfAborted();
+        const executionInput: RuntimeShellExecutionInput = {
+          ...input,
+          cwd: input.cwd ?? currentCwd,
+          env: currentEnv,
+        };
+        const result = await toolBridgeScope.run(
+          { parentToolCallId: context.toolCallId },
+          () => execBashSafely(bash, executionInput, context.abortSignal),
+        );
+        if (!context.abortSignal.aborted) {
+          currentEnv = result.env;
+          currentCwd = result.env.PWD ?? executionInput.cwd;
+        }
+        return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
+      });
+      commandQueue = command.catch(() => {});
+      return command;
     },
   });
 }
@@ -294,7 +304,8 @@ export async function execBashSafely(
 
   try {
     const execOptions: ExecOptions = { cwd: input.cwd, env: input.env };
-    if (input.timeoutMs !== undefined) {
+    const timeoutMs = input.timeoutMs;
+    if (timeoutMs !== undefined) {
       timeoutController = new AbortController();
       if (signal?.aborted) {
         timeoutController.abort(signal.reason);
@@ -306,10 +317,14 @@ export async function execBashSafely(
       timeoutPromise = new Promise((_, reject) => {
         timeout = setTimeout(() => {
           timedOut = true;
-          const error = new Error(`Command timed out after ${input.timeoutMs}ms`);
-          timeoutController?.abort(error);
+          const budget = input[hostBudget];
+          const error = new Error(budget !== undefined && timeoutMs >= budget.remainingMs
+            ? codeRunDeadlineMessage(budget.capMs)
+            : `Command timed out after ${timeoutMs}ms`);
+          // Settle the timer first, even if abort synchronously settles bash.exec.
           reject(error);
-        }, input.timeoutMs);
+          timeoutController?.abort(error);
+        }, timeoutMs);
       });
       execOptions.signal = timeoutController.signal;
     } else if (signal !== undefined) {

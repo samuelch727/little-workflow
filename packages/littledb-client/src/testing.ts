@@ -1,8 +1,10 @@
+import { createTestShapeStore } from "./testing-shapes.js";
+import { createTestOutcomeStore, type TestOutcome } from "./testing-outcomes.js";
 import { createTestPlanStore } from "./testing-plans.js";
 import { testFeedbackSelection } from "./testing-feedback.js";
 import type { StoredWorkflowPlan } from "./contract.js";
 // `@little-stack/littledb/testing`: LittleDB in memory, for your app's tests. It answers the same
-// `/v1` requests the client sends, so `managedHarness`, `resolve`, tracing and feedback run as
+// `/v1` requests the client sends, so `managedHarness`, `resolve`, tracing, feedback and outcomes run as
 // they do against a server, and the test sets which version is live, starts a trial, rolls back
 // or takes LittleDB down.
 import { createLittleDB, type LittleDB, type LittleDBOptions } from "./client.js";
@@ -19,6 +21,8 @@ import type { ResolvedModel } from "./contract.js";
 import { modelOfContent } from "./models.js";
 import { bucket, sha256Hex } from "./util.js";
 import type { MemoryStoreFile } from "./memory.js";
+
+export type { TestOutcome } from "./testing-outcomes.js";
 
 /** A version as the test server keeps it. */
 export type TestVersion = {
@@ -118,6 +122,8 @@ export type TestLittleDB = {
   readonly plans: ReadonlyMap<string, StoredWorkflowPlan>;
   spansOf(traceId: string): SpanInput[];
   readonly scores: ReadonlyMap<string, ScoreInput>;
+  /** Visible session outcomes, keyed by receipt id. */
+  readonly outcomes: ReadonlyMap<string, TestOutcome>;
   /** Every request the client made: method, path and body. */
   readonly requests: readonly { readonly method: string; readonly path: string; readonly body: unknown }[];
   /** Define LittleDB layers and inspect their copies in an application test. */
@@ -150,8 +156,10 @@ const canonical = (value: unknown): string =>
 export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
   const { live, agentModel, ...clientOptions } = options;
   const planStore = createTestPlanStore();
+  const shapeStore = createTestShapeStore();
   const subjects = new Map<string, TestSubject>();
   const traces = new Map<string, TraceInput>();
+  const outcomeStore = createTestOutcomeStore(traces);
   const spans = new Map<string, SpanInput>();
   const scores = new Map<string, ScoreInput>();
   const requests: { method: string; path: string; body: unknown }[] = [];
@@ -230,6 +238,7 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
     }
     return json(200, {
       subjectId: `sub_${input.slug}`,
+      ...(input.outputShapes === undefined ? {} : { unknownShapes: shapeStore.unknown(input.outputShapes) }),
       versionId: chosen?.id ?? null,
       number: chosen?.number ?? null,
       status: chosen === undefined ? null : mode === "trial" ? "trial" : "live",
@@ -443,8 +452,12 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
     requests.push({ method, path, body });
     if (down) throw new TypeError("fetch failed: LittleDB is down (testLittleDB)");
+    const shapeResponse = shapeStore.route(method, path, body);
+    if (shapeResponse) return json(shapeResponse.status, shapeResponse.body);
     const planResponse = planStore.route(method, path, body);
     if (planResponse) return json(planResponse.status, planResponse.body);
+    const outcomeResponse = outcomeStore.route(method, url, body);
+    if (outcomeResponse) return json(outcomeResponse.status, outcomeResponse.body);
     if (method === "GET" && path === "/v1/subjects") return json(200, { subjects: [...subjects.keys()].map((ref) => ({ ref })) });
     if (method === "POST" && path === "/v1/resolve") return resolve(body);
     if (method === "POST" && path === "/v1/ingest") {
@@ -530,6 +543,7 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
     plans: planStore.plans,
     spansOf: (traceId) => [...spans.values()].filter((span) => span.traceId === traceId),
     scores,
+    outcomes: outcomeStore.outcomes,
     requests,
     memory: {
       defineKey(name) {

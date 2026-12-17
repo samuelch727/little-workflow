@@ -1,4 +1,4 @@
-import { tool } from "ai";
+import { asSchema, tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { z } from "zod";
 import { expect, it } from "vitest";
@@ -8,7 +8,23 @@ import { streamHarness } from "../execution/stream-harness.js";
 import { localHost } from "../local-host/index.js";
 import { withTempDir } from "../test/temp.js";
 import { contextRequestBytes } from "./calibration.js";
-import { resolveContextRuntime } from "./prepare.js";
+import { contextSourceHash } from "./policy.js";
+import { contextStepRequest, resolveContextRuntime } from "./prepare.js";
+
+it("measures and hashes the provider schema without replacing the executable tool's validator", async () => {
+  const inputSchema = z.object({ data: z.json() });
+  const tools = { echo: tool({ description: "Echo", inputSchema, execute: async input => input }) };
+  const runtime = { model: { modelId: "measured", providerId: "fixture" } };
+  const request = () => contextStepRequest({ runtime, tools }, [], undefined);
+  const first = request();
+  const schema = await asSchema(inputSchema).jsonSchema;
+  const expected = { messages: [], tools: { echo: { description: "Echo", inputSchema: schema } } };
+  for (const view of [first, request()]) {
+    expect(contextRequestBytes(view)).toBe(contextRequestBytes(expected));
+    expect(contextSourceHash(view)).toBe(contextSourceHash(expected));
+  }
+  expect(tools.echo.inputSchema).toBe(inputSchema);
+});
 
 it("pairs generate/stream usage with the effective request after prepareStep, across calls in one session", async () => {
   await withTempDir(async dataDir => {

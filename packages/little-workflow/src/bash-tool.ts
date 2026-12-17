@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import * as nodePath from "node:path";
-import { justBashNodeExport, SubtreeFs } from "@little-stack/harness/internals";
+import { codeRunDeadlineMessage, justBashNodeExport, resolveCodeRunLimits, SubtreeFs, type CodeRunLimits } from "@little-stack/harness/internals";
 import {
   Bash,
   InMemoryFs,
@@ -56,12 +56,12 @@ export type BashScope = {
   readonly readableRoots: readonly { readonly path: string; readonly mode: "rw" | "ro" }[];
   readonly pathAliases?: readonly { readonly mountPath: string; readonly backingPath: string }[];
   readonly capabilities?: BashCapabilities;
+  readonly codeRuns?: CodeRunLimits;
 };
 
 export type BashCommandInput = {
   readonly cmd: string;
   readonly cwd?: string;
-  readonly timeoutMs?: number;
 };
 
 export type BashCommandOutput = {
@@ -91,6 +91,7 @@ type ResolvedBashEnvironment = {
 type MountedFilesystem = IFileSystem;
 
 export function createBashTool(scope: BashScope): SandboxedBashTool {
+  const { capMs } = resolveCodeRunLimits(scope.codeRuns);
   let session: Promise<{
     readonly bash: Bash;
     cwd: string;
@@ -111,7 +112,6 @@ export function createBashTool(scope: BashScope): SandboxedBashTool {
       properties: {
         cmd: { type: "string" },
         cwd: { type: "string" },
-        timeoutMs: { type: "number" },
       },
       required: ["cmd"],
       additionalProperties: false,
@@ -135,7 +135,7 @@ export function createBashTool(scope: BashScope): SandboxedBashTool {
       const result = await execWithTimeout(current.bash, command.cmd, {
         cwd,
         env: current.env,
-        timeoutMs: command.timeoutMs,
+        capMs,
       });
       current.env = result.env;
       current.cwd = result.env.PWD ?? cwd;
@@ -540,24 +540,31 @@ async function execWithTimeout(
   options: {
     readonly cwd: string;
     readonly env: Record<string, string>;
-    readonly timeoutMs?: number;
+    readonly capMs: number;
   },
 ): Promise<BashExecResult> {
   const controller = new AbortController();
-  const timer = options.timeoutMs === undefined
-    ? undefined
-    : setTimeout(() => controller.abort(), options.timeoutMs);
+  const deadlineError = new Error(codeRunDeadlineMessage(options.capMs));
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await bash.exec(cmd, {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort(deadlineError);
+        reject(deadlineError);
+      }, options.capMs);
+    });
+    const execution = bash.exec(cmd, {
       cwd: options.cwd,
       env: options.env,
       signal: controller.signal,
       rawScript: true,
     });
+    return await Promise.race([execution, deadline]);
   } catch (error) {
     return {
       stdout: "",
-      stderr: error instanceof Error ? `${error.message}\n` : `${String(error)}\n`,
+      stderr: controller.signal.aborted ? `${deadlineError.message}\n`
+        : error instanceof Error ? `${error.message}\n` : `${String(error)}\n`,
       exitCode: controller.signal.aborted ? 124 : 1,
       env: options.env,
     };
@@ -580,17 +587,9 @@ function commandInput(input: unknown): BashCommandInput {
   if (cwd !== undefined && typeof cwd !== "string") {
     throw new TypeError("bash input cwd must be a string when provided.");
   }
-  const timeoutMs = input.timeoutMs;
-  if (
-    timeoutMs !== undefined &&
-    (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs < 0)
-  ) {
-    throw new TypeError("bash input timeoutMs must be a non-negative finite number when provided.");
-  }
   return {
     cmd,
     ...(cwd === undefined ? {} : { cwd }),
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   };
 }
 

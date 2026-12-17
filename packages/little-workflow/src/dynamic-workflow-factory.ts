@@ -241,7 +241,7 @@ function buildHarnessWorkflow(frozen: {
   readonly definitionHash: string;
   readonly referenced: ReferencedCapabilities;
   readonly outputSchema: unknown;
-  readonly maxRuntimeMs: number;
+  readonly maxRuntimeMs: number | undefined;
   readonly world: DynamicWorkflowWorld | undefined;
 }): HarnessWorkflow {
   return {
@@ -305,15 +305,12 @@ function buildHarnessWorkflow(frozen: {
           };
         }
 
-        // Enforce the plan's runtime budget: a run that exceeds maxRuntimeMs aborts with a
-        // TimeoutError-named reason, which executeWorkflowVersion surfaces as a RunFailedError
-        // (causeCode "timeout"), mapped below. Compose with the incoming cancel signal so an
-        // upstream cancel still wins. (AbortSignal.any/timeout require Node >=17.3/20.3; the
-        // package targets Node >=20.19.)
-        const timeoutSignal = AbortSignal.timeout(frozen.maxRuntimeMs);
-        const signal = ctx.abortSignal
-          ? AbortSignal.any([ctx.abortSignal, timeoutSignal])
-          : timeoutSignal;
+        // Upstream cancellation applies whether or not the developer sets a runtime cap.
+        let signal = ctx.abortSignal;
+        if (frozen.maxRuntimeMs !== undefined) {
+          const timeout = AbortSignal.timeout(frozen.maxRuntimeMs);
+          signal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+        }
         const options: ExecuteWorkflowVersionOptions = {
           world:
             frozen.world === undefined
@@ -325,7 +322,7 @@ function buildHarnessWorkflow(frozen: {
           tools,
           models,
           ...(bashCapabilities !== undefined ? { bashCapabilities } : {}),
-          signal,
+          ...(signal === undefined ? {} : { signal }),
           progress: async (event) => {
             await ctx.observation.recordProgress(event);
           },

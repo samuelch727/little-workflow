@@ -1,3 +1,5 @@
+import { declaredShapes, type WorkflowShapeSource } from "../output-shape.js";
+import { shapeAttributes, type ShapeAttributes, type ShapeUploads } from "../shape-uploads.js";
 import type { Environment, SpanInput, TraceInput, Trigger, WorkflowOrigin } from "../contract.js";
 import type { Exporter, LittleDBErrorHandler } from "../exporter.js";
 import { turnTraceId, type TurnTraceIds } from "../harness/tracer.js";
@@ -34,6 +36,7 @@ export type WorldEventLike = {
  */
 export type WorldLike = {
   readWorkflowVersion?(id: string): Promise<{ readonly lwir: unknown }>;
+  observeWorkflowDefinition?(runId: string, definition: WorkflowShapeSource): void | Promise<void>;
   appendEvent(runId: string, event: { readonly type: string; readonly payload: Readonly<Record<string, unknown>> }): Promise<WorldEventLike>;
 };
 
@@ -134,12 +137,13 @@ export function runTraceId(runId: string): string {
 export function createTracingWorld<W extends WorldLike>(
   inner: W,
   options: TracingWorldOptions,
-  deps: { readonly exporter: Exporter; readonly onError: LittleDBErrorHandler; readonly turnTraceIds?: TurnTraceIds; readonly plans?: PlanUploads },
+  deps: { readonly exporter: Exporter; readonly onError: LittleDBErrorHandler; readonly turnTraceIds?: TurnTraceIds; readonly plans?: PlanUploads; readonly shapeUploads?: ShapeUploads },
 ): W {
   const capture = options.captureContent !== false;
   const versionId = options.versionId ?? options.resolution?.versionId ?? undefined;
   const name = clipText(options.name ?? options.workflow, 500);
   const runs = new Map<string, RunTrace>();
+  const definitions = new Map<string, ShapeAttributes>();
   let fixedRootTaken = false;
 
   const send = (traces: TraceInput[], spans: SpanInput[]) => deps.exporter.enqueue({ traces, spans });
@@ -182,7 +186,7 @@ export function createTracingWorld<W extends WorldLike>(
       nested,
       environment: environmentFor(options.environment, options.resolution?.mode),
       ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
-      attributes: {},
+      attributes: { ...definitions.get(runId) },
       open: new Map(),
       stepSpan: new Map(),
       plans: new Map(),
@@ -191,6 +195,7 @@ export function createTracingWorld<W extends WorldLike>(
       branchesByGroup: new Map(),
       stepKeys: new Map(),
     };
+    definitions.delete(runId);
     runs.set(runId, run);
     if (runs.size > MAX_OPEN_RUNS) {
       const oldest = runs.keys().next().value;
@@ -577,9 +582,28 @@ export function createTracingWorld<W extends WorldLike>(
     return envelope;
   };
 
+  const observeWorkflowDefinition = async (runId: string, definition: WorkflowShapeSource) => {
+    try {
+      await inner.observeWorkflowDefinition?.(runId, definition);
+      const { workflow } = await declaredShapes(definition);
+      if (workflow === undefined) return;
+      const shape = shapeAttributes("workflow", workflow, deps.shapeUploads);
+      const run = runs.get(runId);
+      if (run !== undefined) {
+        Object.assign(run.attributes, shape);
+        return;
+      }
+      definitions.set(runId, shape);
+      if (definitions.size > MAX_OPEN_RUNS) definitions.delete(definitions.keys().next().value!);
+    } catch (error) {
+      try { deps.onError(error, { operation: "outputShape" }); } catch { /* Continue tracing the run. */ }
+    }
+  };
+
   return new Proxy(inner, {
     get(target, property) {
       if (property === "appendEvent") return appendEvent;
+      if (property === "observeWorkflowDefinition") return observeWorkflowDefinition;
       const value: unknown = Reflect.get(target, property, target);
       return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
     },

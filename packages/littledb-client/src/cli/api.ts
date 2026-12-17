@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { CliError, savedApiConnection } from "./auth.js";
+import { apiApprovalUsage, approvalRoute, parseApprovalJson, requestApproval } from "./approvals.js";
 import { commandHint } from "./messages.js";
 
-export const apiUsage = "api <METHOD> <path> [--data <json> | --data @file] [--project <slug>]";
+export const apiUsage = `api <METHOD> <path> [--data <json> | --data @file] [--project <slug>]\n  ${apiApprovalUsage}`;
 const methods = new Set(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
 
 function parseApiArgs(argv: string[]) {
@@ -15,6 +16,9 @@ function parseApiArgs(argv: string[]) {
       allowPositionals: true,
       options: {
         data: { type: "string", multiple: true },
+        approve: { type: "boolean", multiple: true },
+        "no-wait": { type: "boolean", multiple: true },
+        reason: { type: "string", multiple: true },
         project: { type: "string", multiple: true },
         help: { type: "boolean" },
         verbose: { type: "boolean" },
@@ -26,9 +30,12 @@ function parseApiArgs(argv: string[]) {
   }
   const { values, positionals } = parsed;
   if (values.help) return undefined;
-  const [rawMethod, path] = positionals;
+  const [rawMethod, path, json] = positionals;
+  const approve = values.approve?.[0];
   if (
-    rawMethod === undefined || path === undefined || positionals.length !== 2 ||
+    rawMethod === undefined || path === undefined || positionals.length > (approve ? 3 : 2) ||
+    (!approve && (values.reason || values["no-wait"])) || (json !== undefined && values.data) ||
+    (values.approve?.length ?? 0) > 1 || (values["no-wait"]?.length ?? 0) > 1 || (values.reason?.length ?? 0) > 1 ||
     (values.data?.length ?? 0) > 1 || (values.project?.length ?? 0) > 1
   ) {
     throw usage();
@@ -39,7 +46,7 @@ function parseApiArgs(argv: string[]) {
   if (data !== undefined && (method === "GET" || method === "HEAD")) {
     throw new CliError("Use --data with a method that accepts a request body.");
   }
-  return { method, path, data, project: values.project?.[0] };
+  return { method, path, data, json, approve, reason: values.reason?.[0], noWait: values["no-wait"]?.[0], project: values.project?.[0] };
 }
 
 function isPathSegment(segment: string): boolean {
@@ -54,7 +61,7 @@ function isPathSegment(segment: string): boolean {
   }
 }
 
-function apiUrl(origin: string, path: string): URL {
+export function apiUrl(origin: string, path: string): URL {
   const invalid = () => new CliError("Use a canonical /v1/<route> path on your LittleDB origin.");
   const pathname = path.split("?", 1)[0]!;
   if (
@@ -97,17 +104,20 @@ const publicErrors: readonly { status: number; code: string; message: string; co
     status: 400, code: "bad_request", message: "Body must be JSON",
     copy: "Body must be JSON. Supply it with --data.",
   },
+  { status: 400, code: "bad_request", message: "Personal layers cannot learn from past chats." },
   { status: 401, code: "invalid_api_key", message: "Management key is invalid, expired or revoked." },
   { status: 403, code: "forbidden", message: "This needs an admin." },
+  { status: 409, code: "conflict", message: "Respond to pending actions in the app first." },
   ...["read", "write", "ingest", "feedback", "admin"].map((scope) => ({
     status: 403, code: "forbidden", message: `This needs the "${scope}" permission.`,
   })),
 ];
 
-async function publicDiagnostic(response: Response) {
+async function publicDiagnostic(response: Response, showTidyConflict: boolean) {
   const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  const tidyConflict = showTidyConflict && response.status === 409;
   if (!response.body) return;
-  if (mediaType !== "application/json" || !publicErrors.some(({ status }) => status === response.status)) {
+  if (mediaType !== "application/json" || (!tidyConflict && !publicErrors.some(({ status }) => status === response.status))) {
     await response.body.cancel().catch(() => undefined);
     return;
   }
@@ -125,6 +135,11 @@ async function publicDiagnostic(response: Response) {
     }
     const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
     const body = JSON.parse(json) as { error?: { code?: unknown; message?: unknown } } | null;
+    const { code, message } = body?.error ?? {};
+    // The Tidy now contract supplies a store-authored reason for this refusal.
+    if (tidyConflict && code === "conflict" && typeof message === "string" && message.trim() && !/[\p{Cc}\p{Cf}]/u.test(message)) {
+      return { code, message, copy: undefined };
+    }
     return publicErrors.find(({ status, code, message }) =>
       status === response.status && code === body?.error?.code && message === body?.error?.message
     );
@@ -140,16 +155,35 @@ export async function runApi(argv: string[], write: (line: string) => void) {
   const args = parseApiArgs(argv);
   if (!args) return write(`Usage: ${commandHint(apiUsage)}`);
 
-  const { url, key, project } = await savedApiConnection(args.project);
-  const target = apiUrl(url, args.path);
+  if (args.approve) {
+    if (!approvalRoute(args.method, args.path)) throw new CliError("This action is unavailable for browser approval.");
+    const raw = args.data === undefined ? args.json ?? "{}" : await jsonBody(args.data);
+    const body = parseApprovalJson(raw);
+    return requestApproval({ project: args.project, noWait: args.noWait, write },
+      [{ method: args.method, path: args.path, body }], args.reason);
+  }
+  const connection = await savedApiConnection(args.project);
+  const target = apiUrl(connection.url, args.path);
   const body = args.data === undefined ? undefined : await jsonBody(args.data);
+  const json = await requestApi(connection, args.method, target, body, { usingSavedLogin: true });
+  // Preserve the response data, including numeric precision and whitespace.
+  if (json !== undefined) write(json);
+}
+
+export async function requestApi(
+  { key, project }: { key: string; project?: string | undefined },
+  method: string,
+  target: URL,
+  body?: string,
+  { usingSavedLogin = false, showTidyConflict = false } = {},
+) {
   const response = await fetch(target, {
-    method: args.method,
+    method,
     redirect: "manual",
     headers: {
       accept: "application/json",
       authorization: `Bearer ${key}`,
-      "x-littledb-project": project,
+      ...(project === undefined ? {} : { "x-littledb-project": project }),
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
     ...(body === undefined ? {} : { body }),
@@ -163,12 +197,21 @@ export async function runApi(argv: string[], write: (line: string) => void) {
       await response.body?.cancel().catch(() => undefined);
       throw new CliError(`${status}. Redirects are disabled.`);
     }
-    const diagnostic = await publicDiagnostic(response);
+    const diagnostic = await publicDiagnostic(response, showTidyConflict);
     const message = diagnostic ? `${status} (${diagnostic.code}). ${diagnostic.copy ?? diagnostic.message}` : `${status}.`;
-    const hint = response.status === 403 ? " The saved sign-in lacks permission for this request." : "";
+    let hint = "";
+    if (response.status === 403 && usingSavedLogin) {
+      let canRequest = false;
+      try {
+        canRequest = !!approvalRoute(method, target.pathname + target.search, JSON.parse(body ?? "{}"));
+      } catch { /* Invalid JSON. */ }
+      hint = canRequest
+        ? " This action needs a person's approval. Use api --approve to request browser review."
+        : " The saved sign-in lacks permission for this request.";
+    }
     throw new CliError(message + hint);
   }
-  if (args.method === "HEAD" || response.status === 204 || response.status === 205) return;
+  if (method === "HEAD" || response.status === 204 || response.status === 205) return;
 
   const json = await response.text().catch(() => {
     throw new CliError("Could not read the LittleDB API response.");
@@ -178,6 +221,5 @@ export async function runApi(argv: string[], write: (line: string) => void) {
   } catch {
     throw new CliError("LittleDB API returned invalid JSON.");
   }
-  // Preserve the response data, including numeric precision and whitespace.
-  write(json);
+  return json;
 }

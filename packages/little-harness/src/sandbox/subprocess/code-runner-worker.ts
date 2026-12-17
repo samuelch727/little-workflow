@@ -6,6 +6,7 @@ import {
   type QuickJSHandle,
 } from "quickjs-emscripten-core";
 import { posix } from "node:path";
+import { createCodeInvocationIO } from "./code-invocation-io.js";
 import { createInterface } from "node:readline";
 import {
   MAX_CODE_TOOL_CALLS,
@@ -93,8 +94,12 @@ const guestPrelude = String.raw`
     }
   }
 
-  return async (entry, inputJson, broker, outputBytes, toolBytes) => {
-    const io = freeze({
+  return async (entry, inputJson, broker, outputBytes, toolBytes, format, makeIO, observeAwait) => {
+    const io = format === 3 ? makeIO(async (operation) => {
+      const encoded = encode(operation, toolBytes);
+      if (encoded[0] !== "J") throw new Error("Invalid code operation.");
+      return parse(await broker(slice(encoded, 1), operation.position));
+    }, undefined, observeAwait) : freeze({
       async callTool(name, args) {
         if (typeof name !== "string" || name.length === 0 || name.length > 256 || includes(name, "\0")) {
           return { status: "error", reason: "invalid_args" };
@@ -136,7 +141,7 @@ function replyAndExit(message: CodeWorkerMessage): void {
   process.stdout.write(`${JSON.stringify(message)}\n`, () => process.exit(0));
 }
 
-async function execute({ entry, modules, inputJson, limits }: CodeWorkerRequest): Promise<CodeWorkerMessage> {
+async function execute({ entry, modules, inputJson, limits, format, inputs, trackWaits }: CodeWorkerRequest): Promise<CodeWorkerMessage> {
   const engine = await newQuickJSWASMModuleFromVariant(import("@jitl/quickjs-wasmfile-release-sync"));
   const cpuStart = process.cpuUsage();
   const cpuExceeded = () => {
@@ -147,7 +152,7 @@ async function execute({ entry, modules, inputJson, limits }: CodeWorkerRequest)
   using runtime = engine.newRuntime({
     memoryLimitBytes: limits.memoryBytes,
     maxStackSizeBytes: 512 * 1024,
-    interruptHandler: () => cpuExceeded() || Date.now() >= limits.deadlineAtMs,
+    interruptHandler: () => cpuExceeded() || (!trackWaits && Date.now() >= limits.deadlineAtMs),
   });
   runtime.setModuleLoader(
     (name) => Object.hasOwn(modules, name) ? modules[name]! : { error: new Error("Module unavailable") },
@@ -167,7 +172,16 @@ async function execute({ entry, modules, inputJson, limits }: CodeWorkerRequest)
     using context = runtime.newContext({
       intrinsics: { ...DefaultIntrinsics, Proxy: false },
     });
+    if (format === 3 && inputs === undefined) return { type: "fallback", reason: "invalid_input" };
+    if (format === 3 && inputs) {
+      using _installed = takeValue(context, context.evalCode(
+        `(${installInvocationInputs.toString()})(${JSON.stringify(inputs)})`, "harness-invocation-inputs", { type: "global" },
+      ));
+    }
     using invoke = takeValue(context, context.evalCode(guestPrelude, "harness-invoke", { type: "global" }));
+    using makeIO = format === 3
+      ? takeValue(context, context.evalCode(`(${createCodeInvocationIO.toString()})`, "harness-code-io", { type: "global" }))
+      : context.undefined.dup();
     failure = "execution_failed";
     const moduleResult = context.evalCode(modules[entry.file]!, entry.file, { type: "module" });
     using module = takeValue(context, moduleResult);
@@ -196,18 +210,43 @@ async function execute({ entry, modules, inputJson, limits }: CodeWorkerRequest)
       send({ type: "tool", id: calls, name: toolName, argsJson });
       return deferred.handle;
     });
+    const positions = new Map<number, string>();
+    const awaited = new Set<string>();
+    using observeAwait = trackWaits
+      ? context.newFunction("observeAwait", position => { awaited.add(context.getString(position)); })
+      : context.undefined.dup();
+    using invokeHost = context.newFunction("invokeHost", (operation, position) => {
+      if (cpuExceeded() || (!trackWaits && Date.now() >= limits.deadlineAtMs)) return context.undefined;
+      const operationJson = context.getString(operation);
+      if (Buffer.byteLength(operationJson) > MAX_CODE_VALUE_BYTES) return context.undefined;
+      const deferred = context.newPromise();
+      pending.set(++calls, deferred);
+      if (trackWaits) positions.set(calls, context.getString(position));
+      send({ type: "invoke", id: calls, operationJson });
+      return deferred.handle;
+    });
     try {
       using input = context.newString(inputJson);
       using outputBytes = context.newNumber(limits.outputBytes);
       using toolBytes = context.newNumber(MAX_CODE_VALUE_BYTES);
-      using invocation = takeValue(context, context.callFunction(invoke, context.undefined, fn, input, callTool, outputBytes, toolBytes));
+      using version = context.newNumber(format ?? 2);
+      using invocation = takeValue(context, context.callFunction(invoke, context.undefined, fn, input,
+        format === 3 ? invokeHost : callTool, outputBytes, toolBytes, version, makeIO, observeAwait));
       using outcome = await awaitGuestValue(context, invocation, async () => {
-        if (replies.length === 0) await new Promise<void>((resolve) => { wake = resolve; });
+        if (replies.length === 0) {
+          const waiting = [...positions.values()];
+          if (trackWaits && waiting.length > 0 && waiting.every(position => awaited.has(position)))
+            send({ type: "waiting", positions: waiting });
+          await new Promise<void>((resolve) => { wake = resolve; });
+        }
         wake = undefined;
         for (const { id, json } of replies.splice(0)) {
           const deferred = pending.get(id);
           if (deferred === undefined) continue;
           pending.delete(id);
+          const position = positions.get(id);
+          if (position !== undefined) awaited.delete(position);
+          positions.delete(id);
           using value = context.newString(json);
           deferred.resolve(value);
         }
@@ -226,6 +265,44 @@ async function execute({ entry, modules, inputJson, limits }: CodeWorkerRequest)
       reason: cpuExceeded() ? "cpu_limit" : error === guestResourceFailure ? "resource_limit" : failure,
     };
   }
+}
+
+/** Runs inside the guest before imports, initializers or the entry export. */
+function installInvocationInputs({ clockMs, branchSeed }: NonNullable<CodeWorkerRequest["inputs"]>) {
+  const NativeDate = Date;
+  const { apply, construct } = Reflect;
+  const { toString } = NativeDate.prototype;
+  const now = () => clockMs;
+  const InvocationDate = function Date(...args: unknown[]) {
+    // Date called as a function ignores its arguments.
+    if (!new.target) return apply(toString, new NativeDate(clockMs), []);
+    return construct(NativeDate, args.length === 0 ? [clockMs] : args, new.target);
+  };
+  Object.defineProperties(InvocationDate, {
+    length: { value: NativeDate.length },
+    prototype: { value: NativeDate.prototype, writable: false },
+    now: { value: now },
+    parse: Object.getOwnPropertyDescriptor(NativeDate, "parse")!,
+    UTC: Object.getOwnPropertyDescriptor(NativeDate, "UTC")!,
+  });
+  Object.defineProperty(NativeDate.prototype, "constructor", { value: InvocationDate });
+  Object.defineProperty(globalThis, "Date", { value: InvocationDate });
+
+  let a = parseInt(branchSeed.slice(0, 8), 16) | 0;
+  let b = parseInt(branchSeed.slice(8, 16), 16) | 0;
+  let c = parseInt(branchSeed.slice(16, 24), 16) | 0;
+  let d = parseInt(branchSeed.slice(24), 16) | 0;
+  // sfc32 supplies a reproducible stream for branch decisions.
+  function random() {
+    const value = (a + b + d) | 0;
+    d = (d + 1) | 0;
+    a = b ^ (b >>> 9);
+    b = (c + (c << 3)) | 0;
+    c = (((c << 21) | (c >>> 11)) + value) | 0;
+    return (value >>> 0) / 0x1_0000_0000;
+  }
+  for (let index = 0; index < 12; index++) random();
+  Object.defineProperty(Math, "random", { value: random, writable: false, configurable: false });
 }
 
 const guestFailure = new Error();

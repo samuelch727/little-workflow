@@ -1,24 +1,76 @@
-import { InMemoryFs } from "just-bash";
+import { Bash, InMemoryFs } from "just-bash";
 import { createHook } from "node:async_hooks";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tool } from "ai";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { createFsFileWriter } from "../files/fs-file-writer.js";
 import { localHost, localSessionWorkspace } from "../local-host/index.js";
 import { resolveLocalHostPaths } from "../local-host/paths.js";
 import { LocalSessionStore, type LocalHarnessSession } from "../local-host/session-store.js";
 import { virtualHost } from "../virtual-host/virtual-host.js";
 import { withTempDir } from "../test/temp.js";
 import { resolveTraceOptions } from "../trace/options.js";
+import { createShellRuntime } from "./shell-runtime.js";
 import {
   bashOptionsForRuntime,
   buildWorkspaceFs,
+  execBashSafely,
   justBashSandbox,
   defenseInDepthForAdapter,
 } from "./just-bash-runtime.js";
 
 describe("justBashSandbox()", () => {
+  function cappedWorkspace() {
+    const filesystem = new InMemoryFs();
+    return {
+      workspace: { sessionId: "cap", workingDir: "/", mounts: [], filesystem },
+      files: createFsFileWriter(filesystem),
+      runtime: { codeRuns: { capMs: 100 } },
+    };
+  }
+
+  it("reports the original host cap when the adapter timer wins", async () => {
+    const runtime = await justBashSandbox()(cappedWorkspace());
+    vi.useFakeTimers();
+    // The remaining budget shrinks between clock reads, but the host timer stays at 100 ms.
+    let now = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now++);
+    try {
+      const result = runtime.shellTool().execute!({ command: "sleep 1" }, {} as never);
+      await vi.advanceTimersByTimeAsync(99);
+      await expect(result).resolves.toEqual({ stdout: "", stderr: "Command reached the host cap of 100 ms.", exitCode: 124 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retains a shorter timeout chosen by the adapter caller", async () => {
+    const bash = new Bash({ defenseInDepth: false });
+    const runtime = createShellRuntime({
+      ...cappedWorkspace(),
+      execute: (input, context) => execBashSafely(bash, { ...input, cwd: "/", env: {}, timeoutMs: 25 }, context.abortSignal),
+    });
+    vi.useFakeTimers();
+    try {
+      const result = runtime.shellTool().execute!({ command: "sleep 1" }, {} as never);
+      await vi.advanceTimersByTimeAsync(25);
+      await expect(result).resolves.toEqual({ stdout: "", stderr: "Command timed out after 25ms", exitCode: 124 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves a command's own exit 124 and timeout-like output", async () => {
+    const runtime = await justBashSandbox()(cappedWorkspace());
+    const command = "echo kept; printf 'Command timed out after 99ms' >&2; exit 124";
+    await expect(runtime.shellTool().execute!({ command }, {} as never))
+      .resolves.toEqual({ stdout: "kept\n", stderr: "Command timed out after 99ms", exitCode: 124 });
+  });
+
   it("runs shell commands against /session and /artifacts", async () => {
     await withTempDir(async (dir) => {
       const session = await new LocalSessionStore(resolveLocalHostPaths({ dataDir: dir }, dir)).getOrCreate({

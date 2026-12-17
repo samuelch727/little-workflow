@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { localHost } from "../local-host/index.js";
 import { withTempDir } from "../test/temp.js";
+import { toolEffect } from "../tool-effects.js";
 import { createWorkflowRuntime } from "./runtime.js";
 
 describe("createWorkflowRuntime", () => {
@@ -52,6 +53,7 @@ describe("createWorkflowRuntime", () => {
       const session = await host.sessions.getOrCreate({ id: "cmd-compat" });
       const prepared = await host.prepareTurn({ session, turnId: "turn_1", persistentDirs: [] });
       const runtime = await createWorkflowRuntime({ prepared, mounts: [] });
+      expect(toolEffect({ bash: runtime.shellTool() }, "bash")).toBe("write");
 
       await expect((runtime.shellTool() as any).execute({ cmd: "pwd" }, {})).resolves.toMatchObject({
         exitCode: 0,
@@ -73,20 +75,22 @@ describe("createWorkflowRuntime", () => {
       expect(shell.inputSchema.safeParse({}).success).toBe(false);
       expect(shell.inputSchema.safeParse({ cmd: "pwd" }).success).toBe(true);
       expect(shell.inputSchema.safeParse({ command: "pwd" }).success).toBe(true);
+      expect(shell.inputSchema).not.toHaveProperty("shape.timeoutMs");
     });
   });
 
-  it("preserves cwd and timeoutMs command options", async () => {
+  it("preserves cwd and enforces the developer cap independently of model input", async () => {
     await withTempDir(async (dir) => {
       const scratch = path.join(dir, "scratch");
       await mkdir(scratch, { recursive: true });
 
-      const host = localHost({ dataDir: path.join(dir, "host") });
+      const host = localHost({ dataDir: path.join(dir, "host"), sandbox: "in-process" });
       const session = await host.sessions.getOrCreate({ id: "command-options" });
       const prepared = await host.prepareTurn({ session, turnId: "turn_1", persistentDirs: [] });
       const runtime = await createWorkflowRuntime({
         prepared,
         mounts: [{ mountPath: "/mnt/scratch/own/", backingPath: scratch, mode: "rw" }],
+        runtime: { codeRuns: { capMs: 100 } },
       });
       const shell = runtime.shellTool() as any;
 
@@ -95,13 +99,13 @@ describe("createWorkflowRuntime", () => {
         {},
       );
       const timeoutResult = await shell.execute(
-        { command: "sleep 1", timeoutMs: 1 },
+        { command: "sleep 1", timeoutMs: 10_000 },
         {},
       );
 
       expect(cwdResult).toMatchObject({ exitCode: 0 });
       expect(String(cwdResult.stdout).trim()).toBe("/mnt/scratch/own");
-      expect(timeoutResult).toMatchObject({ exitCode: 124 });
+      expect(timeoutResult).toMatchObject({ exitCode: 124, stderr: "Command reached the host cap of 100 ms." });
     });
   });
 });

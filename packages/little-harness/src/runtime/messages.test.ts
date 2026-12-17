@@ -14,7 +14,7 @@ import { resolveSkills } from "../skills/skill.js";
 import { memory } from "../memory/memory.js";
 import { skill } from "../skills/skill.js";
 import { withTempDir } from "../test/temp.js";
-import { buildModelMessages } from "./messages.js";
+import { buildChatModelMessages, buildModelMessages } from "./messages.js";
 
 const model = { provider: "test", modelId: "test" } as any;
 const execFileAsync = promisify(execFile);
@@ -62,6 +62,22 @@ describe("buildModelMessages", () => {
         }),
       ]);
     });
+  });
+
+  it("keeps opaque URL-only files when the same turn strips staged inline parts", async () => {
+    const url = `littledb-file:${"c".repeat(64)}`;
+    const otherUrl = "owner-file:fixture";
+    const converted = await buildChatModelMessages([{
+      id: "two-files", role: "user", parts: [
+        { type: "file", url: "data:application/pdf;base64,YQ==", mediaType: "application/pdf" },
+        { type: "file", url, mediaType: "application/pdf" },
+        { type: "file", url: otherUrl, mediaType: "application/pdf" },
+      ],
+    }], { stripStagedFileParts: true });
+    expect(converted).toEqual([{ role: "user", content: [
+      { type: "file", data: url, mediaType: "application/pdf" },
+      expect.objectContaining({ type: "file", data: { type: "url", url: new URL(otherUrl) } }),
+    ] }]);
   });
 
   it("strips staged UI file parts before converting model messages", async () => {

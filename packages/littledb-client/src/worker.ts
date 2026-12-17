@@ -13,6 +13,8 @@ export type EvalSubject = string | { readonly kind: SubjectKind; readonly slug: 
 export type EvalRun = {
   readonly runId: string;
   readonly experimentId: string;
+  /** The experiment's tool mode. Claims from older servers are live. */
+  readonly tools: NonNullable<ClaimedRun["tools"]>;
   /** Send this run's spans to this trace; `trace` has it with the rest of the tags. */
   readonly traceId: string;
   readonly repetition: number;
@@ -47,6 +49,8 @@ export type EvalRun = {
 export type EvalResult = {
   readonly output?: unknown;
   readonly scores?: CompleteRun["scores"];
+  /** Stand-ins supplied by your own code, in addition to calls guarded by `evalToolGate`. */
+  readonly toolStubs?: CompleteRun["toolStubs"];
 };
 
 export type EvalWorkerOptions = {
@@ -54,6 +58,11 @@ export type EvalWorkerOptions = {
   readonly subjects: readonly EvalSubject[];
   /** Run one experiment run. Throw to fail it (LittleDB retries a failed run up to 3 attempts). */
   readonly run: (run: EvalRun) => Promise<EvalResult | void>;
+  /**
+   * Opt in to safe experiments. Pass `evalToolGate(run)` to each Harness turn that needs
+   * stand-ins and substitute writes or use a world scoped to the run in your own code.
+   */
+  readonly safeRuns?: boolean | undefined;
   /** Runs at once. Default 1. */
   readonly concurrency?: number | undefined;
   /** How often to ask for work when there was none. Default 2 s. */
@@ -86,6 +95,28 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 
 const isLeaseLost = (error: unknown) => error instanceof LittleDBError && error.code === "lease_lost";
 
+const safeRunRefusal = 'This eval worker does not run safe experiments. Set safeRuns on the worker once its run changes nothing outside a safe run, or create the experiment with tools: "live".';
+
+type ToolStubs = NonNullable<EvalResult["toolStubs"]>;
+
+// Workflow adapters copy the run but keep its unique signal, so all gates count on the same run.
+const toolStubReports = new WeakMap<AbortSignal, () => ToolStubs>();
+
+export function registerEvalToolStubReport(run: EvalRun, report: () => ToolStubs): void {
+  toolStubReports.set(run.signal, report);
+}
+
+function failureMessage(error: unknown, tools: EvalRun["tools"]): string {
+  if (!(error instanceof Error)) return String(error);
+  if (tools === "safe" && error.message === "toolGate cannot guard a provider-defined tool.") {
+    const harnessError = error as Error & { code?: string; details?: { toolName?: unknown } };
+    if (harnessError.code === "harness_input_error" && typeof harnessError.details?.toolName === "string") {
+      return `Provider-defined tool "${harnessError.details.toolName}" requires an experiment with tools: "live".`;
+    }
+  }
+  return error.message || error.name;
+}
+
 function subjectRef(subject: EvalSubject): string {
   return typeof subject === "string" ? subject : `${subject.kind}:${subject.slug}`;
 }
@@ -103,10 +134,12 @@ export function createEvalWorker(
   const pollIntervalMs = options.pollIntervalMs ?? 2_000;
   const leaseMs = Math.max(10_000, options.leaseMs ?? 300_000);
   const workerId = options.workerId ?? `${hostname()}-${randomUUID().slice(0, 8)}`;
+  const safeRuns = options.safeRuns === true;
   const subjects = options.subjects.map(subjectRef);
   const inFlight = new Map<string, { readonly done: Promise<boolean>; readonly abort: AbortController }>();
   let stopping: AbortController | undefined;
   let loop: Promise<void> | undefined;
+  let reportedSafeRunRefusal = false;
 
   async function claim(limit: number): Promise<readonly ClaimedRun[]> {
     try {
@@ -167,6 +200,8 @@ export function createEvalWorker(
     };
     // Every heartbeat and the completion name this claim, so LittleDB refuses them once the run is another worker's.
     const claim = { workerId, ...(claimed.attempt === undefined ? {} : { attempt: claimed.attempt }) };
+    const identity = { ...claim, traceId: claimed.traceId };
+    const tools = claimed.tools ?? "live";
     const heartbeat = setInterval(() => {
       void deps.transport
         .request("POST", `/worker/runs/${encodeURIComponent(claimed.runId)}/heartbeat`, claim)
@@ -182,6 +217,7 @@ export function createEvalWorker(
     const run: EvalRun = {
       runId: claimed.runId,
       experimentId: claimed.experimentId,
+      tools,
       traceId: claimed.traceId,
       repetition: claimed.repetition,
       leaseUntil: claimed.leaseUntil,
@@ -201,8 +237,18 @@ export function createEvalWorker(
     const entry = { abort, done: Promise.resolve(false) };
     inFlight.set(claimed.runId, entry);
     try {
+      if (tools === "safe" && !safeRuns) {
+        clearInterval(heartbeat);
+        if (!reportedSafeRunRefusal) {
+          reportedSafeRunRefusal = true;
+          deps.onError(new Error(safeRunRefusal), { operation: "worker.run" });
+        }
+        const reported = await complete(claimed.runId, () => ({ ...identity, error: safeRunRefusal }), identity);
+        if (reported === "lease_lost") loseLease();
+        return false;
+      }
       let result: EvalResult | void = undefined;
-      let failure: unknown;
+      let failure: { error: unknown } | undefined;
       try {
         // Everything the run calls sees its pins and traces as experiment traffic (eval-context.ts).
         // The run's own subject is pinned to the run's version, so a managed harness runs the candidate.
@@ -222,34 +268,48 @@ export function createEvalWorker(
           {
             runId: claimed.runId,
             experimentId: claimed.experimentId,
+            tools,
             traceId: claimed.traceId,
             subject: claimed.subject,
             trace: run.trace,
             pins: [...self, ...run.pins.filter((pin) => !self.some((s) => s.kind === pin.kind && s.slug === pin.slug))],
           },
           () => options.run(run),
+          run,
         );
       } catch (error) {
-        failure = error;
+        failure = { error };
       }
+      const counts = tools === "safe"
+        ? toolStubReports.get(run.signal)?.() ?? { stubbedToolCalls: 0, unmarkedTools: [] }
+        : undefined;
+      toolStubReports.delete(run.signal);
       clearInterval(heartbeat);
       if (leaseLost) return false;
       // The trace must be in LittleDB before the run is marked done.
       await deps.exporter.flush();
-      const identity = { ...claim, traceId: claimed.traceId };
       if (failure !== undefined) {
-        const reported = await complete(claimed.runId, () => {
-          const message = failure instanceof Error ? failure.message || failure.name : String(failure);
-          return { ...identity, error: message.slice(0, 10_000) };
-        }, identity);
+        const { error } = failure;
+        const reported = await complete(claimed.runId, () => ({
+          ...identity, error: failureMessage(error, tools).slice(0, 10_000),
+          ...(counts === undefined ? {} : { toolStubs: counts }),
+        }), identity);
         if (reported === "lease_lost") loseLease();
         return false;
       }
-      const reported = await complete(claimed.runId, () => ({
-        ...identity,
-        ...(result?.output === undefined ? {} : { output: result.output }),
-        ...(result?.scores === undefined ? {} : { scores: result.scores }),
-      }), identity);
+      const reported = await complete(claimed.runId, () => {
+        const resultStubs = result?.toolStubs;
+        const toolStubs = counts === undefined ? resultStubs : {
+          stubbedToolCalls: counts.stubbedToolCalls + (resultStubs?.stubbedToolCalls ?? 0),
+          unmarkedTools: [...new Set([...counts.unmarkedTools, ...(resultStubs?.unmarkedTools ?? [])])].sort(),
+        };
+        return {
+          ...identity,
+          ...(result?.output === undefined ? {} : { output: result.output }),
+          ...(result?.scores === undefined ? {} : { scores: result.scores }),
+          ...(toolStubs === undefined ? {} : { toolStubs }),
+        };
+      }, identity);
       if (reported === "lease_lost") loseLease();
       return reported === "reported";
     } finally {

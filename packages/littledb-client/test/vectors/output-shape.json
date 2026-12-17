@@ -1,0 +1,460 @@
+{
+  "comparisons": [
+    {
+      "name": "ignore root schema, ID and comment",
+      "older": {"type":"string","$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.invalid/shape","$comment":"generated"},
+      "newer": {"type":"string"},
+      "olderHash": "sha256:00404e686415370f1711c4d7acfa2905444d3cf23cef2e10c47d445ebe690f96",
+      "newerHash": "sha256:00404e686415370f1711c4d7acfa2905444d3cf23cef2e10c47d445ebe690f96",
+      "comparison": {"kind":"same","differences":[]}
+    },
+    {
+      "name": "normalize nested schema metadata, required and enum",
+      "older": {"type":"object","properties":{"b":{"$comment":"generated","enum":["β","a"]},"a":{"$id":"ignored","type":"boolean"}},"required":["b","a"]},
+      "newer": {"type":"object","properties":{"a":{"type":"boolean"},"b":{"enum":["a","β"]}},"required":["a","b"]},
+      "olderHash": "sha256:18d8828395583ac0d8acc38368c4f14cd11c5a116aa87a59c67d66f06c943689",
+      "newerHash": "sha256:18d8828395583ac0d8acc38368c4f14cd11c5a116aa87a59c67d66f06c943689",
+      "comparison": {"kind":"same","differences":[]}
+    },
+    {
+      "name": "preserve keyword-like field names and literal data",
+      "older": {"type":"object","properties":{"$schema":{"const":{"$id":"data","enum":[2,1]}},"description":{"type":"string","examples":[{"$id":"data"}]}}},
+      "newer": {"type":"object","properties":{"$schema":{"const":{"$id":"data","enum":[1,2]}},"description":{"type":"string","examples":[{"$id":"data"}]}}},
+      "olderHash": "sha256:054f00d42756a3bf2a68b08fcde2b582e715b192b31cb7c3a9c97521386ebf9b",
+      "newerHash": "sha256:11458d338d2bda3a05e00cea55ca48d219f02d1a40f79731700d52181a364882",
+      "comparison": {"kind":"breaking","differences":[{"path":"/properties/$schema/const","change":"choices_changed"}]}
+    },
+    {
+      "name": "ignore order of mixed enum values",
+      "older": {"enum":[{"z":0,"a":3},"café",null,12,false]},
+      "newer": {"enum":[false,12,{"a":3,"z":0},"café",null]},
+      "olderHash": "sha256:5dbe32a3781b161e78db7078e1ee81f79d4f45d271febf3a0a6061fe872bd307",
+      "newerHash": "sha256:5dbe32a3781b161e78db7078e1ee81f79d4f45d271febf3a0a6061fe872bd307",
+      "comparison": {"kind":"same","differences":[]}
+    },
+    {
+      "name": "nested optional property with an escaped name",
+      "older": {"type":"object","properties":{"details":{"type":"object","properties":{},"additionalProperties":false}}},
+      "newer": {"type":"object","properties":{"details":{"type":"object","properties":{"city/~name":{"type":"string"}},"additionalProperties":false}}},
+      "olderHash": "sha256:17a53481a0548695e92e48b84006bf8dffa1db320c28638a402560d39c8d07de",
+      "newerHash": "sha256:3889737a38e1cb9964db31da24bf0fb0a780ffbc426a864978bbb93a34043f87",
+      "comparison": {"kind":"compatible","differences":[{"path":"/properties/details/properties/city~1~0name","change":"added_optional"}]}
+    },
+    {
+      "name": "required property addition",
+      "older": {"type":"object","properties":{},"required":[]},
+      "newer": {"type":"object","properties":{"value":{"type":"string"}},"required":["value"]},
+      "olderHash": "sha256:c8a1ac469a826ea3547ac220c7bbfdcd6b58080d4ec596ff2a0149c5ccb9b699",
+      "newerHash": "sha256:b8c38e6b11ca2a13efd1b9f8b9dea43ecb368c280d328099f63e9e0a6910cfb2",
+      "comparison": {"kind":"breaking","differences":[{"path":"/properties/value","change":"added_required"}]}
+    },
+    {
+      "name": "required property removal",
+      "older": {"type":"object","properties":{"value":{"type":"string"}},"required":["value"]},
+      "newer": {"type":"object","properties":{},"required":[]},
+      "olderHash": "sha256:b8c38e6b11ca2a13efd1b9f8b9dea43ecb368c280d328099f63e9e0a6910cfb2",
+      "newerHash": "sha256:c8a1ac469a826ea3547ac220c7bbfdcd6b58080d4ec596ff2a0149c5ccb9b699",
+      "comparison": {"kind":"breaking","differences":[{"path":"/properties/value","change":"removed"}]}
+    },
+    {
+      "name": "property becomes required",
+      "older": {"type":"object","properties":{"value":{"type":"string"}}},
+      "newer": {"type":"object","properties":{"value":{"type":"string"}},"required":["value"]},
+      "olderHash": "sha256:f0ed10c74df9a127bf15130f04ff3984782993db64f9c1fa459ae3909c98d2da",
+      "newerHash": "sha256:b8c38e6b11ca2a13efd1b9f8b9dea43ecb368c280d328099f63e9e0a6910cfb2",
+      "comparison": {"kind":"breaking","differences":[{"path":"/properties/value","change":"required_changed"}]}
+    },
+    {
+      "name": "property becomes optional",
+      "older": {"type":"object","properties":{"value":{"type":"string"}},"required":["value"]},
+      "newer": {"type":"object","properties":{"value":{"type":"string"}}},
+      "olderHash": "sha256:b8c38e6b11ca2a13efd1b9f8b9dea43ecb368c280d328099f63e9e0a6910cfb2",
+      "newerHash": "sha256:f0ed10c74df9a127bf15130f04ff3984782993db64f9c1fa459ae3909c98d2da",
+      "comparison": {"kind":"breaking","differences":[{"path":"/properties/value","change":"required_changed"}]}
+    },
+    {
+      "name": "empty required and omitted are equivalent",
+      "older": {"type":"object","properties":{"value":{"type":"string"}},"required":[]},
+      "newer": {"type":"object","properties":{"value":{"type":"string"}}},
+      "olderHash": "sha256:d5d46fe62be3a16feca4fb0315b3577ee3d6cc4b432a429451568ade58afd39f",
+      "newerHash": "sha256:f0ed10c74df9a127bf15130f04ff3984782993db64f9c1fa459ae3909c98d2da",
+      "comparison": {"kind":"same","differences":[]}
+    },
+    {
+      "name": "property type changes",
+      "older": {"type":"object","properties":{"value":{"type":"string"}}},
+      "newer": {"type":"object","properties":{"value":{"type":"number"}}},
+      "olderHash": "sha256:f0ed10c74df9a127bf15130f04ff3984782993db64f9c1fa459ae3909c98d2da",
+      "newerHash": "sha256:7e41e15b363882ecaaeea6b4ec1585d1d3691835f58c67afdd0559955ef2e49b",
+      "comparison": {"kind":"breaking","differences":[{"path":"/properties/value/type","change":"type_changed"}]}
+    },
+    {
+      "name": "array item schema changes",
+      "older": {"type":"array","items":{"type":"string"}},
+      "newer": {"type":"array","items":{"type":"number"}},
+      "olderHash": "sha256:681004346c78d5f384b654c986b4eda8fea28010db3be7da70b19aa0080f3ff9",
+      "newerHash": "sha256:569f4d6b0385907ee0c3d2e2a5efabb760b1d33bf4126133b5020c2eda699d1e",
+      "comparison": {"kind":"breaking","differences":[{"path":"/items/type","change":"type_changed"}]}
+    },
+    {
+      "name": "array item schema added",
+      "older": {"type":"array"},
+      "newer": {"type":"array","items":{"type":"string"}},
+      "olderHash": "sha256:6a7f71a05a1d45ad05b136c292bc4c9f309f51a5d36ff2013ac9cac6a074ff22",
+      "newerHash": "sha256:681004346c78d5f384b654c986b4eda8fea28010db3be7da70b19aa0080f3ff9",
+      "comparison": {"kind":"breaking","differences":[{"path":"/items","change":"type_changed"}]}
+    },
+    {
+      "name": "unsupported tuple items",
+      "older": {"type":"array","items":[{"type":"string"},{"type":"number"}]},
+      "newer": {"type":"array","items":[{"type":"number"},{"type":"string"}]},
+      "olderHash": "sha256:66a9e2124098111f7d981b749769a4942fbb8148f6b508cda542817fea571b35",
+      "newerHash": "sha256:b87b6943a62dc6328005d03408a7d94803e2f3b450acacf42b4c7ce91ade4de5",
+      "comparison": {"kind":"breaking","differences":[{"path":"/items","change":"unknown"}]}
+    },
+    {
+      "name": "optional nested field inside array item",
+      "older": {"type":"array","items":{"type":"object","properties":{},"additionalProperties":false}},
+      "newer": {"type":"array","items":{"type":"object","properties":{"tag":{"type":"string"}},"additionalProperties":false}},
+      "olderHash": "sha256:8c3ee02a08b83316c2393f09892081ce21a04f4e85ca165c07478c689c539213",
+      "newerHash": "sha256:b23f149252a39ee7463f21b34ad38ecde23874cacb6526f53db39cac0d945fd6",
+      "comparison": {"kind":"compatible","differences":[{"path":"/items/properties/tag","change":"added_optional"}]}
+    },
+    {
+      "name": "choices change",
+      "older": {"enum":["a","b"]},
+      "newer": {"enum":["a","c"]},
+      "olderHash": "sha256:a92fd13b980e26783c8adaa34cacc00e85433d7a55cd3f712b16bc40ed0d4719",
+      "newerHash": "sha256:3761ad1a4b870ebb365a404b2e442f41c4538601926fb7b320e096fd2e74978b",
+      "comparison": {"kind":"breaking","differences":[{"path":"/enum","change":"choices_changed"}]}
+    },
+    {
+      "name": "literal changes",
+      "older": {"const":0},
+      "newer": {"const":false},
+      "olderHash": "sha256:17b9b84fa88839fb49686c814933949e29a150790bb6b0501154ef3c3b7bc663",
+      "newerHash": "sha256:41927c8e6cfb1da264d4a76efb477bb6137868a0a994ad5236bc714db40cdf5d",
+      "comparison": {"kind":"breaking","differences":[{"path":"/const","change":"choices_changed"}]}
+    },
+    {
+      "name": "anyOf order changes",
+      "older": {"anyOf":[{"type":"string"},{"type":"number"}]},
+      "newer": {"anyOf":[{"type":"number"},{"type":"string"}]},
+      "olderHash": "sha256:10d27daf041f84df6789ee680bb888e758c8264d380a6aef43ecd0a70c91a6e8",
+      "newerHash": "sha256:0f65693df6033a7e1dbae6098ff89cd34ca0ddcb320b3294e5e121a68504d4df",
+      "comparison": {"kind":"same","differences":[]}
+    },
+    {
+      "name": "anyOf validation changes",
+      "older": {"anyOf":[{"type":"string"},{"type":"number"}]},
+      "newer": {"anyOf":[{"type":"string"},{"type":"integer"}]},
+      "olderHash": "sha256:10d27daf041f84df6789ee680bb888e758c8264d380a6aef43ecd0a70c91a6e8",
+      "newerHash": "sha256:57fd5e19cf865cb5799722591919d546ac9a3cb5ca5deb27e1ae08a03f8cd524",
+      "comparison": {"kind":"breaking","differences":[{"path":"/anyOf","change":"choices_changed"}]}
+    },
+    {
+      "name": "oneOf branch multiplicity changes",
+      "older": {"oneOf":[{"type":"string"},{"type":"number"}]},
+      "newer": {"oneOf":[{"type":"string"},{"type":"number"},{"type":"number"}]},
+      "olderHash": "sha256:436abb3a9a1e03d4f789ac6719f0e350e9bf3e81a122a1ff79dd6d81472b8c15",
+      "newerHash": "sha256:5ac001df0002132d40f1567a88d1ae8180459836c48f83edc26544461c614189",
+      "comparison": {"kind":"breaking","differences":[{"path":"/oneOf","change":"choices_changed"}]}
+    },
+    {
+      "name": "oneOf annotation changes in a repeated branch",
+      "older": {"oneOf":[{"type":"string","description":"a"},{"type":"string","description":"b"},{"type":"number"}]},
+      "newer": {"oneOf":[{"type":"number"},{"type":"string","description":"b"},{"type":"string","description":"z"}]},
+      "olderHash": "sha256:655ed7b80c4844aeabc9ef709e4c08439310c6e500775fbbcc49ee5589cd56cd",
+      "newerHash": "sha256:9c24ed7e359011a8d056ca9dc843e2744bfc435a1b6fe6393248236b4b4d4985",
+      "comparison": {"kind":"compatible","differences":[{"path":"/oneOf/2/description","change":"description_changed"}]}
+    },
+    {
+      "name": "nested union permutation",
+      "older": {"anyOf":[{"type":"object","properties":{"cell":{"oneOf":[{"type":"number"},{"type":"string"}]}}},false]},
+      "newer": {"anyOf":[false,{"type":"object","properties":{"cell":{"oneOf":[{"type":"string"},{"type":"number"}]}}}]},
+      "olderHash": "sha256:0c6e6008e12f89348df3849d2e28451b6181a936275003b0c8f531a86553c0cb",
+      "newerHash": "sha256:c2ec40f6d462216e88782f056aec17e7e2785ae8a52e586029cf48edd33c4881",
+      "comparison": {"kind":"same","differences":[]}
+    },
+    {
+      "name": "string minimum length changes",
+      "older": {"type":"string","minLength":1},
+      "newer": {"type":"string","minLength":2},
+      "olderHash": "sha256:9ac136edb99a2063b3091602181c8d2022fdccb5b514991319d58544c2e57e95",
+      "newerHash": "sha256:aa999729891d4951d794a216197fb90d548393f7cafb0276037469ff28ab62e5",
+      "comparison": {"kind":"breaking","differences":[{"path":"/minLength","change":"limit_changed"}]}
+    },
+    {
+      "name": "string maximum length changes",
+      "older": {"type":"string","maxLength":8},
+      "newer": {"type":"string","maxLength":9},
+      "olderHash": "sha256:d7b6e4d8e2a10d8fffb0c4c4404365c98c9c844b15ae821b10e2efec3e306ca5",
+      "newerHash": "sha256:880ac53ee2894ba67403f781a41ad037628cfa9bcd2106309faed90bf624cf88",
+      "comparison": {"kind":"breaking","differences":[{"path":"/maxLength","change":"limit_changed"}]}
+    },
+    {
+      "name": "number minimum changes",
+      "older": {"type":"number","minimum":0},
+      "newer": {"type":"number","minimum":1},
+      "olderHash": "sha256:33527092b4d7b347b5d568868d198441ac482767578c40660b0cda9ea16f5b3a",
+      "newerHash": "sha256:b9d16a3724ee7ccdd7ed6daca4f39ec6bf1544c54a8bb76f82b4905ecede2929",
+      "comparison": {"kind":"breaking","differences":[{"path":"/minimum","change":"limit_changed"}]}
+    },
+    {
+      "name": "number maximum changes",
+      "older": {"type":"number","maximum":8},
+      "newer": {"type":"number","maximum":9},
+      "olderHash": "sha256:a5315e2e4ca78ac2b1c957dc7690c67f9d4f21573e825a318e45cf423d8259e6",
+      "newerHash": "sha256:1f8658ea23ea0365a6b1738562abdcc44402e0c864f0db99d4744565f3235217",
+      "comparison": {"kind":"breaking","differences":[{"path":"/maximum","change":"limit_changed"}]}
+    },
+    {
+      "name": "array minimum length changes",
+      "older": {"type":"array","items":{"type":"string"},"minItems":1},
+      "newer": {"type":"array","items":{"type":"string"},"minItems":2},
+      "olderHash": "sha256:a51f7595f63f6d05e9c22bb67effa1543816a92f9eeda23d068ba5e93a77128a",
+      "newerHash": "sha256:636b32b219e80ad9d89db9c945979d1b8a270e35e1880809304e835d6cf69e9a",
+      "comparison": {"kind":"breaking","differences":[{"path":"/minItems","change":"limit_changed"}]}
+    },
+    {
+      "name": "array maximum length changes",
+      "older": {"type":"array","items":{"type":"string"},"maxItems":8},
+      "newer": {"type":"array","items":{"type":"string"},"maxItems":9},
+      "olderHash": "sha256:f82ef0c4c8f7320a22199003f13b901127f9b14c683b852e273d46d1de0a613c",
+      "newerHash": "sha256:3b18c5470a9285780f5d8f942c0c98954c01bae726fb59c48a97ce338a51b0f8",
+      "comparison": {"kind":"breaking","differences":[{"path":"/maxItems","change":"limit_changed"}]}
+    },
+    {
+      "name": "description changes",
+      "older": {"type":"string","description":"café"},
+      "newer": {"type":"string","description":"茶"},
+      "olderHash": "sha256:00d54dd65c6eb28611dac49b78c7218b560ebbd7724c175c7fd1ec5396573ff3",
+      "newerHash": "sha256:14485f6a0a3e19d01bf8b61ed421f63307ca383d6e3d87ecf648ae44ab2f4d97",
+      "comparison": {"kind":"compatible","differences":[{"path":"/description","change":"description_changed"}]}
+    },
+    {
+      "name": "title changes",
+      "older": {"type":"string","title":"Old"},
+      "newer": {"type":"string","title":"New"},
+      "olderHash": "sha256:3a61fa0c82569797cfd158c462c219382412e6eb9bd6c60bc1fdf94db1e1c32a",
+      "newerHash": "sha256:3999522557e19d1a56cc1e1ac7a5aec47210876f034850507d262a1c0af20cdc",
+      "comparison": {"kind":"compatible","differences":[{"path":"/title","change":"description_changed"}]}
+    },
+    {
+      "name": "examples change",
+      "older": {"type":"string","examples":["a","b"]},
+      "newer": {"type":"string","examples":["b","a"]},
+      "olderHash": "sha256:706d09013a9eb43d9e8d8b53f3226afc62e35baea7cf518364cb15463bbf75b9",
+      "newerHash": "sha256:a3998fc8bbfe9c19db145167acfc922923c2628d532d478216163c8e1ef33619",
+      "comparison": {"kind":"compatible","differences":[{"path":"/examples","change":"description_changed"}]}
+    },
+    {
+      "name": "record key constraints change",
+      "older": {"type":"object","additionalProperties":{"type":"number"},"propertyNames":{"type":"string","minLength":1}},
+      "newer": {"type":"object","additionalProperties":{"type":"number"},"propertyNames":{"type":"string","minLength":2}},
+      "olderHash": "sha256:1ed15c5d1bbef2dd6e4828ff8aa31bbba49b4edc88f40a67d3b488a9df09b1e6",
+      "newerHash": "sha256:330b237de0e203169991de3ce1fbe3f975f96050c8946f063277146768094fe9",
+      "comparison": {"kind":"breaking","differences":[{"path":"/propertyNames/minLength","change":"limit_changed"}]}
+    },
+    {
+      "name": "record key schema removed",
+      "older": {"type":"object","propertyNames":{"type":"string"},"additionalProperties":{"type":"number"}},
+      "newer": {"type":"object","additionalProperties":{"type":"number"}},
+      "olderHash": "sha256:2a7090fa35d81ce1008ad57247c5f9126d253c2919cbd11568a8df6acaace53d",
+      "newerHash": "sha256:96915ea19193d3fe626a4c1b2e0a74bb422f1623d66bdc3b7f3bdb32575c5aca",
+      "comparison": {"kind":"breaking","differences":[{"path":"/propertyNames","change":"limit_changed"}]}
+    },
+    {
+      "name": "enum record becomes partial",
+      "older": {"type":"object","propertyNames":{"type":"string","enum":["west","east"]},"additionalProperties":{"type":"number"},"required":["west","east"]},
+      "newer": {"type":"object","propertyNames":{"type":"string","enum":["east","west"]},"additionalProperties":{"type":"number"}},
+      "olderHash": "sha256:47593f5481e76a5a59e85df3415b7fe65c67e54c440d9046feb7c4231ff3c92b",
+      "newerHash": "sha256:566d551df8f2ed111470da5fec4103cda89faedc6684048f7d50df51134ad594",
+      "comparison": {"kind":"breaking","differences":[{"path":"/required/east","change":"required_changed"},{"path":"/required/west","change":"required_changed"}]}
+    },
+    {
+      "name": "record value changes",
+      "older": {"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}},"propertyNames":{"type":"string"}},
+      "newer": {"type":"object","additionalProperties":{"type":"array","items":{"type":"number"}},"propertyNames":{"type":"string"}},
+      "olderHash": "sha256:08050309b1b12954d0e5239334c4fbc36fcdfe908673efd8846899a58575a549",
+      "newerHash": "sha256:8f79667f6f486502c9ddc27322ad632de2c6129eeffedf81d347de6548607e2d",
+      "comparison": {"kind":"breaking","differences":[{"path":"/additionalProperties/items/type","change":"type_changed"}]}
+    },
+    {
+      "name": "explicit true additionalProperties is same as missing",
+      "older": {"type":"object","properties":{"known":{"type":"string"}}},
+      "newer": {"type":"object","properties":{"known":{"type":"string"}},"additionalProperties":true},
+      "olderHash": "sha256:b1073b3d1f00f74f2eefd9699105a4c65d1cc3a0ab0592df3c1086653c427322",
+      "newerHash": "sha256:2d546ac5d09d04e90f8d200f6633a4f7be9319164e2433db5045abc9bdfbd3e4",
+      "comparison": {"kind":"same","differences":[]}
+    },
+    {
+      "name": "additionalProperties switches to false",
+      "older": {"type":"object","additionalProperties":true},
+      "newer": {"type":"object","additionalProperties":false},
+      "olderHash": "sha256:82ef96cebaf5fbe16269fd18b0240d78f5b9b90a4155a17eb797115b09148ecf",
+      "newerHash": "sha256:cd1a463c46d6264134447db17a8c3c7abe5b9a2488c6d759fea66da1f96b133e",
+      "comparison": {"kind":"breaking","differences":[{"path":"/additionalProperties","change":"limit_changed"}]}
+    },
+    {
+      "name": "additionalProperties switches to a schema",
+      "older": {"type":"object","additionalProperties":false},
+      "newer": {"type":"object","additionalProperties":{"type":"number"}},
+      "olderHash": "sha256:cd1a463c46d6264134447db17a8c3c7abe5b9a2488c6d759fea66da1f96b133e",
+      "newerHash": "sha256:96915ea19193d3fe626a4c1b2e0a74bb422f1623d66bdc3b7f3bdb32575c5aca",
+      "comparison": {"kind":"breaking","differences":[{"path":"/additionalProperties","change":"limit_changed"}]}
+    },
+    {
+      "name": "unsupported keyword changes",
+      "older": {"type":"string","pattern":"^a"},
+      "newer": {"type":"string","pattern":"^b"},
+      "olderHash": "sha256:6268d56e28965beba847a81452ba49947aac1bf1bcb7763e580820d93f2f9141",
+      "newerHash": "sha256:ae4158fc1396640640e931c1d65371397a39c5960dc2aedec5af7fc46bb82dd9",
+      "comparison": {"kind":"breaking","differences":[{"path":"/pattern","change":"unknown"}]}
+    },
+    {
+      "name": "supported description and unrecognized constraint both change",
+      "older": {"type":"string","description":"a","format":"email"},
+      "newer": {"type":"string","description":"b","format":"uri"},
+      "olderHash": "sha256:f08c8d7d23f3a7ed75bfffb65b9a378b9bb477757bb9a78efeaa319c394a6bfe",
+      "newerHash": "sha256:b6e704839c0b15bb6a7d61b27b3247e4828b416017c03a411e8c43431e2cff74",
+      "comparison": {"kind":"breaking","differences":[{"path":"/description","change":"description_changed"},{"path":"/format","change":"unknown"}]}
+    },
+    {
+      "name": "boolean schema flips",
+      "older": true,
+      "newer": false,
+      "olderHash": "sha256:b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b",
+      "newerHash": "sha256:fcbcf165908dd18a9e49f7ff27810176db8e9f63b4352213741664245224f8aa",
+      "comparison": {"kind":"breaking","differences":[{"path":"","change":"type_changed"}]}
+    },
+    {
+      "name": "boolean schema replaced by an object",
+      "older": true,
+      "newer": {"type":"string"},
+      "olderHash": "sha256:b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b",
+      "newerHash": "sha256:00404e686415370f1711c4d7acfa2905444d3cf23cef2e10c47d445ebe690f96",
+      "comparison": {"kind":"breaking","differences":[{"path":"","change":"type_changed"}]}
+    },
+    {
+      "name": "optional typed field narrows an open object",
+      "older": {"type":"object"},
+      "newer": {"type":"object","properties":{"topic":{"type":"string"}}},
+      "olderHash": "sha256:a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0",
+      "newerHash": "sha256:09ccf01bcb8e17ceacfb7bcbf5635752ccaa4cc8ba5b18a415a02182f4c2ea96",
+      "comparison": {"kind":"breaking","differences":[{"path":"/properties/topic","change":"added_optional"},{"path":"/properties/topic","change":"limit_changed"}]}
+    },
+    {
+      "name": "optional unrestricted field preserves an open object",
+      "older": {"type":"object"},
+      "newer": {"type":"object","properties":{"topic":{"description":"owner guidance"}}},
+      "olderHash": "sha256:a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0",
+      "newerHash": "sha256:cd931a4c905e945fec6c08ff566d900fc2e282b215aba7fd694238a909464523",
+      "comparison": {"kind":"compatible","differences":[{"path":"/properties/topic","change":"added_optional"}]}
+    },
+    {
+      "name": "optional field preserves the record value schema",
+      "older": {"type":"object","additionalProperties":{"type":"string"}},
+      "newer": {"type":"object","additionalProperties":{"type":"string"},"properties":{"topic":{"type":"string","description":"owner guidance"}}},
+      "olderHash": "sha256:3f161562db4a7237942681ccf41abd9a699b0260591ddd0d154bfca063f449bf",
+      "newerHash": "sha256:c5f61516bf3997197c4a4e5ad97e5b6eba382120b83091cb8d079941a206dd44",
+      "comparison": {"kind":"compatible","differences":[{"path":"/properties/topic","change":"added_optional"}]}
+    },
+    {
+      "name": "optional field narrows the record value schema",
+      "older": {"type":"object","additionalProperties":{"type":"string"}},
+      "newer": {"type":"object","additionalProperties":{"type":"string"},"properties":{"topic":{"type":"string","minLength":1}}},
+      "olderHash": "sha256:3f161562db4a7237942681ccf41abd9a699b0260591ddd0d154bfca063f449bf",
+      "newerHash": "sha256:1f5f2cfa7b97ceb9317e75798f9cd63c91712ebb4b6e8b1bb5774159f07ee6b0",
+      "comparison": {"kind":"breaking","differences":[{"path":"/properties/topic","change":"added_optional"},{"path":"/properties/topic","change":"limit_changed"}]}
+    },
+    {
+      "name": "optional unrestricted field widens the record value schema",
+      "older": {"type":"object","additionalProperties":{"type":"string"}},
+      "newer": {"type":"object","additionalProperties":{"type":"string"},"properties":{"topic":true}},
+      "olderHash": "sha256:3f161562db4a7237942681ccf41abd9a699b0260591ddd0d154bfca063f449bf",
+      "newerHash": "sha256:9363cc458181d5b179df9844aaa131d562c58d21a336fa2b0640deedc05e3601",
+      "comparison": {"kind":"compatible","differences":[{"path":"/properties/topic","change":"added_optional"}]}
+    },
+    {
+      "name": "optional field can narrow allowed pattern properties",
+      "older": {"type":"object","patternProperties":{"^t":true},"additionalProperties":false},
+      "newer": {"type":"object","patternProperties":{"^t":true},"additionalProperties":false,"properties":{"topic":{"type":"string"}}},
+      "olderHash": "sha256:550003035e83a435e200c2aaeedb6530b0348189693eb61d1add588415124b58",
+      "newerHash": "sha256:38a707e40720eaa10ceb0f3bbe99c099a5c41ce2d76998893eff50cd9f1121ab",
+      "comparison": {"kind":"breaking","differences":[{"path":"/properties/topic","change":"added_optional"},{"path":"/properties/topic","change":"limit_changed"}]}
+    }
+  ],
+  "zod": [
+    {
+      "name": "object",
+      "io": "output",
+      "schema": {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":8,"description":"Display name"},"attempts":{"type":"integer","minimum":1,"maximum":7},"ready":{"type":"boolean"}},"required":["name","ready"],"additionalProperties":false,"title":"Example","examples":[{"name":"Rose","ready":true}]},
+      "hash": "sha256:7bac1fc99149e5b36ba4dc7f068b786154c613be508b0df1ac3dad6641e50697"
+    },
+    {
+      "name": "records",
+      "io": "output",
+      "schema": {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","propertyNames":{"type":"string","enum":["west","east"]},"additionalProperties":{"minItems":1,"maxItems":3,"type":"array","items":{"type":"string","minLength":2,"maxLength":2}},"required":["west","east"]},
+      "hash": "sha256:210be98d40adb6fbe856d8af3672830b555e56b237f87291b1d1eb131539f5a7"
+    },
+    {
+      "name": "partialRecord",
+      "io": "output",
+      "schema": {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","propertyNames":{"type":"string","enum":["west","east"]},"additionalProperties":{"type":"number"}},
+      "hash": "sha256:566d551df8f2ed111470da5fec4103cda89faedc6684048f7d50df51134ad594"
+    },
+    {
+      "name": "union",
+      "io": "output",
+      "schema": {"$schema":"https://json-schema.org/draft/2020-12/schema","anyOf":[{"type":"string","const":"none"},{"type":"object","properties":{"tag":{"type":"string","enum":["green","blue"]}},"required":["tag"],"additionalProperties":false}]},
+      "hash": "sha256:1569e688e8f0d183ae442e48f99b1762399ceea4e1d283262470400917034c69"
+    },
+    {
+      "name": "literal",
+      "io": "output",
+      "schema": {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"number","const":42},
+      "hash": "sha256:90848e91964ffc921b1f996b017bc032c972403363d80a5338a2074127371580"
+    },
+    {
+      "name": "unknown",
+      "io": "output",
+      "schema": {"$schema":"https://json-schema.org/draft/2020-12/schema"},
+      "hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "name": "unsupportedFormat",
+      "io": "output",
+      "schema": {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"string","format":"email","pattern":"^(?!\\.)(?!.*\\.\\.)([A-Za-z0-9_'+\\-\\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"},
+      "hash": "sha256:074ff710e739eb7e5dae088f02da2984bc000408fa9797991ac716340accbc0b"
+    },
+    {
+      "name": "inputObject",
+      "io": "input",
+      "schema": {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"callback":{"type":"string"},"count":{"type":"number"}},"required":["callback"]},
+      "hash": "sha256:959ec0c9bdf69ea1dd6d892c0a73a01db23eaa03ff44f0a047baf7df6caa30a2"
+    }
+  ],
+  "harness": [
+    {
+      "name": "array",
+      "schema": {"$schema":"http://json-schema.org/draft-07/schema#","type":"array","items":{"type":"string","minLength":1,"description":"Tag"},"minItems":1,"maxItems":3},
+      "hash": "sha256:eaa1f218b45f9b498c3a804b026f7a5f4f288f252c16f6e94ee39768ef18c7fd"
+    },
+    {
+      "name": "choice",
+      "schema": {"$schema":"http://json-schema.org/draft-07/schema#","type":"string","enum":["hold","release"]},
+      "hash": "sha256:0dbf0cd1013b4485fdb63132eeb65e8e3b4bf0bfbbfbda63be183c41d4502400"
+    },
+    {
+      "name": "arrayWithDefinitions",
+      "schema": {"$schema":"http://json-schema.org/draft-07/schema#","$defs":{"tag":{"type":"string"}},"type":"array","items":{"$ref":"#/$defs/tag"}},
+      "hash": "sha256:a8b1490e65d83d142ebc0ef984bdda7f4125c72666c192f31fcc3455f12bcc1f"
+    },
+    {
+      "name": "override",
+      "schema": {"$schema":"http://json-schema.org/draft-07/schema#","type":"string","enum":["manual","automatic"]},
+      "hash": "sha256:dd172f7225b015416ad33debef2a5a3e38d10a1a721a0f90ceabb003623c98ed"
+    }
+  ]
+}

@@ -108,6 +108,7 @@ first worker's late result: `signal` aborts and the run counts as failed in
 | --- | --- | --- |
 | `subjects` | | `harness:<slug>`, `workflow:<slug>`, a subject id, or `{ kind, slug }`. Required. |
 | `run` | | Runs one experiment run. Required. |
+| `safeRuns` | `false` | Accept safe claims once your callback keeps writes inside the run. |
 | `concurrency` | `1` | Runs at once. |
 | `pollIntervalMs` | `2000` | How often to ask for work when there was none. |
 | `leaseMs` | `300000` | How long a claim lasts without a heartbeat (at least `10000`). |
@@ -136,6 +137,65 @@ live yet. Inside `run`, LittleDB's client makes that the easy path:
 LittleDB warns on an experiment whose runs nobody is claiming: no worker has
 asked for its subject in the last two minutes.
 
+### Safe experiments
+
+A safe run may change only state scoped to that run. Experiments default to
+`tools: "safe"`. Older servers that omit the mode are treated as `"live"`.
+
+`db.evalWorker`, `db.workflowEvalWorker` and `db.agentWorkflowEvalWorker` fail
+safe claims before calling your code unless you set `safeRuns: true`. The
+failure directs you to opt in after isolating side effects, or create an
+experiment with `tools: "live"`. `managedHarness.evalWorker` accepts safe claims
+automatically. Each managed Harness turn inside a safe run uses the run's gate.
+If the call supplies a `toolGate`, it must be the same `evalToolGate(run)`.
+Use a Harness version that supplies the caller's gate to `turnOptions`.
+
+Pass the gate explicitly to turns on other Harness instances.
+
+```ts
+import { evalToolGate } from "@little-stack/littledb/harness";
+
+const gate = evalToolGate(run);
+await generateHarness({ harness, prompt, ...(gate ? { toolGate: gate } : {}) });
+```
+
+The gate lets read tools run and substitutes write tools and tools without an
+effect mark. Guarded spans include the tool's effect and stand-in status. The
+worker counts stand-ins per run, including on failed runs. Managed turns report
+unmarked MCP calls as `server/tool`, including aliases and renamed gateways.
+On other Harness instances, `evalToolGate(run)` reports `server/tool` from the
+default gateway's input and reports other MCP calls by their exposed name.
+Declare MCP reads or writes by original server tool name in the server's
+`tools.effects` map. These marks take precedence over annotations. For unmarked
+tools, read-only annotations count only when `tools.trustToolAnnotations` is
+enabled.
+
+Use `run.tools` in code that makes its own writes. Return `toolStubs` for the
+stand-ins it supplied. The worker adds these to the gate's count and combines
+the names of unmarked tools.
+
+```ts
+run: async (run) => {
+  if (run.tools === "safe") {
+    return { output: { accepted: true, simulated: true }, toolStubs: { stubbedToolCalls: 1, unmarkedTools: [] } };
+  }
+  return { output: await sendReceipt(run.item!.input) };
+},
+```
+
+Model requests, MCP discovery and authentication, built-in file tools (including
+commits to configured writable memory), host tools, browser activity, and direct
+sandbox network access still run. Read-marked tools and inline workflow code
+retain their existing access. Isolate those capabilities before opting in.
+Gated Harness turns accept provider-defined tools with a local `execute` when
+marked with `withEffect(tool, "read")`. Harness hides provider-run tools without
+a local `execute` in every turn. LittleDB's hosted experiment runtime currently
+requires `tools: "live"` for agents with any provider-defined tool.
+
+Gated Harness turns refuse launches from the standard workflows folder and
+pinned execution snapshots (format 1). Workflow steps outside Harness remain
+the responsibility of your worker.
+
 ## Workflows
 
 `db.workflowEvalWorker` is the eval worker for one workflow. It claims that
@@ -163,7 +223,7 @@ await worker.start();
 | `run` | Gets the version's `content`, the item's `input` and the traced `world`; builds the workflow from `content`, runs it and returns what `runWorkflow` returns. Required. |
 | `grade` | Gets `output`, `input`, `expected` and `content`; returns the run's scores. |
 | `origin`, `captureContent` | As on `tracingWorld`. |
-| `concurrency`, `pollIntervalMs`, `leaseMs`, `workerId` | As on `evalWorker`. |
+| `safeRuns`, `concurrency`, `pollIntervalMs`, `leaseMs`, `workerId` | As on `evalWorker`. |
 
 A run that throws (a failed workflow throws `RunFailedError`) is completed with
 its error and not graded, so LittleDB retries it and counts it in the error gate.

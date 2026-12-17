@@ -15,6 +15,7 @@ import {
 } from "../tasks/ledger.js";
 import type { HarnessOrchestrationServices } from "../types.js";
 import { stableHash } from "../utils/canonical-hash.js";
+import { createAgentJournal } from "../sub-agents/journal.js";
 import { createTurnBudgetLedger } from "./turn-budget-ledger.js";
 import { recordKey, type DurableJsonStore } from "./durable-store.js";
 import {
@@ -410,6 +411,7 @@ export function createDurableOrchestrationServices(
 
   return {
     turnBudgets: createTurnBudgetLedger(store, rootDir),
+    agentJournal: createAgentJournal(store, rootDir),
     tasks,
     continuations: createContinuationLedger(store, rootDir),
     wakeups: createWakeupLedger(store, rootDir),
@@ -6727,7 +6729,7 @@ async function withFileLock<T>(rootDir: string, scope: unknown, fn: () => Promis
   await mkdir(dirname(lockPath), { recursive: true });
   const owner = createLockOwner();
   // Budget restarts must not wait beyond the acquisition timeout for a proven-dead owner.
-  const recoverDeadOwner = typeof scope === "object" && scope !== null && "kind" in scope && scope.kind === "logical-turn-budget";
+  const recoverDeadOwner = typeof scope === "object" && scope !== null && "kind" in scope && (scope.kind === "logical-turn-budget" || scope.kind === "sub-agent-journal");
   await acquireLock(lockPath, owner, recoverDeadOwner);
   const stopHeartbeat = startLockHeartbeat(lockPath, owner);
   try {

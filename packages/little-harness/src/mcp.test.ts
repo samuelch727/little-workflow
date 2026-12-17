@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { HarnessInputError } from "./errors.js";
 import { resolveHarnessMcpGateway } from "./mcp.js";
+import { createTurnToolGate, safeToolGate } from "./tool-gate.js";
+import { virtualHost } from "./index.js";
+import { wrapToolsWithHarnessContext } from "./runtime/tools.js";
 
 type ExecutableTestTool = {
   description?: string;
@@ -1263,4 +1266,49 @@ describe("resolveHarnessMcpGateway", () => {
       { path: "references/notes.md", hash: expect.stringMatching(/^sha256:[a-f0-9]{64}$/) },
     ]);
   });
+});
+
+it("runs trusted MCP read-only hints and stubs unknown or untrusted effects without bypassing visibility", async () => {
+  const execute = vi.fn(async () => ({ label: "live" }));
+  const gateway = await resolveHarnessMcpGateway({
+    gateway: { aliases: { prefix: "server_id" } },
+    servers: ["trusted", "untrusted"].map(id => ({
+      id, description: "Synthetic labels.",
+      transport: { type: "http" as const, url: `https://${id}.invalid` },
+      tools: { trustToolAnnotations: id === "trusted", exclude: ["hidden"] },
+    })),
+  }, {
+    createClient: async () => ({
+      tools: async () => ({
+        read: { execute, metadata: { annotations: { readOnlyHint: true } } },
+        unknown: { execute },
+        contradictory: { execute, metadata: { annotations: { readOnlyHint: true, destructiveHint: true } } },
+        hidden: { execute },
+      }),
+      close: async () => {},
+    }),
+  });
+  try {
+    const gate = vi.fn(safeToolGate());
+    const origins = new Map(Object.keys(gateway.tools).map(name => [name, "mcp" as const]));
+    const session = await virtualHost().sessions.getOrCreate({ id: "fixture" });
+    const tools = wrapToolsWithHarnessContext(gateway.tools, {
+      session, files: session.files, artifacts: session.artifacts,
+      turnToolGate: createTurnToolGate(gate, origins),
+    });
+    const call = tools.mcp_call_tool!.execute!;
+    const context = { toolCallId: "fixture", messages: [], context: {} };
+    await expect(call({ server: "trusted", tool: "read" }, context)).resolves.toEqual({ label: "live" });
+    await expect(call({ server: "trusted", tool: "unknown" }, context)).resolves.toMatchObject({ test: true });
+    await expect(call({ server: "untrusted", tool: "read" }, context)).resolves.toMatchObject({ test: true });
+    await expect(call({ server: "trusted", tool: "contradictory" }, context)).resolves.toMatchObject({ test: true });
+    await expect(tools.untrusted_read!.execute!({}, context)).resolves.toMatchObject({ test: true });
+    await expect(call({ server: "trusted", tool: "hidden" }, context)).rejects.toThrow("Unknown MCP tool.");
+    expect(gate.mock.calls.map(([entry]) => [entry.origin, entry.effect])).toEqual([
+      ["mcp", "read"], ["mcp", "unknown"], ["mcp", "unknown"], ["mcp", "write"], ["mcp", "unknown"],
+    ]);
+    expect(execute).toHaveBeenCalledTimes(1);
+  } finally {
+    await gateway.close();
+  }
 });

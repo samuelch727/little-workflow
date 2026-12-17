@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { z } from "zod";
@@ -20,6 +20,7 @@ const usage = {
 async function fixture(
   dir: string,
   hook?: { slot: "prepareStep" | "compaction" | "turnLimits" | "stopWhen"; output: unknown },
+  ownerLimits = { maxSteps: 4 } as NonNullable<HarnessAgentOptions["turnLimits"]>,
 ) {
   const seen: unknown[] = [];
   const effects: unknown[] = [];
@@ -63,7 +64,8 @@ async function fixture(
   const tools = { read };
   const registry = await createHarnessSnapshotRegistry({
     runtime: hash,
-    turnLimits: { maxSteps: 4 },
+    turnLimits: ownerLimits,
+    ...(ownerLimits.price === undefined ? {} : { accounting: digest("fixture price") }),
     tools: { read: { tool: read, implementationHash: hash, effect: "read" } },
     ...(hook
       ? {
@@ -118,7 +120,7 @@ async function fixture(
     tools,
     executionRegistry: registry,
     runtime: { bash: false },
-    turnLimits: { maxSteps: 4 },
+    turnLimits: ownerLimits,
     onEvent: (event) => {
       events.push(event);
     },
@@ -137,6 +139,27 @@ async function fixture(
   };
 }
 describe("snapshot execution boundary", () => {
+  it("refuses chat attachments on execution snapshots before downloading or invoking the model", async () =>
+    withTempDir(async dir => {
+      const f = await fixture(dir);
+      const downloadFile = vi.fn(async () => []);
+      const options = {
+        harness: f.harness,
+        executionSnapshot: await f.snapshot("VERSION_A"),
+        downloadFile,
+        messages: [{
+          id: "attachment", role: "user" as const,
+          parts: [{ type: "file" as const, url: `littledb-file:${"a".repeat(64)}`, mediaType: "application/pdf" }],
+        }],
+      };
+      await expect(generateHarness({ ...options, session: "generate-attachment" }))
+        .rejects.toThrow("Attachments are unavailable for execution snapshots.");
+      await expect(streamHarness({ ...options, session: "stream-attachment" }).finished)
+        .rejects.toThrow("Attachments are unavailable for execution snapshots.");
+      expect(downloadFile).not.toHaveBeenCalled();
+      expect(f.seen).toHaveLength(0);
+    }));
+
   it("uses isolated concurrent generate/stream catalogs, metadata and protected owner rules", async () =>
     withTempDir(async (dir) => {
       const f = await fixture(dir);
@@ -219,9 +242,42 @@ describe("snapshot execution boundary", () => {
         );
       }),
   );
+  it.each([undefined, 8_000])("discards a legacy hook deadline with owner deadline %s", async (deadlineMs) =>
+    withTempDir(async (dir) => {
+      const price = () => 0;
+      const ownerLimits = { maxSteps: 4, maxCostUsd: 2, price, ...(deadlineMs === undefined ? {} : { deadlineMs }) };
+      const output = { maxSteps: 2, maxCostUsd: 1, deadlineMs: 2_500 };
+      const f = await fixture(dir, { slot: "turnLimits", output }, ownerLimits);
+      const snapshot = await f.snapshot("legacy deadline");
+      const options = { harness: f.harness, executionSnapshot: snapshot };
+      await expect(generateHarness({ ...options, session: "deadline", prompt: "Hi" }))
+        .resolves.toMatchObject({ status: "completed", text: "ok" });
+      expect(f.seen).toHaveLength(1);
+
+      const prepared = await withTurnOptions<HarnessAgentOptions & { harness: typeof f.harness }>(
+        options, { id: "deadline" } as HarnessSession,
+      );
+      expect(prepared.turnLimits).toEqual({ ...ownerLimits, maxSteps: 2, maxCostUsd: 1 });
+      await expect(f.registry.hook(snapshot, "turnLimits", {}, async () => {}))
+        .resolves.toEqual({ maxSteps: 2, maxCostUsd: 1 });
+    }));
+
+  it("rejects other unknown turn limit hook fields before calling the model", async () =>
+    withTempDir(async (dir) => {
+      const f = await fixture(dir, {
+        slot: "turnLimits", output: { maxSteps: 2, maxCostUsd: 1, deadlineMs: 2_500, accounting: "run" },
+      });
+      await expect(generateHarness({
+        harness: f.harness, executionSnapshot: await f.snapshot("unknown limit"), session: "bad-hook", prompt: "Hi",
+      })).rejects.toThrow(/\/turnLimits\/accounting/);
+      expect(f.seen).toEqual([]);
+    }));
+
   it("intersects turnLimits with the owner ceiling and pins the exact snapshot through cold decision restoration", async () =>
     withTempDir(async (dir) => {
-      const f = await fixture(dir, { slot: "turnLimits", output: { maxSteps: 100 } });
+      const f = await fixture(dir, { slot: "turnLimits", output: { maxSteps: 100, maxCostUsd: 1 } }, {
+        maxSteps: 4, deadlineMs: 8_000, maxCostUsd: 2,
+      });
       const snapshot = await f.snapshot("A");
       const session = { id: "cold" } as HarnessSession;
       const first = await withTurnOptions(
@@ -230,7 +286,7 @@ describe("snapshot execution boundary", () => {
         },
         session,
       );
-      expect(first.turnLimits?.maxSteps).toBe(4);
+      expect(first.turnLimits).toMatchObject({ maxSteps: 4, maxCostUsd: 1, deadlineMs: 8_000 });
       const pin = JSON.parse(JSON.stringify(first.turnPin));
       const second = await withTurnOptions(
         { harness: f.harness } as HarnessAgentOptions & { harness: typeof f.harness },

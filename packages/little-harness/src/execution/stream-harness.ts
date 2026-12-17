@@ -1,10 +1,13 @@
+import { parsedOutputContext, turnShapeContext } from "./turn-shape.js";
+import { attachmentDownload } from "../runtime/attachments.js";
+import { agentToolStartId, createAgentTurn } from "../sub-agents/turn.js";
 import type { CodeFlowTurn, CodeFlowValue } from "../code-flow/types.js";
 import { assertCodeFlowTurnSupported, codeFlowTurnPersistence, runTurnCodeFlow } from "../code-flow/turn.js";
 import { HarnessCodeHookError } from "../reviewer-code-hooks.js";
 import { codeHookUiStream, latestCodeHookUserText } from "./code-hook-delivery.js";
 import { contextInputRequest, recordContextInputUsage } from "../context-policy/calibration.js";
 import { contextOverflowRecovery } from "../context-policy/overflow.js";
-import { contextLanguageModel, contextPrepareStep, resolveContextRuntime } from "../context-policy/prepare.js";
+import { contextLanguageModel, contextPreparationRebuilder, contextPrepareStep, resolveContextRuntime } from "../context-policy/prepare.js";
 import { listTerminalArtifacts } from "./artifact-list-outcome.js";
 import { modelStepBudget } from "./model-step-budget.js";
 import { turnToolBudget } from "./tool-budget.js";
@@ -38,7 +41,7 @@ import {
   emitHarnessOccurrence,
 } from "../events/occurrence.js";
 import { HarnessInputError, HarnessTerminalStageError } from "../errors.js";
-import { createEventId, createTurnId } from "../ids.js";
+import { createEventId, createTurnId, useTurnId } from "../ids.js";
 import type { ResolvedHarnessMcpGateway } from "../mcp.js";
 import { mcpConnectThisStep, mcpToolMetadata } from "../mcp-tool-metadata.js";
 import { buildModelMessages, type BuildModelMessagesOptions } from "../runtime/messages.js";
@@ -52,6 +55,8 @@ import type {
   HarnessActiveConnector,
   HarnessAgentOptions,
   HarnessEvent,
+  HarnessEventContext,
+  HarnessEventHandler,
   HarnessEventInput,
   HarnessSandbox,
   HarnessRuntimeOptions,
@@ -66,7 +71,9 @@ import type {
 } from "../types.js";
 import { abstractToolHiddenWarning, partitionExecutableTools } from "./abstract-tools.js";
 import { stableHash } from "../utils/canonical-hash.js";
-import { assembleTurnTools, disposePreparedTurn, disposeTurnRuntime } from "./turn-tools.js";
+import type { ShellTaskScope } from "../runtime/shell-tasks.js";
+import { assembleTurnTools, disposePreparedTurn, disposeTurnRuntime, prepareTurnTriggers, turnToolOrigins } from "./turn-tools.js";
+import { createTurnToolGate } from "../tool-gate.js";
 import { harnessToolExecutionEnd, harnessToolExecutionStart } from "./tool-execution-events.js";
 import { createArtifactAccessor, createEventedFileWriter } from "./evented-file-writer.js";
 import {
@@ -85,7 +92,7 @@ import { recordWaitingPark, waitingPark } from "./waiting-tools.js";
 import { requiredRecords, settleRequiredRecords, type RequiredRecords } from "./required-records.js";
 import { saveParkedTurn } from "./parked-turns.js";
 import { stageChatMessages, type StageChatMessagesOptions } from "./stage-message.js";
-import { toolCallEventData } from "./tool-events.js";
+import { stepToolEmitter, toolCallEventData } from "./tool-events.js";
 import { uncachedInstructions, withPromptCaching } from "./prompt-caching.js";
 import { withTurnMessages } from "./turn-messages.js";
 import { withTurnOptions } from "./turn-options.js";
@@ -102,6 +109,8 @@ export type StreamHarnessOptions<TInput = unknown, TExtraBody = unknown, TOutput
     /** One user message, as plain text. Use this or `messages`, not both. */
     prompt?: string;
     messages?: UIMessage[];
+    /** A host-owned file resolver used only for the turn's model requests. */
+    downloadFile?: Parameters<typeof streamText>[0]["experimental_download"];
     type?: string;
     input?: TInput;
     session?: string | HarnessSession;
@@ -112,15 +121,19 @@ export type StreamHarnessOptions<TInput = unknown, TExtraBody = unknown, TOutput
     beforeInvocation?: () => void | Promise<void>;
     restage?: boolean;
     runId?: string;
+    /** An unused ID from createTurnId(), when a trusted host must bind a capability before starting the turn. */
+    reservedTurnId?: string;
     /** How this turn started (a message, a schedule, an API call), for trace readers such as LittleDB. */
     trigger?: HarnessTrigger;
+    /** Host-owned trigger check record. Start metadata includes only its summary. */
+    triggerRun?: import("../triggers/contract.js").TriggerRunRecord;
     connector?: HarnessActiveConnector;
     connectorTools?: ToolSet;
     toolPolicy?: ConnectorToolPolicy;
     /** The session log (durable event log) this run appends to and replays from. */
     sessionLog?: HarnessSessionLog;
     onTraceError?: (error: unknown, event: TraceHarnessEventInput) => Promise<void> | void;
-    onEvent?: (event: HarnessEvent) => void | Promise<void>;
+    onEvent?: HarnessEventHandler;
     onPersistenceError?: (error: PersistenceError) => void | Promise<void>;
     /** Messages that arrive while the turn runs, read before each model step. See {@link HarnessInbox}. */
     inbox?: HarnessInbox;
@@ -273,11 +286,20 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
   );
   const options = limits.signal === undefined ? hooked : { ...hooked, abortSignal: limits.signal };
   const baseConfig = resolveTurnConfig(options.harness.config, options);
-  if (options.codeFlow) assertCodeFlowTurnSupported(options, baseConfig);
   const snapshot = snapshotState(options);
-  const protectedCode = snapshot?.codeHooks?.protectsContent ? snapshot.codeHooks : undefined;
+  // A provider failure can echo data from its request. Keep it out of attachment turn errors.
+  let attachmentRead = false;
+  const downloadFile = attachmentDownload(
+    options.messages, options.downloadFile, snapshot !== undefined, options.codeFlow !== undefined,
+    () => { attachmentRead = true; },
+  );
+  if (options.codeFlow) assertCodeFlowTurnSupported(options, baseConfig);
+  if (snapshot?.runFlow && (options.codeFlow || options.output || options.inbox || ("connector" in options && options.connector !== undefined)))
+    throw new HarnessInputError("Format 3 flows require the pinned code reply route.");
+  const codeHooks = snapshot?.codeHooks;
+  const protectedCode = codeHooks?.protectsContent ? codeHooks : undefined;
   const reasoning = turnReasoning(called.reasoning, options.reasoning ?? baseConfig.reasoning);
-  const turnId = createTurnId();
+  const turnId = useTurnId(turnOptions.reservedTurnId);
   const runId = options.runId ?? createEventId();
   const durability =
     options.sessionLog ?? baseConfig.sessionLog;
@@ -289,6 +311,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
     let prepared: PreparedTurn<TExtraBody> | undefined;
     let resolvedMcp: ResolvedHarnessMcpGateway | undefined;
     let turnRuntime: HarnessSandbox | undefined;
+    let shellTasks: ShellTaskScope | undefined;
     // The turn emitter is built inside the try (it needs `prepared`), but the `finally`
     // that disposes the runtime has to report a disposal failure through it.
     let emitTurnEventForDispose:
@@ -326,8 +349,8 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         ...(options.turnMetadata === undefined ? {} : { metadata: options.turnMetadata }),
       });
       limits.start();
-      startCodeSnapshotRun(options, limits.deadlineAtMs(), priorEvents.length > 0);
-      protectedCode?.start({
+      startCodeSnapshotRun(options, limits.deadlineAtMs(), priorEvents.length > 0, { turnId, runId });
+      if (protectedCode || codeHooks?.hostPhase) codeHooks?.start({
         signal: options.abortSignal,
         deadlineAtMs: limits.deadlineAtMs() ?? Infinity,
         latestUserText: () => latestCodeHookUserText(options.messages),
@@ -348,19 +371,23 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         extraBody: options.extraBody,
       });
       options.abortSignal?.throwIfAborted();
-      const beforeInvocation = async () => {
+      const checkInvocation = async (preparing: boolean) => {
         records.throwIfFailed();
         options.abortSignal?.throwIfAborted();
         await options.beforeInvocation?.();
-        await guardSnapshotInvocation(options);
+        await guardSnapshotInvocation(options, preparing);
         records.throwIfFailed();
         options.abortSignal?.throwIfAborted();
       };
-      const budget = await logicalTurnBudget({ limits: options.turnLimits ?? config.turnLimits, services: prepared.orchestration ?? config.host.durable, sessionId: session.id, runId, priorEvents, beforeInvocation, ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
+      const beforeInvocation = () => checkInvocation(false);
+      // These checks precede internal SDK preparation. The model wrapper and
+      // snapshot tool adapters hold the live checks at their actual boundaries.
+      const beforePrepare = snapshot?.boundaryAuthority ? () => checkInvocation(true) : undefined;
+      const budget = await logicalTurnBudget({ modelBilling: config.host.modelBilling?.bind(config.host), withModelAttempt: config.host.withModelAttempt?.bind(config.host), limits: options.turnLimits ?? config.turnLimits, services: prepared.orchestration ?? config.host.durable, sessionId: session.id, runId, priorEvents, beforeInvocation, ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
 
       const traceOptions = resolveTraceOptions(config.trace, options.trace);
       const warnings: HarnessWarning[] = [];
-      const emitTurnEvent = (event: PreparedTurnEvent) =>
+      const emitTurnEvent = (event: PreparedTurnEvent, context?: HarnessEventContext) =>
         emitHarnessEvent(
           prepared!,
           session,
@@ -369,33 +396,54 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           nextCallbackSequence,
           options,
           { runId, durability, onTraceError },
+          context,
         );
+      // Protected hooks cannot use the ordinary request/response records. Send only
+      // operational metadata through the trace path, with no replay payload or content.
+      const emitProtectedSpan = (event: PreparedTurnEvent) =>
+        emitHarnessEvent(prepared!, session, withTurnId(event, turnId), traceOptions,
+          nextCallbackSequence, options, { runId, onTraceError });
       emitTurnEventForDispose = emitTurnEvent;
       const agentFiles = createEventedFileWriter(prepared.files, emitTurnEvent, {
         defaultSource: "agent",
         traceOptions,
       });
-      const startedMetadata = protectedCode ? undefined : triggerMetadata(options.trigger);
+      const shapeContext = snapshot?.runFlow || options.codeFlow ? undefined : turnShapeContext(
+        config.inputTypes, options.messages === undefined ? options.type : undefined, options.output,
+      );
+      const parsed = (output: unknown, text: string) => shapeContext === undefined || protectedCode
+        ? undefined : parsedOutputContext(output, text, traceOptions);
+      const startedMetadata = protectedCode ? undefined : triggerMetadata(options.trigger, options.triggerRun);
+      const agentParentEventId = createEventId();
       await emitTurnEvent({
         type: "harness.session.started",
+        eventId: agentParentEventId,
         turnId,
         payload: { sessionId: session.id, turnId },
         ...(startedMetadata === undefined ? {} : { metadata: startedMetadata }),
-      });
+      }, shapeContext);
       for (const diagnostic of memoryDiagnostics) {
         await emitTurnEvent(diagnostic);
       }
-      if (options.codeFlow) {
-        const reply = await runTurnCodeFlow(options.codeFlow, {
-          runId, caller: { sessionId: session.id, turnId },
-          signal: options.abortSignal, beforeUse: beforeInvocation, emit: emitTurnEvent,
-          beforeDelivery: async () => {
-            await emitTurnEvent({
-              type: "harness.session.completed", turnId, payload: { sessionId: session.id, turnId },
-            });
-            await setSessionState(session, "idle");
-          },
-        });
+      if (snapshot?.runFlow || options.codeFlow) {
+        if (snapshot?.runFlow) {
+          await beforeInvocation();
+          if (snapshot.capabilities && !snapshot.boundaryAuthority)
+            await snapshot.capabilities.mountMemory(turnId, emitTurnEvent);
+        }
+        const beforeDelivery = async () => {
+          await emitTurnEvent({
+            type: "harness.session.completed", turnId, payload: { sessionId: session.id, turnId },
+          });
+          await setSessionState(session, "idle");
+        };
+        const reply = snapshot?.runFlow
+          ? await snapshot.runFlow({ turnId, runId }, options.input === undefined ? latestCodeHookUserText(options.messages) ?? null : options.input,
+            options.abortSignal, beforeDelivery, turnToolBudget(config.workflowBudgets, warnings))
+          : await runTurnCodeFlow(options.codeFlow!, {
+            runId, caller: { sessionId: session.id, turnId }, signal: options.abortSignal,
+            beforeUse: beforeInvocation, beforeDelivery, emit: emitTurnEvent,
+          });
         resolveStarted({
           clientStream: uiMessageStreamFromText(reply.text),
           text: Promise.resolve(reply.text),
@@ -406,7 +454,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           persistence: codeFlowTurnPersistence, commitManual: async () => codeFlowTurnPersistence, warnings,
         };
       }
-      if (snapshot?.capabilities) {
+      if (snapshot?.capabilities && !snapshot.boundaryAuthority) {
         await beforeInvocation();
         await snapshot.capabilities.mountMemory(turnId, emitTurnEvent);
       }
@@ -459,7 +507,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
             type: "harness.session.completed",
             turnId,
             payload: { sessionId: session.id, turnId },
-          });
+          }, parsed(replayedOutput.output, replayedOutput.text));
           await setSessionState(session, "idle");
 
           return {
@@ -474,15 +522,19 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         }
       }
 
+      const triggers = await prepareTurnTriggers(config.triggers, prepared, options.toolGate, snapshot);
       const assembled = await assembleTurnTools({
         config,
         authorizeHumanInput: snapshot === undefined || config.humanInput === undefined
           ? undefined
           : snapshot.capabilities?.humanInput ?? beforeInvocation,
         baseTools: configuredTools,
+        guardStepTools: options.toolGate !== undefined,
+        triggerTools: triggers.tools,
         session,
         turnId,
         orchestration: prepared.orchestration ?? config.host.durable,
+        taskControlMode: prepared.taskControlMode,
         abortSignal: options.abortSignal,
         files: prepared.files,
         hostDataDir: prepared.dataDir,
@@ -496,6 +548,9 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       await bindSnapshotEvents(options, emitTurnEvent);
       const resolvedSkills = snapshot ? snapshot.registry.skills(snapshot.snapshot) : assembled.resolvedSkills;
       const turnTools = assembled.turnTools;
+      const turnToolGate = options.toolGate === undefined
+        ? undefined
+        : createTurnToolGate(options.toolGate, turnToolOrigins(assembled, configuredTools, options.connectorTools));
       warnings.push(...assembled.warnings);
       await prepared.stageSkills(resolvedSkills);
 
@@ -516,7 +571,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         resolvedSkills: snapshot ? [] : resolvedSkills,
         ...messageInputOptions(options),
       });
-      if (snapshot?.capabilities) {
+      if (snapshot?.capabilities && !snapshot.boundaryAuthority) {
         const memory = await snapshot.capabilities.renderMemory();
         if (memory.text) built.system = [built.system, memory.text].filter(Boolean).join("\n\n");
         warnings.push(...memory.warnings);
@@ -533,6 +588,10 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         session,
         files: toolFiles,
         artifacts: createArtifactAccessor(toolFiles, session.artifacts),
+        ...(turnToolGate === undefined ? {} : {
+          turnToolGate,
+          emitStepTool: stepToolEmitter(emitTurnEvent, prepared.files, traceOptions),
+        }),
         toolReplay: {
           get: (toolCallId) => toolCallId === undefined ? undefined : toolReplayStates.get(toolCallId),
         },
@@ -541,6 +600,14 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         toolContext.connector = options.connector;
       }
       toolContext.beforeInvocation = beforeInvocation;
+      if (prepared.emitTriggerEvent && !protectedCode && !triggers.testOnly) {
+        const emit = prepared.emitTriggerEvent;
+        toolContext.emitTriggerEvent = async (name, data, occurrenceKey) => {
+          await beforeInvocation();
+          await emit(name, data, occurrenceKey);
+        };
+        toolContext.emit = (name, data) => toolContext.emitTriggerEvent!(name, data);
+      }
       if (options.extraBody !== undefined) {
         toolContext.extraBody = options.extraBody;
       }
@@ -575,17 +642,32 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         traceOptions,
       });
       turnRuntime = runtime;
+      shellTasks = assembled.shellTasks;
+      const agentTurn = snapshot !== undefined ? undefined : createAgentTurn({
+        config, model: config.model, tools: configuredTools, activeTools: options.activeTools,
+        budget, limits: options.turnLimits ?? config.turnLimits,
+        journal: (prepared.orchestration ?? config.host.durable)?.agentJournal,
+        sessionId: session.id, turnId, runId: budget?.ref.originRunId ?? runId,
+        parentEventId: agentParentEventId, beforeInvocation, trace: traceOptions,
+        emit: event => emitTurnEvent({ ...event, payload: { runId: event.occurrenceId, status: event.metadata?.status, usage: event.metadata?.usage } }),
+        emitTool: event => records.record(() => emitTurnEvent(event)),
+        checkMemoryTool: prepared.checkMemoryTool,
+      });
       const tools = wrapToolsWithHarnessContext(
-        toolsForModel(turnTools, runtime, config.runtime),
+        toolsForModel(turnTools, runtime, config.runtime, shellTasks),
         toolContext,
         modelToolPositions,
         records,
         toolReplayStates,
         snapshot?.capabilities?.discloseTool,
+        beforePrepare,
+        prepared.checkMemoryTool,
+        agentTurn?.invocation,
       );
 
+      const prepareAuthorStep = reasoning.capturePrepareStep(options.prepareStep);
       const prepareStep = runtimeAwarePrepareStep(
-        reasoning.capturePrepareStep(options.prepareStep),
+        agentTurn?.trackPrepare(prepareAuthorStep) ?? prepareAuthorStep,
         built.system,
         runtime,
         options.activeTools,
@@ -594,24 +676,32 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       // Messages that arrive while the turn runs are read before the next step.
       const inbox = inboxPrepareStep(guardedModelPrepareStep(prepareStep, records), options.inbox);
       await inbox.restore({ stepNumber: 0, at: built.messages.length });
-      const invocationGuard = budget ?? modelInvocationGuard({ beforeInvocation, requireConcrete: options.beforeInvocation !== undefined || snapshot !== undefined, ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
+      const invocationGuard = budget ?? modelInvocationGuard({ beforeInvocation, ...(beforePrepare ? { beforePrepare } : {}),
+        requireConcrete: options.beforeInvocation !== undefined || snapshot !== undefined, ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
       const system = !snapshot && prepareStep === undefined
         ? runtimeSystem(built.system, runtime, options.activeTools)
         : built.system;
       const contextPolicy = options.contextPolicy ?? config.contextPolicy;
       const turnModel = contextPolicy ? contextLanguageModel(config.model) : config.model;
       const guardedModel = contextPolicy ? invocationGuard.wrapModel(turnModel) : undefined;
+      const summaryModel = config.contextSummaryModel;
       const contextRuntime = contextPolicy ? await resolveContextRuntime({
         ...(config.host.contextCompaction ? { host: config.host.contextCompaction } : {}),
         sessionId: session.id, runId, model: turnModel, fallbackScope: config.host, beforeSummary: beforeInvocation,
         ...(typeof config.model !== "string" && guardedModel ? { localSummaryModel: guardedModel } : {}),
+        ...(!config.host.contextCompaction && contextPolicy.summaryModel !== "same" &&
+          typeof summaryModel === "object" && summaryModel ? { contextSummaryModel: invocationGuard.wrapModel(summaryModel) } : {}),
         ...(config.maxOutputTokens === undefined ? {} : { maxOutputTokens: config.maxOutputTokens }),
       }) : undefined;
       let contextStep = 0;
       const contextInputs = new Map<number, ReturnType<typeof contextInputRequest>>();
       const projectedPrepareStep = contextRuntime ? contextPrepareStep({
         prepareStep: inbox.prepareStep, policy: contextPolicy, runtime: contextRuntime,
-        sessionId: session.id, system, tools,
+        sessionId: session.id, system, tools, preparationScope: config.host,
+        rebuildPreparation: contextPreparationRebuilder({
+          model: guardedModel ?? turnModel, system, tools, prepareStep,
+          stagingNotices: staging.notices, stagedIds: async () => (await session.status()).stagedMessageIds ?? [],
+        }),
         onPrepared: (stepNumber, request) => {
           contextStep = stepNumber;
           contextInputs.set(stepNumber, contextInputRequest(contextRuntime, session.id, request));
@@ -672,7 +762,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           type: "harness.session.completed",
           turnId,
           payload: { sessionId: session.id, turnId },
-        });
+        }, parsed(replayedOutput.output, replayedOutput.text));
         await setSessionState(session, "idle");
 
         return {
@@ -692,6 +782,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         model: recoverContext && guardedModel ? recoverContext(guardedModel) : invocationGuard.wrapModel(config.model),
         system,
         messages: built.messages,
+        downloadFile,
         tools,
         output: outputSpec,
         temperature: options.temperature,
@@ -713,9 +804,17 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         onStepStart: (event) => records.record(async () => {
           records.throwIfFailed();
           const stepNumber = eventStepNumber(event);
+          agentTurn?.trackStep(stepIdFor(stepNumber), event);
           currentModelStepNumber = stepNumber;
-          if (protectedCode) return;
           const model = eventModel(event, config.model);
+          if (protectedCode) {
+            const occurrenceId = createEventId();
+            lastStartedModelStep = { stepNumber: stepNumber + 1, callId: occurrenceId, occurrenceId, model, startedAt: Date.now() };
+            modelSteps.set(stepNumber, lastStartedModelStep);
+            await emitProtectedSpan({ type: "harness.model.called", occurrenceId, stepId: stepIdFor(stepNumber),
+              metadata: { contentProtected: true, stepNumber: stepNumber + 1, model: modelMetadata(model) } });
+            return;
+          }
           const eventSystemValue = eventSystem(event, system);
           const eventMessagesValue = eventMessages(event, built.messages);
           const eventToolsValue = eventTools(event, tools);
@@ -775,7 +874,19 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         onStepEnd: async (event) => {
           const stepNumber = eventStepNumber(event);
           records.throwIfFailed();
-          if (protectedCode) return;
+          if (protectedCode) {
+            const started = modelSteps.get(stepNumber);
+            if (!started) return;
+            modelSteps.delete(stepNumber);
+            if (lastStartedModelStep === started) lastStartedModelStep = undefined;
+            const { inputTokens, outputTokens, inputTokenDetails, outputTokenDetails } = event.usage;
+            const { noCacheTokens, cacheReadTokens, cacheWriteTokens } = inputTokenDetails;
+            await emitProtectedSpan({ type: "harness.model.responded", occurrenceId: started.occurrenceId, stepId: stepIdFor(stepNumber),
+              metadata: { contentProtected: true, stepNumber: started.stepNumber, model: modelMetadata(started.model), finishReason: event.finishReason,
+                usage: { inputTokens, outputTokens, inputTokenDetails: { noCacheTokens, cacheReadTokens, cacheWriteTokens },
+                  outputTokenDetails: { reasoningTokens: outputTokenDetails.reasoningTokens } } } });
+            return;
+          }
           const started = modelSteps.get(stepNumber) ?? {
             stepNumber: stepNumber + 1,
             callId: createEventId(),
@@ -838,8 +949,12 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           // occurrence is not safe to expose as the original write's deduplication identity.
           const invocationId = replay.kind === "none" ? occurrenceId : originalOccurrence;
           toolReplayStates.set(event.toolCall.toolCallId, { replay, callId, occurrenceId, invocationId });
-          if (replay.kind !== "none" || protectedCode) {
+          if (replay.kind !== "none") {
             return;
+          }
+          if (protectedCode) {
+            return emitProtectedSpan({ type: "harness.tool_call.started", occurrenceId,
+              metadata: { toolCallId: occurrenceId, toolName: event.toolCall.toolName, caller: "model" } });
           }
           const eventData = await toolCallEventData(
             { ...event, caller: "model", mcp: mcpToolMetadata(turnTools, event.toolCall.toolName, event.toolCall.input) },
@@ -848,6 +963,8 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           );
           return emitTurnEvent({
             type: "harness.tool_call.started",
+            eventId: agentToolStartId(session.id, occurrenceId),
+            stepId: stepIdFor(stepNumber),
             occurrenceId,
             payload: eventData.payload,
             metadata: eventData.metadata,
@@ -857,7 +974,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           const event = harnessToolExecutionEnd(toolEnd, currentModelStepNumber);
           // A call refused before it ran has no outcome to record. One that did run is
           // recorded even after another record failed, so a rerun does not repeat it.
-          if (protectedCode || !records.ran(event.toolCall.toolCallId)) {
+          if (!records.ran(event.toolCall.toolCallId)) {
             return;
           }
           const state = toolReplayStates.get(event.toolCall.toolCallId);
@@ -865,11 +982,20 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
             return;
           }
           const occurrenceId = state?.occurrenceId ?? toolOccurrenceId(event);
+          if (protectedCode) {
+            return emitProtectedSpan({ type: event.success ? "harness.tool_call.succeeded" : "harness.tool_call.failed", occurrenceId,
+              metadata: { toolCallId: occurrenceId, toolName: event.toolCall.toolName, caller: "model",
+                ...(event.success ? {} : { error: { name: "ToolCallError", message: "Tool call failed." } }) } });
+          }
           const toolEvent = state?.replay.kind === "inflight" && state.callId !== undefined
             ? toolEventWithCallId(event, state.callId)
             : event;
           const eventData = await toolCallEventData(
-            { ...toolEvent, caller: "model", mcp: mcpToolMetadata(turnTools, toolEvent.toolCall.toolName, toolEvent.toolCall.input) },
+            {
+              ...toolEvent, caller: "model",
+              mcp: mcpToolMetadata(turnTools, toolEvent.toolCall.toolName, toolEvent.toolCall.input),
+              gate: turnToolGate?.trace(event.toolCall.toolCallId) ?? triggers.trace(event.toolCall.toolName),
+            },
             prepared!.files,
             traceOptions,
           );
@@ -894,8 +1020,10 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         // Each reply gets an id, so an app can save and update it by id as it streams.
         generateMessageId: (protectedCode ? undefined : options.uiMessageStream?.generateMessageId) ?? (() => `msg_${randomUUID()}`),
         onError: (error: unknown) => {
-          uiMessageStreamError = error;
-          return formatUiMessageStreamError?.(error) ?? "An error occurred.";
+          uiMessageStreamError = attachmentRead && !(error instanceof HarnessTurnLimitError)
+            ? new Error("The attachment model request failed.")
+            : error;
+          return formatUiMessageStreamError?.(uiMessageStreamError) ?? "An error occurred.";
         },
       } as any) as ReadableStream<any>;
       const [clientStream, finishStream] = protectedCode ? [undefined, uiStream] : uiStream.tee();
@@ -945,12 +1073,16 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           pin: options.turnPin,
           snapshotReceipts: snapshot?.capabilities?.receipts(),
           metadata: options.turnMetadata,
+          agentPins: agentTurn?.pins(waiting?.record.waits.filter(wait => wait.rerun).map(wait => wait.parkedToolCallId) ?? []),
           ...(budget === undefined ? {} : { budgetRef: budget.ref }),
         });
         if (waiting !== undefined) await recordWaitingPark(waiting, orchestration);
       }
       if (!protectedCode) warnings.push(...providerWarnings(streamWarnings));
 
+      // The model can continue after check-in. Keep the workspace alive through the
+      // final writes before taking the turn's persistence snapshot and disposing it.
+      await shellTasks?.drain();
       const persistence = await prepared.commitPersistentDirs({ emit: emitTurnEvent });
       if (persistence.status === "failed") {
         const error: PersistenceError = { session, failedCommits: persistence.failedCommits };
@@ -964,12 +1096,28 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       turnRuntime = undefined;
       const reply = protectedCode === undefined || parked !== undefined
         ? undefined : await protectedCode.beforeReply(steps.at(-1)?.text || undefined);
+      const protectedArtifacts = reply === undefined ? undefined : await listTerminalArtifacts(session, warnings);
+      if (reply) {
+        await setSessionState(session, "idle");
+        // Keep the fresh check adjacent to release. Terminal tracing follows so a
+        // refused presentation can close the existing trace as failed.
+        await reply.confirmDelivery();
+        options.abortSignal?.throwIfAborted();
+        resolveStarted({
+          clientStream: codeHookUiStream(reply, options.uiMessageStream?.generateMessageId),
+          text: Promise.resolve(reply.text),
+          output: Promise.resolve(reply.text as TOutput),
+        });
+      }
+      const subAgentUsage = agentTurn?.usage();
       await emitTurnEvent({
         type: "harness.session.completed",
         turnId,
-        payload: { sessionId: session.id, turnId },
-      });
-      await setSessionState(session, "idle");
+        payload: { sessionId: session.id, turnId, ...(subAgentUsage === undefined ? {} : { subAgentUsage }) },
+        ...(subAgentUsage === undefined ? {} : { metadata: { subAgentUsage } }),
+      }, shapeContext === undefined || protectedCode || parked !== undefined ? undefined
+        : await outputPromise.then(output => parsed(output, collectedValue.text), () => undefined));
+      if (!reply) await setSessionState(session, "idle");
 
       if (parked !== undefined) {
         return {
@@ -981,15 +1129,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         };
       }
 
-      const artifacts = await listTerminalArtifacts(session, warnings);
-      if (reply) {
-        await reply.confirmDelivery();
-        resolveStarted({
-          clientStream: codeHookUiStream(reply, options.uiMessageStream?.generateMessageId),
-          text: Promise.resolve(reply.text),
-          output: Promise.resolve(reply.text as TOutput),
-        });
-      }
+      const artifacts = protectedArtifacts ?? await listTerminalArtifacts(session, warnings);
       return {
         status: "completed",
         ...(reply?.declaredOutput === undefined ? {} : { declaredOutput: reply.declaredOutput }),
@@ -1005,8 +1145,11 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       const cause = turnLimitCause(caught);
       const error = protectedCode && !(cause instanceof HarnessCodeHookError || cause instanceof HarnessTurnLimitError)
         ? new HarnessCodeHookError({ surface: "beforeReply", path: "fail_closed", reason: "execution_failed" })
-        : cause;
+        : attachmentRead && !(cause instanceof HarnessTurnLimitError)
+          ? new Error("The attachment model request failed.")
+          : cause;
       turnFailed = true;
+      await shellTasks?.drain({ cancel: true }).catch(() => {});
       // The sandbox first, for the same reason as on the success path: its usage event has to
       // precede the terminal session event. Disposal never throws.
       await disposeTurnRuntime(turnRuntime, emitTurnEventForDispose);
@@ -1022,23 +1165,21 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       if (prepared) {
         const traceOptions = resolveTraceOptions(options.harness.config.trace, options.trace);
         try {
-          if (lastStartedModelStep && !protectedCode) {
+          if (lastStartedModelStep) {
+            const { occurrenceId, stepNumber, model, callId, startedAt } = lastStartedModelStep;
+            const durationMs = Date.now() - startedAt;
             await emitHarnessEvent(
               prepared,
               session,
               {
                 type: "harness.model.failed",
-                occurrenceId: lastStartedModelStep.occurrenceId,
+                occurrenceId,
                 turnId,
-                stepId: stepIdFor(lastStartedModelStep.stepNumber - 1),
-                ...modelFailedEventData({
-                  callId: lastStartedModelStep.callId,
-                  stepNumber: lastStartedModelStep.stepNumber,
-                  model: lastStartedModelStep.model,
-                  durationMs: Date.now() - lastStartedModelStep.startedAt,
-                  reasoning: reasoning.failed(lastStartedModelStep.stepNumber - 1),
-                  error,
-                }),
+                stepId: stepIdFor(stepNumber - 1),
+                ...(protectedCode ? { metadata: { model: modelMetadata(model), stepNumber, durationMs,
+                  error: { name: "ModelCallError", message: "Model call failed." } } } : modelFailedEventData({
+                  callId, stepNumber, model, durationMs, reasoning: reasoning.failed(stepNumber - 1), error,
+                })),
               },
               traceOptions,
               nextCallbackSequence,
@@ -1211,6 +1352,7 @@ function callStreamText(options: {
   model: Parameters<typeof streamText>[0]["model"];
   system: string;
   messages: Parameters<typeof streamText>[0]["messages"];
+  downloadFile?: Parameters<typeof streamText>[0]["experimental_download"];
   tools: ToolSet;
   output?: Output.Output<unknown> | undefined;
   temperature?: Parameters<typeof streamText>[0]["temperature"];
@@ -1289,6 +1431,9 @@ function callStreamText(options: {
   }
   if (options.promptCaching) {
     withPromptCaching(request);
+  }
+  if (options.downloadFile !== undefined) {
+    request.experimental_download = options.downloadFile;
   }
   return streamText(request as Parameters<typeof streamText>[0]);
 }
@@ -1407,6 +1552,7 @@ function resolveTurnConfig<TInput, TExtraBody, TOutput>(
     out.system = options.system;
   }
   if (options.maxOutputTokens !== undefined) out.maxOutputTokens = options.maxOutputTokens;
+  if (options.contextSummaryModel !== undefined) out.contextSummaryModel = options.contextSummaryModel;
   const runtime = resolveRuntimeOptions(config.runtime, options.runtime);
   if (runtime !== undefined) {
     out.runtime = runtime;
@@ -1429,13 +1575,14 @@ function resolveRuntimeOptions(
 
 function toolsForModel(
   tools: ToolSet,
-  runtime: { shellTool(): ToolSet[string] },
+  runtime: HarnessSandbox,
   runtimeOptions: HarnessRuntimeOptions | undefined,
+  shellTasks: ShellTaskScope | undefined,
 ): ToolSet {
   if (runtimeOptions?.bash === false) {
     return { ...tools };
   }
-  return { ...tools, bash: runtime.shellTool() };
+  return { ...tools, bash: runtime.shellTool(shellTasks) };
 }
 
 function stopWhenWithPark(
@@ -1539,13 +1686,14 @@ async function emitHarnessEvent<TExtraBody>(
   nextSequence: () => number,
   options: {
     harness: Harness<any, TExtraBody>;
-    onEvent?: (event: HarnessEvent) => void | Promise<void>;
+    onEvent?: HarnessEventHandler;
   },
   occurrence: {
     runId: string;
     durability?: HarnessSessionLog | undefined;
     onTraceError?: ((error: unknown, event: TraceHarnessEventInput) => Promise<void> | void) | undefined;
   },
+  context?: HarnessEventContext,
 ): Promise<void> {
   const sanitizedEvent = sanitizeHarnessEvent(event, traceOptions);
   const { payload, ...traceEvent } = sanitizedEvent;
@@ -1578,17 +1726,27 @@ async function emitHarnessEvent<TExtraBody>(
           : validateTraceEvent({
               ...traceEvent,
               schemaVersion: "lh.trace.v2",
-              eventId: createEventId(),
+              eventId: traceEvent.eventId ?? createEventId(),
               sequence: nextSequence(),
               sessionId: session.id,
               timestamp: new Date().toISOString(),
               metadata: traceEvent.metadata ?? {},
             }) as HarnessEvent;
-        await options.harness.config.onEvent?.(fullEvent);
-        await options.onEvent?.(fullEvent);
+        if (context === undefined) {
+          await options.harness.config.onEvent?.(fullEvent);
+          await options.onEvent?.(fullEvent);
+        } else {
+          await options.harness.config.onEvent?.(fullEvent, context);
+          await options.onEvent?.(fullEvent, context);
+        }
       },
     },
-    ...(occurrence.onTraceError === undefined ? {} : { onTraceError: occurrence.onTraceError }),
+    ...(event.type === "harness.sub_agent.completed"
+      ? { onTraceError: async (error: unknown, input: TraceHarnessEventInput) => {
+        await occurrence.onTraceError?.(error, input);
+        throw error;
+      } }
+      : occurrence.onTraceError === undefined ? {} : { onTraceError: occurrence.onTraceError }),
   });
 }
 

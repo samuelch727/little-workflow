@@ -3,6 +3,27 @@ import { describe, expect, it, vi } from "vitest";
 import { createCheckpointTools } from "./tools.js";
 
 describe("checkpoint tool", () => {
+  it("accepts longer annotations and reports storage truncation", async () => {
+    const checkpoint = vi.fn(async (request) => ({
+      protocolVersion: "little-harness.checkpoints.v1" as const,
+      sessionId: request.sessionId,
+      callIdentity: request.callIdentity,
+      milestoneId: "ms_00000000000000000000000000",
+      kind: request.kind,
+      tier: "tag" as const,
+      disposition: "created" as const,
+    }));
+    const tools = createCheckpointTools({ sessionId: "session-1", originTurnId: "turn-1", checkpoints: { writer: { checkpoint } } });
+    const evidenceArtifactIds = Array.from({ length: 65 }, (_, i) => `art_${i}`);
+    const input = { label: "x".repeat(121), kind: "goal_reached", rationale: "r".repeat(4_097), evidenceArtifactIds };
+    const schema = tools.checkpoint!.inputSchema as import("zod").ZodType;
+    const result = await execute(tools.checkpoint, schema.parse(input));
+    expect(result).toMatchObject({ truncated: ["label", "rationale", "evidenceArtifactIds"] });
+    expect(checkpoint).toHaveBeenCalledWith(expect.objectContaining({
+      label: "x".repeat(120), rationale: "r".repeat(4_096), evidenceArtifactIds: evidenceArtifactIds.slice(0, 64),
+    }));
+  });
+
   it("forwards only agent annotation under a stable trusted call identity",
     async () => {
       const checkpoint = vi.fn(async (request) => ({

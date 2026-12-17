@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "turn",
+        "workflow",
+        "experiment",
+        "review",
+        "otel",
+        "custom"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "running",
+        "ok",
+        "error"
+      ]
+    },
+    "harness": {
+      "$ref": "#/$defs/__schema1"
+    },
+    "workflow": {
+      "$ref": "#/$defs/__schema1"
+    },
+    "workflowOrigin": {
+      "type": "string",
+      "enum": [
+        "code",
+        "agent",
+        "planner"
+      ]
+    },
+    "versionId": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "sessionId": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "userId": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "environment": {
+      "type": "string",
+      "enum": [
+        "production",
+        "trial",
+        "holdout",
+        "experiment",
+        "development"
+      ]
+    },
+    "experimentId": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "datasetItemId": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "startTime": {
+      "$ref": "#/$defs/__schema2"
+    },
+    "endTime": {
+      "$ref": "#/$defs/__schema2"
+    },
+    "input": {},
+    "output": {},
+    "metadata": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    },
+    "tags": {
+      "maxItems": 50,
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/__schema3"
+      }
+    },
+    "trigger": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "from": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "toolCallId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "compute": {
+      "type": "object",
+      "properties": {
+        "tier": {
+          "type": "string",
+          "enum": [
+            "tier-0",
+            "next-tier"
+          ]
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "instanceType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "vcpu": {
+          "type": "number",
+          "minimum": 0
+        },
+        "memoryGiB": {
+          "type": "number",
+          "minimum": 0
+        },
+        "activeMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "awakeMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "vcpuSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "costUsd": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tier",
+        "provider",
+        "activeMs"
+      ]
+    },
+    "parentTraceId": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "parentSpanId": {
+      "$ref": "#/$defs/__schema0"
+    }
+  },
+  "required": [
+    "id",
+    "startTime"
+  ],
+  "$defs": {
+    "__schema0": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema1": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema2": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        {
+          "type": "number"
+        }
+      ]
+    },
+    "__schema3": {
+      "type": "string",
+      "maxLength": 100
+    }
+  },
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/trace.schema.json",
+  "title": "Trace"
+}

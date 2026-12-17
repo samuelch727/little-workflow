@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { IFileSystem } from "just-bash";
 import { jsonSchema, tool, type JSONSchema7, type ToolExecutionOptions, type ToolSet } from "ai";
+import { withEffect } from "../tool-effects.js";
 import type { HarnessChildCapabilities, HarnessWorkflowExecution, HarnessWorkflowRunContext } from "../workflows.js";
 import type { ResolvedDynamicWorkflows } from "./config.js";
 import { dynamicAllowedCapabilities } from "../execution/turn-tools.js";
@@ -164,7 +165,7 @@ export function createDynamicWorkflowTools(config: DynamicWorkflowToolsConfig): 
   const modelSlots = ["default", ...extraModelSlots];
 
   return {
-    run_ad_hoc_plan: tool({
+    run_ad_hoc_plan: withEffect(tool({
       description: runDescription(modelSlots),
       inputSchema: runInputSchema(modelSlots),
       execute: async (args, executeOptions: ToolExecutionOptions<unknown> & { files?: unknown }) => {
@@ -270,9 +271,9 @@ export function createDynamicWorkflowTools(config: DynamicWorkflowToolsConfig): 
 
         return compact(execution);
       },
-    }),
+    }), "write"),
 
-    search_authored_plans: tool({
+    search_authored_plans: withEffect(tool({
       description:
         `Search one-shot plans you authored on prior runs (by purpose). Returns up to ${SEARCH_RESULT_LIMIT} plans whose last run completed, newest first and one per distinct plan, each with its purpose, the frozen plan and its last run's summary, so you can re-submit it (verbatim or adapted) via run_ad_hoc_plan.`,
       inputSchema: SEARCH_INPUT,
@@ -295,7 +296,7 @@ export function createDynamicWorkflowTools(config: DynamicWorkflowToolsConfig): 
           })),
         };
       },
-    }),
+    }), "read"),
   };
 }
 

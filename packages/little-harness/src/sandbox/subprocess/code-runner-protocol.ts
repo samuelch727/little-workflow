@@ -1,6 +1,8 @@
 import { types } from "node:util";
 import type {
   CodeEntryPoint,
+  CodeInvocationInputs,
+  CodeInvocationOperation,
   CodeRunLimits,
   CodeRunnerResult,
   CodeToolCallResult,
@@ -16,6 +18,9 @@ export type CodeWorkerRequest = {
   entry: CodeEntryPoint;
   modules: Record<string, string>;
   inputJson: string;
+  format?: 3;
+  inputs?: CodeInvocationInputs;
+  trackWaits?: true;
   limits: CodeRunLimits;
 };
 
@@ -32,7 +37,9 @@ export const CODE_WORKER_FALLBACK_REASONS = [
 export type CodeWorkerMessage =
   | { type: "result"; json: string }
   | { type: "fallback"; reason: typeof CODE_WORKER_FALLBACK_REASONS[number] }
-  | { type: "tool"; id: number; name: string; argsJson: string };
+  | { type: "tool"; id: number; name: string; argsJson: string }
+  | { type: "invoke"; id: number; operationJson: string }
+  | { type: "waiting"; positions: string[] };
 
 export type CodeWorkerToolReply = { id: number; json: string };
 
@@ -139,4 +146,38 @@ export function boundedCodeJson(value: unknown, maxBytes: number): EncodedCodeJs
   } catch (error) {
     return { status: error === tooLarge ? "too_large" : "invalid" };
   }
+}
+
+export function codeInvocationOperation(value: unknown): CodeInvocationOperation {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error();
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.position !== "string" || (Object.hasOwn(raw, "phase") && typeof raw.phase !== "string"))
+    throw new Error();
+  const common = ["position", "phase", "kind"];
+  const fields = (...additional: string[]) => {
+    if (Object.keys(raw).some((key) => !common.includes(key) && !additional.includes(key)) ||
+        additional.some((key) => !Object.hasOwn(raw, key))) throw new Error();
+  };
+  switch (raw.kind) {
+    case "callTool":
+      fields("name", "args");
+      if (!validCodeToolName(raw.name)) throw new Error();
+      break;
+    case "run":
+    case "generate":
+      fields("request");
+      break;
+    case "models":
+    case "budget":
+      fields();
+      break;
+    case "parallel":
+      fields("cardinality");
+      if (typeof raw.cardinality !== "number" || !Number.isSafeInteger(raw.cardinality) || raw.cardinality < 0)
+        throw new Error();
+      break;
+    default:
+      throw new Error();
+  }
+  return raw as CodeInvocationOperation;
 }

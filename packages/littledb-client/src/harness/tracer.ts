@@ -1,3 +1,6 @@
+import type { HarnessEventContext } from "@little-stack/harness";
+import { declaredShapes, harnessOutputShape } from "../output-shape.js";
+import { shapeAttributes, type ShapeAttributes, type ShapeUploads } from "../shape-uploads.js";
 import { ReasoningLevelSchema, type ComputeUsage, type Environment, type SpanInput, type TraceInput, type Trigger } from "../contract.js";
 import type { Exporter, LittleDBErrorHandler } from "../exporter.js";
 import type { MemoryLinks } from "../memory.js";
@@ -79,7 +82,7 @@ export type HarnessTracerOptions = {
 
 export type HarnessTracer = {
   /** The harness `onEvent` hook. Never throws and never waits on the network. */
-  readonly onEvent: (event: HarnessEventLike) => Promise<void>;
+  readonly onEvent: (event: HarnessEventLike, context?: HarnessEventContext) => Promise<void>;
   /** The trace of the session's latest turn, to attach scores or feedback to. */
   traceIdFor(sessionId: string): string | undefined;
   /**
@@ -263,6 +266,8 @@ type Turn = {
   readonly userId: string | undefined;
   input?: unknown;
   output?: string | UnavailableContent;
+  parsedOutput?: { readonly value?: unknown };
+  shape?: ShapeAttributes;
   inputPreview?: string | undefined;
   outputPreview?: string | undefined;
   trigger?: Trigger;
@@ -295,7 +300,7 @@ export function readTraceUserId(read: () => unknown, onError: LittleDBErrorHandl
 
 export function createHarnessTracer(
   options: HarnessTracerOptions,
-  deps: { readonly exporter: Exporter; readonly onError: LittleDBErrorHandler; readonly turnTraceIds?: TurnTraceIds; readonly memoryLinks?: MemoryLinks },
+  deps: { readonly exporter: Exporter; readonly onError: LittleDBErrorHandler; readonly turnTraceIds?: TurnTraceIds; readonly memoryLinks?: MemoryLinks; readonly shapeUploads?: ShapeUploads },
 ): HarnessTracer {
   const capture = options.captureContent !== false;
   const fixedTrace = options.traceId;
@@ -474,15 +479,16 @@ export function createHarnessTracer(
     return trigger;
   }
 
-  function beginTurn(event: HarnessEventLike, turnId: string, trigger?: Trigger): Turn {
+  function beginTurn(event: HarnessEventLike, turnId: string, trigger?: Trigger, shape?: ShapeAttributes): Turn {
     const key = `${event.sessionId}\u0000${turnId}`;
     const existing = turns.get(key);
     if (existing !== undefined) {
       // The turn began on an earlier event: send its row again, now with how it started.
       const late = existing.trigger === undefined ? ownTrigger(trigger) : undefined;
-      if (late !== undefined) {
-        existing.trigger = late;
-        send([traceRow(existing, late)], []);
+      if (late !== undefined) existing.trigger = late;
+      if (shape !== undefined) existing.shape = shape;
+      if (late !== undefined || shape !== undefined) {
+        send(late === undefined ? [] : [traceRow(existing, late)], shape === undefined ? [] : [turnSpan(existing, "running")]);
       }
       return existing;
     }
@@ -497,6 +503,7 @@ export function createHarnessTracer(
       ...versionOf(event.sessionId),
       userId: userIdOf(event),
       open: new Map(),
+      ...(shape === undefined ? {} : { shape }),
     };
     const own = ownTrigger(trigger);
     if (own !== undefined) turn.trigger = own;
@@ -539,7 +546,9 @@ export function createHarnessTracer(
   }
 
   function turnSpan(turn: Turn, status: "running" | "ok" | "error", endTime?: string, error?: SpanInput["error"]): SpanInput {
-    const output = endTime === undefined ? undefined : turn.output;
+    // A storage-limit sentinel still describes an unavailable portion of this turn.
+    const parsed = typeof turn.output === "object" ? undefined : turn.parsedOutput?.value;
+    const output = endTime === undefined ? undefined : parsed === undefined ? turn.output : parsed;
     return {
       traceId: turn.traceId,
       id: turn.spanId,
@@ -551,7 +560,7 @@ export function createHarnessTracer(
       ...(endTime === undefined ? {} : { endTime }),
       ...(turn.input === undefined ? {} : { input: turn.input }),
       ...(output === undefined ? {} : { output }),
-      attributes: { sessionId: turn.sessionId, turnId: turn.turnId, ...contentStatus(turn.input, output, turn.inputPreview, endTime === undefined ? undefined : turn.outputPreview) },
+      attributes: { sessionId: turn.sessionId, turnId: turn.turnId, ...turn.shape, ...contentStatus(turn.input, output, turn.inputPreview, endTime === undefined || parsed !== undefined ? undefined : turn.outputPreview) },
       ...(error === undefined ? {} : { error }),
     };
   }
@@ -569,12 +578,16 @@ export function createHarnessTracer(
       spans.push(sharedRootSpan(turn, endTime, turn.output));
     }
     const input = fixedTrace === undefined ? turn.input : shared?.input;
+    const memoryWarnings = deps.memoryLinks?.warningsOf?.(memoryTurnKey(turn.sessionId, turn.turnId));
     if ((isRecord(input) && input.unavailable === true) || (isRecord(turn.output) && turn.output.unavailable === true) || shared?.unavailableWritten) {
       // Engines retain the first root-derived trace body. An explicit trace update is needed
       // to replace that cached body, and a later known shared output must replace the sentinel.
       if (shared !== undefined) shared.unavailableWritten = true;
       send([{ ...traceRow(turn), ...(input === undefined ? {} : { input }), ...(turn.output === undefined ? {} : { output: turn.output }) }], spans);
     } else send([], spans);
+    if (memoryWarnings?.length) {
+      send([{ id: turn.traceId, startTime: turn.startTime, metadata: { memoryWarnings } }], []);
+    }
   }
 
   function stepSpan(turn: Turn, open: OpenSpan): SpanInput {
@@ -621,7 +634,7 @@ export function createHarnessTracer(
     return JSON.stringify([event.sessionId, event.turnId ?? "turn", callId]);
   }
 
-  function handle(event: HarnessEventLike): void {
+  async function handle(event: HarnessEventLike, context?: HarnessEventContext): Promise<void> {
     const metadata = isRecord(event.metadata) ? event.metadata : {};
     switch (event.type) {
       case "harness.snapshot.catalog_presented":
@@ -656,7 +669,21 @@ export function createHarnessTracer(
         return;
       }
       case "harness.session.started": {
-        beginTurn(event, event.turnId ?? "turn", sessionTrigger(metadata));
+        const shapeSource = context?.turnShape;
+        let shape: ShapeAttributes | undefined;
+        if (shapeSource !== undefined) {
+          const { inputType, inputDefinition, outputOverride } = shapeSource;
+          try {
+            const declared = inputType === undefined || inputDefinition === undefined
+              ? undefined : (await declaredShapes({ config: { inputTypes: { [inputType]: inputDefinition } } }))[inputType];
+            const output = outputOverride === undefined ? declared?.output : await harnessOutputShape(outputOverride);
+            shape = shapeAttributes(outputOverride === undefined ? inputType : undefined, { input: declared?.input, output }, deps.shapeUploads);
+            if (outputOverride !== undefined) shape.outputShapeOverride = true;
+          } catch (error) {
+            try { deps.onError(error, { operation: "outputShape" }); } catch { /* Continue tracing the turn. */ }
+          }
+        }
+        beginTurn(event, event.turnId ?? "turn", sessionTrigger(metadata), shape);
         return;
       }
       case "harness.model.called": {
@@ -879,7 +906,9 @@ export function createHarnessTracer(
         };
         turn.open.delete(`tool:${callId}`);
         const failed = event.type === "harness.tool_call.failed";
-        const memoryAccess = finishMemoryAccess(turn, open, failed, metadata.output);
+        const stubbed = metadata.stubbed === true;
+        const effect = metadata.effect;
+        const memoryAccess = stubbed ? undefined : finishMemoryAccess(turn, open, failed, metadata.output);
         send([], [
           closedSpan(
             turn,
@@ -893,6 +922,8 @@ export function createHarnessTracer(
               attributes: {
                 ...open.attributes,
                 ...mcpSpanAttributes(metadata.mcp),
+                ...(effect === "read" || effect === "write" || effect === "unknown" ? { effect } : {}),
+                ...(stubbed ? { stubbed: true, ...(typeof metadata.stubReason === "string" ? { stubReason: metadata.stubReason } : {}) } : {}),
                 ...(typeof metadata.durationMs === "number" ? { durationMs: metadata.durationMs } : {}),
                 ...(contentTruncated(metadata.output) ? { truncated: true } : {}),
                 ...(memoryAccess === undefined ? {} : { memoryAccess }),
@@ -929,6 +960,7 @@ export function createHarnessTracer(
                 files: link.files,
                 writable: link.writable,
                 ...(link.spaceId === undefined ? {} : { spaceId: link.spaceId }),
+                ...(link.memoryEnv === undefined ? {} : { memoryEnv: link.memoryEnv }),
                 ...(link.snapshot === undefined ? {} : { snapshot: link.snapshot }),
                 ...(link.review === undefined ? {} : { review: link.review }),
                 ...(link.fallback === undefined ? {} : { fallback: link.fallback }),
@@ -969,6 +1001,7 @@ export function createHarnessTracer(
                 layer: loaded.layer,
                 space: loaded.space,
                 ...(attached?.spaceId === undefined ? {} : { spaceId: attached.spaceId }),
+                ...(loaded.memoryEnv === undefined ? {} : { memoryEnv: loaded.memoryEnv }),
                 harnessDir,
                 status: failed ? "failed" : (link?.status ?? "saved"),
                 ...(link?.change === undefined ? {} : { change: link.change }),
@@ -1004,6 +1037,9 @@ export function createHarnessTracer(
         const key = `${event.sessionId}\u0000${turnId}`;
         const turn = turns.get(key) ?? beginTurn(event, turnId);
         turns.delete(key);
+        if (capture && context?.parsedOutput !== undefined) {
+          turn.parsedOutput = context.parsedOutput;
+        }
         if (event.type === "harness.session.failed") {
           endTurn(turn, event.timestamp, "error", errorInfo(metadata.error ?? "The turn failed."));
         } else {
@@ -1017,11 +1053,11 @@ export function createHarnessTracer(
   }
 
   return {
-    onEvent: async (event) => {
+    onEvent: async (event, context) => {
       try {
-        handle(event);
+        await handle(event, context);
       } catch (error) {
-        deps.onError(error, { operation: "trace" });
+        try { deps.onError(error, { operation: "trace" }); } catch { /* Observability cannot fail a turn. */ }
       }
     },
     traceIdFor(sessionId) {
@@ -1031,8 +1067,8 @@ export function createHarnessTracer(
       return [...(sessions.get(sessionId) ?? [])];
     },
     traceIdForTurn,
-    flush() {
-      return deps.exporter.flush();
+    async flush() {
+      await Promise.all([deps.exporter.flush(), deps.shapeUploads?.flush()]);
     },
   };
 }

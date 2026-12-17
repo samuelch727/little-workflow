@@ -1,4 +1,4 @@
-import { expect, expectTypeOf, test } from "vitest";
+import { expect, expectTypeOf, test, vi } from "vitest";
 import {
   DEFAULT_WORKFLOW_INHERITANCE_POLICY,
   resolveHarnessWorkflowTools,
@@ -74,6 +74,18 @@ test("the tool carries the workflow's description and an input schema", () => {
   const tools = resolveHarnessWorkflowTools([fakeWorkflow()], workflowToolOptions);
   expect(tools.billing_refund?.description).toBe("Process a customer refund.");
   expect(tools.billing_refund?.inputSchema).toBeDefined();
+});
+
+test("guarded workflow launches refuse a durable adapter despite its inherited dispatch declaration", async () => {
+  const runForHarness = vi.fn(fakeWorkflow().runForHarness);
+  const tools = resolveHarnessWorkflowTools(
+    [fakeWorkflow({ executionMode: "durable", toolDispatch: "inherited", runForHarness })],
+    { ...workflowToolOptions, requireInheritedToolDispatch: true },
+  );
+  await expect(tools.billing_refund!.execute!({ orderId: "fixture" }, {
+    toolCallId: "call_1", messages: [], context: {},
+  })).rejects.toThrow("Guarded turns require an inline workflow");
+  expect(runForHarness).not.toHaveBeenCalled();
 });
 
 test("workflow tools call runForHarness with protocol context and return compact metadata", async () => {

@@ -18,24 +18,48 @@ export type HarnessTurnBudgetReceipt = {
   readonly state: "reserved" | "settled" | "refused";
   /** Who said a refused attempt was free. Only the host can. */
   readonly refusal?: "host-attested";
+  /** Host-proven maximum and acknowledged customer debit, in millionths of USD. */
+  readonly upperMicros?: number;
+  readonly debitMicros?: number;
+  /** Usage came from the charged hold. The debit itself is confirmed. */
+  readonly estimated?: true;
   readonly usage?: LanguageModelUsage;
   readonly costUsd?: number;
   readonly responseDigest?: string;
   /** Response-reported model identity used by the trusted price callback. */
   readonly pricedModel?: string;
 };
+export type AgentBudgetAttempt = {
+  readonly runId: string;
+  readonly index: number;
+  readonly upperUsd: number | null;
+} & (
+  | { readonly state: "reserved" | "refused" | "uncertain" }
+  | { readonly state: "settled"; readonly usage: LanguageModelUsage; readonly costUsd: number | null; readonly responseDigest: string }
+);
+export type AgentBudgetReceipt = Pick<Extract<AgentBudgetAttempt, { state: "settled" }>, "usage" | "costUsd" | "responseDigest">;
+export type AgentBudgetLedger = {
+  available(ref: HarnessTurnBudgetRef): Promise<number | null>;
+  reserve(ref: HarnessTurnBudgetRef, identity: { runId: string; index: number; upperUsd: number | null; callUsd: number | null }): Promise<void>;
+  close(ref: HarnessTurnBudgetRef, identity: { runId: string; index: number }, outcome: AgentBudgetReceipt | "refused" | "uncertain"): Promise<void>;
+};
 export type HarnessTurnBudgetState = {
   readonly ref: HarnessTurnBudgetRef;
   readonly caps: HarnessTurnBudgetCaps;
   readonly steps: number;
-  /** Only known, settled response usage; never presents an uncertain reservation as spend. */
+  /** Settled spend, including acknowledged debits with estimated usage. */
   readonly costUsd: number;
   readonly receipts: readonly HarnessTurnBudgetReceipt[];
+  readonly agentAttempts?: readonly AgentBudgetAttempt[];
 };
 export type HarnessTurnBudgetLedger = {
+  /** Enforces customer debit bounds atomically under the turn lock. */
+  readonly boundedDebits?: true;
+  /** Child attempts share the same dollars and leave parent steps alone. */
+  readonly agents?: AgentBudgetLedger;
   open(ref: HarnessTurnBudgetRef, caps: HarnessTurnBudgetCaps, options: { readonly create: boolean }): Promise<void>;
-  reserve(ref: HarnessTurnBudgetRef, call: { readonly runId: string; readonly model: string }): Promise<string>;
-  settle(ref: HarnessTurnBudgetRef, response: { readonly occurrenceId: string; readonly usage: LanguageModelUsage; readonly costUsd: number; readonly responseDigest: string; readonly pricedModel: string }): Promise<void>;
+  reserve(ref: HarnessTurnBudgetRef, call: { readonly runId: string; readonly model: string; readonly upperMicros?: number }): Promise<string>;
+  settle(ref: HarnessTurnBudgetRef, response: { readonly occurrenceId: string; readonly usage: LanguageModelUsage; readonly costUsd: number; readonly responseDigest: string; readonly pricedModel: string; readonly estimated?: true; readonly debitMicros?: number }): Promise<void>;
   /**
    * Settles a held reservation as a host-attested refusal: no usage, no cost, still one step.
    * Optional; a ledger without it keeps every unknown attempt held.

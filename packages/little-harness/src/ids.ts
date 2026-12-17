@@ -14,6 +14,12 @@ export function createTurnId(): string {
   return `turn_${Date.now().toString(36)}_${randomSuffix()}`;
 }
 
+export function useTurnId(reserved: string | undefined): string {
+  if (reserved === undefined) return createTurnId();
+  if (!/^turn_[0-9a-z]{1,16}_[0-9a-f]{12}$/.test(reserved)) throw new TypeError("Invalid reserved Harness turn ID.");
+  return reserved;
+}
+
 export function createEventId(): string {
   return `evt_${Date.now().toString(36)}_${randomSuffix()}`;
 }

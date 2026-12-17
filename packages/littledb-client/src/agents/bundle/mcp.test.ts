@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { CLI_OR_BUNDLE_TEST_TIMEOUT_MS } from "../../test/cli-bundle-timeout.js";
 import { ManifestMcpError, manifestMcpDiagnostic, parseManifestMcp } from "../protocol.js";
 import { bundleAgent } from "./index.js";
 
@@ -37,7 +38,7 @@ it("inspects MCP configuration in an agent folder without resolving auth or usin
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 it("reads old manifests and refuses unknown modes and URL userinfo without echoing them", () => {
   expect(parseManifestMcp(undefined)).toEqual([]);
@@ -84,4 +85,4 @@ it.each([
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-});
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);

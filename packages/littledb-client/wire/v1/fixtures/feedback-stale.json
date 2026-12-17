@@ -1,0 +1,40 @@
+{
+  "name": "feedback-stale",
+  "description": "An older revision is ignored. The client returns the current revision as a successful stale result.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/feedback",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "traceId": "trace_test_1",
+      "userId": "user_test_1",
+      "id": "fb_test/reply 1",
+      "revision": 3,
+      "thumbs": "up"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "traceId": "trace_test_1",
+      "scores": [],
+      "stale": true,
+      "revision": 4
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "traceId": "trace_test_1",
+      "stale": true,
+      "revision": 4,
+      "scores": []
+    }
+  }
+}

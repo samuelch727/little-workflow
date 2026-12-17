@@ -1,0 +1,54 @@
+{
+  "name": "feedback-create",
+  "description": "Create a revisioned thumbs report. The client trims and deduplicates the tags before sending.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/feedback",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "traceId": "trace_test_1",
+      "userId": "user_test_1",
+      "id": "fb_test/reply 1",
+      "revision": 2,
+      "thumbs": "up",
+      "tags": [
+        "useful",
+        "fast"
+      ]
+    }
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "traceId": "trace_test_1",
+      "scores": [
+        {
+          "id": "fbk_f6ef4fd78c5982c5fb69686a_thumbs",
+          "name": "thumbs",
+          "value": 1,
+          "label": null
+        }
+      ]
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "traceId": "trace_test_1",
+      "scores": [
+        {
+          "id": "fbk_f6ef4fd78c5982c5fb69686a_thumbs",
+          "name": "thumbs",
+          "value": 1,
+          "label": null
+        }
+      ]
+    }
+  }
+}

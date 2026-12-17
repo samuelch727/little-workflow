@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/littledb",
-  "version": "0.2.0-alpha.8",
+  "version": "0.2.0-alpha.9",
   "description": "LittleDB client for Little Harness and Little Workflow: managed harnesses and workflows, resolve versions, trace turns and runs, review agent-made workflows, run experiments, send user feedback.",
   "license": "Apache-2.0",
   "repository": {
@@ -107,16 +107,18 @@
     "dist",
     "README.md",
     "LICENSE",
-    "skills"
+    "skills",
+    "wire"
   ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "build": "node scripts/prepare-harness-contract.mjs && tsc -p tsconfig.build.json && node scripts/prepare-harness-contract.mjs --copy-dist && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
-    "prepack": "pnpm run build && node scripts/prepare-package-skill.mjs littledb",
+    "prepack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && pnpm run build && node scripts/prepare-package-skill.mjs littledb",
     "typecheck": "node scripts/prepare-harness-contract.mjs && tsc --noEmit",
     "test": "node scripts/prepare-harness-contract.mjs && vitest run",
+    "wire:update": "node --experimental-strip-types scripts/update-wire.mjs",
     "lint": "node scripts/prepare-harness-contract.mjs && tsc --noEmit"
   },
   "dependencies": {
@@ -130,7 +132,8 @@
     "ai": "^7.0.126",
     "@types/node": "^22.0.0",
     "vitest": "^4.0.0",
-    "happy-dom": "^21.0.4"
+    "happy-dom": "^21.0.4",
+    "workerd": "1.20261006.1"
   },
   "bin": {
     "littledb": "./dist/cli.js"
@@ -140,8 +143,8 @@
     "tag": "alpha"
   },
   "peerDependencies": {
-    "@little-stack/harness": "^0.2.0-alpha.8",
-    "@little-stack/workflow": "^0.2.0-alpha.8",
+    "@little-stack/harness": "^0.2.0-alpha.9",
+    "@little-stack/workflow": "^0.2.0-alpha.9",
     "ai": "^7.0.126"
   },
   "peerDependenciesMeta": {

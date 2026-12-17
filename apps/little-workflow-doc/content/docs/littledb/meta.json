@@ -6,7 +6,7 @@
     "index", "quickstart", "connect",
     "---Managed agents---", "...managed-agents",
     "---Your own service---", "own-backend", "harness", "workflow", "private-network",
-    "---Improve---", "memory", "feedback", "experiments", "evals", "guardrails",
+    "---Improve---", "memory", "feedback", "session-outcomes", "experiments", "evals", "guardrails",
     "---Account---", "account",
     "---Reference---", "cli", "api"
   ],

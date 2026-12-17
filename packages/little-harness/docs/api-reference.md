@@ -89,7 +89,7 @@ Use `@little-stack/harness/agents` (**experimental**, may change between alpha r
 implement an Agent Group launcher or a task ledger that projects Agent Groups: the
 `HarnessAgentGroupLauncher` port, its request/result types, the `HarnessAgentGroup*Error` classes, the
 `HARNESS_AGENT_GROUPS_PROTOCOL_VERSION` / `HARNESS_AGENT_GROUP_PAGES_PROTOCOL_VERSION` constants, and the
-ledger projection types. App code that only configures `createHarness({ agents })` needs nothing from it
+ledger projection types. App code that only configures `createHarness({ agentGroups })` needs nothing from it
 (`HarnessAgentGroupsOptions` is on the root).
 
 Use `@little-stack/harness/connectors` when an agent folder needs optional chat connection layers:
@@ -237,7 +237,7 @@ Important fields:
 | `host` | Session and runtime host. Use `localHost()` for filesystem-backed local sessions. |
 | `model` | AI SDK language model used by `generateHarness` and `streamHarness`. |
 | `system` | Optional system prompt as a string or model messages. |
-| `tools` | AI SDK `ToolSet`; user tool names must match `[A-Za-z_][A-Za-z0-9_-]{0,63}` and cannot be `bash`, `checkpoint`, or one of the five Agent Group tool names, even when `checkpoints` or `agents` is not configured. |
+| `tools` | AI SDK `ToolSet`; user tool names must match `[A-Za-z_][A-Za-z0-9_-]{0,63}` and cannot be `bash`, `checkpoint`, or one of the five Agent Group tool names, even when `checkpoints` or `agentGroups` is not configured. |
 | `mcp` | Declarative MCP server config. Little Harness exposes configured servers through ordinary gateway tools, usually `mcp_list_tools` and `mcp_call_tool`. |
 | `skills` | Skill directories, inline skill files, or `skill(...)` values staged under `.agents/skills/<name>/`. |
 | `inputTypes` | Named input adapters created with `inputType(...)`. |
@@ -248,7 +248,9 @@ Important fields:
 | `workflowBudgets` | Partial `HarnessWorkflowBudgets`. `maxConcurrentWorkflowRuns` (default 10) and `maxQueuedWorkflowRuns` (default 100) bound inline workflow-tool fan-out per session; `maxModelSteps` (default 20) is the default `stopWhen` step count. |
 | `dynamicWorkflows` | Opt-in model-authored one-shot plans. Pass `dynamicWorkflows()` from `@little-stack/workflow` (never a bare `true`); adds the `run_ad_hoc_plan`, `search_authored_plans` and `define_workflow` tools and a durable plan store under `/persistent/dynamic-plans`; each workflow the agent defines with `define_workflow` is a tool of its own in later turns and sessions on the same host `dataDir` (`dynamicWorkflows({ define: false })` leaves `define_workflow` out). A plan can never exceed the agent's own tools/MCP/bash snapshot (skills are not a plan capability in v1; drift is re-checked on resubmission as `capability_not_allowed`). Boundaries: per-call `activeTools` narrowing does not restrict what a plan may use (use `exclude` or a narrower harness); authored-plan recall is shared by every session on the same host `dataDir` (per-user isolation = per-user `dataDir`); a plan's `ai.generate` step is one model call with no tools or bash, so plans reach tools only through `tool.call` steps. |
 | `skillMaxRisk` / `skillOidcToken` | Optional remote-skill risk gate and the OIDC token it uses (see [Skills](#skills)). |
-| `agents` | Optional neutral Agent Group launcher, trusted profile/join/reduction declarations, and hard bounds. Injects `start_agent_group`, `spawn_agent`, `watch_agent_group`, `join_agent_group`, and `cancel_agent_group`; absent means no Agent Group tools. |
+| `subAgents` | Named definitions installed for the developer tool context. |
+| `models` | Concrete AI SDK models or model bindings indexed by role. |
+| `agentGroups` | Optional neutral Agent Group launcher, trusted profile/join/reduction declarations, and hard bounds. Injects `start_agent_group`, `spawn_agent`, `watch_agent_group`, `join_agent_group`, and `cancel_agent_group`; absent means no Agent Group tools. |
 | `checkpoints` | Optional trusted `{ writer }` port for environment milestones. Injects `checkpoint`; the writer owns state, tier, identity, verification, and retention. |
 | `trace` | Trace capture/redaction options or `false` to disable persisted traces. |
 | `sessionLog` | The session log (`HarnessSessionLog`, from `@little-stack/harness/events`): the append-only durable event log a run appends to and replays from. |
@@ -270,6 +272,7 @@ Configure `checkpoints: { writer }` to expose one `checkpoint` tool. The model m
 `goal_reached | pre_risky_op` kind, rationale, and evidence Artifact ids. The trusted writer receives the
 Harness-supplied session, turn, model-step, sequence position, and deterministic `callIdentity`; agents cannot
 choose state, tier, timestamps, cost, retention, or a `verified_green` verdict.
+The tool reports shortened labels, rationale, or evidence lists in `truncated`.
 
 The writer's `checkpoint(request)` returns `HarnessCheckpointResult` with the same session, call identity,
 and kind, plus the chosen milestone id, tier, and `created | replayed | coalesced` disposition. Exact retries
@@ -280,6 +283,27 @@ historical matching trees, and preserves the original milestone's Harness positi
 annotation creates a new node, including a return to an older tree after an intervening change. The retained
 advanced profile keeps its existing non-coalescing replay behavior.
 
+## Sub-agents
+
+Register reusable agents with `defineAgent(name, spec)` and `createHarness({ subAgents })`.
+The `models` option maps roles to concrete AI SDK model handles or bindings. In a developer
+tool, `harnessToolContext(options).agents.run` takes an installed agent name, a matching named
+definition, or an inline spec. The tool-free `agents.generate` makes one attempt. Both return
+`ok`, `stopped`, or `error` with usage and a trace ID. The host validates output and returns
+`invalid_output` for a failed check.
+
+Add `asTool(agent, { expose })` to the tool map to expose a named agent to the parent model.
+Use `expose.model` and `expose.effort` for explicit override choices. A child receives only
+the executable developer tools it declares within the live parent grant. Tools requiring
+approval and nested agents are refused. With a dollar cap, use logical-turn accounting,
+`turnLimits.subAgentMaxCostUsd` for the worst-case request price, and `turnLimits.price` for actual
+usage. An unprovable bound returns `unavailable` before dispatch.
+
+The `agents.parallel`, `agents.phase`, `agents.budget`, and `agents.models` methods support
+pipelines in developer tools. The host journals observations and results by invocation and
+branch position. Diverged requests return `unavailable/journal_diverged`. An admitted
+`run` or `generate` emits `harness.sub_agent.completed`.
+
 ## Agent Groups
 
 Agent Groups are an orchestration contract for ordered fan-out into isolated agent environments. Little
@@ -287,7 +311,7 @@ Harness owns model-facing policy, task projection, idempotent identities, bounde
 observation fencing. A launcher adapter owns the actual runtime: it can target processes, containers,
 microVMs, a remote scheduler, or another implementation without importing that system into Little Harness.
 The five generated names stay reserved for configured and discovered user tools even when Agent Groups are
-not configured, but the resolved manifest and turn toolset list/inject them only when `agents` is present.
+not configured, but the resolved manifest and turn toolset list/inject them only when `agentGroups` is present.
 
 ```ts
 import { createHarness, localHost } from "@little-stack/harness";
@@ -316,7 +340,7 @@ const launcher: HarnessAgentGroupLauncher = {
 const harness = createHarness({
   host: localHost(),
   model,
-  agents: {
+  agentGroups: {
     launcher,
     profiles: [{
       handle: "repo-worker",
@@ -348,8 +372,6 @@ const harness = createHarness({
       maxMembers: 32,
       maxPromptBytes: 65_536,
       maxGroupPromptBytes: 2_097_152,
-      maxDeadlineMs: 3_600_000,
-      maxJoinWaitMs: 30_000,
     },
   },
 });
@@ -399,12 +421,18 @@ Launcher requirements:
   `"agent_group_launch_rejected"`, `"page_call_limit"` (`HarnessAgentGroupPageCallLimitError`), and
   `"invalid" | "expired" | "mismatch"` (`HarnessAgentGroupCursorError`).
 
-`join_agent_group` waits only up to the configured/requested bound. It does not create an implicit durable
-continuation; callers that need cross-turn wakeup should use their scheduler/session integration around the
-launcher port.
+`join_agent_group` waits up to `maxWaitMs` for a recheck. Omitted waits and paged
+join continuations use `agents.limits.joinWaitMs`, which defaults to 300,000 ms.
+Pass `0` on a new join to check immediately. Little Compute caps each wire wait
+at 300,000 ms.
+Children keep running when a wait expires. Use `cancel_agent_group` to stop them.
+Callers that need cross-turn wakeup should use their scheduler/session integration around the launcher port.
+The launcher must support model tool starts without deadline fields. Managed Little Compute uses the
+parent lease expiry pinned by the host. When applying response or start limits, tools
+report `memberLimitApplied`, `pageSizeApplied`, or `workspaceTruncated`.
 
 Custom task ledgers remain compatible when Agent Groups are unused. Atomic start-binding and observation-
-projection methods are optional capabilities that are required and checked only when `agents` is configured.
+projection methods are optional capabilities that are required and checked only when `agentGroups` is configured.
 
 ## Harness Events
 
@@ -978,7 +1006,9 @@ store }` in place of `sourceDir` to keep it in another service, `instructions` f
 every turn (up to 4096 characters), and `skill: false` to leave the built-in skill out. A skill
 named `memory` in `skills` replaces the built-in one. With `runtime: { bash: false }` the harness
 adds `load_skill` (when the turn has skills) and `list_files`, `read_file`, `write_file` and
-`delete_file` limited to the memory folders. See the docs site guide `build-agents/memory`.
+`delete_file` limited to the memory folders. `read_file` truncates responses above 256 KiB.
+`write_file` rejects content over 256 KiB before writing and reports its UTF-8 byte count.
+See the docs site guide `build-agents/memory`.
 
 ## Workflows As Tools
 
@@ -1386,8 +1416,11 @@ reinvocations do count again. A count-only budget (no `maxCostUsd`) may continue
 after an unknown response: every retained reservation still consumes one step,
 and it is never rewritten as zero usage or zero cost. This permits SDK retries
 after a transient provider error without resetting the step allowance.
-With a cost ceiling, any pending reservation or unknown usage/pricing stops with
-typed `BudgetStateUnavailable`, not `CostLimitExceeded`. An HTTP status or
+With a cost ceiling, a retry on the same ledger instance waits for a priced
+response already being written for that logical turn, even if the original stream
+was cancelled. The ledger checks the updated spend before granting another step.
+A reservation without a pending write and without known usage or pricing still
+stops the turn with `BudgetStateUnavailable`. An HTTP status or
 `APICallError.isRetryable` is not a zero-usage certificate; transport failures,
 aborts and partial streams likewise retain unknown spend. Missing or corrupt
 accounting stops both modes. No automatic refund or allowance reset follows an uncertain call.
@@ -1398,8 +1431,29 @@ stream, or a stream without usage), a `true` settles the reservation as `refused
 `false`, and a ledger without `refuse` keeps the attempt held. Approved parked
 tool replay is allowed at a reached limit; the next provider call is refused.
 
-The dollar limit is an after-response threshold, not a hard prepaid spend cap: a
-crossing call can finish, and provider-internal retries/billing remain opaque.
+With a logical dollar ceiling, a trusted host can return a fresh billing scope
+from `host.modelBilling(model)` for a recognized handle. The gateway calls the
+scope's reservation callback with the full customer debit bound in micro-USD
+before dispatch. The ledger checks that bound under the same lock as prior
+spend and step limits. A successful response counts the greater of the configured
+price and the confirmed debit. A complete initial rejection charged at the full
+bound can settle with `estimated: true` and the exact `debitMicros`. Only token
+usage is estimated. Missing acknowledgement, conflicting evidence and
+interrupted streams leave spend unresolved. After a confirmed debit, further
+parent calls require a bound. The host cannot infer a debit from an HTTP status
+or a caller-supplied amount.
+
+A trusted transport can scope evidence with
+`host.withModelAttempt({ occurrenceId, provider, modelId }, invoke)`. Call
+`invoke(verify)` once and propagate its result or error. The synchronous verifier
+receives only the initial rejection. Return `true` only with proof of zero
+billable effect for that exact occurrence. Return `false` to keep the reservation
+held, or `undefined` to defer to `turnLimits.refusedBeforeEffect` for other
+transports. A verifier exception keeps the reservation held. A refusal still
+consumes a step and leaves the configured retry policy unchanged.
+
+Without a bound from the host, the dollar limit applies after each response. A
+crossing call can finish, and provider-internal retries and billing remain opaque.
 Deadlines remain per run. Standard file storage fsyncs budget writes and origin
 journals before acknowledging them; memory is instance-only. Custom five-method
 stores work per run; logical mode requires optional `writeJsonDurable` with durable
@@ -1417,4 +1471,4 @@ In-process hosts refuse creation of symbolic links in managed workspace roots. E
 
 ## Pinned application flows
 
-[`runPinnedCodeFlow`, `createInlineCodeFlowChildRunner`, `CodeFlowError` and `PinnedCodeFlow`](code-flow.md) support host-admitted format 2 flows. Use `codeFlow` on generate or stream to run the flow as an inline Harness turn.
+[`runPinnedCodeFlow`, `createInlineCodeFlowChildRunner`, `CodeFlowError` and `PinnedCodeFlow`](code-flow.md) support signed format 2 flows. Use `codeFlow` on generate or stream for a pinned legacy flow. A new [format 3 flow](execution-snapshots.md#reviewer-code-in-format-3) is a single export in the execution snapshot.

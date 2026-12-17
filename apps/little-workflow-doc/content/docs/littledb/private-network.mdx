@@ -248,9 +248,9 @@ and the `output` an eval worker's `run` returns.
 
 ### Mask by pattern
 
-The client’s `redact` hook runs after the Harness settings above, on every
-trace, span, score, feedback request and eval worker result, before the item
-is queued.
+The client’s `redact` hook runs after the Harness settings above. It masks
+traces, spans, scores, feedback, outcomes and eval worker results before the
+client queues or sends them.
 
 ```ts
 import { littleDBFromEnv, redactStrings } from "@little-stack/littledb";
@@ -263,8 +263,16 @@ const db = littleDBFromEnv({
 });
 ```
 
-`redactStrings` calls your function for every string inside the content, at any
-depth, object keys included. These fields are content:
+```python
+import re
+from littledb import LittleDB, redact_strings
+
+ID = re.compile(r"[A-Z][12]\d{8}")
+db = LittleDB.from_env(redact=redact_strings(lambda text, context: ID.sub("[id]", text)))
+```
+
+`redactStrings` in TypeScript and `redact_strings` in Python call your function
+for every content string and object key, at any depth. These fields are content.
 
 | Item | Content fields |
 | --- | --- |
@@ -272,6 +280,7 @@ depth, object keys included. These fields are content:
 | Span | `input`, `output`, `attributes`, `error.message` |
 | Score | `comment`, `metadata` |
 | Feedback | `comment`, `expected`, `metadata`, `answers[].text`, `selection.quote`, `selection.prefix`, `selection.suffix` |
+| Outcome | `label`, `metadata` |
 | Eval worker result | `output`, `error`, `scores[].comment` |
 
 Everything else is structure and is sent as given: ids, the session id and
@@ -283,8 +292,9 @@ string, so a numeric salary passes through. Mask such a field by name with
 that is not content, the item is not sent:
 
 - A queued trace, span or score counts in `db.stats().dropped` and reaches
-  `onError` with `operation: "redact"`.
+  `onError` in TypeScript or `on_error` in Python with the `redact` operation.
 - `db.feedback()` rejects with a `RedactionError`.
+- A failed outcome withholds the whole batch and raises `LittleDBError` with code `redaction`.
 - An eval worker reports the run as failed, with a fixed message in place of
   your output.
 

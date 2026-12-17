@@ -90,6 +90,25 @@ const askThenWait: Step[] = [
 ];
 
 describe("asking a person", () => {
+  it("delivers more than twenty choices through the model tool", async () => {
+    await withTempDir(async (dir) => {
+      const choices = Array.from({ length: 24 }, (_, i) => ({ id: String(i), label: `Choice ${i}` }));
+      const delivered: HumanInputRequest[] = [];
+      const harness = createHarness({
+        host: localHost({ dataDir: dir, sandbox: "in-process" }),
+        model: scriptedModel([
+          () => ({ call: { toolName: "ask_person", input: { question: "Which choice?", options: choices } } }),
+          () => ({ text: "Asked." }),
+        ]),
+        humanInput: { deliver: (request) => { delivered.push(request); } },
+        runtime: { bash: false },
+      });
+      await generateHarness({ harness, session: "many-choices", prompt: "Ask." });
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]?.options).toEqual(choices);
+    });
+  });
+
   it("asks without waiting, parks on await_tasks, and continues with the answer", async () => {
     await withTempDir(async (dir) => {
       const delivered: HumanInputRequest[] = [];

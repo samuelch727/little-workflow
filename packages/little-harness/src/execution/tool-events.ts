@@ -2,7 +2,8 @@ import type { McpToolMetadata } from "../mcp-tool-metadata.js";
 import { captureTraceContent } from "../trace/content.js";
 import { createTraceErrorEnvelope } from "../trace/error.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
-import type { FileWriter, JsonObject } from "../types.js";
+import type { FileWriter, HarnessEventInput, JsonObject } from "../types.js";
+import type { ToolGateTrace } from "../tool-gate.js";
 
 export type ToolCallMetadataInput = {
     stepNumber?: number | undefined;
@@ -10,6 +11,7 @@ export type ToolCallMetadataInput = {
     caller?: "model" | "code" | "runtime" | string | undefined;
     callIndex?: number | undefined;
     mcp?: McpToolMetadata | undefined;
+    gate?: ToolGateTrace | undefined;
     scope?: JsonObject | undefined;
     success?: boolean | undefined;
     durationMs?: number | undefined;
@@ -24,12 +26,20 @@ export async function toolCallEventData(
   traceOptions: ResolvedHarnessTraceOptions,
 ): Promise<{ readonly payload: JsonObject; readonly metadata: JsonObject }> {
   const metadata = await toolCallMetadata(event, files, traceOptions);
+  return { payload: toolCallPayload(event), metadata };
+}
+
+export function toolCallPayload(
+  event: ToolCallMetadataInput & { caller: string },
+): JsonObject {
   const output = toolOutput(event);
   const payload: JsonObject = {
     callId: event.toolCall.toolCallId,
     caller: event.caller,
     toolName: event.toolCall.toolName,
     args: "input" in event.toolCall ? event.toolCall.input : undefined,
+    ...(event.gate === undefined ? {} : { effect: event.gate.effect }),
+    ...(event.gate?.stubbed === true ? { stubbed: true } : {}),
   };
   if (event.stepNumber !== undefined) {
     payload.turn = event.stepNumber + 1;
@@ -53,7 +63,7 @@ export async function toolCallEventData(
   if (event.success === false) {
     payload.error = createTraceErrorEnvelope(event.error);
   }
-  return { payload, metadata };
+  return payload;
 }
 
 export async function toolCallMetadata(
@@ -66,6 +76,7 @@ export async function toolCallMetadata(
     toolCallId: event.toolCall.toolCallId,
     caller: event.caller ?? "model",
     ...(event.mcp === undefined ? {} : { mcp: event.mcp }),
+    ...event.gate,
   };
   if (event.stepNumber !== undefined) {
     metadata.stepId = `step_${event.stepNumber + 1}`;
@@ -88,7 +99,7 @@ export async function toolCallMetadata(
       files,
       traceOptions,
     });
-    const spooled = spooledOutputMetadata(output);
+    const spooled = event.gate?.stubbed === true ? undefined : spooledOutputMetadata(output);
     if (spooled) {
       metadata.spooled = spooled;
     }
@@ -101,6 +112,23 @@ export async function toolCallMetadata(
     metadata.error = createTraceErrorEnvelope(event.error);
   }
   return metadata;
+}
+
+export type StepToolEmitter = (
+  type: "harness.tool_call.started" | "harness.tool_call.succeeded" | "harness.tool_call.failed",
+  event: ToolCallMetadataInput,
+) => Promise<void>;
+
+export function stepToolEmitter(
+  emit: (event: HarnessEventInput) => Promise<void>,
+  files: FileWriter,
+  traceOptions: ResolvedHarnessTraceOptions,
+): StepToolEmitter {
+  return async (type, event) => emit({
+    type,
+    occurrenceId: event.toolCall.toolCallId,
+    ...(await toolCallEventData({ ...event, caller: "workflow" }, files, traceOptions)),
+  });
 }
 
 function toolOutput(event: ToolCallMetadataInput): unknown {

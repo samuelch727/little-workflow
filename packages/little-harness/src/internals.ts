@@ -125,6 +125,7 @@ export type {
 } from "./types.js";
 export { stableHash, type StableHashFormat } from "./utils/canonical-hash.js";
 export { justBashNodeExport } from "./runtime/just-bash-builds.js";
+export { codeRunDeadlineMessage, resolveCodeRunLimits, type CodeRunLimits } from "./runtime/code-run-limits.js";
 export { SubtreeFs } from "./runtime/subtree-fs.js";
 export { modelFacingWorkflowRunStatus } from "./workflow-scheduler/workflow-run-status.js";
 export {
@@ -188,3 +189,10 @@ export {
   TRACE_CONTENT_PREFIX,
   type TraceContentStore,
 } from "./trace/storage.js";
+
+export { contextSummaryReasoning } from "./reasoning.js";
+
+// Workflow uses the same admitted JSON and sub-agent identity as the Harness host.
+export { json as agentWireJson } from "./harness-contract-v1/harness.js";
+export { specHash as agentSpecHash } from "./sub-agents/hashes.js";
+export { triggerCausedEvent } from "./triggers/cause-chain.js";

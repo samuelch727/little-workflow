@@ -6,10 +6,12 @@ import type { InferToolInput, Tool, ToolSet } from "ai";
 import type { IFileSystem } from "just-bash";
 import { HarnessInputError, HarnessPersistenceError } from "../errors.js";
 import { filesystemError } from "../files/filesystem-error.js";
+import { createEventId } from "../ids.js";
+import { mcpToolMetadata } from "../mcp-tool-metadata.js";
+import { assertOnceEffect, ONCE } from "../tool-effects.js";
+import type { ToolGateTrace } from "../tool-gate.js";
 import type { HarnessToolExecutionContext } from "../types.js";
 import { canonicalJson, sha256Hex } from "../utils/canonical-hash.js";
-
-const ONCE = Symbol.for("little-harness.once");
 
 export type OnceOptions<TInput = unknown> = {
   /**
@@ -35,6 +37,7 @@ export function once<TTool extends Tool<any, any>>(
   tool: TTool,
   options: OnceOptions<InferToolInput<TTool>> = {},
 ): TTool {
+  assertOnceEffect(tool);
   if (typeof tool.execute !== "function") {
     throw new HarnessInputError("once() needs a tool with an execute function.");
   }
@@ -76,24 +79,62 @@ export function withStepToolContext(
     wrapped[name] = {
       ...stepTool,
       execute: async (input: unknown, stepOptions: unknown) => {
-        const idempotencyKey = stepIdempotencyKey(options.sessionId, name, input, policy);
-        const { toolReplay: _modelCallReplay, ...caller } = callerContext.getStore() ?? {};
+        const callerToolContext = callerContext.getStore();
+        const {
+          toolReplay: _modelCallReplay, turnToolGate, emitStepTool, ...caller
+        } = callerToolContext ?? {};
         const executeOptions = {
           ...caller,
           ...(isObject(stepOptions) ? stepOptions : {}),
-          idempotencyKey,
         };
         const executionSignal = combineToolSignals(
           executeOptions.abortSignal as AbortSignal | undefined,
           "abortSignal" in caller ? caller.abortSignal : undefined,
         );
-        const run = () => executeWithToolBudget(caller, name, executionSignal, async (abortSignal) =>
-          (execute as (input: unknown, options: unknown) => unknown)(input, { ...executeOptions, abortSignal }));
-        if (policy === undefined) return run();
-        const path = options.fs === undefined
-          ? join(options.onceDir, `${idempotencyKey}.json`)
-          : posix.resolve("/", options.onceDir, `${idempotencyKey}.json`);
-        return runOnce(path, name, run, options.fs);
+        const dispatch = () => {
+          const idempotencyKey = stepIdempotencyKey(options.sessionId, name, input, policy);
+          const run = () => executeWithToolBudget(caller, name, executionSignal, async (abortSignal) => {
+            if (turnToolGate !== undefined) {
+              await callerToolContext?.beforeInvocation?.();
+              abortSignal?.throwIfAborted();
+            }
+            return execute(input, { ...executeOptions, idempotencyKey, abortSignal });
+          });
+          if (policy === undefined) return run();
+          const path = options.fs === undefined
+            ? join(options.onceDir, `${idempotencyKey}.json`)
+            : posix.resolve("/", options.onceDir, `${idempotencyKey}.json`);
+          return runOnce(path, name, run, options.fs);
+        };
+        if (turnToolGate === undefined) return dispatch();
+
+        // A workflow capability is already selected by the workflow's own policy. A direct
+        // step does not have the model loop's approval UI to obtain additional consent.
+        if (stepTool.needsApproval !== undefined && stepTool.needsApproval !== false) {
+          throw new HarnessInputError("Workflow tool requires approval.", { toolName: name });
+        }
+        const checkCurrent = async () => {
+          executionSignal?.throwIfAborted();
+          await callerToolContext?.beforeInvocation?.();
+          executionSignal?.throwIfAborted();
+        };
+        const facts = {
+          toolCall: { toolName: name, toolCallId: createEventId(), input },
+          mcp: mcpToolMetadata(tools, name, input),
+        };
+        await checkCurrent();
+        await emitStepTool?.("harness.tool_call.started", facts);
+        let gate: ToolGateTrace | undefined;
+        let result: unknown;
+        try {
+          const decision = await turnToolGate.decide(tools, name, input, facts.toolCall.toolCallId, checkCurrent, (trace) => { gate = trace; });
+          result = decision.action === "stub" ? decision.result : await dispatch();
+        } catch (error) {
+          await emitStepTool?.("harness.tool_call.failed", { ...facts, gate, success: false, error });
+          throw error;
+        }
+        await emitStepTool?.("harness.tool_call.succeeded", { ...facts, gate, success: true, result });
+        return result;
       },
     };
   }

@@ -1,0 +1,52 @@
+{
+  "name": "resolve-trial",
+  "description": "Resolve a candidate for a sticky trial session. The server trial id is absent from the client's result.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/resolve",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "kind": "harness",
+      "slug": "test-trial",
+      "channel": "production",
+      "stickyKey": "test-session"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "subjectId": "subject_test_trial",
+      "versionId": "ver_test_trial",
+      "number": 5,
+      "status": "trial",
+      "mode": "trial",
+      "content": {
+        "instructions": "Test candidate."
+      },
+      "channel": "production",
+      "trialId": "trial_test_1"
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "kind": "harness",
+      "slug": "test-trial",
+      "subjectId": "subject_test_trial",
+      "versionId": "ver_test_trial",
+      "number": 5,
+      "status": "trial",
+      "mode": "trial",
+      "content": {
+        "instructions": "Test candidate."
+      },
+      "channel": "production"
+    }
+  }
+}

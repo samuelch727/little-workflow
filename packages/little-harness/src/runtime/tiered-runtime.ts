@@ -28,9 +28,16 @@ import {
   forwardShellAttempt,
   snapshotTrackedMounts,
   type ShellCommandInput,
+  type ShellCommandContext,
   type ShellCommandResult,
 } from "./shell-runtime.js";
 import type { Tier0CapabilityMatrix } from "./tier0-capability-matrix.js";
+
+export type SandboxTier<TExtraBody = unknown> = HarnessSandboxFactory<TExtraBody> | {
+  readonly factory: HarnessSandboxFactory<TExtraBody>;
+  /** The adapter stops the command on its per-command signal, including while queued. */
+  readonly supportsCommandAbort?: boolean;
+};
 
 export type TieredSandboxOptions<TExtraBody = unknown> = {
   /**
@@ -38,7 +45,7 @@ export type TieredSandboxOptions<TExtraBody = unknown> = {
    * just-bash), matching the package default; pass `subprocessSandbox()` for the hardened
    * Tier-0 adapter (see `defenseInDepthForAdapter`).
    */
-  readonly tier0?: HarnessSandboxFactory<TExtraBody> | undefined;
+  readonly tier0?: SandboxTier<TExtraBody> | undefined;
   /**
    * The tier escalation switches to, provisioned lazily on the first escalation and never
    * before — a turn that never escalates never pays for it. When omitted, escalation is
@@ -46,7 +53,7 @@ export type TieredSandboxOptions<TExtraBody = unknown> = {
    * instead of running: a tiered environment without a higher tier is a misconfiguration,
    * not a silent downgrade to Tier-0.
    */
-  readonly nextTier?: HarnessSandboxFactory<TExtraBody> | undefined;
+  readonly nextTier?: SandboxTier<TExtraBody> | undefined;
   /** Caller policy for {@link classifyCommand}. Denied commands run on no tier at all. */
   readonly policy?: Tier0ClassificationPolicy | undefined;
   /** Pin the capability matrix (tests, or a host pinning an older matrix version). */
@@ -114,7 +121,11 @@ const MESSAGE_PREFIX = "little-harness:";
 export function tieredSandbox<TExtraBody = unknown>(
   tiers: TieredSandboxOptions<TExtraBody> = {},
 ): HarnessSandboxFactory<TExtraBody> {
-  const tier0Factory = tiers.tier0 ?? justBashSandbox();
+  const tier0 = typeof tiers.tier0 === "function" ? { factory: tiers.tier0 } : tiers.tier0;
+  const nextTier = typeof tiers.nextTier === "function" ? { factory: tiers.nextTier } : tiers.nextTier;
+  const tier0Factory = tier0?.factory ?? justBashSandbox<TExtraBody>();
+  const supportsCommandAbort = (tier0 === undefined || tier0.supportsCommandAbort === true) &&
+    (nextTier === undefined || nextTier.supportsCommandAbort === true);
   return async (options) => {
     const innerOptions = subordinateTierOptions(options);
     const tier0Options = { ...innerOptions };
@@ -123,7 +134,7 @@ export function tieredSandbox<TExtraBody = unknown>(
     const tiering = createTierSwitch({
       tier0,
       innerOptions,
-      nextTierFactory: tiers.nextTier,
+      nextTierFactory: nextTier?.factory,
       runtime: options.runtime,
       policy: tiers.policy,
       matrix: tiers.matrix,
@@ -133,11 +144,13 @@ export function tieredSandbox<TExtraBody = unknown>(
     const shell = createShellRuntime({
       workspace: options.workspace,
       ...(options.runtime === undefined ? {} : { runtime: options.runtime }),
+      abortSignal: options.abortSignal,
+      supportsCommandAbort,
       ...(options.emit === undefined ? {} : { emit: options.emit }),
       ...(options.emitToolEvents === undefined ? {} : { emitToolEvents: options.emitToolEvents }),
       ...(options.traceOptions === undefined ? {} : { traceOptions: options.traceOptions }),
       files: options.files,
-      execute: (input, context) => tiering.execute(input, context.toolCallId, context.executionId),
+      execute: (input, context) => tiering.execute(input, context),
     });
 
     return {
@@ -145,7 +158,7 @@ export function tieredSandbox<TExtraBody = unknown>(
       // built without a tool bridge precisely because its own systemHints() is never
       // called: hints are the one thing a tier switch must not be able to change.
       systemHints: (hintOptions) => tier0.runtime.systemHints(hintOptions),
-      shellTool: () => shell.shellTool(),
+      shellTool: (tasks) => shell.shellTool(tasks),
       dispose: () => disposeTiers(tiering, options),
       // What the turn used is the active tier's account, not the wrapper's: the wrapper
       // measured every command too, but the infrastructure bill is the higher tier's.
@@ -254,7 +267,7 @@ function untrackedWorkspace(workspace: HarnessWorkspaceSpec): HarnessWorkspaceSp
 /** One tier, reduced to the only thing the switch needs from it: a command executor. */
 type TierExecutor = {
   readonly runtime: HarnessSandbox;
-  execute(input: ShellCommandInput, toolCallId: string, executionId?: string): Promise<ShellCommandResult>;
+  execute(input: ShellCommandInput, toolCallId: string, context?: ShellCommandContext): Promise<ShellCommandResult>;
   /**
    * The model's commands this tier ran, and the time it spent on them and on the switch's
    * own probe and carry-over, measured here so a tier with no usage() is still accounted for.
@@ -278,8 +291,9 @@ function tierExecutor(runtime: HarnessSandbox): TierExecutor {
   return {
     runtime,
     meter: { commands: 0, activeMs: 0 },
-    async execute(input, toolCallId, executionId) {
-      return shellCommandResult(await forwardShellAttempt(executionId, toolCallId, options => call(input, options)));
+    async execute(input, toolCallId, context) {
+      context?.abortSignal.throwIfAborted();
+      return shellCommandResult(await forwardShellAttempt(context?.executionId, toolCallId, options => call(input, options), context));
     },
   };
 }
@@ -351,7 +365,7 @@ type CreateTierSwitchOptions<TExtraBody> = {
  * built at most once, and one that failed is not retried command after command.
  */
 function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBody>): {
-  execute(input: ShellCommandInput, toolCallId: string, executionId: string): Promise<ShellCommandResult>;
+  execute(input: ShellCommandInput, context: ShellCommandContext): Promise<ShellCommandResult>;
   /** Whether a higher tier was actually built, and so could write at dispose. */
   escalated(): boolean;
   /** The active tier's usage: the higher tier's once the turn escalated, else Tier-0's. */
@@ -364,6 +378,7 @@ function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBod
   let tier0Executed = false;
   let next: NextTierState = { status: "unprovisioned" };
   let provisioning: Promise<ProvisionResult> | undefined;
+  let disposing = false;
   let denied = 0;
   let escalations = 0;
 
@@ -392,13 +407,14 @@ function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBod
     // actually run something — a turn that escalates on its first command has nothing to
     // carry, and probing would spawn a Tier-0 worker for no reason.
     const carried = tier0Executed ? await captureShellState(options.tier0) : undefined;
+    if (disposing) return { ok: false, detail: "the execution environment is closing" };
     let tier: TierExecutor;
     try {
       tier = tierExecutor(await options.nextTierFactory(options.innerOptions));
     } catch (error) {
       return { ok: false, detail: `the higher tier could not be provisioned: ${describeError(error)}` };
     }
-    if (carried !== undefined) {
+    if (carried !== undefined && !disposing) {
       const replay = await applyShellState(tier, carried);
       if (!replay.ok) {
         await disposeRuntime(tier.runtime);
@@ -424,6 +440,7 @@ function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBod
           : { status: "unavailable", detail: provisioned.detail };
       }
     }
+    if (disposing) return { ok: false, detail: "the execution environment is closing" };
     if (next.status === "unavailable") {
       await emit("harness.runtime.tier.unavailable", { ...causeMetadata(cause), detail: next.detail }, cause.executionId);
       return { ok: false, detail: next.detail };
@@ -440,13 +457,13 @@ function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBod
 
   const runOnActiveTier = async (
     input: ShellCommandInput,
-    toolCallId: string,
-    executionId: string,
+    context: ShellCommandContext,
   ): Promise<ShellCommandResult> => {
+    context.abortSignal.throwIfAborted();
     if (active === "tier-0") {
       tier0Executed = true;
       options.tier0.meter.commands += 1;
-      return runOnTier(options.tier0, input, toolCallId, executionId);
+      return runOnTier(options.tier0, input, context.toolCallId, context);
     }
     const tier = next.status === "ready" ? next.tier : undefined;
     if (tier === undefined) {
@@ -454,11 +471,12 @@ function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBod
       return refusal("the higher tier is no longer available");
     }
     tier.meter.commands += 1;
-    return runOnTier(tier, input, toolCallId, executionId);
+    return runOnTier(tier, input, context.toolCallId, context);
   };
 
   return {
-    async execute(input, toolCallId, executionId) {
+    async execute(input, context) {
+      const { toolCallId, executionId, abortSignal } = context;
       const classification = classify(input.command);
       if (classification?.decision === "deny") {
         denied += 1;
@@ -489,8 +507,8 @@ function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBod
       }
 
       const ranOnTier0 = active === "tier-0";
-      const result = await runOnActiveTier(input, toolCallId, executionId);
-      if (!ranOnTier0) {
+      const result = await runOnActiveTier(input, context);
+      if (!ranOnTier0 || abortSignal.aborted) {
         return result;
       }
 
@@ -511,7 +529,7 @@ function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBod
       }
       // Exactly one retry per command, structurally: the retry's own stderr is returned
       // unexamined, so a script that prints gap lines forever still escalates only once.
-      return runOnActiveTier(input, toolCallId, executionId);
+      return runOnActiveTier(input, context);
     },
     escalated: () => next.status === "ready",
     usage: () => tierUsage(next.status === "ready" ? next.tier : options.tier0),
@@ -525,10 +543,13 @@ function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBod
       escalations,
     }),
     async dispose() {
-      const tier = next.status === "ready" ? next.tier : undefined;
+      disposing = true;
       try {
-        if (tier !== undefined) {
-          await disposeRuntime(tier.runtime, { rethrow: true });
+        // A command can reach its host cap while the next tier is provisioning.
+        // Reap that tier too if provisioning eventually produced an environment.
+        const provisioned = await provisioning;
+        if (provisioned?.ok === true) {
+          await disposeRuntime(provisioned.tier.runtime, { rethrow: true });
         }
       } finally {
         await disposeRuntime(options.tier0.runtime, { rethrow: true });
@@ -541,12 +562,12 @@ async function runOnTier(
   tier: TierExecutor,
   input: ShellCommandInput,
   toolCallId: string,
-  executionId?: string,
+  context?: ShellCommandContext,
 ): Promise<ShellCommandResult> {
   // The state probe and carry-over are not commands, but they are time the tier spent.
   const startedAt = Date.now();
   try {
-    return await tier.execute(input, toolCallId, executionId);
+    return await tier.execute(input, toolCallId, context);
   } catch (error) {
     // The shell port's contract is a result, never a throw — an adapter that breaks it
     // must not take the turn down with it.

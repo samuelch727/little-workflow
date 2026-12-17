@@ -98,12 +98,23 @@ export function assertSavedDestination(savedUrl: string, targetUrl: string) {
     );
 }
 
-async function savedApiLogin() {
+async function savedApiLogin(approval = false) {
   const saved = await savedLogin();
   if (typeof saved?.url !== "string" || typeof saved.key !== "string" || !saved.key.startsWith("ldbm_")) {
     throw new CliError("Run littledb login to sign in before using the API.");
   }
   const url = origin(saved.url);
+  if (approval) {
+    // Only the saved application origin can authorize opening an approval link.
+    const { protocol, hostname } = new URL(url);
+    const validHost = hostname.startsWith("[") || (hostname.length <= 253 &&
+      hostname.split(".").every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)));
+    if (!validHost || (saved.url !== url && saved.url !== url + "/") ||
+        (protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(hostname)) ||
+        !/^ldbm_[a-zA-Z0-9_-]+$/.test(saved.key)) {
+      throw new CliError("Cannot verify the saved LittleDB origin or terminal sign-in.");
+    }
+  }
   if (process.env.LITTLEDB_URL && origin(process.env.LITTLEDB_URL) !== url) {
     throw new CliError("The saved sign-in is for a different LittleDB origin. Run littledb login for the configured origin.");
   }
@@ -111,13 +122,53 @@ async function savedApiLogin() {
 }
 
 /** Resolve the saved terminal login locally for a direct LittleDB REST request. */
-export async function savedApiConnection(projectFlag: string | undefined) {
-  const saved = await savedApiLogin();
+export async function savedApiConnection(projectFlag: string | undefined, { approval = false } = {}) {
+  const saved = await savedApiLogin(approval);
   const project = projectFlag ?? (process.env.LITTLEDB_PROJECT || saved.project?.slug);
   if (typeof project !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(project)) {
     throw new CliError("Choose a valid project slug with --project <slug>.");
   }
-  return { url: saved.url, key: saved.key, project };
+  // A terminal login belongs to one organization. Its saved project is the default.
+  // The server resolves the target within the key's organization and rechecks membership.
+  const organization = approval ? saved.organization?.slug : undefined;
+  if (approval) {
+    if (saved.scopes !== undefined && (!Array.isArray(saved.scopes) ||
+        !saved.scopes.includes("read") || !saved.scopes.includes("deploy"))) {
+      throw new CliError("Approvals require a terminal sign-in with read and deploy access.");
+    }
+    if (saved.organization !== undefined || project !== saved.project?.slug) {
+      if (typeof organization !== "string" || !/^[a-z0-9-]{1,63}$/.test(organization)) {
+        throw new CliError("Cannot verify the saved organization for this approval. Check your terminal sign-in.");
+      }
+    }
+  }
+  return { url: saved.url, key: saved.key, project, ...(organization ? { organization } : {}) };
+}
+
+/** Explicit memory credentials need an explicit origin. A saved key stays bound to its login. */
+export async function memoryApiConnection(projectFlag: string | undefined) {
+  const key = process.env.LITTLEDB_SESSION_TOKEN || process.env.LITTLEDB_MANAGEMENT_KEY || process.env.LITTLEDB_API_KEY;
+  if (!key) return savedApiConnection(projectFlag);
+  if (!process.env.LITTLEDB_URL) throw new CliError("Set LITTLEDB_URL when supplying an explicit memory credential.");
+  const project = projectFlag ?? process.env.LITTLEDB_PROJECT;
+  if ((!project && !key.startsWith("ldb_")) || (project !== undefined && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(project))) {
+    throw new CliError("Choose a valid project slug with --project <slug>.");
+  }
+  return { url: origin(process.env.LITTLEDB_URL), key, project };
+}
+
+/** Owner-only settings use a person session. The server checks project ownership. */
+export function projectSessionConnection(project: string | undefined): ServiceConfig & { project: string } {
+  if (project === undefined || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(project)) {
+    throw new CliError("Choose a valid project slug with --project <slug>.");
+  }
+  const key = process.env.LITTLEDB_SESSION_TOKEN;
+  if (!key || !/^[\x21-\x7e]+$/.test(key) || /^(?:ldb|ldbm|ldbak)_/.test(key)) {
+    throw new CliError("Set LITTLEDB_SESSION_TOKEN to a signed-in project owner session.");
+  }
+  const url = process.env.LITTLEDB_URL;
+  if (!url) throw new CliError("Set LITTLEDB_URL to the origin for the project owner session.");
+  return { url: origin(url), key, project };
 }
 
 export async function savedOrgApiConnection() {
@@ -224,6 +275,7 @@ export async function boundControlKey(
 export async function config(
   flags: Flags,
   legacy = false,
+  { discover = true } = {},
 ): Promise<ServiceConfig> {
   const s = await savedLogin();
   const old = legacy ? await read<LegacyLogin>(legacyFile()) : undefined;
@@ -269,6 +321,7 @@ export async function config(
     const base = origin(url);
     agentsUrl = s?.url === base ? (s.agentsUrl ?? undefined) : undefined;
     if (!agentsUrl) {
+      if (!discover) throw new CliError("No Agents service is configured. Sign in again or set LITTLEDB_AGENTS_URL for the configured key.");
       const r = await fetch(base + "/api/cli/config");
       if (!r.ok)
         throw new CliError(
@@ -308,6 +361,26 @@ async function cliServiceConfig(url: string) {
   if (!response.ok)
     throw new CliError("Could not read LittleDB configuration. Check --url and try login again.");
   return (await response.json()) as { agentsUrl: string | null };
+}
+
+export function openBrowser(url: string) {
+  try {
+    const command =
+      process.platform === "darwin"
+        ? "open"
+        : process.platform === "win32"
+          ? "cmd"
+          : "xdg-open";
+    const child = spawn(
+      command,
+      process.platform === "win32"
+        ? ["/c", "start", "", url]
+        : [url],
+      { stdio: "ignore" },
+    );
+    child.on("error", () => {});
+    child.unref();
+  } catch {}
 }
 
 export async function login(
@@ -408,25 +481,7 @@ export async function login(
     await save(pendingFile(), pending);
   }
   out(`Open ${pending.verifyUrl}\nCode: ${pending.code}`);
-  if (options.openBrowser) options.openBrowser(pending.verifyUrl);
-  else
-    try {
-      const command =
-        process.platform === "darwin"
-          ? "open"
-          : process.platform === "win32"
-            ? "cmd"
-            : "xdg-open";
-      const child = spawn(
-        command,
-        process.platform === "win32"
-          ? ["/c", "start", "", pending.verifyUrl]
-          : [pending.verifyUrl],
-        { stdio: "ignore" },
-      );
-      child.on("error", () => {});
-      child.unref();
-    } catch {}
+  (options.openBrowser ?? openBrowser)(pending.verifyUrl);
   let seconds = pending.interval;
   let lastConflict: string | undefined;
   for (;;) {

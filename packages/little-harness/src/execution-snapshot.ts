@@ -6,16 +6,19 @@ import { HarnessInputError } from "./errors.js";
 import type { HumanInputAsk, HumanInputOptions } from "./human-input/types.js";
 import { isParkedToolOutput } from "./execution/park-resume.js";
 import type { HarnessTurnLimits } from "./execution/turn-limits.js";
+import type { CodeHookHostIO, RunCodeHookHostPhase } from "./execution/code-hook-host-phase.js";
+import type { Format3CodeExecutionSnapshot } from "./reviewer-code-contract.js";
+import { DEFAULT_CODE_WALL_MS, LEGACY_STANDALONE_CODE_WALL_MS } from "./reviewer-code-limits.js";
 import {
   admitCodeTools, codeContentParts, codeFileLimits, codeInstallationPins,
   codeToolCatalogBudget, resolveCodeBundle,
 } from "./execution/code-snapshot.js";
 import {
-  assembleCodeTools, codeToolAccess, installCodeToolSchemas, InvalidCodeToolArguments,
+  assembleCodeTools, bindFormat3CodeFlow, codeToolAccess, installCodeToolSchemas, InvalidCodeToolArguments,
   type CodeToolInstallation, type CodeToolSnapshot,
 } from "./execution/code-tools.js";
 
-export type { CodeToolInstallation, CodeToolFailure, CodeToolScope, CodeToolSnapshot } from "./execution/code-tools.js";
+export type { CodeToolInstallation, CodeToolFailure, CodeToolScope, CodeToolSnapshot, ManagedCodeToolAuthority } from "./execution/code-tools.js";
 
 export type SnapshotDigest = contract.Digest;
 export type SnapshotContent = contract.AdmittedHarnessContent;
@@ -65,8 +68,12 @@ type VerifiedCodeSnapshot = {
 };
 type InstalledSnapshot = HarnessExecutionSnapshot | CodeToolSnapshot;
 type CodeHookToolDelivery = {
+  hostPhase: RunCodeHookHostPhase | undefined;
+  boundaryAuthority: boolean;
   protectsTool(name: string): boolean;
-  afterToolResult(name: string, result: unknown, disclose?: (value: contract.Json) => Promise<void>): Promise<contract.Json>;
+  afterToolResult(
+    name: string, result: unknown, disclose?: (value: contract.Json) => Promise<void>, signal?: AbortSignal,
+  ): Promise<contract.Json>;
   assertToolCurrent(): Promise<void>;
   safeToolError(error: unknown): Error;
 };
@@ -89,6 +96,7 @@ type NativeTool = {
   typeRef: ToolSet[string]["type"];
 };
 const registryBrand = new WeakSet<object>();
+// This schema is part of the format-1 hash and can change only with the next snapshot format.
 const loadSchema = z
   .object({
     name: z.string().min(1).max(128),
@@ -97,6 +105,10 @@ const loadSchema = z
   .strict();
 const loadDescription =
   "Open an available skill's SKILL.md or a listed reference from this turn's immutable bundle.";
+const turnLimitsHookSchema = z.strictObject({
+  maxSteps: z.number().int().positive().optional(),
+  maxCostUsd: z.number().positive().optional(),
+});
 function fail(message: string): never {
   throw new HarnessInputError(message);
 }
@@ -143,13 +155,13 @@ export async function createHarnessSnapshotRegistry(options: {
   runtime: SnapshotDigest;
   renderer?: SnapshotDigest;
   accounting?: SnapshotDigest;
-  /** Installed ceilings. Function identity is covered by the owner runtime/accounting digest. */
+  /** Installed developer ceilings, including any opt-in deadline. Function identity is covered by the owner runtime/accounting digest. */
   turnLimits?: HarnessTurnLimits;
   exactCounter?: (
     parts: Record<string, contract.StaticPart>,
   ) => contract.ExactAccounting | Promise<contract.ExactAccounting>;
   capabilities?: SnapshotManagedCapabilities;
-  assertCurrent?: (snapshot: InstalledSnapshot) => void | Promise<void>;
+  assertCurrent?: (snapshot: InstalledSnapshot, io?: CodeHookHostIO) => void | Promise<void>;
   code?: CodeToolInstallation;
 }) {
   contract.hash(options.runtime, "/runtime");
@@ -283,31 +295,74 @@ export async function createHarnessSnapshotRegistry(options: {
   }
   const codeInstallation = options.code && Object.freeze({
     ...options.code,
-    runner: Object.freeze({ run: options.code.runner.run.bind(options.code.runner) }),
-    limits: Object.freeze({ ...options.code.limits }),
+    runner: Object.freeze({
+      run: options.code.runner.run.bind(options.code.runner),
+      ...(options.code.runner.runFormat3 === undefined ? {} : {
+        runFormat3: options.code.runner.runFormat3.bind(options.code.runner),
+      }),
+    }),
+    ...(options.code.format3 === undefined ? {} : {
+      format3: Object.freeze({
+        toolchain: Object.freeze({ ...options.code.format3.toolchain }),
+        ...(options.code.format3.agents === undefined ? {} : {
+          agents: Object.freeze({ open: options.code.format3.agents.open.bind(options.code.format3.agents) }),
+        }),
+        ...(options.code.format3.invocations === undefined ? {} : {
+          invocations: Object.freeze({
+            prepare: options.code.format3.invocations.prepare.bind(options.code.format3.invocations),
+            bindAuthority: options.code.format3.invocations.bindAuthority.bind(options.code.format3.invocations),
+            reserve: options.code.format3.invocations.reserve.bind(options.code.format3.invocations),
+            confirm: options.code.format3.invocations.confirm.bind(options.code.format3.invocations),
+            seal: options.code.format3.invocations.seal.bind(options.code.format3.invocations),
+          }),
+        }),
+        ...(options.code.format3.flow === undefined ? {} : {
+          flow: Object.freeze({
+            authorize: options.code.format3.flow.authorize.bind(options.code.format3.flow),
+            disclose: options.code.format3.flow.disclose.bind(options.code.format3.flow),
+          }),
+        }),
+      }),
+    }),
+    limits: Object.freeze({ ...options.code.limits,
+      wallMs: contract.integer(options.code.limits.wallMs ?? DEFAULT_CODE_WALL_MS, "/codeLimits/wallMs", 1, DEFAULT_CODE_WALL_MS),
+    }),
     callableTools: Object.freeze([...options.code.callableTools]),
     fallbackTools: Object.freeze({ ...options.code.fallbackTools }),
   });
   const fileLimits = codeFileLimits(codeInstallation?.files);
   const callable = new Set(codeInstallation?.callableTools);
   const installedNames = new Set(native.keys());
-  const codePins = codeInstallation && codeInstallationPins(codeInstallation.toolchain, {
-    ...codeInstallation.policy,
-    capabilityPolicyHash: contract.digest({
-      host: contract.hash(codeInstallation.policy.capabilityPolicyHash, "/codePolicy/capability"),
-      callableTools: [...callable].sort(),
-      ...(capabilities === undefined ? {} : { managed: capabilities.pins }),
-    }),
-    fallbackPolicyHash: contract.digest({
-      host: contract.hash(codeInstallation.policy.fallbackPolicyHash, "/codePolicy/fallback"),
-      tools: codeInstallation.fallbackTools,
-    }),
-    limitsPolicyHash: contract.digest({
-      host: contract.hash(codeInstallation.policy.limitsPolicyHash, "/codePolicy/limits"),
-      files: fileLimits,
-      invocation: { ...codeInstallation.limits, wallMs: codeInstallation.limits.wallMs ?? 1000 },
-    }),
+  const codeProfile = (installation: CodeToolInstallation, format: 2 | 3 = 2) => ({
+    installation,
+    installationPins: codeInstallationPins(format === 3 ? installation.format3!.toolchain : installation.toolchain, {
+      ...installation.policy,
+      ...(format === 2 ? {} : { flowPolicyHash: contract.digest({ format, flow: installation.policy.flowPolicyHash }) }),
+      capabilityPolicyHash: contract.digest({
+        host: contract.hash(installation.policy.capabilityPolicyHash, "/codePolicy/capability"),
+        callableTools: [...callable].sort(),
+        ...(capabilities === undefined ? {} : { managed: capabilities.pins }),
+      }),
+      fallbackPolicyHash: contract.digest({
+        host: contract.hash(installation.policy.fallbackPolicyHash, "/codePolicy/fallback"),
+        tools: installation.fallbackTools,
+      }),
+      limitsPolicyHash: contract.digest({
+        host: contract.hash(installation.policy.limitsPolicyHash, "/codePolicy/limits"),
+        files: fileLimits,
+        invocation: installation.limits,
+      }),
+    }, format),
   });
+  const currentCode = codeInstallation && codeProfile(codeInstallation);
+  const format3Code = codeInstallation?.format3 && codeInstallation.runner.runFormat3 && codeProfile(codeInstallation, 3);
+  // Omitted standalone walls used to be pinned as exactly one second.
+  const legacyCode = codeInstallation && capabilities === undefined && options.code?.limits.wallMs === undefined
+    ? codeProfile(Object.freeze({
+      ...codeInstallation,
+      limits: Object.freeze({ ...codeInstallation.limits, wallMs: LEGACY_STANDALONE_CODE_WALL_MS }),
+    }))
+    : undefined;
   if (codeInstallation) {
     for (const name of callable)
       if (name === "load_skill" || !owner.envelope.allowedTools.includes(name))
@@ -317,17 +372,22 @@ export async function createHarnessSnapshotRegistry(options: {
         fail("Code tool fallback must name an owner-installed raw tool.");
     for (const key of ["cpuMs", "memoryBytes", "outputBytes"] as const)
       contract.integer(codeInstallation.limits[key], `/codeLimits/${key}`, 1);
-    contract.integer(codeInstallation.limits.wallMs ?? 1000, "/codeLimits/wallMs", 1, 1000);
   }
   function assertNativeCodeRegistry() {
     if (capabilities) fail("Code hook snapshots require a native-tool registry.");
   }
-  function installedCode() {
-    if (!codeInstallation || !codePins) fail("The pinned code-tool installation is unavailable.");
-    return { installation: codeInstallation, installationPins: codePins };
+  function installedCode(format: 2 | 3, policyHash?: unknown) {
+    if (format === 3) {
+      if (!format3Code) fail("The pinned format 3 code installation is unavailable.");
+      return format3Code;
+    }
+    if (!currentCode) fail("The pinned code-tool installation is unavailable.");
+    return legacyCode && legacyCode.installationPins.policyHash === policyHash ? legacyCode : currentCode;
   }
-  const validateCode = (raw: unknown, content: SnapshotContent, parts: Record<string, contract.StaticPart>) => {
-    const code = freeze(admitCodeTools(raw, content, fileLimits, callable, owner.envelope.requiredTools, installedNames));
+  const validateCode = (raw: unknown, content: SnapshotContent, parts: Record<string, contract.StaticPart>, format: 2 | 3) => {
+    const compiler = format === 3 ? installedCode(3).installation : undefined;
+    const code = freeze(admitCodeTools(raw, content, fileLimits, callable, owner.envelope.requiredTools, installedNames,
+      compiler?.compileSchema.bind(compiler)));
     codeToolCatalogBudget(code, parts, owner.envelope.staticLimits);
     return code;
   };
@@ -354,7 +414,7 @@ export async function createHarnessSnapshotRegistry(options: {
       return undefined;
     }
   };
-  const read = (input: unknown, format: 1 | 2) => {
+  const read = (input: unknown, format: 1 | 2 | 3) => {
     const raw = contract.object(contract.json(input), "/snapshot", [
       "format",
       "content",
@@ -391,7 +451,11 @@ export async function createHarnessSnapshotRegistry(options: {
     if (snapshot.pins.model !== expectedModel) fail("Snapshot model pin mismatch.");
   };
   const readCodeIdentity = (input: unknown, model: LanguageModel): CodeToolSnapshot => {
-    const snapshot = freeze(read(input, 2)) as unknown as CodeToolSnapshot;
+    const format = typeof input === "object" && input !== null
+      ? Object.getOwnPropertyDescriptor(input, "format")?.value : undefined;
+    if (format !== 2 && format !== 3) fail("Unsupported code execution snapshot format.");
+    const snapshot = freeze(read(input, format)) as unknown as CodeToolSnapshot;
+    codeContentParts(snapshot.content, format);
     verifyFixed(snapshot, model);
     const pins = contract.object(snapshot.pins, "/pins", [...contract.EXECUTION_PIN_KEYS, "code"]);
     for (const key of contract.EXECUTION_PIN_KEYS) contract.hash(pins[key], `/pins/${key}`);
@@ -410,35 +474,47 @@ export async function createHarnessSnapshotRegistry(options: {
     if (builtIn !== undefined && Object.hasOwn(tools, name)) fail(`Cannot replace snapshot capability tool ${name}.`);
     return builtIn ?? tools[name];
   };
+  const nativeBoundaryAuthority = options.capabilities !== undefined && options.capabilities.mcp === undefined &&
+    options.capabilities.memory === undefined && options.capabilities.humanInput === undefined &&
+    assertCurrent === undefined && handlers.size === 0 && ownerLimits.accounting !== "logical-turn" &&
+    [...native.values()].every(tool => !tool.approvalRef);
+  const managedToolAuthority = nativeBoundaryAuthority && Object.keys(codeInstallation?.fallbackTools ?? {}).length === 0
+    ? codeInstallation?.managedToolAuthority : undefined;
+  if (managedToolAuthority && (!Number.isSafeInteger(managedToolAuthority.timeoutMs) || managedToolAuthority.timeoutMs < 1 ||
+      typeof managedToolAuthority.prepareRun !== "function")) fail("Invalid managed code tool authority.");
   const api = {
     assertNativeCodeRegistry,
     hasCodeToolInstallation: codeInstallation !== undefined,
     codeHookSchemaCompiler: codeInstallation?.compileSchema.bind(codeInstallation),
-    codeHookToolPolicyHash: codePins?.policyHash,
+    codeHookToolPolicyHash: currentCode?.installationPins.policyHash,
+    legacyCodeHookToolPolicyHash: legacyCode?.installationPins.policyHash,
     readCodeHookSnapshot(input: unknown, model: LanguageModel) {
       if (!codeInstallation) assertNativeCodeRegistry();
       return readCodeIdentity(input, model);
     },
-    prepareCapabilities(context: SnapshotCapabilityContext, humanInput: HumanInputOptions | undefined, receipts: unknown) {
+    prepareCapabilities(context: SnapshotCapabilityContext, humanInput: HumanInputOptions | undefined, receipts: unknown, hostPhase?: RunCodeHookHostPhase) {
       if (capabilities === undefined) {
         // Existing installed-tool snapshots can continue with their installed
         // current-authority check. Delivery adapters need the new policy pin.
-        if (humanInput !== undefined && (context.snapshot.format === 2 || humanInput.deliver !== undefined || assertCurrent === undefined))
+        if (humanInput !== undefined && (context.snapshot.format !== 1 || humanInput.deliver !== undefined || assertCurrent === undefined))
           fail("Snapshot human input requires an installed authorization and delivery policy.");
         return undefined;
       }
       capabilities.validateHumanInput(humanInput);
-      return capabilities.forTurn(context, receipts);
+      return capabilities.forTurn(context, receipts, hostPhase);
     },
     capabilityPins: capabilities?.pins,
+    supportsHookBoundaryAuthority: nativeBoundaryAuthority && codeInstallation?.useManagedCapabilityAuthority === true,
+    supportsToolBoundaryAuthority: managedToolAuthority !== undefined,
     descriptor,
     envelope,
     registryHash: owner.registryHash,
     envelopeHash: owner.envelopeHash,
     fixedPins,
     ownerLimits,
-    current: async (snapshot: InstalledSnapshot) => {
-      await assertCurrent?.(snapshot);
+    current: async (snapshot: InstalledSnapshot, io?: CodeHookHostIO) => {
+      if (io) await assertCurrent?.(snapshot, io);
+      else await assertCurrent?.(snapshot);
     },
     requiredTools: owner.envelope.requiredTools,
     admit: (request: unknown) => contract.admitHarnessContent(request, descriptor, envelope),
@@ -494,57 +570,65 @@ export async function createHarnessSnapshotRegistry(options: {
         ...contract.validateHarnessContent(snapshot.content, descriptor, envelope, refinement),
       };
     },
-    async admitCode(request: unknown): Promise<CodeToolSnapshot["content"]> {
-      const { installation, installationPins } = installedCode();
-      const { legacy, code: raw } = codeContentParts(request);
+    async admitCode(request: unknown): Promise<Format3CodeExecutionSnapshot["content"]> {
+      const { installation, installationPins } = installedCode(3);
+      const { legacy, code: raw } = codeContentParts(request, 3);
       const admitted = contract.admitHarnessContent(legacy, descriptor, envelope);
-      const code = validateCode(raw, admitted.content, admitted.parts);
+      const code = validateCode(raw, admitted.content, admitted.parts, 3);
       installCodeToolSchemas(installation, code.tools);
-      await resolveCodeBundle(code, installation.loadArtifacts, installationPins);
-      return freeze({ ...admitted.content, harnessFormat: 2, code });
+      await resolveCodeBundle(code, installation.loadArtifacts, installationPins, 3);
+      return freeze({ ...admitted.content, harnessFormat: 3, code });
     },
-    async codeSnapshot(
-      content: CodeToolSnapshot["content"],
+    /** Rebuild the execution snapshot using the signed content's original format. */
+    async codeSnapshot<Content extends CodeToolSnapshot["content"]>(
+      content: Content,
       context: SnapshotContext,
       warnings: contract.HarnessWarning[] = [],
-    ): Promise<CodeToolSnapshot> {
-      const { installation, installationPins } = installedCode();
+    ): Promise<Extract<CodeToolSnapshot, { format: Content["harnessFormat"] }>> {
+      const { legacy, code: raw, format } = codeContentParts(content);
+      const { installation, installationPins } = installedCode(format);
       const snapshotPins = makePins(context);
       assertCapabilityPins(snapshotPins);
-      const { legacy, code: raw } = codeContentParts(content);
       const admitted = contract.validateHarnessContent(legacy, descriptor, envelope, await refine(legacy));
-      const code = validateCode(raw, admitted.content, admitted.parts);
+      const code = validateCode(raw, admitted.content, admitted.parts, format);
       installCodeToolSchemas(installation, code.tools);
-      const { pins } = await resolveCodeBundle(code, installation.loadArtifacts, installationPins);
+      const { pins } = await resolveCodeBundle(code, installation.loadArtifacts, installationPins, format);
       const identity = {
-        format: 2 as const,
-        content: { ...admitted.content, harnessFormat: 2 as const, code },
+        format,
+        content: { ...admitted.content, harnessFormat: format, code },
         registryHash: owner.registryHash,
         envelopeHash: owner.envelopeHash,
         modelDecision: context.modelDecision ?? null,
         pins: { ...snapshotPins, code: pins },
       };
-      return freeze(read({ ...identity, executionHash: contract.digest(identity), warnings }, 2)) as unknown as CodeToolSnapshot;
+      return freeze(read({ ...identity, executionHash: contract.digest(identity), warnings }, format)) as unknown as
+        Extract<CodeToolSnapshot, { format: Content["harnessFormat"] }>;
     },
-    async verifyCode(input: unknown, model: LanguageModel, sessionId: string): Promise<VerifiedCodeSnapshot> {
-      const { installation, installationPins } = installedCode();
+    async verifyCode(input: unknown, model: LanguageModel, sessionId: string, managedTurn = false): Promise<VerifiedCodeSnapshot> {
       const snapshot = readCodeIdentity(input, model);
+      const { format } = snapshot;
+      const { installation, installationPins } = installedCode(format, snapshot.pins.code?.policyHash);
       for (const [key, value] of Object.entries(installationPins))
         if (snapshot.pins.code?.[key as keyof typeof installationPins] !== value)
           fail(`The installed code ${key} pin is missing or changed.`);
       const scope = Object.freeze({ snapshot, sessionId });
-      if (capabilities) await api.current(snapshot);
-      await installation.assertCurrent(scope);
-      const { legacy, code: raw } = codeContentParts(snapshot.content);
+      const local = managedTurn && managedToolAuthority !== undefined;
+      if (!local) {
+        if (capabilities) await api.current(snapshot);
+        await installation.assertCurrent(scope);
+      }
+      const { legacy, code: raw } = codeContentParts(snapshot.content, format);
       const admitted = contract.validateHarnessContent(legacy, descriptor, envelope, await refine(legacy));
-      const code = validateCode(raw, admitted.content, admitted.parts);
-      if (contract.digest({ ...admitted.content, harnessFormat: 2, code }) !== contract.digest(snapshot.content))
+      const code = validateCode(raw, admitted.content, admitted.parts, format);
+      if (contract.digest({ ...admitted.content, harnessFormat: format, code }) !== contract.digest(snapshot.content))
         fail("The admitted code content changed.");
-      const { pins: expected, bundle } = await resolveCodeBundle(code, installation.loadArtifacts, installationPins);
+      const { pins: expected, bundle } = await resolveCodeBundle(code, installation.loadArtifacts, installationPins, format);
       if (contract.digest(expected) !== contract.digest(snapshot.pins.code))
         fail("The pinned code source or artifact is missing or changed.");
-      if (capabilities) await api.current(snapshot);
-      await installation.assertCurrent(scope);
+      if (!local) {
+        if (capabilities) await api.current(snapshot);
+        await installation.assertCurrent(scope);
+      }
       return { snapshot, scope, bundle, installation };
     },
     async codeTools(
@@ -554,21 +638,39 @@ export async function createHarnessSnapshotRegistry(options: {
       turnDeadline: () => number | undefined,
       delivery?: CodeHookToolDelivery,
       turnCapabilities?: SnapshotTurnCapabilities,
-    ): Promise<{ tools: ToolSet; checkCatalog: () => Promise<void>; checkCurrent: () => Promise<void> }> {
+      turnIdentity?: () => { turnId: string; runId: string } | undefined,
+    ): Promise<{
+      tools: ToolSet; checkCatalog: () => Promise<void>; checkCurrent: () => Promise<void>;
+      runFlow: ReturnType<typeof bindFormat3CodeFlow>;
+      triggerTestOnly: () => Promise<boolean>;
+    }> {
       const { snapshot, scope, bundle, installation } = verified;
-      const access = codeToolAccess(installation, scope, turnCapabilities && (async () => {
-        await api.current(snapshot);
-        await turnCapabilities.checkCurrent();
-      }));
-      const raw = await api.tools(snapshot, emit, tools, turnCapabilities, access.rawGuard, delivery);
+      const hostPhase = delivery?.hostPhase;
+      const managed = snapshot.format === 2 && turnCapabilities && !delivery ? managedToolAuthority : undefined;
+      const boundaryAuthority = managed !== undefined || delivery?.boundaryAuthority;
+      const access = codeToolAccess(installation, scope, turnCapabilities && (async (signal) => {
+        if (hostPhase) await hostPhase(io => api.current(snapshot, io), signal);
+        else await api.current(snapshot);
+        await turnCapabilities.checkCurrent(signal);
+      }), hostPhase, boundaryAuthority, managed !== undefined);
+      const raw = await api.tools(snapshot, emit, tools, turnCapabilities, access.rawGuard, delivery, managed !== undefined);
       const schemas = installCodeToolSchemas(installation, snapshot.content.code.tools);
-      const catalog = await assembleCodeTools({ installation, access, scope, bundle, raw, schemas, emit, turnDeadline });
+      const catalog = await assembleCodeTools({ installation, access, scope, bundle, raw, schemas, emit, turnDeadline, turnIdentity,
+        ...(managed === undefined ? {} : { managed }) });
       const checkCatalog = async () => {
-        await access.current();
+        if (!boundaryAuthority) await access.current();
         for (const name of Object.keys(catalog))
           await access.requireAccess({ route: "model", phase: "expose", tool: name });
       };
-      return { tools: catalog, checkCatalog, checkCurrent: access.current };
+      const runFlow = snapshot.format === 3
+        ? bindFormat3CodeFlow({ snapshot, sessionId: scope.sessionId, installation, access, bundle, raw, emit, turnDeadline })
+        : undefined;
+      // A shadow installation also constrains host writes, including on hook-only turns.
+      const triggerTestOnly = async () => {
+        const mode = hostPhase ? await hostPhase(io => installation.mode(scope, io)) : await installation.mode(scope);
+        return mode !== "live";
+      };
+      return { tools: catalog, checkCatalog, checkCurrent: access.current, runFlow, triggerTestOnly };
     },
     async codeHookTools(
       verified: Pick<VerifiedCodeSnapshot, "snapshot" | "scope" | "bundle">,
@@ -578,10 +680,13 @@ export async function createHarnessSnapshotRegistry(options: {
       turnDeadline: () => number | undefined,
       delivery?: CodeHookToolDelivery,
       turnCapabilities?: SnapshotTurnCapabilities,
-    ): Promise<{ tools: ToolSet; checkCatalog?: () => Promise<void>; checkCurrent?: () => Promise<void> }> {
+    ): Promise<{
+      tools: ToolSet; checkCatalog?: () => Promise<void>; checkCurrent?: () => Promise<void>;
+      triggerTestOnly?: () => Promise<boolean>;
+    }> {
       if (codeInstallation) {
         // A registry with code tools installed still applies its catalog, effect and disclosure
-        // checks to a hook-only snapshot. The hook adapter has already verified its own pins.
+        // checks to a hook-only snapshot. The hook adapter verifies its own pins and bounds execution.
         if (capabilities && !delivery) fail("Managed code hook snapshots require read-only tool delivery.");
         return api.codeTools({ ...verified, installation: codeInstallation }, emit, tools, turnDeadline, delivery, turnCapabilities);
       }
@@ -637,7 +742,16 @@ export async function createHarnessSnapshotRegistry(options: {
         if (snapshot.format === 1) await assertCurrent?.(snapshot);
         else if (checkCodeCurrent) await checkCodeCurrent();
         else fail("Installed code hooks require a current authorization check.");
-        const output = await handler(parameters, freeze(contract.json(input)));
+        let output = await handler(parameters, freeze(contract.json(input)));
+        if (slot === "turnLimits" && output !== undefined) {
+          // Discard the legacy hook deadline before passing limits to the turn.
+          const { deadlineMs: _legacyDeadlineMs, ...limits } = contract.object(
+            output, "/turnLimits", ["maxSteps", "maxCostUsd", "deadlineMs"],
+          );
+          const parsed = turnLimitsHookSchema.safeParse(limits);
+          if (!parsed.success) fail("Invalid snapshot turn limits.");
+          output = parsed.data;
+        }
         const checked = validate ? validate(output) : output;
         await emit({
           type: "harness.snapshot.hook",
@@ -666,7 +780,7 @@ export async function createHarnessSnapshotRegistry(options: {
     },
     render(snapshot: InstalledSnapshot) {
       const data = contract.resolveHarnessContent(
-        snapshot.format === 2 ? codeContentParts(snapshot.content).legacy : snapshot.content,
+        snapshot.format !== 1 ? codeContentParts(snapshot.content, snapshot.format).legacy : snapshot.content,
         owner, true,
       );
       return Object.values(data.parts)
@@ -682,8 +796,9 @@ export async function createHarnessSnapshotRegistry(options: {
       turnCapabilities?: SnapshotTurnCapabilities,
       rawGuard?: ReturnType<typeof codeToolAccess>["rawGuard"],
       delivery?: CodeHookToolDelivery,
+      managedTools = false,
     ): Promise<ToolSet> {
-      if (snapshot.format === 2 && !rawGuard && !delivery)
+      if (snapshot.format !== 1 && !rawGuard && !delivery)
         fail("Code snapshot raw tools require an installed guard.");
       await api.assertTools(tools);
       if (capabilities && turnCapabilities === undefined) fail("Snapshot capability tools require an authorized turn.");
@@ -770,6 +885,9 @@ export async function createHarnessSnapshotRegistry(options: {
               await api.assertTools(tools);
               const stamp = contract.digest(input);
               if (receipts.get(input) !== stamp) {
+                // A fallback validator can be owner code. Recheck before calling it
+                // when the enclosing tool wrapper only performed local preparation.
+                if (delivery?.boundaryAuthority) await delivery.assertToolCurrent();
                 const checked = await checkedInput(input);
                 if (!checked.success) {
                   if (isMcpTool) fail("The managed MCP input did not match its installed schema.");
@@ -783,7 +901,7 @@ export async function createHarnessSnapshotRegistry(options: {
               const canAsk = capabilities?.canAsk(name) === true && (rawGuard?.isModelCall(context) ?? true);
               const liveHumanInput = canAsk && typeof ask === "function" && !delivery;
               const parkedReceipts = new Set<string>();
-              if (delivery) await delivery.assertToolCurrent();
+              if (delivery && !delivery.boundaryAuthority) await delivery.assertToolCurrent();
               const invoke = (checkAccess?: () => Promise<void>) => {
                 if (isMcpTool)
                   return turnCapabilities!.executeMcp(name, input, () => { dispatched = true; }, context.abortSignal, checkAccess);
@@ -817,6 +935,7 @@ export async function createHarnessSnapshotRegistry(options: {
                 );
               contract.json(result);
               if (registered.output) {
+                if (delivery?.boundaryAuthority) await delivery.assertToolCurrent();
                 const checked = await registered.output.validate!(result);
                 if (!checked.success) {
                   if (isMcpTool) fail("The managed MCP result did not match its installed output schema.");
@@ -836,7 +955,8 @@ export async function createHarnessSnapshotRegistry(options: {
               }
               if ((rawGuard || delivery) && isParkedToolOutput(result) && !parkedReceipts.has(contract.digest(result)))
                 fail("Code routes require a completed JSON result.");
-              await turnCapabilities?.discloseTool();
+              if (managedTools) await rawGuard!.disclose(name, input, result, context);
+              else await turnCapabilities?.checkCurrent(context.abortSignal);
               await emit({
                 type: "harness.snapshot.tool_effect",
                 metadata: {
@@ -847,13 +967,13 @@ export async function createHarnessSnapshotRegistry(options: {
                 },
               });
               recorded = true;
-              await rawGuard?.disclose(name, input, result, context);
+              if (!managedTools) await rawGuard?.disclose(name, input, result, context);
               if (protectedResult) {
                 return await delivery.afterToolResult(
-                  name, result, rawGuard && ((shaped) => rawGuard.disclose(name, input, shaped, context)),
+                  name, result, rawGuard && ((shaped) => rawGuard.disclose(name, input, shaped, context)), context.abortSignal,
                 );
               }
-              if (delivery) await delivery.assertToolCurrent();
+              if (delivery && !delivery.boundaryAuthority) await delivery.assertToolCurrent();
               return result;
             } catch (error) {
               await emit({

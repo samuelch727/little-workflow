@@ -20,6 +20,8 @@ Little Compute remains unpublished, with its first release candidate under Unrel
 
 ### Little Compute (first release candidate)
 
+- Managed Agent Groups pin the parent lease expiry at materialization and
+  use it to fence starts, cancellation at expiry and join recovery.
 - **Breaking:** the package publishes one command and five entry points:
   `little-compute`, and `@little-stack/compute` with `/client`, `/protocol`,
   `/harness` and `/self-host-tier1`. Operator, release and qualification
@@ -115,6 +117,192 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.9] - 2026-12-17
+
+### Breaking
+
+#### Little Harness and Little Workflow
+
+- Agent Group tools no longer accept group deadlines. Use `maxWaitMs` to
+  choose when to recheck a join and `cancel_agent_group` to stop children.
+  An omitted wait uses `agents.limits.joinWaitMs` (five minutes by default).
+  Replace `maxJoinWaitMs` with `joinWaitMs` for the default and remove
+  `maxDeadlineMs`. A join timing out leaves the children running.
+- Snapshot turn-limit hooks can set step and cost ceilings. Move any hook
+  `deadlineMs` to developer-owned `turnLimits.deadlineMs`; legacy hook
+  deadlines are ignored. Remove `modelCallTimeoutMs`. Set `maxRuntimeMs`
+  explicitly if a one-shot workflow needs a runtime cap.
+- The shell tool schema accepts `command` and optional `cwd`. Move per-command
+  `timeoutMs` to the host's `runtime.codeRuns.capMs` if you need a different
+  cap. The default cap is ten minutes. On cancellable sandboxes with session
+  tasks, commands still running after the check-in return a task ID. Use the
+  task tools to inspect, await or cancel the command.
+- New Reviewer Code installations default to a ten-minute execution ceiling.
+  Set `limits.wallMs: 1000` to keep the previous standalone one-second
+  ceiling. Existing format 2 snapshots with the old default pin still load.
+
+#### LittleDB client
+
+- `signUserToken` now signs `lut4` (SHA-384) tokens. It needs a LittleDB agents
+  service from 7 December 2026 or later. Upgrade the service before upgrading
+  your signing backend. Regenerate any cached tokens and update code that
+  checks the `lut3.` prefix.
+
+#### LittleDB CLI
+
+- Replace `settings set reviewer-code-format-3` with
+  `littledb login` followed by `littledb settings set sub-agent-code on|off`.
+  That setting no longer uses `LITTLEDB_SESSION_TOKEN`. For a change that
+  needs browser review, use `littledb settings request-reviewer-format-3`.
+- Staff console commands under `littledb admin` were removed from the customer
+  CLI. Use your LittleDB installation's staff console for operator work.
+- New managed agent deployments require signed users and start with no allowed
+  browser origins. Use `littledb chat <agent> [--branch <branch>]` after
+  `littledb login` for tester access. For a website, configure its exact
+  origin with `littledb settings set <agent> --allowed-origins '["https://app.example.com"]'`
+  and generate tokens on your backend. For an intentionally public demo,
+  explicitly select `--users anonymous` and keep the same origin restriction.
+
+### Little Stack Create
+
+- Generated Next.js projects explain how to test a private managed agent by
+  name and how to configure browser access if you connect the page directly
+  to LittleDB. Agent-import projects install the matching LittleDB client.
+
+### Little Harness
+
+- Context policy can prepare a summary before compression, reuse verified
+  in-turn summaries, and prepare against projected next-step input.
+  `prepareAt`, an admitted alternate summary model and `summaryInstructions`
+  let the host adjust preparation. Recursive Zod tool schemas contribute to
+  context estimates through their JSON Schema.
+- Human-input, checkpoint, memory, skill and Agent Group tools accept larger
+  inputs and report when they bound results. Memory `write_file` rejects
+  content above 256 KiB and reports the UTF-8 byte size. Memory mounts can keep
+  approved pins in view and explain writes that await review.
+- Developer sub-agents use the shared `AgentRunner` contract for scoped calls,
+  tools, child usage and typed results. Reviewer Code format 3 adds scoped
+  agent calls and retains invocation inputs for safe recovery. Managed
+  Reviewer Code checks authority before effects and disclosure, keeps host
+  checks separate from the runner wall, and records protected stream usage.
+- The opt-in `createWorkspaceFileTools` helper provides bounded read, write and
+  edit operations on a workspace. Annotate custom tools with `withEffect`.
+  Turn-level `toolGate` can refuse or stub calls before dispatch.
+  `safeToolGate` allows tools declared as reads and guards child calls too.
+- Use `defineTrigger` for periodic, scheduled or event-driven turns. Local
+  Harness supports approved triggers, authenticated events, and saving and
+  replaying trigger cases. Snapshot turns expose the trigger tools when the
+  installed capabilities admit them.
+- Managed attachment references can be resolved in a turn without copying
+  file contents into context summaries. Harness carries declared structured
+  output through turn results and traces.
+- Cancellable shell tiers can return a check-in task inside a turn and report
+  the host cap consistently. A subprocess that exceeds the cap during startup
+  is retired and its pending requests settle. Managed turns settle priced
+  model usage across retries and cancelled streams.
+
+### Little Workflow
+
+- LWIR `wait` (`until` or `durationMs`) and `approval` (`message`, `show`)
+  steps pause a hosted run until the time passes or a person decides.
+- LWIR agent steps can call a host-supplied `WorkflowAgentRunner` with scoped
+  grants and bounded admission. Hosted execution can run a published plan on
+  Workerd without invoking a planner. Workflow authoring, deployment and
+  tracing preserve declared input and output schemas.
+- Workflow code can emit authenticated trigger events through the installed
+  trigger host using `emit`.
+
+### LittleDB client
+
+- `db.workflows` starts hosted runs, reads status and output, opens the event
+  stream and cancels a run. Run status includes timed waits and pending
+  approvals. Types generated by `littledb pull --types` give known workflow
+  slugs their declared output types.
+- `db.outcomes` records, batches and retracts session or trace outcomes.
+  The v1 wire contract and conformance fixtures cover the supported client,
+  worker and outcome payloads. Safe evaluation claims fail closed when they
+  cannot enforce the read-only tool gate.
+- Managed memory supports explicit environment selection, audited People
+  Open, pending erasure and per-turn memory roles. Sign only roles authorized
+  on your backend. Attached memory receipts bind to the reserved turn and
+  can be retried if delivery is interrupted.
+- Managed chat supports file uploads and verified downloads. The browser
+  client fits images to the service's upload limit by default and accepts
+  `resizeImages: false` to opt out. Agent bundles retain the tool effects,
+  trigger sources and output declarations used at deploy time.
+- The client normalizes, hashes and compares declared output shapes and
+  carries accepted shapes and bounded structured results in managed resolves
+  and traces.
+
+### LittleDB CLI
+
+#### Agent settings, chat and reviewer
+
+- `littledb policy show|set [--agent]` reads or edits the goal, deciding score
+  and standing instructions. It also manages review thresholds, outcome gates
+  and trial policy. `littledb settings set sub-agent-code on|off` and
+  `littledb promote` work with `littledb login`.
+- Inspect and change agent settings, knowledge, reviewer schedules and
+  version-specific review thresholds. `agents code-editing` can set Off or
+  Propose directly. Automatic and Reviewer Code shadow, trial and stop can
+  request browser approval. Secret lists include actor metadata.
+- Terminal chat by agent name uses the signed-in tester identity. The CLI
+  can select memory roles and environments for testing, and list or save
+  verified files from stored traces and dataset cases.
+- Inspect proposals, reviewer activity, improvement queues, evals and
+  trials. File proposals with a brief and concern titles, draft guardrail
+  changes, and flag traces for review.
+
+#### Hosted workflows, triggers and sub-agents
+
+- Use `littledb workflows create|draft|edit|try|publish` to manage hosted
+  drafts and `workflows graph` to inspect the saved plan. Deploy hosted
+  workflow folders to a branch and pull back their source, schemas and
+  generated types.
+- Use `littledb workflows approve|reject <slug> <runId> [--version] [--approval-id] [--note]`
+  to decide a pending approval. `workflows try` stops at a pending approval.
+  Scripts should pass the exact `--approval-id` and the Try run's version.
+- `littledb triggers` lists triggers, shows retained source, and can run,
+  pause, resume, approve, decline or remove a trigger. Inspect logs, approval
+  and spend limits by production or branch scope.
+- `littledb sub-agents` inspects named and one-off sub-agents, child runs,
+  example and evaluation history, and parent trace relationships.
+
+#### Memory
+
+- Browse people and shared copies, record an audited People Open, and
+  preview or confirm a managed Forget request. The CLI shows pending
+  erasures. Use `--env` to inspect a named test memory environment.
+- Manage memory environments, assign them to agent branches and control
+  read-only production fallback. Inspect layer roles and waiting changes,
+  change layer access and set or clear fixed connection memory roles.
+- Configure shared learning, schedule or inspect a tidy, and undo tidy
+  changes. Manage organization memory with `org memory` and your personal
+  Ask LittleDB memory with `me memory`.
+
+#### Outcomes, models and migration
+
+- `littledb outcomes` defines, records, lists and withdraws outcomes and
+  reports outcome and cost statistics. `models upkeep` manages upkeep rules and
+  `models events` shows catalog assessments. Model and context commands cover per-model limit overrides
+  and project or agent context preparation and summary settings.
+- `littledb check` reports shape upload status and `littledb shapes` shows
+  accepted shape history and diffs.
+- `littledb migrate` installs a migration skill for Codex or Claude Code.
+  `migrate check` (also `doctor`) inspects a project locally, with opt-in
+  execution and live verification. `migrate report` previews check history
+  before any consented submission.
+
+#### Organization and browser approvals
+
+- Saved sign-in supports organization and project inspection, project
+  membership counts, key listing, audit history and per-day spend. It
+  also supports personal inbox items, saved views and streaming Ask LittleDB.
+- Request browser review for proposal decisions, evaluator labels and
+  examples, trace scores, expected outputs, memory changes, project settings,
+  reviewer rollout or key revocation. Use `--no-wait` to keep the request ID
+  and `approvals status` to check it in the same project.
+
 ## [0.2.0-alpha.8] - 2026-12-02
 
 ### Breaking
@@ -140,6 +328,10 @@ Little Compute remains unpublished, with its first release candidate under Unrel
 
 ### Little Harness and Little Workflow
 
+- **Breaking**. Shell tool inputs accept the command and an optional working
+  directory. The host applies a 10-minute cap. With a session task ledger and
+  a cancellable sandbox, commands still running at 30 seconds return a task ID
+  that the model can check, await, schedule a wakeup for, or cancel.
 - `asHarnessWorkflow` passes each fixed-plan tool step's argument and validated
   result to the host through the optional `observation.observeToolStep` hook
   (`HarnessWorkflowToolStepObservation`), so a host such as LittleDB can show

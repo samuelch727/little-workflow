@@ -34,12 +34,13 @@
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createJiti } from "jiti";
 import { aggregate, askGranted, gradeEpisode, readEpisode, wilsonInterval } from "./grade.mjs";
@@ -547,22 +548,32 @@ async function worker() {
   const handle = await littleDb(modules);
   const seedDb = JSON.parse(readFileSync(seedFile, "utf8"));
   const stamp = Date.now().toString(36);
+  const workerDir = join(episodesRoot, `worker-${stamp}`);
   const concurrency = Number(value("--concurrency") ?? 1);
   console.log(`runs experiments for ${SUBJECT}, ${concurrency} at a time${has("--once") ? ", until none are left" : " (Ctrl-C to stop)"}`);
 
   const evalWorker = handle.db.evalWorker({
     subjects: [SUBJECT],
     concurrency,
+    // The demo's write tools act on the episode's seeded database and action log only.
+    safeRuns: true,
     run: async (run) => {
       const scenario = scenarioFromItem(run.item);
       const content = modules.versionContent(run.version?.content);
       const tracer = handle.db.harnessTracer({ harness: HARNESS, name: "episode", ...run.trace });
+      let episodeDir = join(workerDir, `${scenario.id}-${run.runId}`);
+      let sessionId = `sd-${scenario.id}-${run.runId}`;
+      if (run.tools === "safe") {
+        mkdirSync(workerDir, { recursive: true });
+        episodeDir = mkdtempSync(join(workerDir, "eval-"));
+        sessionId = `sd-${stamp}-${basename(episodeDir)}`;
+      }
       const record = await runOne({
         modules,
         scenario,
         seedDb,
-        sessionId: `sd-${scenario.id}-${run.runId}`,
-        episodeDir: join(episodesRoot, `worker-${stamp}`, `${scenario.id}-${run.runId}`),
+        sessionId,
+        episodeDir,
         telemetry: true,
         version: { content, versionId: run.version?.id ?? null },
         tracer: { onEvent: tracer.onEvent, traceId: run.traceId },

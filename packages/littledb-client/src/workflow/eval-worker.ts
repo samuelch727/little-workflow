@@ -35,14 +35,14 @@ export type WorkflowEvalWorkerOptions<W extends WorldLike = WorldLike> = {
    * Build the workflow from `run.content`, run it on `run.input` in `run.world`, and return what
    * `runWorkflow` returns. Throw (a failed run throws `RunFailedError`) to fail the run.
    */
-  readonly run: (run: WorkflowEvalRun<W>) => Promise<{ readonly output?: unknown } | void>;
+  readonly run: (run: WorkflowEvalRun<W>) => Promise<Pick<EvalResult, "output" | "toolStubs"> | void>;
   /** Score the output, usually against `expected`. Stored on the run's trace with source `code`. */
   readonly grade?: ((graded: WorkflowEvalGrade) => EvalResult["scores"] | Promise<EvalResult["scores"]>) | undefined;
   /** Who wrote the workflow: `code` (default) or `agent`. */
   readonly origin?: WorkflowOrigin | undefined;
   /** `false` sends structure and numbers only, as in `tracingWorld`. */
   readonly captureContent?: boolean | undefined;
-} & Pick<EvalWorkerOptions, "concurrency" | "pollIntervalMs" | "leaseMs" | "workerId">;
+} & Pick<EvalWorkerOptions, "concurrency" | "pollIntervalMs" | "leaseMs" | "workerId" | "safeRuns">;
 
 /**
  * An eval worker for one workflow: for each experiment run it hands you the version's content,
@@ -64,6 +64,7 @@ export function createWorkflowEvalWorker<W extends WorldLike>(
     ...(options.pollIntervalMs === undefined ? {} : { pollIntervalMs: options.pollIntervalMs }),
     ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
     ...(options.workerId === undefined ? {} : { workerId: options.workerId }),
+    safeRuns: options.safeRuns,
     run: async (run) => {
       if (run.version === null || run.item === null) throw new Error("LittleDB sent a run without its version or dataset item.");
       const content = run.version.content;
@@ -77,7 +78,7 @@ export function createWorkflowEvalWorker<W extends WorldLike>(
       const result = await options.run({ ...run, content, input, world });
       const output = result?.output;
       const scores = options.grade === undefined ? undefined : await options.grade({ output, input, expected: run.item.expected, content, run });
-      return { ...(output === undefined ? {} : { output }), ...(scores === undefined ? {} : { scores }) };
+      return { output, scores, toolStubs: result?.toolStubs };
     },
   });
 }
@@ -103,11 +104,11 @@ export type AgentWorkflowEvalWorkerOptions<W extends WorldLike = WorldLike> = {
    * Build the workflow from `run.definition` (Little Workflow's `agentWorkflow(definition, { tools,
    * models })`), run it on `run.input` in `run.world`, and return its output.
    */
-  readonly run: (run: AgentWorkflowEvalRun<W>) => Promise<{ readonly output?: unknown } | void>;
+  readonly run: (run: AgentWorkflowEvalRun<W>) => Promise<Pick<EvalResult, "output" | "toolStubs"> | void>;
   /** Score the output, usually against `expected`. */
   readonly grade?: ((graded: WorkflowEvalGrade) => EvalResult["scores"] | Promise<EvalResult["scores"]>) | undefined;
   readonly captureContent?: boolean | undefined;
-} & Pick<EvalWorkerOptions, "concurrency" | "pollIntervalMs" | "leaseMs" | "workerId">;
+} & Pick<EvalWorkerOptions, "concurrency" | "pollIntervalMs" | "leaseMs" | "workerId" | "safeRuns">;
 
 /**
  * An eval worker for the workflows an agent made in one harness: LittleDB's experiments on a
@@ -128,6 +129,7 @@ export function createAgentWorkflowEvalWorker<W extends WorldLike>(
   const build = async (): Promise<EvalWorker | undefined> => {
     if (worker !== undefined) return worker;
     const handles = options.handles ?? (await deps.listHandles(options.harness));
+    if (worker !== undefined) return worker;
     if (handles.length === 0) return undefined;
     worker = deps.evalWorker({
       subjects: handles.map((handle) => ({ kind: "workflow" as const, slug: handle })),
@@ -135,6 +137,7 @@ export function createAgentWorkflowEvalWorker<W extends WorldLike>(
       ...(options.pollIntervalMs === undefined ? {} : { pollIntervalMs: options.pollIntervalMs }),
       ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
       ...(options.workerId === undefined ? {} : { workerId: options.workerId }),
+      safeRuns: options.safeRuns,
       run: async (run) => {
         if (run.version === null || run.item === null || run.subject === null) {
           throw new Error("LittleDB sent a run without its version, subject or dataset item.");
@@ -155,7 +158,7 @@ export function createAgentWorkflowEvalWorker<W extends WorldLike>(
         const result = await options.run({ ...run, handle: run.subject.slug, definition, input, world });
         const output = result?.output;
         const scores = options.grade === undefined ? undefined : await options.grade({ output, input, expected: run.item.expected, content, run });
-        return { ...(output === undefined ? {} : { output }), ...(scores === undefined ? {} : { scores }) };
+        return { output, scores, toolStubs: result?.toolStubs };
       },
     });
     return worker;

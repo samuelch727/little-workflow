@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "workerId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "workerId"
+  ],
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/heartbeat-request.schema.json",
+  "title": "Worker heartbeat request"
+}

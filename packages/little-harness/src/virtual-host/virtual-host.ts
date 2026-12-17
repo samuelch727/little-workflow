@@ -150,7 +150,7 @@ export function virtualHost<TExtraBody = unknown>(
           workspaceIds.set(fs, workspaceId);
         }
         return workspaceQueue.run(workspaceId, fn);
-      }, { rejectIfBusy: runOptions.rejectIfBusy ?? false });
+      }, { rejectIfBusy: runOptions.rejectIfBusy ?? false, queueIfBusy: runOptions.queueIfBusy ?? false });
     },
     async prepareTurn({ session, turnId, persistentDirs, extraBody }) {
       const fs = await fsFor(session.id);
@@ -195,6 +195,7 @@ export function virtualHost<TExtraBody = unknown>(
         stageSkills: skills.stage,
         loadPersistentDirs: preparedPersistentDirs.load,
         persistentDirIndex: preparedPersistentDirs.index,
+        checkMemoryTool: preparedPersistentDirs.checkMemoryTool,
         commitPersistentDirs: preparedPersistentDirs.commit,
         async dispose() {
           try {

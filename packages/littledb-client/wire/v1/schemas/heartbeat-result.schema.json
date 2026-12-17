@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/heartbeat-result.schema.json",
+  "title": "Worker heartbeat result"
+}

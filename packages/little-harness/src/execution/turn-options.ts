@@ -1,26 +1,27 @@
 import { HarnessInputError } from "../errors.js";
 import type {
   HarnessAgentOptions,
-  HarnessEvent,
+  HarnessEventHandler,
+  CreateHarnessOptions,
   HarnessSession,
   HarnessTrigger,
   HarnessTurnContext,
   HarnessTurnMetadata,
-  HarnessTurnOptions,
 } from "../types.js";
 import { prepareSnapshotTurn, type SnapshotResumeContext } from "./snapshot-turn.js";
 
 /** The turn options a `generateHarness` or `streamHarness` call reads: the per-run overrides and `onEvent`. */
 type TurnCallOptions = HarnessAgentOptions & {
-  harness: { config: { turnOptions?: HarnessTurnOptions<any> | undefined } };
+  harness: { config: Pick<CreateHarnessOptions<any, any>, "inputTypes" | "turnOptions"> };
   extraBody?: unknown;
   trigger?: HarnessTrigger | undefined;
-  onEvent?: ((event: HarnessEvent) => void | Promise<void>) | undefined;
+  onEvent?: HarnessEventHandler | undefined;
 };
 
 const OVERRIDE_KEYS = [
   "executionSnapshot",
   "codeFlow",
+  "toolGate",
   "model",
   "reasoning",
   "system",
@@ -29,6 +30,7 @@ const OVERRIDE_KEYS = [
   "stopWhen",
   "prepareStep",
   "contextPolicy",
+  "contextSummaryModel",
   "toolChoice",
   "activeTools",
   "providerOptions",
@@ -62,6 +64,9 @@ export async function withTurnOptions<T extends TurnCallOptions>(
     ...(resumed.metadata === undefined ? {} : { metadata: resumed.metadata }),
   };
   const resolved = await resolveTurnOptions(options, session, hookResume);
+  if (resolved.toolGate !== undefined && resolved.codeFlow !== undefined) {
+    throw new HarnessInputError("toolGate requires the standard Harness tool dispatcher. Pinned code flows use a separate dispatcher.");
+  }
   if (resolved.codeFlow && (resolved.executionSnapshot !== undefined || resumed !== undefined)) {
     throw new HarnessInputError("Pinned code flow requires a fresh inline turn with its own admission.");
   }
@@ -79,7 +84,10 @@ async function resolveTurnOptions<T extends TurnCallOptions>(
   const overrides = await hook({
     sessionId: session.id,
     session,
+    ...(options.harness.config.inputTypes === undefined ? {} : { harness: options.harness }),
     ...(options.extraBody === undefined ? {} : { extraBody: options.extraBody }),
+    // Present even without a gate, so a hook can verify it received the caller's choice.
+    toolGate: options.toolGate,
     ...(options.trigger === undefined ? {} : { trigger: options.trigger }),
     ...(resumed === undefined ? {} : { resumed }),
   });
@@ -100,9 +108,14 @@ async function resolveTurnOptions<T extends TurnCallOptions>(
     out.onEvent =
       callEvent === undefined
         ? hookEvent
-        : async (event) => {
-            await hookEvent(event);
-            await callEvent(event);
+        : async (event, context) => {
+            if (context === undefined) {
+              await hookEvent(event);
+              await callEvent(event);
+            } else {
+              await hookEvent(event, context);
+              await callEvent(event, context);
+            }
           };
   }
   return out;

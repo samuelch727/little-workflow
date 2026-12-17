@@ -180,7 +180,7 @@ describe("versionedHarnessWorkflow on a virtual host", () => {
       expect(reopened.execution.runId).toBe(runId);
       expect(reopened.dataDir).toBe(first.dataDir);
       expect(asked).toEqual([
-        { stickyKey: sessionId },
+        { stickyKey: sessionId, workflow: expect.objectContaining({ id: "versioned.note" }) },
         { stickyKey: sessionId, pinned: original },
       ]);
       expect(toolCalls).toEqual(["Hello Ada"]);

@@ -1,0 +1,99 @@
+{
+  "name": "worker-claim",
+  "description": "Claim one run. The worker receives an attempt, lease and inputs for its callback.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/worker/claim",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "workerId": "worker_test_1",
+      "subjects": [
+        "harness:test-agent"
+      ],
+      "limit": 1,
+      "leaseMs": 12000
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "runs": [
+        {
+          "runId": "run_test/1",
+          "experimentId": "experiment_test_1",
+          "traceId": "trace_test_worker",
+          "tools": "safe",
+          "repetition": 0,
+          "attempt": 2,
+          "leaseUntil": "2026-01-02T03:04:17.000Z",
+          "subject": {
+            "kind": "harness",
+            "slug": "test-agent"
+          },
+          "version": {
+            "id": "ver_test_worker",
+            "number": 1,
+            "content": {
+              "instructions": "Test agent."
+            }
+          },
+          "item": {
+            "id": "item_test_1",
+            "input": {
+              "text": "Test prompt"
+            },
+            "expected": "Test answer",
+            "metadata": {}
+          },
+          "subjectId": "subject_test_worker",
+          "itemId": "item_test_1",
+          "versionId": "ver_test_worker"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "runId": "run_test/1",
+      "experimentId": "experiment_test_1",
+      "traceId": "trace_test_worker",
+      "tools": "safe",
+      "repetition": 0,
+      "leaseUntil": "2026-01-02T03:04:17.000Z",
+      "subject": {
+        "kind": "harness",
+        "slug": "test-agent"
+      },
+      "version": {
+        "id": "ver_test_worker",
+        "number": 1,
+        "content": {
+          "instructions": "Test agent."
+        }
+      },
+      "item": {
+        "id": "item_test_1",
+        "input": {
+          "text": "Test prompt"
+        },
+        "expected": "Test answer",
+        "metadata": {}
+      },
+      "pins": [],
+      "trace": {
+        "traceId": "trace_test_worker",
+        "versionId": "ver_test_worker",
+        "environment": "experiment",
+        "experimentId": "experiment_test_1",
+        "datasetItemId": "item_test_1"
+      }
+    }
+  }
+}

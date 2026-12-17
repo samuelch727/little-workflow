@@ -2,7 +2,7 @@
  * Agent Groups (experimental): the port a parallel-agent launcher implements, its protocol
  * types and errors, and the task-ledger projections a custom orchestration store needs.
  *
- * App code only passes `createHarness({ agents: { launcher, … } })`; the launcher itself comes
+ * App code only passes `createHarness({ agentGroups: { launcher, … } })`; the launcher itself comes
  * from an adapter such as Little Compute's `littleComputeAgentGroups()`. Import from
  * `@little-stack/harness/agents` when you implement a launcher or a ledger. This entry may
  * change between alpha releases.

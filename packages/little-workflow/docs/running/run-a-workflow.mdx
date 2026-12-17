@@ -31,6 +31,29 @@ console.log(result.output);
 
 `runWorkflow` returns a promise that resolves when the run reaches `RunCompleted`, or rejects on `RunFailed`. Internally it starts a planner harness session to compile the workflow to LWIR (a fixed-plan workflow skips the model call), registers a locked `WorkflowVersion`, executes the steps via worker harness sessions, and persists every event and artifact into the world. Reusing the same `runId` on a terminal run replays durable state instead of calling the planner, tools, or models again.
 
+## Pause and resume
+
+Set `beforeStep` to a host callback that returns `"continue"` or `"pause"`. A pause
+resolves with `status: "paused"`, the run ID and `nextStepPath`. In-flight
+parallel steps can finish before the run returns. Call `runWorkflow` again
+with the same input and run ID against the same World storage. The runtime
+replays completed steps from their records.
+
+Each tool receives `idempotencyKey` in its execution options. The value is
+`<runId>:<stepPath>` and stays stable across retries and replay.
+
+## Run a published plan
+
+Pass a `KeptWorkflowPlan` as `runWorkflow(workflow, input, { world, plan })` to use
+the published LWIR directly. The SDK verifies the capability lock and validates
+the new input against the plan's schema. Each run records its actual input,
+which is checked again when the run ID is resumed.
+
+For a LittleDB version in workerd, `workflowFromContent(content, bindings)`
+makes the workflow definition and uses the embedded kept plan. The host
+provides the World, its model resolver and tool registry, and applies the
+version's resource limits.
+
 ## Composing Workflows
 
 Adapt each workflow with `asHarnessWorkflow` and pass the adapters to `createHarness({ workflows })`. See [Compose With Little Harness](https://little-stack.dev/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).

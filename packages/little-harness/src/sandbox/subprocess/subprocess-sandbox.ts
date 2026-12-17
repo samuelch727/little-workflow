@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { HarnessInputError } from "../../errors.js";
 import { createEnvironmentToolBridge } from "../../runtime/just-bash-runtime.js";
-import { createShellRuntime, type ShellCommandInput, type ShellCommandResult } from "../../runtime/shell-runtime.js";
+import { createShellRuntime, hostBudget, type ShellCommandInput, type ShellCommandResult } from "../../runtime/shell-runtime.js";
 import type { RuntimeToolBridge } from "../../runtime/tool-bridge.js";
 import { resolveTraceOptions } from "../../trace/options.js";
 import type {
@@ -83,13 +83,15 @@ export function subprocessSandbox(
       workspace: options.workspace,
       toolBridge,
       runtime: options.runtime,
+      abortSignal: options.abortSignal,
+      supportsCommandAbort: true,
       emit: options.emit,
       emitToolEvents: options.emitToolEvents,
       traceOptions,
       files: options.files,
       tier: "tier-0",
       provider: "just-bash",
-      execute: (input, context) => worker.exec(input, context.toolCallId),
+      execute: (input, context) => worker.exec(input, context.toolCallId, context.abortSignal),
       dispose: () => worker.dispose(),
     });
     return Object.assign(runtime, {
@@ -160,8 +162,8 @@ class SubprocessWorkerClient {
     return this.inFlightParentToolCallId;
   }
 
-  async exec(input: ShellCommandInput, parentToolCallId?: string): Promise<ShellCommandResult> {
-    const run = this.execChain.then(() => this.execNow(input, parentToolCallId));
+  async exec(input: ShellCommandInput, parentToolCallId: string, signal: AbortSignal): Promise<ShellCommandResult> {
+    const run = this.execChain.then(() => this.execNow(input, parentToolCallId, signal));
     this.execChain = run.catch(() => undefined);
     return run;
   }
@@ -180,10 +182,23 @@ class SubprocessWorkerClient {
 
   private async execNow(
     input: ShellCommandInput,
-    parentToolCallId: string | undefined,
+    parentToolCallId: string,
+    signal: AbortSignal,
   ): Promise<ShellCommandResult> {
     try {
-      await this.ensureStarted();
+      signal.throwIfAborted();
+      const ready = this.ensureStarted();
+      const startingChild = this.child;
+      // The command budget includes startup. Retire that worker on abort so
+      // its pending readiness and diagnostic requests also settle.
+      const abortStartup = () => startingChild?.kill("SIGKILL");
+      signal.addEventListener("abort", abortStartup, { once: true });
+      try {
+        await ready;
+      } finally {
+        signal.removeEventListener("abort", abortStartup);
+      }
+      signal.throwIfAborted();
     } catch (error) {
       return failureResult(error);
     }
@@ -198,11 +213,14 @@ class SubprocessWorkerClient {
       command: input.command,
       ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
       ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+      hostBudget: input[hostBudget],
     };
     this.inFlightParentToolCallId = parentToolCallId;
     // stdout listeners inherit worker-start context, not the current command. Restore
     // this command’s execution chain for nested budget/abort and caller context.
     this.inFlightToolCall = AsyncResource.bind(this.handleToolCall.bind(this));
+    const onAbort = () => child.kill("SIGKILL");
+    signal.addEventListener("abort", onAbort, { once: true });
     try {
       return await new Promise<ShellCommandResult>((resolve) => {
         let watchdog: ReturnType<typeof setTimeout> | undefined;
@@ -244,6 +262,7 @@ class SubprocessWorkerClient {
         this.send(message);
       });
     } finally {
+      signal.removeEventListener("abort", onAbort);
       this.inFlightParentToolCallId = undefined;
       this.inFlightToolCall = undefined;
     }

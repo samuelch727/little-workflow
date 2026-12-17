@@ -20,9 +20,15 @@
  * `/client.js` for pages without a bundler.
  */
 import type { ChatTransport, JSONValue, UIMessage, UIMessageChunk as AIUIMessageChunk } from "ai";
-import type { ChatRequestBody, ChatSummary as StoredChatSummary, ConnectionInfo, JsonSchema, PageToolSpec, WireUIMessage } from "../protocol.js";
+import type { ChatRequestBody, ChatSummary as StoredChatSummary, ConnectionInfo, JsonSchema, PageToolSpec, UploadFileResponse, WireFilePart, WireUIMessage } from "../protocol.js";
+import {
+  attachmentHash, decodeFileDataUrl, fitAttachment, isAttachmentUrl, prepareAttachment, prepareMessageAttachments,
+  type AgentUploadFile, type Attachment, type ResizeImages, type UploadFileOptions,
+} from "./attachments.js";
 import { MAX_TOOL_INPUT_PREVIEW_LENGTH, parsePartialJson } from "./partial-json.js";
 
+export type { AgentUploadFile, ResizeImages, UploadFileOptions } from "./attachments.js";
+export type { UploadFileResponse, WireFilePart } from "../protocol.js";
 export type { AgentLimitError, AgentLimitErrorCode, ConnectionInfo, GitHubPullRequestContext } from "../protocol.js";
 
 /** An HTTP error from the service, including limit details a page can use to offer a retry. */
@@ -30,13 +36,19 @@ export class LittleAgentError extends Error {
   readonly status: number;
   readonly code: string | undefined;
   readonly retryAfterSeconds: number | undefined;
+  readonly maxBytes: number | undefined;
 
-  constructor(message: string, status: number, details: { code?: string | undefined; retryAfterSeconds?: number | undefined } = {}) {
+  constructor(message: string, status: number, details: {
+    code?: string | undefined;
+    retryAfterSeconds?: number | undefined;
+    maxBytes?: number | undefined;
+  } = {}) {
     super(message);
     this.name = "LittleAgentError";
     this.status = status;
     this.code = details.code;
     this.retryAfterSeconds = details.retryAfterSeconds;
+    this.maxBytes = details.maxBytes;
   }
 }
 
@@ -77,11 +89,13 @@ export function uiTool<TInput = any, TOutput = unknown>(definition: {
 
 export type LittleAgentOptions = {
   /**
-   * Who the user is. A signed token from your backend (`lut1....`), or a function returning one.
+   * Who the user is. A signed token from your backend, or a function returning one.
    * Omit it for anonymous visitors: a random id kept in this browser.
    */
   readonly user?: string | (() => string | Promise<string>) | undefined;
   readonly fetch?: typeof fetch | undefined;
+  /** Browser image resizing. Defaults to a 2,576 pixel maximum side and fitting to the service's byte limit. */
+  readonly resizeImages?: ResizeImages | undefined;
 };
 
 export type ChatOptions = {
@@ -137,6 +151,10 @@ export type LittleAgent = {
   /** A chat's messages, to show it again (`useChat({ messages })`). Traced replies carry `metadata.littledb.traceId`. */
   history(chatId: string): Promise<UIMessage[]>;
   deleteChat(chatId: string): Promise<void>;
+  /** Upload a file to this chat and return the part to put in a message. */
+  uploadFile(chatId: string, file: AgentUploadFile, options?: UploadFileOptions): Promise<WireFilePart>;
+  /** Read a file reference back with the same user identity as this chat. */
+  readFile(chatId: string, part: { readonly url: string }): Promise<Blob>;
 };
 
 export type ChatStatus = "ready" | "streaming" | "error";
@@ -147,10 +165,10 @@ export type LittleChat = {
   readonly messages: readonly WireUIMessage[];
   readonly status: ChatStatus;
   readonly error: string | undefined;
-  /** The original error; an HTTP refusal is a LittleAgentError with code and retryAfterSeconds. */
+  /** The original error. HTTP refusals expose the code and any retryAfterSeconds or maxBytes. */
   readonly errorDetails: Error | undefined;
   /** Sends a user message and resolves when the agent's turn ends. */
-  send(text: string): Promise<void>;
+  send(message: string | { readonly text?: string; readonly files?: readonly AgentUploadFile[] }): Promise<void>;
   /** Loads the chat's earlier messages from the service. */
   load(): Promise<void>;
   stop(): void;
@@ -159,29 +177,99 @@ export type LittleChat = {
 export function littleAgent(url: string, options: LittleAgentOptions = {}): LittleAgent {
   const base = url.replace(/\/+$/, "");
   const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+  let lastAttachmentLimit: number | undefined;
 
   const userHeader = async (): Promise<string> => {
     const user = typeof options.user === "function" ? await options.user() : options.user;
     return user ?? anonymousId(base);
   };
-  const request = async (path: string, init: RequestInit = {}): Promise<Response> => {
+  const request = async (path: string, init: RequestInit = {}, attachmentUser?: string): Promise<Response> => {
     const response = await doFetch(`${base}${path}`, {
       ...init,
-      headers: { ...(init.body === undefined ? {} : { "content-type": "application/json" }), "x-little-user": await userHeader(), ...(init.headers as Record<string, string> | undefined) },
+      headers: { ...(init.body === undefined ? {} : { "content-type": "application/json" }), "x-little-user": attachmentUser ?? await userHeader(), ...(init.headers as Record<string, string> | undefined) },
     });
     if (!response.ok) {
       const value: unknown = await response.json().catch(() => ({}));
       const body = value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-      throw new LittleAgentError(typeof body.error === "string" ? body.error : `${response.status} ${response.statusText}`, response.status, {
-        code: typeof body.code === "string" ? body.code : undefined,
+      const code = typeof body.code === "string" ? body.code : undefined;
+      const maxBytes = typeof body.maxBytes === "number" && Number.isSafeInteger(body.maxBytes) && body.maxBytes > 0 ? body.maxBytes : undefined;
+      const attachment = attachmentErrorMessage(code, maxBytes);
+      const message = attachment ?? (attachmentUser !== undefined ? "The attachment request was refused." :
+        typeof body.error === "string" ? body.error : `${response.status} ${response.statusText}`);
+      const error = new LittleAgentError(message, response.status, {
+        code,
         retryAfterSeconds: typeof body.retryAfterSeconds === "number" && Number.isFinite(body.retryAfterSeconds) && body.retryAfterSeconds >= 0 ? body.retryAfterSeconds : undefined,
+        maxBytes,
       });
+      lastAttachmentLimit = attachmentSizeLimit(error) ?? lastAttachmentLimit;
+      throw error;
     }
     return response;
   };
 
+  // These requests carry a chat attachment or its bytes. Keep the user and destination
+  // fixed for the whole operation, and keep raw network errors out of caller logs.
+  async function attachmentRequest(path: string, init: RequestInit, user: string): Promise<Response> {
+    try {
+      return await request(path, { ...init, redirect: "error" }, user);
+    } catch (error) {
+      if (error instanceof LittleAgentError) throw error;
+      throw new Error(init.signal?.aborted ? "The attachment request was stopped." : "The attachment request failed.");
+    }
+  }
+
+  async function uploadFile(chatId: string, file: AgentUploadFile, upload: UploadFileOptions = {}, user?: string): Promise<WireFilePart> {
+    const path = attachmentPath(chatId);
+    upload.signal?.throwIfAborted();
+    const resize = upload.resizeImages ?? options.resizeImages;
+    const prepared = await prepareAttachment(file, resize);
+    upload.signal?.throwIfAborted();
+    return postAttachment(path, prepared, user ?? await userHeader(), {
+      resize: resize !== false,
+      signal: upload.signal,
+      cachedLimit: resize === false ? undefined : lastAttachmentLimit,
+    });
+  }
+
+  async function postAttachment(path: string, file: Attachment, user: string, { resize, signal, cachedLimit }: {
+    resize: boolean;
+    signal: AbortSignal | undefined;
+    cachedLimit?: number | undefined;
+  }): Promise<WireFilePart> {
+    const post = ({ blob, filename }: Attachment) => {
+      signal?.throwIfAborted();
+      const query = filename ? `?${new URLSearchParams({ name: filename })}` : "";
+      return attachmentRequest(path + query, {
+        method: "POST", body: blob, headers: { "content-type": blob.type || "application/octet-stream" },
+        ...(signal === undefined ? {} : { signal }),
+      }, user);
+    };
+    signal?.throwIfAborted();
+    const first = (cachedLimit === undefined ? undefined : await fitAttachment(file, cachedLimit)) ?? file;
+    let response: Response;
+    try {
+      response = await post(first);
+    } catch (error) {
+      const maxBytes = attachmentSizeLimit(error);
+      if (!resize || maxBytes === undefined || maxBytes === cachedLimit || first.blob.size <= maxBytes) throw error;
+      signal?.throwIfAborted();
+      const fitted = await fitAttachment(file, maxBytes);
+      signal?.throwIfAborted();
+      if (fitted === undefined) throw error;
+      response = await post(fitted);
+    }
+    const result = await response.json().catch(() => undefined) as UploadFileResponse | undefined;
+    if (!result || typeof result.url !== "string" || !isAttachmentUrl(result.url) ||
+        typeof result.mediaType !== "string" || !Number.isSafeInteger(result.bytes) || result.bytes < 0 ||
+        (result.filename !== undefined && typeof result.filename !== "string")) {
+      throw new Error("The service returned an invalid attachment reference.");
+    }
+    return { type: "file", url: result.url, mediaType: result.mediaType,
+      ...(result.filename === undefined ? {} : { filename: result.filename }) };
+  }
+
   /** Posts one turn and returns its chunks, running the page's tools as their calls arrive. */
-  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined): Promise<ReadableStream<UIMessageChunk>> => {
+  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: string): Promise<ReadableStream<UIMessageChunk>> => {
     const tools = chatOptions.tools ?? {};
     const context = typeof chatOptions.context === "function" ? chatOptions.context() : chatOptions.context;
     const body: ChatRequestBody = {
@@ -193,7 +281,9 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
         .map(([name]) => name),
       ...(context === undefined ? {} : { context }),
     };
-    const response = await request("/chat", { method: "POST", body: JSON.stringify(body), ...(signal === undefined ? {} : { signal }) });
+    const init = { method: "POST", body: JSON.stringify(body), ...(signal === undefined ? {} : { signal }) };
+    const response = await (attachmentUser === undefined ? request("/chat", init) :
+      attachmentRequest("/chat", init, attachmentUser));
     const runTool = async (chunk: UIMessageChunk) => {
       const toolName = String(chunk.toolName);
       const toolCallId = String(chunk.toolCallId);
@@ -242,12 +332,30 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     deleteChat: async (chatId) => {
       await request(`/chats/${encodeURIComponent(chatId)}`, { method: "DELETE" });
     },
+    uploadFile: (chatId, file, upload) => uploadFile(chatId, file, upload),
+    readFile: async (chatId, part) => {
+      const hash = attachmentHash(part.url);
+      if (hash === undefined) throw invalidAttachment("Pass an uploaded attachment reference.");
+      const response = await attachmentRequest(`${attachmentPath(chatId)}/${hash}`, { method: "GET" }, await userHeader());
+      return response.blob();
+    },
     transport: (chatOptions = {}) => ({
       sendMessages: async ({ chatId, messages, abortSignal }) => {
         const last = messages[messages.length - 1];
         if (last === undefined || last.role !== "user") throw new Error("The last message must be the user's.");
+        // Validate every part before starting any upload.
+        const parts = last.parts.map(part => part.type === "file" ? transportFile(part) : { part });
+        const user = last.parts.some(part => part.type === "file") ? await userHeader() : undefined;
+        const wireParts: unknown[] = [];
+        let position = 0;
+        for (const entry of parts) {
+          wireParts.push("file" in entry
+            ? await uploadOne(++position, () => uploadFile(chatId, entry.file, { signal: abortSignal }, user))
+            : entry.part);
+          if ("part" in entry && entry.part.type === "file") position += 1;
+        }
         // The service streams AI SDK's own chunks (createUIMessageStreamResponse).
-        return (await turn(chatId, last, chatOptions, abortSignal)) as ReadableStream<AIUIMessageChunk>;
+        return (await turn(chatId, { ...last, parts: wireParts }, chatOptions, abortSignal, user)) as ReadableStream<AIUIMessageChunk>;
       },
       reconnectToStream: async ({ chatId, abortSignal }) => {
         const response = await request(`/chats/${encodeURIComponent(chatId)}/stream?cursor=0`, { method: "GET", signal: abortSignal ?? null });
@@ -289,25 +397,51 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
           changed();
         },
         stop: () => controller?.abort(),
-        send: async (text) => {
-          const user: WireUIMessage = { id: randomId("msg"), role: "user", parts: [{ type: "text", text }] };
+        send: async (message) => {
+          if (status === "streaming") throw new Error("A chat turn is already running.");
+          const { text = "", files = [] } = typeof message === "string" ? { text: message } : message;
           sent += 1;
           const before = messages;
-          messages = [...before, user];
           status = "streaming";
           error = undefined;
           errorDetails = undefined;
-          changed();
           controller = new AbortController();
+          const signal = controller.signal;
           const assistant = new MessageBuilder(randomId("msg"));
+          // Text-only messages retain the original shape, including an empty text part.
+          const parts: ({ type: "text"; text: string } | WireFilePart)[] =
+            text !== "" || files.length === 0 ? [{ type: "text", text }] : [];
+          const user: WireUIMessage = { id: randomId("msg"), role: "user", parts };
+          if (files.length === 0) messages = [...before, user];
+          changed();
           try {
-            const chunks = await turn(id, user, chatOptions, controller.signal);
+            const attachmentUser = files.length ? await userHeader() : undefined;
+            if (attachmentUser !== undefined) {
+              const maxBytes = lastAttachmentLimit;
+              let prepared: Attachment[] | undefined;
+              if (maxBytes !== undefined && options.resizeImages !== false) {
+                prepared = await prepareMessageAttachments(files, options.resizeImages, maxBytes, signal);
+                if (prepared === undefined) {
+                  throw new LittleAgentError(attachmentTooLargeMessage(maxBytes), 413, { code: "attachment_too_large", maxBytes });
+                }
+              }
+              for (const [index, file] of files.entries()) {
+                const attachment = prepared?.[index];
+                parts.push(await uploadOne(index + 1, () => attachment === undefined
+                  ? uploadFile(id, file, { signal }, attachmentUser)
+                  : postAttachment(attachmentPath(id), attachment, attachmentUser, { resize: true, signal })));
+              }
+              signal.throwIfAborted();
+              messages = [...before, user];
+              changed();
+            }
+            const chunks = await turn(id, user, chatOptions, signal, attachmentUser);
             const reader = chunks.getReader();
             for (;;) {
               const { done, value } = await reader.read();
               if (done) break;
               if (value.type === "error") {
-                error = String(value.errorText ?? "The agent failed.");
+                error = files.length ? "The agent could not process the attachment." : String(value.errorText ?? "The agent failed.");
                 errorDetails = new Error(error);
               }
               assistant.apply(value);
@@ -319,6 +453,8 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
             status = "error";
             errorDetails = caught instanceof Error ? caught : new Error(String(caught));
             error = errorDetails.message;
+          } finally {
+            controller = undefined;
           }
           changed();
         },
@@ -329,10 +465,64 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
   return agent;
 }
 
+function attachmentSizeLimit(error: unknown): number | undefined {
+  if (error instanceof LittleAgentError && error.status === 413 && error.code === "attachment_too_large") {
+    return error.maxBytes;
+  }
+}
+
+function attachmentTooLargeMessage(maxBytes: number | undefined): string {
+  return maxBytes === undefined ? "The attachment is too large." :
+    `The attachment is too large. The limit is ${(maxBytes / 1024 ** 2).toFixed(1)} MB.`;
+}
+
+function attachmentErrorMessage(code: string | undefined, maxBytes: number | undefined): string | undefined {
+  switch (code) {
+    case "unsupported_attachment_type": return "This attachment format is unsupported.";
+    case "attachment_too_large": return attachmentTooLargeMessage(maxBytes);
+    case "invalid_attachment": return "The attachment reference is invalid for this chat.";
+    case "attachments_unavailable": return "Attachments are unavailable for this agent.";
+    case "model_cannot_read_images": return "The selected model cannot read images.";
+    case "model_cannot_read_pdfs": return "The selected model cannot read PDFs.";
+  }
+}
+
+function invalidAttachment(message: string): LittleAgentError {
+  return new LittleAgentError(message, 400, { code: "invalid_attachment" });
+}
+
+function attachmentPath(chatId: string): string {
+  if (!chatId || chatId === "." || chatId === "..") throw invalidAttachment("A valid chat ID is required.");
+  return `/chats/${encodeURIComponent(chatId)}/files`;
+}
+
+function transportFile({ type, url, mediaType, filename }: Extract<UIMessage["parts"][number], { type: "file" }>):
+  { part: WireFilePart } | { file: AgentUploadFile } {
+  if (typeof url !== "string" || typeof mediaType !== "string" ||
+      (filename !== undefined && typeof filename !== "string")) throw invalidAttachment("Invalid attachment part.");
+  const part = { type, url, mediaType, ...(filename === undefined ? {} : { filename }) };
+  if (isAttachmentUrl(url)) return { part: { ...part, url } };
+  if (!/^data:/i.test(url)) throw invalidAttachment("Pass the file itself or an uploaded attachment reference.");
+  try {
+    return { file: decodeFileDataUrl(part) };
+  } catch {
+    throw invalidAttachment("Invalid attachment data URL.");
+  }
+}
+
+async function uploadOne(position: number, upload: () => Promise<WireFilePart>): Promise<WireFilePart> {
+  try {
+    return await upload();
+  } catch (error) {
+    const message = `Could not upload attachment ${position}.`;
+    if (!(error instanceof LittleAgentError)) throw new Error(message);
+    throw new LittleAgentError(`${message} ${error.message}`, error.status, error);
+  }
+}
+
 /**
  * A chat's history as AI SDK messages. The service keeps them as the turns sent and streamed
- * them, without looking inside; a message or part that is not one (a client sent it malformed)
- * is left out rather than handed to the page.
+ * them. A malformed message or part is left out before returning the history to the page.
  */
 function uiMessages(value: unknown): UIMessage[] {
   if (!Array.isArray(value)) throw new Error("The service sent no messages.");

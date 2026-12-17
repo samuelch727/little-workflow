@@ -1,0 +1,13 @@
+{
+  "schema": "feedback-request",
+  "body": {
+    "traceId": "trace_test_1",
+    "answers": [
+      {
+        "question": "ease",
+        "value": 0,
+        "scale": 5
+      }
+    ]
+  }
+}

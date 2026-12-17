@@ -1,0 +1,53 @@
+{
+  "name": "error-401",
+  "description": "An ingest HTTP 401 drops the batch and reports invalid_api_key after one attempt.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/ingest",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "traces": [
+        {
+          "id": "trace_test_1",
+          "startTime": "2026-01-02T03:04:05.000Z"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "code": "invalid_api_key",
+        "message": "API key is invalid or revoked."
+      }
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "error": {
+        "status": 401,
+        "code": "invalid_api_key",
+        "retryable": false,
+        "message": "LittleDB POST /ingest → HTTP 401: API key is invalid or revoked."
+      },
+      "info": {
+        "operation": "ingest",
+        "dropped": 1,
+        "attempts": 1
+      },
+      "stats": {
+        "queued": 0,
+        "sent": 0,
+        "dropped": 1
+      }
+    }
+  }
+}

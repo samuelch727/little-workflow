@@ -61,6 +61,14 @@ Little Harness then does three things:
 
 The backing `sourceDir` belongs to the host app. With Local Host, a relative `sourceDir` resolves under `localHost({ dataDir })`; use `projectDir(...)` only when you intentionally expose a project folder.
 
+## Keep a local memory always in view
+
+Add `pinned: true` to a memory file's frontmatter to show its whole body
+above its folder's file list. Pins are ordered by path. The local defaults
+are eight files and 4,000 UTF-8 bytes of body text per folder. Set
+`maxPinned` and `maxPinnedBytes` on `memory()` to change them. Extra pins
+go to the top of the file list and produce a `memory_pins_truncated` warning.
+
 ## What The Model Sees
 
 Every turn, the system prompt gets a section like this:
@@ -86,7 +94,7 @@ The file list stops at the first line that would exceed `maxIndexBytes` (8,000 U
 
 ## Search Memory
 
-`search_files({ query, path?, limit? })` searches the turn's mounted memory folders, including read-only folders. Use a query of 1–200 characters and optionally an absolute memory folder or subfolder. The tool returns up to eight matching files by default, or 1–20 with `limit`, plus an omitted match count. Each match has its path, a summary when available, and up to three matching lines of up to 200 characters each. Binary files and files over 1 MiB match by path. Ranking uses paths relative to each memory mount, along with summaries and text. Search runs locally over the mount and is available with bash on or off. The same trace, replay, and tool result spooling settings apply as for `read_file`.
+`search_files({ query, path?, limit? })` searches the turn's mounted memory folders, including read-only folders. Use a non-empty query and optionally an absolute memory folder or subfolder. The tool returns up to eight matching files by default, plus an omitted match count. It applies a ceiling of 20 results and reports `limitApplied` if you request more. Each match has its path, a summary when available, and up to three matching lines of up to 200 characters each. Binary files and files over 1 MiB match by path. Ranking uses paths relative to each memory mount, along with summaries and text. Search runs locally over the mount and is available with bash on or off. The same trace, replay, and tool result spooling settings apply as for `read_file`.
 
 ## The Memory Skill
 
@@ -96,6 +104,8 @@ When memory is on, the agent's skill list includes `memory`. It tells the agent 
 - keep one Markdown file per memory, named for its topic, with a one-line `description` in its frontmatter
 - rewrite a file when its memory changes, and search for a memory before removing it from every file that holds it
 - use the narrowest folder that covers everyone the memory applies to
+- treat an unclear audience as narrower and copy to more people or roles only when the person asks and has permission to share
+- describe changes awaiting approval as suggestions and shared pins awaiting approval as requests
 - keep private names and other personal details out of folders other people share
 - never save secrets or one-off task details
 - when it may not change a folder, say so, and who can, instead of saving the change somewhere else
@@ -147,7 +157,7 @@ With `runtime: { bash: false }`, the agent cannot `cat` a skill or write a file 
 | `load_skill` | Opens a skill from the skill list by name: its `SKILL.md`, or another of its files. Added whenever the turn has skills. |
 | `list_files` | Lists the files in the memory folders. |
 | `read_file` | Reads a file in a memory folder. |
-| `write_file` | Creates or replaces a file in a memory folder. |
+| `write_file` | Creates or replaces a file in a memory folder. Content over 256 KiB is rejected before writing. The error reports the UTF-8 byte count and suggests splitting the content into smaller files. |
 | `delete_file` | Deletes a file in a memory folder. |
 
 The file tools reach only the memory folders, and refuse a write to a folder that is read-only for the turn. These names are reserved when the harness adds their tools. `search_files` is reserved whenever the harness has memory.
@@ -329,6 +339,7 @@ memory<{ role: string }>({
 | `description` | none | What the memory holds, shown in the note every turn. |
 | `commit` | `after-turn` | `after-turn`, `manual`, or `read-only`. |
 | `canWrite` | anyone | `({ extraBody }) => boolean`, checked each turn. False makes the memory read-only for that turn. |
+| `savePolicy` | none | A backend can supply `{ waits: boolean, pinsWait: boolean }` to tell the agent when edits or pin requests need a person’s approval. This only affects the note for a writable folder. The backend enforces review. |
 | `instructions` | none | Guidance shown with the memory every turn, up to 4096 characters. |
 | `guide` | none | Guidance shown in the built-in memory skill, up to 6,000 characters. |
 | `maxIndexBytes` | `8000` | Most UTF-8 bytes of the file list shown every turn. |

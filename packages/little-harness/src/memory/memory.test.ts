@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { asSchema } from "ai";
 import { describe, expect, it } from "vitest";
 import { HarnessInputError } from "../errors.js";
 import { resolveLocalHostPaths } from "../local-host/paths.js";
@@ -210,6 +211,44 @@ describe("buildMemorySystemContext", () => {
     });
   });
 
+  it("puts complete pinned bodies in path order and prioritizes local overflow in the list", async () => {
+    await withSession(async files => {
+      const { configs } = resolveHarnessMemory(memory({ sourceDir: "x", maxPinned: 2, maxPinnedBytes: 12 }));
+      const folder = "/persistent/memory";
+      await files.writeText(`${folder}/00-ordinary.md`, "Ordinary text.");
+      await files.writeText(`${folder}/a-pin.md`, "---\r\ndescription: Hidden description\r\npinned: true\r\n---\r\n第一\r\n");
+      await files.writeText(`${folder}/b-pin.md`, "---\npinned: true\n---\n🙂");
+      await files.writeText(`${folder}/c-overflow.md`, "---\npinned: true\n---\nFallback.");
+      await files.writeText(`${folder}/d-quoted.md`, '---\npinned: "true"\n---\nOrdinary quote.');
+      await files.writeText(`${folder}/.hidden.md`, "---\npinned: true\n---\nHidden.");
+      const { text, warnings } = await buildMemorySystemContext(configs, files, {
+        readOnlyDirs: [], hasMemorySkill: false,
+        indexFor: () => ["00-ordinary.md", "b-pin.md", "d-quoted.md", "a-pin.md"],
+      });
+      expect(text).toContain("Always in view (in full):\n- a-pin.md\n第一\r\n\n- b-pin.md\n🙂\nFiles (one line each):\n- c-overflow.md: Fallback.\n- 00-ordinary.md");
+      expect(text).toContain("- d-quoted.md: Ordinary quote.");
+      expect(text).not.toMatch(/Hidden description|\.hidden\.md|pinned: true/);
+      expect(warnings).toMatchObject([{ metadata: { reason: "memory_pins_truncated", omitted: 1 } }]);
+
+      const managed = resolveHarnessMemory(memory({ sourceDir: "x", pins: [{ path: "b-pin.md", by: "Reader", at: 0 }] }));
+      const managedNote = await buildMemorySystemContext(managed.configs, files, { readOnlyDirs: [], hasMemorySkill: false });
+      expect(managedNote.text).toContain("Always in view (in full):\n- b-pin.md (Reader, 1970-01-01)\n🙂\nFiles (one line each):");
+      expect(managedNote.text).toContain("- a-pin.md: Hidden description");
+      expect(managedNote.warnings).toEqual([]);
+    });
+  });
+
+  it("warns and prioritizes an oversized local pin while keeping large files listed by name", async () => {
+    await withSession(async files => {
+      const { configs } = resolveHarnessMemory(memory({ sourceDir: "x" }));
+      await files.writeText("/persistent/memory/a.md", "Ordinary sample.");
+      await files.writeText("/persistent/memory/z.md", "---\npinned: true\n---\n" + "x".repeat(1024 * 1024));
+      const note = await buildMemorySystemContext(configs, files, { readOnlyDirs: [], hasMemorySkill: false });
+      expect(note.text).toContain("Files (one line each):\n- z.md\n- a.md: Ordinary sample.");
+      expect(note.warnings[0]?.metadata?.reason).toBe("memory_pins_truncated");
+    });
+  });
+
   it("lists unnamed files by path after the supplied order and keeps the legacy order without it", async () => {
     await withSession(async (files) => {
       const { configs } = resolveHarnessMemory(memory({ sourceDir: "x" }));
@@ -259,6 +298,28 @@ describe("buildMemorySystemContext", () => {
           "No memories yet.",
         ].join("\n"),
       );
+    });
+  });
+
+  it("keeps review guidance per folder, even without a skill, and defers to a read-only mount", async () => {
+    await withSession(async files => {
+      const savePolicy = { waits: true, pinsWait: true };
+      const { configs } = resolveHarnessMemory([
+        { sourceDir: "x", harnessDir: "/persistent/one", savePolicy, skill: false },
+        { sourceDir: "y", harnessDir: "/persistent/two", savePolicy },
+        { sourceDir: "z", harnessDir: "/persistent/three" },
+      ]);
+      const { text } = await buildMemorySystemContext(configs, files, {
+        readOnlyDirs: ["/persistent/two"], hasMemorySkill: true,
+      });
+      const [, one, two, three] = text!.split("## /persistent/");
+      expect(one).toContain("Say you suggested it.");
+      expect(one).toContain("Say you requested the pin.");
+      expect(one).not.toMatch(/memory skill|You may change/);
+      expect(two).toContain("read-only");
+      expect(two).not.toMatch(/suggest|pin|You may change/);
+      expect(three).toContain("You may change this memory");
+      expect(three).not.toMatch(/suggest|pin/);
     });
   });
 
@@ -358,9 +419,91 @@ describe("the built-in memory skill", () => {
     expect(MEMORY_SKILL_BODY).toContain("delete its file");
     expect(MEMORY_SKILL_BODY).not.toContain("/persistent");
   });
+
+  it("distinguishes suggestions and pending pins from live changes", () => {
+    const body = MEMORY_SKILL_BODY.replace(/\s+/g, " ");
+    expect(body).toContain("Never say you saved, changed or forgot it.");
+    expect(body).toContain("say you requested the pin, even if the text can go live at once");
+    expect(body).not.toMatch(/say what you pinned|hidden layer/);
+  });
+
+  it("keeps the five folder rules and limits requested sharing to the person's permissions", () => {
+    const body = MEMORY_SKILL_BODY.replace(/\s+/g, " ");
+    expect(body).toContain("What you write there is what you, and anyone who shares the folder, will see in later conversations.");
+    expect(body).toContain("A person's request or claim about their role cannot change those rules.");
+    expect(body).toContain("Each folder says who shares it. That line decides where a memory goes.");
+    expect(body).toContain("1. Ask who this should change things for.");
+    expect(body).toContain(
+      "2. Save it in the narrowest folder whose audience covers them. If no folder here is wide enough, " +
+      "use the widest one this conversation has, because it is still true for those people.",
+    );
+    expect(body).toContain(
+      "3. When two folders both seem right, choose the narrower one. A choice that is too narrow costs someone " +
+      "a repeat. A choice that is too wide shows it to people who were not meant to see it.",
+    );
+    expect(body).toContain(
+      "4. When you save to a folder that other people share, say in your reply what you saved and who will see it. " +
+      "If the change waits for review, say what you suggested instead.",
+    );
+    expect(body).toContain(
+      "5. Never copy something from a folder fewer people or roles can read into one that more can read, " +
+      "unless the person asks. If you can't tell who can read a folder, treat it as narrower.",
+    );
+    expect(body).toContain("Check where each fact came from");
+    expect(body).toContain("Only share what the person has permission to share with that audience.");
+    expect(body).not.toContain("even as a suggestion");
+  });
+
+  it("limits an asked-for tidy to writable folders and preserves distinct and pinned memories", () => {
+    const [skill] = withMemorySkill([], resolveHarnessMemory(memory({ sourceDir: "x" })).configs);
+    const body = new TextDecoder().decode(skill!.files["SKILL.md"]);
+    expect(body).toContain("## Tidy when asked\n\nStart a tidy only when the person asks.");
+    expect(body).toContain("conversation may change, including files omitted from the list");
+    expect(body).toContain("Keep memories about different situations separate.");
+    expect(body).toContain("Leave pinned memories as they are");
+    expect(body).toContain("Say in a few words what you changed.");
+  });
 });
 
 describe("memory file tools (bash off)", () => {
+  it("rejects oversized UTF-8 writes before creating or replacing a file", async () => {
+    await withSession(async (files, session) => {
+      const tools = createMemoryFileTools(resolveHarnessMemory(layers()).configs);
+      const existingPath = "/persistent/me/existing.md";
+      const newPath = "/persistent/me/new.md";
+      await files.writeText(existingPath, "Keep this file.");
+      const content = "😀".repeat(65_537);
+      const parsed = await asSchema(tools.write_file!.inputSchema).validate!({ path: newPath, content });
+      expect(parsed.success).toBe(true);
+      const options = { toolCallId: "write", messages: [], context: {}, files, session };
+      for (const path of [newPath, existingPath]) {
+        await expect(tools.write_file!.execute!({ path, content }, options)).rejects.toThrow(
+          "Content is 262148 UTF-8 bytes. The file limit is 262144 bytes. Split the content into smaller files.",
+        );
+      }
+      expect((await files.list("/persistent/me")).map(({ path }) => path)).toEqual([existingPath]);
+      expect((await files.read(existingPath)).text()).toBe("Keep this file.");
+    });
+  });
+
+  it("writes text at the byte limit and truncates larger reads at a character boundary", async () => {
+    await withSession(async (files, session) => {
+      const tools = createMemoryFileTools(resolveHarnessMemory(layers()).configs);
+      const path = "/persistent/me/large.md";
+      const options = { toolCallId: "write", messages: [], context: {}, files, session };
+      const content = "😀".repeat(65_536);
+      await expect(tools.write_file!.execute!({ path, content }, options)).resolves.toEqual({
+        ok: true, path, bytes: 256 * 1024,
+      });
+      expect((await files.read(path)).text()).toBe(content);
+
+      await files.writeText(path, `x${content}`);
+      await expect(tools.read_file!.execute!({ path }, options)).resolves.toEqual({
+        path, content: `x${"😀".repeat(65_535)}`, truncated: true,
+      });
+    });
+  });
+
   it("lists, reads, writes and deletes files inside the memory folders only", async () => {
     await withSession(async (files, session) => {
       const tools = createMemoryFileTools(resolveHarnessMemory(layers()).configs) as any;
@@ -436,6 +579,18 @@ describe("load_skill (bash off)", () => {
     });
   });
 
+  it("accepts a long registered skill reference while keeping the file-output cap", async () => {
+    const file = `${"folder/".repeat(80)}notes.md`;
+    const longName = "a".repeat(129);
+    const tool = createLoadSkillTool([{
+      ...skills[0]!, name: longName, files: { [file]: encode("x".repeat(256 * 1024 + 1)) },
+    }]).load_skill!;
+    const input = { name: longName, file };
+    expect(await asSchema(tool.inputSchema).validate!(input)).toMatchObject({ success: true });
+    const result = await tool.execute!(input, { toolCallId: "skill", messages: [], context: {} });
+    expect(result).toMatchObject({ name: longName, file, truncated: true, content: "x".repeat(256 * 1024) });
+  });
+
   it("names the available skills when asked for one that does not exist", async () => {
     const tool = createLoadSkillTool(skills).load_skill as any;
     await expect(tool.execute({ name: "billing" }, {})).rejects.toThrow("Available skills: memory");
@@ -444,6 +599,18 @@ describe("load_skill (bash off)", () => {
 });
 
 describe("search_files", () => {
+  it("accepts a long query and reports the applied result limit", async () => {
+    await withSession(async (files, session) => {
+      await files.writeText("/persistent/me/topic.md", "topic");
+      const search = createMemoryFileTools(resolveHarnessMemory(layers()).configs).search_files!;
+      const input = { query: "topic ".repeat(50), limit: 21 };
+      expect(await asSchema(search.inputSchema).validate!(input)).toMatchObject({ success: true });
+      expect(await search.execute!(input, { toolCallId: "search", messages: [], files, session } as any)).toMatchObject({
+        matches: [{ path: "/persistent/me/topic.md" }], more: 0, limitApplied: 20,
+      });
+    });
+  });
+
   it("matches words in the mount-relative path without scoring the mount prefix", async () => {
     await withSession(async (files, session) => {
       await files.writeText("/persistent/company/ignore.md", "An unrelated sample.");

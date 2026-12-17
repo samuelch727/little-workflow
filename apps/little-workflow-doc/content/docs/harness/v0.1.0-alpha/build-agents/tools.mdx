@@ -27,6 +27,77 @@ Names such as `start_review` are ordinary tool names. They must not collide with
 an actual generated workflow launcher: a workflow named `candidate.review` reserves
 `start_candidate_review`. Harness rejects that collision before calling the model.
 
+## Declare Tool Effects
+
+Wrap a tool with `withEffect` from `@little-stack/harness`. Use `read` for tools
+that only retrieve information and `write` for tools that can change state.
+
+```ts
+import { withEffect } from "@little-stack/harness";
+
+export default withEffect(queryCustomers, "read");
+```
+
+`toolEffect(tools, name, input?)` returns the declared effect or `unknown`.
+`once(tool)` implies `write` and cannot be combined with a `read` declaration.
+Effects describe tool calls. Existing permissions and execution rules still apply.
+## Gate a Turn's Tool Calls
+
+Pass `toolGate` to `generateHarness`, `streamHarness`, or return it from the
+harness's `turnOptions` hook. When omitted, tools run under the ordinary turn policy.
+
+```ts
+import { generateHarness, safeToolGate } from "@little-stack/harness";
+
+const result = await generateHarness({ harness, prompt, toolGate: safeToolGate() });
+```
+
+The gate receives the name, input, effect, origin and call ID when available.
+It returns `{ action: "run" }` or `{ action: "stub", result, reason }`. A stand-in
+returns that result to the caller without running the tool, using its tool budget
+or writing a `once` record. A thrown error fails the call. Recorded tool replays
+reuse the original result and skip the callback. Guarded tool events carry the
+effect and stand-ins also carry `stubbed: true` and `stubReason`. Existing trace
+capture settings apply to inputs and outputs.
+
+| Origin | Where it comes from | `safeToolGate()` |
+| --- | --- | --- |
+| `agent` | Developer tools from the agent folder or harness config | Runs `read` tools. Stubs `write` and `unknown`. |
+| `mcp` | MCP gateway and its aliases | Runs reads. A server's per-tool `tools.effects` marks take precedence over annotations. Unmarked read-only hints count when that server's `tools.trustToolAnnotations` is `true`. Stubs `write` and `unknown`. |
+| `builtin` | Tools created by the harness for the turn, such as shell, files, memory, skills and tasks | Runs them under their existing controls. |
+| `host` | A tool supplied in `connectorTools` for this turn | Runs it under the host's controls. |
+
+Declare reads with `withEffect` only when the implementation is read-only.
+Undeclared agent and MCP tools are treated like writes. Set
+`safeToolGate({ stubs, onStub })` to supply per-tool result functions or observe
+stand-ins. Use structured-cloneable values for gate inputs and results, with
+results suitable for the tool's caller and trace capture.
+
+The gate applies to SDK-dispatched model calls, in-process sub-agent calls,
+tools inherited by workflow and plan steps, and calls through the sandbox tool bridge. Existing
+availability, permission and approval checks still apply. Stand-in data cannot
+create an SDK continuation or connection request.
+
+A gated turn accepts a provider-defined tool with a local `execute` when the
+developer marks it with `withEffect(tool, "read")`. Use the mark only when the
+`execute` changes nothing outside the run. These calls go through the gate, and
+a stand-in decision fails the call. Harness hides provider-run tools with no
+local `execute` in every turn and emits an `abstract-tool-hidden` warning.
+An effect mark on a hidden tool has no effect.
+
+A guarded turn only launches configured workflows with `executionMode: "inline"`
+and `toolDispatch: "inherited"`. Declare that mode when the adapter invokes its
+step tools exclusively through the inherited Harness capabilities. The
+`asHarnessWorkflow` adapter and the standard folder adapter use their own
+registries. Harness refuses these launches before the adapter runs. These
+adapters continue to run on turns without a gate.
+
+Browser or direct sandbox network activity, arbitrary I/O in allowed tools or
+workflow code, MCP discovery and authentication, and work dispatched outside the
+turn have their own controls.
+Execution snapshots and pinned code flows use separate dispatchers and reject
+`toolGate`.
+
 ## Return Small Results Inline
 
 If a result is small and directly useful, return it inline.

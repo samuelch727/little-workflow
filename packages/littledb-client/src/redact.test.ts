@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createLittleDB, littleDBFromEnv } from "./client.js";
-import { CompleteRunSchema, FeedbackRequestSchema, ScoreSchema, SpanSchema, TraceSchema, type ClaimedRun } from "./contract.js";
+import { CompleteRunSchema, FeedbackRequestSchema, OutcomeRequestSchema, ScoreSchema, SpanSchema, TraceSchema, type ClaimedRun } from "./contract.js";
 import { createExporter } from "./exporter.js";
 import { createTransport } from "./http.js";
 import { admitRedacted, REDACTION_FIELDS, RedactionError, redactStrings, type Redact, type RedactItem, type RedactStringContext } from "./redact.js";
@@ -12,13 +12,14 @@ const secret = "A123456789";
 const mask = redactStrings(text => text.replaceAll(secret, "[id]"));
 const at = "2026-11-16T00:00:00.000Z";
 type Kind = RedactItem["kind"];
-const schemas = { trace: TraceSchema, span: SpanSchema, score: ScoreSchema, feedback: FeedbackRequestSchema, run: CompleteRunSchema };
+const schemas = { trace: TraceSchema, span: SpanSchema, score: ScoreSchema, feedback: FeedbackRequestSchema, outcome: OutcomeRequestSchema, run: CompleteRunSchema };
 const fixtures = {
   trace: { id: "t", name: "turn", kind: "custom", status: "ok", harness: "h", workflow: "w", workflowOrigin: "code", versionId: "v", sessionId: "s", userId: "u", environment: "development", experimentId: "e", datasetItemId: "d", startTime: at, endTime: at, input: secret, output: { [secret]: secret, number: 123 }, metadata: { nested: [secret] }, tags: ["tag"], trigger: { kind: "message", source: "mail", from: secret, label: secret, sessionId: "s", turnId: "turn", toolCallId: "call", runId: "r" }, compute: { tier: "tier-0", provider: "local", instanceType: "small", vcpu: 1, memoryGiB: 1, activeMs: 1, awakeMs: 1, vcpuSeconds: 1, costUsd: 1 }, parentTraceId: "parent", parentSpanId: "parent-span" },
   span: { traceId: "t", id: "sp", parentId: "p", name: "tool", type: "tool", status: "error", startTime: at, endTime: at, model: "model", provider: "test", input: secret, output: [secret], attributes: { [secret]: secret }, error: { message: secret, type: "Error" }, usage: { inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4, reasoningTokens: 1 }, costUsd: 1 },
   score: { id: "sc", traceId: "t", spanId: "sp", name: "quality", value: 1, label: "good", comment: secret, source: "app", metadata: { [secret]: secret } },
   feedback: { traceId: "t", sessionId: "s", spanId: "sp", userId: "u", id: "fb", revision: 1, name: "quality", thumbs: "up", rating: { value: 4, scale: 5 }, comment: secret, survey: "survey", answers: [{ question: "bool", value: true }, { question: "scale", value: 4, scale: 5 }, { question: "choice", choice: "yes" }, { question: "text", text: secret }], selection: { quote: secret, prefix: secret, suffix: secret, start: 0, end: 10, path: "/reply", ref: "part" }, tags: ["tag"], expected: secret, role: "member", metadata: { [secret]: secret } },
-  run: { workerId: "w", attempt: 2, traceId: "t", output: { [secret]: secret }, error: secret, scores: [{ name: "ok", value: 1, label: "yes", comment: secret }, { name: "other", value: 0, comment: secret }] },
+  outcome: { traceId: null, sessionId: "s", id: "out", revision: 1, name: "resolved", value: 1, label: secret, amount: 5, currency: "USD", occurredAt: at, final: false, metadata: { [secret]: secret } },
+  run: { workerId: "w", attempt: 2, traceId: "t", output: { [secret]: secret }, error: secret, scores: [{ name: "ok", value: 1, label: "yes", comment: secret }, { name: "other", value: 0, comment: secret }], toolStubs: { stubbedToolCalls: 1, unmarkedTools: ["fixture/tool"] } },
 } as const;
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const valueOf = (kind: Kind) => clone(fixtures[kind]) as unknown as Record<string, unknown>;
@@ -68,15 +69,15 @@ function parent(data: unknown, path: Target["path"]): [Record<string, unknown>, 
 }
 
 describe("schema classification and content-only admission", () => {
-  it("classifies exactly all 113 real schema paths, including all nested variants", () => {
+  it("classifies exactly all 128 real schema paths, including all nested variants", () => {
     const counts: number[] = [];
     for (const kind of Object.keys(schemas) as Kind[]) {
       const paths = [...new Set(schemaPaths(schemas[kind]))].sort();
       expect(rulePaths(REDACTION_FIELDS[kind]).sort()).toEqual(paths);
       counts.push(paths.length);
     }
-    expect(counts).toEqual([40, 23, 9, 31, 10]);
-    expect(counts.reduce((a, b) => a + b)).toBe(113);
+    expect(counts).toEqual([40, 23, 9, 31, 12, 13]);
+    expect(counts.reduce((a, b) => a + b)).toBe(128);
   });
   for (const kind of Object.keys(schemas) as Kind[]) {
     it(`${kind}: masks all content strings and keys, preserves all structure/numbers`, () => {
@@ -98,7 +99,7 @@ describe("schema classification and content-only admission", () => {
             const [out, field] = parent(value, target.path);
             if (operation === "remove") delete out[field];
             else if (operation === "add") out[field] = original;
-            else out[field] = typeof original === "string" ? "changed" : typeof original === "number" ? original + 1 : typeof original === "boolean" ? !original : null;
+            else out[field] = typeof original === "string" ? "changed" : typeof original === "number" ? original + 1 : typeof original === "boolean" ? !original : original === null ? "changed" : null;
             return value;
           })).toThrow(RedactionError);
         });
@@ -169,7 +170,7 @@ const failures: { label: string; hook: Redact }[] = [
   { label: "thenable", hook: (() => ({ then() { throw new Error("must not execute"); } })) as unknown as Redact },
   { label: "invalid", hook: item => ({ ...item.value, [item.kind === "run" ? "error" : item.kind === "feedback" ? "comment" : item.kind === "span" ? "attributes" : "metadata"]: item.kind === "feedback" ? "" : 42 }) },
   { label: "changed", hook: item => ({ ...item.value, [item.kind === "run" ? "workerId" : item.kind === "feedback" ? "sessionId" : "id"]: "other" }) },
-  ...["toJSON", "getter", "function", "symbol", "bigint", "nan", "class", "cycle"].map(label => ({ label, hook: (({ value }: RedactItem) => {
+  ...["toJSON", "getter", "function", "symbol", "bigint", "nan", "class", "cycle"].map(label => ({ label, hook: (({ kind, value }: RedactItem) => {
     let bad: unknown;
     if (label === "toJSON") bad = { toJSON: () => secret };
     if (label === "getter") bad = Object.defineProperty({}, "value", { enumerable: true, get() { throw new Error(secret); } });
@@ -179,7 +180,7 @@ const failures: { label: string; hook: Redact }[] = [
     if (label === "nan") bad = NaN;
     if (label === "class") bad = new Date();
     if (label === "cycle") { bad = {}; (bad as Record<string, unknown>).self = bad; }
-    return { ...value, ...( "workerId" in value ? { output: bad } : "comment" in value ? { metadata: { bad } } : { input: bad }) };
+    return { ...value, ...("workerId" in value ? { output: bad } : kind === "outcome" || "comment" in value ? { metadata: { bad } } : { input: bad }) };
   }) as Redact })),
   { label: "key_collision", hook: item => {
     const key = item.kind === "run" ? "output" : item.kind === "span" ? "attributes" : "metadata";
@@ -267,13 +268,21 @@ describe("all outbound kinds fail closed", () => {
         expect((error as RedactionError).reason).toBe(expectedReason(label));
         expect(fake.requests).toHaveLength(0);
       }
+      if (kind === "outcome") {
+        const error: unknown = await db.outcome(fixtures.outcome).catch((error: unknown) => error);
+        expect(error).toMatchObject({ name: "LittleDBError", code: "redaction", details: { reason: expectedReason(label) } });
+        expect(String(error)).not.toContain(secret);
+        expect(JSON.stringify(error)).not.toContain(secret);
+        expect(fake.requests).toHaveLength(0);
+        expect(onError).not.toHaveBeenCalled();
+      }
       if (kind === "run") {
         fake.pendingRuns.push(claimed());
         const summary = await db.evalWorker({ subjects: ["harness:test"], workerId: "w", run: async () => ({ output: { [secret]: secret, other: secret }, scores: [{ name: "s", value: 1, comment: secret }] }) }).runOnce();
         expect(summary).toEqual({ claimed: 1, completed: 0, failed: 1 });
         expect(fake.completions[0]?.body).toEqual({ workerId: "w", attempt: 2, traceId: "t", error: "LittleDB withheld this run because redaction failed." });
       }
-      if (kind !== "feedback") {
+      if (kind !== "feedback" && kind !== "outcome") {
         expect(onError).toHaveBeenCalledWith(expect.any(RedactionError), { operation: "redact" });
         onError.mock.calls.forEach(([error]) => { safeError(error); expect((error as RedactionError).reason).toBe(expectedReason(label)); });
       }

@@ -14,6 +14,8 @@ export type WorkflowVersionSource<C> = {
   readonly bootstrap: C;
   prepare(options: {
     readonly stickyKey?: string | undefined;
+    /** The declaration built from the bootstrap, available before managed content resolves. */
+    readonly workflow?: WorkflowDefinition<any, any> | undefined;
     /**
      * Set when a run resumes: the content it started with, and the `version` `prepare` returned
      * then. The run uses this content whatever `prepare` returns, so trace it as this version.
@@ -77,7 +79,7 @@ export function versionedHarnessWorkflow<C>(
             : worldOption;
       let run: PreparedRun<C>;
       try {
-        run = await prepareRun(source, inner, ctx);
+        run = await prepareRun(source, inner, ctx, shape);
       } catch (error) {
         // Never fall back to the live version for a run that started on another one.
         return {
@@ -108,12 +110,13 @@ async function prepareRun<C>(
   source: WorkflowVersionSource<C>,
   inner: World,
   ctx: HarnessWorkflowRunContext,
+  workflow: WorkflowDefinition<any, any>,
 ): Promise<PreparedRun<C>> {
   const runId = ctx.reservedRunId;
   const stickyKey = ctx.parentSessionId;
   const pin = await readRunPin<C>(inner, runId);
   if (pin !== undefined) return resumePinned(source, stickyKey, pin);
-  const prepared = await source.prepare({ stickyKey });
+  const prepared = await source.prepare({ stickyKey, workflow });
   if ((await inner.listEvents(runId)).length > 0) {
     // Another process may have pinned and started this run while this one resolved. Its pin is
     // written before its first event, so seeing the event means its pin can be read.

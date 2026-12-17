@@ -217,6 +217,15 @@ Set
 `queue.codeEdits: false` in the subject's policy to have LittleDB ignore code
 edits.
 
+### Input and output shapes
+
+A Harness input type that declares an output gives LittleDB the schema of the
+answer your caller receives. If the input type declares an input schema, LittleDB
+learns that too. LittleDB can compare these shapes across code revisions and
+associate each traced turn with the shape it used. A turn with a per-call output
+override records the override's hash independently of the input type's
+declared output.
+
 ### The content shape
 
 `schema` (a Zod schema) says what a version may hold. LittleDB is sent it as
@@ -378,9 +387,9 @@ When LittleDB cannot be reached, the registry offers the last list it fetched.
 
 LittleDB plans experiments; your app runs them, with an eval worker. A worker
 run for a harness is one conversation on a candidate version, traced with the
-run's own trace id. With a managed harness, `support.evalWorker({ run })` is all
-it takes: inside `run`, a turn of the harness runs the candidate and traces into
-the run's trace, so `run` only calls `generateHarness`:
+run's own trace id. `support.evalWorker({ run })` names the managed harness and
+pins the candidate. Calling `generateHarness` inside `run` traces the turn into
+the experiment run's trace and automatically guards managed turns in safe runs.
 
 ```ts
 const worker = support.evalWorker({
@@ -392,8 +401,8 @@ const worker = support.evalWorker({
 void worker.start();
 ```
 
-LittleDB shows a warning on an experiment whose runs no worker is asking for.
-See [Experiments](/docs/littledb/experiments).
+Safe managed turns accept an explicit gate only when it is `evalToolGate(run)`.
+See [Safe experiments](/docs/littledb/experiments#safe-experiments).
 
 ## Format-1 execution snapshots
 

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { jsonSchema, tool, type JSONSchema7, type ToolExecutionOptions, type ToolSet } from "ai";
+import { withEffect } from "../tool-effects.js";
 import { HarnessInputError } from "../errors.js";
 import { dynamicAllowedCapabilities, RUNTIME_RESERVED_TOOL_NAMES } from "../execution/turn-tools.js";
 import type { HarnessWarning } from "../types.js";
@@ -132,7 +133,7 @@ export function createDefineWorkflowTool(config: AgentWorkflowToolsConfig): Tool
   const ownHandles = new Set(config.records.map((record) => record.handle));
 
   return {
-    [DEFINE_WORKFLOW_TOOL_NAME]: tool({
+    [DEFINE_WORKFLOW_TOOL_NAME]: withEffect(tool({
       description: defineDescription(modelSlots, config.dynamic.registry?.resolve !== undefined),
       inputSchema: defineInputSchema(allowedTools, modelSlots),
       execute: async (args, executeOptions: ToolExecutionOptions<unknown> & { files?: unknown }) => {
@@ -206,7 +207,7 @@ export function createDefineWorkflowTool(config: AgentWorkflowToolsConfig): Tool
           ...(run === undefined ? {} : { run }),
         };
       },
-    }),
+    }), "write"),
   };
 }
 
@@ -267,14 +268,14 @@ export function createAgentWorkflowTools(
         continue;
       }
       const workflow = built.workflow;
-      tools[record.handle] = tool({
+      tools[record.handle] = withEffect(tool({
         description:
           `${record.description}\n\n(A workflow you defined with define_workflow, revision ${record.revision}. ` +
           "Its first run planned the steps; later runs reuse them.)",
         inputSchema: jsonSchema(record.inputSchema as JSONSchema7),
         execute: async (input, executeOptions) =>
           runAgentWorkflow(config, workflow, record.handle, input, executeOptions),
-      });
+      }), "write");
     } catch (error) {
       skip(record, error instanceof Error ? error.message : String(error));
     }

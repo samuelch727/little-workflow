@@ -1,0 +1,31 @@
+{
+  "name": "worker-heartbeat",
+  "description": "While the callback runs, extend the lease with its worker id and attempt. The callback stays active.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/worker/runs/run_test%2F1/heartbeat",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "workerId": "worker_test_1",
+      "attempt": 2
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "ok": true
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "aborted": false
+    }
+  }
+}

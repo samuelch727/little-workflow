@@ -4,7 +4,7 @@ import { commandHint } from "./messages.js";
 import { cliFetch as fetch } from "./network.js";
 
 export class ApiError extends CliError {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly apiCode?: string) { super(message); }
 }
 
 export function configuredFetch(
@@ -14,6 +14,7 @@ export function configuredFetch(
   body: BodyInit | undefined,
   headers: Record<string, string>,
   redirect?: RequestRedirect,
+  signal?: AbortSignal,
 ): Promise<Response> {
   return fetch(`${url}/v1${path}`, {
     method,
@@ -27,6 +28,7 @@ export function configuredFetch(
     },
     ...(body === undefined ? {} : { body }),
     ...(redirect === undefined ? {} : { redirect }),
+    ...(signal === undefined ? {} : { signal }),
   });
 }
 

@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLittleDB } from "./client.js";
 import type { ClaimedRun } from "./contract.js";
+import { currentEvalContext } from "./eval-context.js";
 import { fakeLittleDB } from "./test/fake-littledb.js";
+import type { EvalRun } from "./worker.js";
 
 function claimed(n: number, overrides: Partial<ClaimedRun> = {}): ClaimedRun {
   return {
@@ -26,6 +28,41 @@ afterEach(() => {
 });
 
 describe("evalWorker", () => {
+  it("refuses two safe claims without invoking run and warns only once", async () => {
+    const fake = fakeLittleDB();
+    fake.pendingRuns.push(claimed(1, { tools: "safe" }), claimed(2, { tools: "safe" }), claimed(3));
+    const onError = vi.fn();
+    const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch, onError });
+    const run = vi.fn(async (run: EvalRun) => {
+      expect(run.tools).toBe("live");
+      expect(currentEvalContext()?.tools).toBe("live");
+    });
+    const worker = db.evalWorker({ subjects: ["harness:support"], run, concurrency: 3 });
+    expect(await worker.runOnce()).toEqual({ claimed: 3, completed: 1, failed: 2 });
+    expect(run).toHaveBeenCalledTimes(1);
+    const message = 'This eval worker does not run safe experiments. Set safeRuns on the worker once its run changes nothing outside a safe run, or create the experiment with tools: "live".';
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error(message), { operation: "worker.run" });
+    expect(fake.completions.filter(({ runId }) => runId !== "run_3").map(({ body }) => body)).toMatchObject([
+      { error: message }, { error: message },
+    ]);
+    expect(fake.completions.find(({ runId }) => runId === "run_3")?.body).not.toHaveProperty("toolStubs");
+  });
+
+  it("reports a zero count for empty safe runs and only explicit counts for live runs", async () => {
+    const fake = fakeLittleDB();
+    fake.pendingRuns.push(claimed(1, { tools: "safe" }), claimed(2, { tools: "live" }));
+    const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch });
+    const toolStubs = { stubbedToolCalls: 2, unmarkedTools: ["manual"] };
+    const worker = db.evalWorker({ subjects: ["harness:support"], safeRuns: true, concurrency: 2,
+      run: async (run) => run.tools === "live" ? { toolStubs } : undefined,
+    });
+    expect(await worker.runOnce()).toEqual({ claimed: 2, completed: 2, failed: 0 });
+    expect(fake.completions.find(({ runId }) => runId === "run_1")?.body).toMatchObject({
+      toolStubs: { stubbedToolCalls: 0, unmarkedTools: [] },
+    });
+    expect(fake.completions.find(({ runId }) => runId === "run_2")?.body).toMatchObject({ toolStubs });
+  });
+
   it("runs claimed runs, flushes their traces, then completes them with output and scores", async () => {
     const fake = fakeLittleDB();
     fake.pendingRuns.push(claimed(1), claimed(2));

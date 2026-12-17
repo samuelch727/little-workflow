@@ -54,16 +54,26 @@ LWIR must be:
 Alpha step types:
 
 - `ai.generate`
+- `agent.run`
 - `tool.call`
 - constrained local `code.run`
 - bounded `parallel`
 - `decision` (routes execution to a target step or terminates the current scope)
 
-Later versions add broader fan-out, reducers, `shell.run`, `code.python`, custom step type plugins, and agent-loop style steps.
+Later versions add broader fan-out, reducers, `shell.run`, `code.python`, and custom step type plugins.
+
+## Wait and approval steps
+
+A workflow host can suspend execution between steps and resume the same run from its journal.
+
+- `wait` takes exactly one of `with.until`, an ISO timestamp with a timezone, or `with.durationMs`, a nonnegative integer. The host records the wake time once.
+- `approval` can include a literal `with.message` and a `with.show` value drawn from previous step outputs. LittleDB shows that value on the authorized run detail. Approval releases the step. Rejection ends the run.
+
+These steps declare no input, output, or repair. A host using `beforeStep` receives a `suspension` for each wait or approval. It returns `release` for the exact step occurrence after the timer or approval resolves. A paused run preserves its `runId` and does not repeat completed steps when reopened in the same World.
 
 ## Output Modes
 
-Every executable step declares an output mode. Downstream steps consume the validated output value, not raw model text.
+Executable steps declare an output mode. An `agent.run` step can also use its agent’s default output. Downstream steps consume the validated output value, not raw model text.
 
 ```json
 {
@@ -113,6 +123,7 @@ An `ai.generate` step makes one model call on a model slot and validates the rep
 | `with` field | Rule |
 | --- | --- |
 | `model` | Required. A model slot in the workflow's allowlist (`model.missing`, `model.disallowed`). |
+| `effort` | Optional reasoning level or a custom effort such as `{ "custom": "deep-review" }`. |
 | `prompt` | Optional string. The step's instruction. `{{ ... }}` expressions are resolved at run time. |
 | `system` | Optional string. Appended to the worker's system prompt. `{{ ... }}` expressions are resolved at run time. |
 
@@ -124,6 +135,23 @@ The model sees the step as:
 - **One user message:** `with.prompt`, a blank line, `Input:`, and the resolved step input. The step input is `input`, else `with.args`, else the workflow input (or the current item inside a `parallel` body); a non-string value is sent as JSON. Without `with.prompt`, the message is the input alone.
 
 An `ai.generate` step gets no tools. The default worker harness does not offer it the workflow's tools or `bash`, whatever its output mode: it makes a single model call and never executes a tool the model asks for. To call a tool, add a `tool.call` step and read its result with `{{ steps.<id>.output }}`. A custom `worker.harness` receives the tools in its context and decides what to do with them.
+
+## `agent.run` Step
+
+```json
+{
+  "id": "sort",
+  "uses": "agent.run",
+  "with": { "agent": "swatchSorter", "effort": "low" },
+  "input": { "swatches": "{{ input.swatches }}" }
+}
+```
+
+`with.agent` is a literal name or an inline agent definition. Name a definition from `defineWorkflow({ agents })` in `permissions.agents`; the compiler pins the definition. Use `with.model` to override the agent’s model with a workflow slot. If an agent has no model of its own, supply `with.model`. The selected slot and each agent tool must appear in `permissions.models` and `permissions.tools`, respectively.
+
+The runtime resolves expressions in `input` and passes the resulting JSON as the prompt. It prepends the workflow policy to the agent’s instructions. `with.effort` and step `output` override the agent’s effort and output. With no output declaration, the agent defaults to text. Only a successful, validated result becomes the step output. Stopped and failed runs fail the step without a repair attempt.
+
+`agent.run` requires a trusted `worker.agentRunner` binding at compile time and at execution. The host supplies the shared Harness runner, metered model facade and live tool authority. To recover an interrupted occurrence, the host must have a proven result for its existing occurrence ID.
 
 ## Decision Step
 

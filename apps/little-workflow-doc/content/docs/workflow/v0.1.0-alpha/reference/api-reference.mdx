@@ -9,7 +9,7 @@ The package requires Node.js 22+ and takes `ai` (`^7.0.0`) as a peer dependency.
 
 | Import | Exports |
 | --- | --- |
-| `@little-stack/workflow` | `defineWorkflow`, `model`, `skill`, `output`, `createToolRegistry`, `runWorkflow`, `localWorld`, `readWorkflowVersion`, `gradeRun`, `listRunGrades`, `replayRun`, `RunFailedError`, `isRunFailedError`, `asHarnessWorkflow`, `versionedHarnessWorkflow`, `loadWorkflow`, `dynamicWorkflows`, `agentWorkflow`, and their types |
+| `@little-stack/workflow` | `defineWorkflow`, `model`, `skill`, `output`, `createToolRegistry`, `runWorkflow`, `emit`, `localWorld`, `readWorkflowVersion`, `gradeRun`, `listRunGrades`, `replayRun`, `RunFailedError`, `isRunFailedError`, `asHarnessWorkflow`, `versionedHarnessWorkflow`, `loadWorkflow`, `dynamicWorkflows`, `agentWorkflow`, and their types |
 | `@little-stack/workflow/lwir` | `validateLwir`, `assertValidLwir`, `LwirValidationError`, `registerWorkflowVersion`, and the LWIR types |
 | `@little-stack/workflow/eval` | Eval-set validation, hashing and storage |
 | `@little-stack/workflow/internals` | **Unstable**, no semver guarantees: the lower-level `createLittleWorkflow`, the runtime (`runWorkflowCycle`, `executeWorkflowVersion`), world storage functions (`listEvents`, `materializeRunState`, ...), harness plumbing (`workflowHarness`, `createWorkflowHarness`, `Harness`), manifests, pricing and run reports |
@@ -202,7 +202,8 @@ const candidateReview = defineWorkflow({
 | `tools` | no | `Record<string, AiSdkTool>`, `ToolRegistry`, or `string[]` | Tools the plan may call. Inline tools are wired into runs automatically; named tools must be supplied by the run |
 | `toolSelection` | no | `"planner_selected" \| "all" \| "explicit_only"` | Recorded in the capability manifest; default `"planner_selected"`. `"explicit_only"` keeps the plan from referencing the declared tools |
 | `workflowVersionReuseStrategy` | no | `"planner_reviewed" \| "planner_reviews_each_run" \| "always_fresh"` | Default `"planner_reviewed"`: a prior compiled version is kept without a planner call when nothing the planner reads changed, and otherwise shown to the planner, which may reuse it. `"planner_reviews_each_run"` shows it to the planner on every run, for inputs whose values change the plan. `"always_fresh"` always plans anew |
-| `worker` | no | `WorkerConfig` | Defaults to the SDK `workflowHarness` |
+| `agents` | no | `readonly NamedAgent[]` | Definitions available by name to `agent.run` steps |
+| `worker` | no | `WorkerConfig` | Defaults to the SDK `workflowHarness`. To execute `agent.run`, supply a trusted `agentRunner: WorkflowAgentRunner` binding. |
 | `memory` | no | `MemoryConfig` | Defaults to `{ workflow: "rw", org: "ro" }` |
 | `bash` | no | `BashCapabilities` | Role-scoped Bash tool sandbox; network is off by default |
 
@@ -407,7 +408,7 @@ createHarness({
   tools: { docsSearch },
   dynamicWorkflows: dynamicWorkflows({
     exclude: ["dangerousTool"],           // narrow below the agent's snapshot
-    limits: { maxSteps: 6, maxRuntimeMs: 60_000 }, // defaults: 8 / 120000
+    limits: { maxSteps: 6, maxRuntimeMs: 60_000 }, // maxSteps defaults to 8; maxRuntimeMs is opt-in
   }),
 });
 ```
@@ -442,6 +443,10 @@ type OutputMode<T> =
 ```
 
 ## Runtime
+
+### `emit`
+
+Use `await emit(name, data)` from a tool step in a developer workflow running through `asHarnessWorkflow`. `data` is JSON. A host with event publishing enabled supplies the run's owner and cause. A standalone run has no publisher. A step retry reuses the occurrence ID for each emission in the same order.
 
 ### `runWorkflow`
 

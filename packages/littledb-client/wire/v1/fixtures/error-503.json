@@ -1,0 +1,59 @@
+{
+  "name": "error-503",
+  "description": "Ingest retries a temporary 503 four times, then reports that the batch was dropped.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/ingest",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "traces": [
+        {
+          "id": "trace_test_1",
+          "startTime": "2026-01-02T03:04:05.000Z"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "code": "unavailable",
+        "message": "Test service unavailable."
+      }
+    }
+  },
+  "expect": {
+    "attempts": 5,
+    "result": {
+      "error": {
+        "status": 503,
+        "code": "unavailable",
+        "retryable": true,
+        "message": "LittleDB POST /ingest → HTTP 503: Test service unavailable."
+      },
+      "info": {
+        "operation": "ingest",
+        "dropped": 1,
+        "attempts": 5
+      },
+      "stats": {
+        "queued": 0,
+        "sent": 0,
+        "dropped": 1
+      }
+    },
+    "retryDelaysMs": [
+      250,
+      500,
+      1000,
+      2000
+    ]
+  }
+}

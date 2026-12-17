@@ -1,0 +1,336 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "traceId": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "sessionId": {
+      "$ref": "#/$defs/__schema2"
+    },
+    "spanId": {
+      "$ref": "#/$defs/__schema3"
+    },
+    "userId": {
+      "$ref": "#/$defs/__schema4"
+    },
+    "id": {
+      "$ref": "#/$defs/__schema5"
+    },
+    "revision": {
+      "$ref": "#/$defs/__schema6"
+    },
+    "name": {
+      "$ref": "#/$defs/__schema7"
+    },
+    "thumbs": {
+      "$ref": "#/$defs/__schema8"
+    },
+    "rating": {
+      "$ref": "#/$defs/__schema9"
+    },
+    "comment": {
+      "$ref": "#/$defs/__schema13"
+    },
+    "survey": {
+      "$ref": "#/$defs/__schema14"
+    },
+    "answers": {
+      "$ref": "#/$defs/__schema15"
+    },
+    "selection": {
+      "$ref": "#/$defs/__schema19"
+    },
+    "tags": {
+      "$ref": "#/$defs/__schema29"
+    },
+    "expected": {
+      "$ref": "#/$defs/__schema31"
+    },
+    "role": {
+      "$ref": "#/$defs/__schema32"
+    },
+    "metadata": {
+      "$ref": "#/$defs/__schema33"
+    }
+  },
+  "$defs": {
+    "__schema0": {
+      "$ref": "#/$defs/__schema1"
+    },
+    "__schema1": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema2": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema3": {
+      "$ref": "#/$defs/__schema1"
+    },
+    "__schema4": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema5": {
+      "$ref": "#/$defs/__schema1"
+    },
+    "__schema6": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "__schema7": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema8": {
+      "type": "string",
+      "enum": [
+        "up",
+        "down"
+      ]
+    },
+    "__schema9": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/__schema10"
+        },
+        "scale": {
+          "$ref": "#/$defs/__schema11"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "__schema10": {
+      "type": "number"
+    },
+    "__schema11": {
+      "$ref": "#/$defs/__schema12"
+    },
+    "__schema12": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 10
+    },
+    "__schema13": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "__schema14": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema15": {
+      "minItems": 1,
+      "maxItems": 20,
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/__schema16"
+      }
+    },
+    "__schema16": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "question": {
+              "$ref": "#/$defs/__schema17"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "question",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "question": {
+              "$ref": "#/$defs/__schema17"
+            },
+            "value": {
+              "$ref": "#/$defs/__schema18"
+            },
+            "scale": {
+              "$ref": "#/$defs/__schema12"
+            }
+          },
+          "required": [
+            "question",
+            "value",
+            "scale"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "question": {
+              "$ref": "#/$defs/__schema17"
+            },
+            "choice": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "question",
+            "choice"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "question": {
+              "$ref": "#/$defs/__schema17"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "question",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema17": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema18": {
+      "type": "number"
+    },
+    "__schema19": {
+      "type": "object",
+      "properties": {
+        "quote": {
+          "$ref": "#/$defs/__schema20"
+        },
+        "prefix": {
+          "$ref": "#/$defs/__schema22"
+        },
+        "suffix": {
+          "$ref": "#/$defs/__schema23"
+        },
+        "start": {
+          "$ref": "#/$defs/__schema24"
+        },
+        "end": {
+          "$ref": "#/$defs/__schema26"
+        },
+        "path": {
+          "$ref": "#/$defs/__schema27"
+        },
+        "ref": {
+          "$ref": "#/$defs/__schema28"
+        }
+      },
+      "additionalProperties": false
+    },
+    "__schema20": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "^[^\\uD800-\\uDFFF]*$",
+      "$ref": "#/$defs/__schema21"
+    },
+    "__schema21": {
+      "type": "string",
+      "pattern": "^[^\\uD800-\\uDFFF]*$"
+    },
+    "__schema22": {
+      "maxLength": 64,
+      "$ref": "#/$defs/__schema21"
+    },
+    "__schema23": {
+      "maxLength": 64,
+      "$ref": "#/$defs/__schema21"
+    },
+    "__schema24": {
+      "$ref": "#/$defs/__schema25"
+    },
+    "__schema25": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "__schema26": {
+      "$ref": "#/$defs/__schema25"
+    },
+    "__schema27": {
+      "type": "string",
+      "maxLength": 200,
+      "allOf": [
+        {
+          "pattern": "^[^\\uD800-\\uDFFF]*$"
+        },
+        {
+          "pattern": "^(?:\\/(?:[^~]|~[01])*)?$"
+        }
+      ],
+      "$ref": "#/$defs/__schema21"
+    },
+    "__schema28": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^\\uD800-\\uDFFF]*$",
+      "$ref": "#/$defs/__schema21"
+    },
+    "__schema29": {
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/__schema30"
+      }
+    },
+    "__schema30": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50
+    },
+    "__schema31": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "__schema32": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50
+    },
+    "__schema33": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    }
+  },
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/feedback-request.schema.json",
+  "title": "Feedback request"
+}

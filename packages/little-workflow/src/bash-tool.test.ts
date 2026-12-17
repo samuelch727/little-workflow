@@ -45,6 +45,17 @@ afterEach(async () => {
 });
 
 describe("sandboxed bash tool", () => {
+  it("keeps the workflow bash call bounded by the developer cap", async () => {
+    const bash = createBashTool({ ...scope, codeRuns: { capMs: 100 } });
+    expect(bash.inputSchema).not.toHaveProperty("properties.timeoutMs");
+    await expect(bash.execute({ cmd: "printf ready", timeoutMs: 0 })).resolves.toEqual({
+      stdout: "ready", stderr: "", exitCode: 0,
+    });
+    await expect(bash.execute({ cmd: "sleep 1", timeoutMs: 10_000 })).resolves.toEqual({
+      stdout: "", stderr: "Command reached the host cap of 100 ms.\n", exitCode: 124,
+    });
+  });
+
   it("executes rich shell syntax inside explicit mounts", async () => {
     const bash = createBashTool(scope);
 

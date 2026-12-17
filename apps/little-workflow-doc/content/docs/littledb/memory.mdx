@@ -35,7 +35,7 @@ You define the layers. LittleDB has no fixed list of them. A layer has four part
 | A name | Such as "Project notes". The agent sees the layer as a folder. |
 | Keys | The values that pick a copy. They decide who shares a memory. |
 | What belongs, and what does not | Two short descriptions, with examples if you like. The agent reads them to choose a layer when it saves something. |
-| Three rules | Who can add to it from a chat, when a memory goes live (at once, at once and listed for a check, or after a person approves), and who can open it in LittleDB. |
+| Three rules | What a chat can do with the layer, when a memory goes live (at once, at once and listed for a check, or after a person approves), and who can open it in LittleDB. |
 
 The keys are what make a layer yours:
 
@@ -52,6 +52,80 @@ sign-in and never from what the person typed. A chat gets a layer only when it
 carries every key the layer needs: a signed-in person asking about project
 `alpha` gets their own notes and alpha's notes, and a chat with no project gets
 their own notes alone.
+
+## Roles and layer access
+
+<Callout title="Requires server support" type="info">
+  The SDK can send verified roles. Use them only with a LittleDB server that
+  enforces layer access and, for managed agents, verifies the signed roles.
+  The starter set and review behavior below also require server support.
+  Omit `roles` to keep the previous token and load formats.
+</Callout>
+
+Keys select a copy. Roles determine what a chat may do with that copy.
+For example, two people on the same team can read the same handbook while
+only an executive can change it directly.
+
+| Level | In the chat | Learning from this chat |
+| --- | --- | --- |
+| `none` | The agent never sees the layer. | Never |
+| `read` | The agent can read the files. | Never |
+| `suggest` | Each change waits in Review for a person, even when writes normally go live at once. | A finding also waits for review. |
+| `write` | The layer's usual review rule applies. | Eligible under the layer's learning rules. |
+
+Each layer has a row for every role you choose. The highest matching level
+wins. If no role matches, **Signed in, no role** covers a signed user or a
+user your backend vouches for. **Anyone else** covers other chats, including
+anonymous visitors and scheduled runs without fixed roles. Personal layers
+apply to the person's own copy and have no `suggest` level. LittleDB never
+scans personal layers for learning. Project members' access in LittleDB is
+separate.
+
+The starter set creates three **drafts** and adds the `team` key if needed.
+Review their rules before publishing and attaching them.
+
+| Layer | Key | `executive` | `staff` | Signed in, no role | Anyone else |
+| --- | --- | --- | --- | --- | --- |
+| Personal | `person` | write | write | write | write |
+| Team | `team` | write | suggest | read | read |
+| Company | `org` | write | read | read | read |
+
+Keep rules that every agent must follow in a skill. Company memory holds
+what the company's chats learn.
+
+### Where roles come from
+
+Your backend looks up roles after checking the person's identity. A role
+typed in chat, sent in browser context or asserted by the model grants
+nothing. Never copy those values into a token or a memory request.
+
+- On your own backend, pass a `roles` callback to `db.memory.layers()`.
+  It runs each turn and can return a list or a promise for one. Return
+  `[]` for no roles. If the lookup fails, throw. The SDK reports the error
+  through `onError` and mounts no layers. A custom backend can pass the
+  verified list directly to `db.memory.attached()` for one turn.
+- For [managed website chats](#managed-website-chats), sign the list with
+  `signUserToken`. If the connection fixes roles, its list replaces the
+  entire signed list. Visitors without a token have no roles unless the
+  connection fixes them.
+
+A role name matches `[a-z0-9][a-z0-9._-]{0,62}`. For example, `staff` and
+`1.region_a-west` are valid. The token and request size limits apply.
+
+## Keep a memory always in view
+
+For a short standing rule or fact, add `pinned: true` to the file's frontmatter.
+Later turns that load that copy see the whole body above the one-line list.
+Each copy has room for eight pins and 4,000 UTF-8 bytes of pinned body text.
+When an agent requests a pin in a shared layer, the pin waits for a person
+even if the file itself can go live at once. A `saved` receipt for the file
+does not confirm the pin. Remove the line when the memory no longer needs
+to be in view.
+
+Use `littledb memory list <layer>` to find the file's ID, then run
+`littledb memory pin <file>` or `littledb memory unpin <file>`.
+Use `--env <name>` to select a test environment. When the copy is full,
+unpin a memory first or save the new memory without the marker.
 
 ## Define layers in LittleDB
 
@@ -87,6 +161,8 @@ const harness = createHarness({
       project: extraBody?.projectId,
       customer: extraBody?.customerId,
     }),
+    // Look up roles on your server using the ID from your session check.
+    roles: ({ extraBody }) => extraBody ? rolesForUser(extraBody.userId) : [],
     name: ({ extraBody }) => extraBody?.name,
   }),
 });
@@ -184,9 +260,9 @@ Hosts using a standalone tracer can pass the same `createMemoryLinks()` result t
 ### Managed website chats
 
 Attach layers to the managed agent in LittleDB. On your authenticated backend,
-sign the keys the caller is authorized to use with `signUserToken` from
-`@little-stack/littledb/agents/server`. The token's holder can read the keys
-and optional `name`, so sign only values that person may see.
+sign the caller's authorized keys and roles with `signUserToken` from
+`@little-stack/littledb/agents/server`. The token's holder can read the keys,
+roles and optional `name`, so sign only values that person may see.
 
 ```ts
 import { signUserToken } from "@little-stack/littledb/agents/server";
@@ -199,6 +275,7 @@ export async function GET(request: Request) {
     user: session.user.id, // Becomes the `person` key.
     connection: "lc_example_dev", // The last part of the agent's connection URL.
     keys: { project: session.projectId },
+    roles: await rolesForUser(session.user.id),
     name: session.user.displayName,
   });
   return Response.json({ token }, { headers: { "cache-control": "no-store" } });
@@ -215,7 +292,7 @@ const agent = littleAgent("https://agents.your-littledb.example/c/lc_example_dev
 
 The service takes `person` from the token's `user` and assigns its own `agent`
 and `scope` keys. The `context` a page sends reaches the agent's code as
-`extraBody`. It is never used as a memory key. A visitor with no token is
+`extraBody`. It cannot supply memory keys or roles. A visitor with no token is
 anonymous, with a random ID kept in that browser. A managed chat keeps the
 copy of each layer it started with. Start a new conversation after a key's value
 changes to use the new copy. [Users](/docs/littledb/managed-agents/users) has
@@ -285,7 +362,7 @@ The client removes `ManagedMemoryOption`, `MemoryPerson`, `OrgMemoryOptions`,
 
 1. **Load.** Before the turn, LittleDB sends each layer's approved files, plus
    any changes this same conversation made that still wait for review, so the
-   conversation stays consistent with what it saved. The load also records a
+   conversation can see its own proposals. The load also records a
    snapshot: exactly which revision of each file the turn saw. When LittleDB
    supports incremental loads, the SDK can reuse file text it already holds
    for the snapshot. All authorized files are still mounted.
@@ -294,9 +371,15 @@ The client removes `ManagedMemoryOption`, `MemoryPerson`, `OrgMemoryOptions`,
    order for the note when it supports listing. Older servers and budgets
    outside the server's range use the Harness's path order. A layer is
    mounted read-only when its rules, or your `canWrite`, do not let this chat
-   add to it.
-3. **Store.** After the turn, what the turn changed goes back to LittleDB. Each
-   layer's rule decides when it goes live:
+   add to it. For suggestions and changes that need a person's approval,
+   the note tells the agent to say it suggested the change. It also calls
+   out shared pin requests separately. The built-in skill treats a folder
+   with an unclear audience as narrower. The agent may copy a fact to a
+   wider audience only when the person asks and has permission to share
+   it with those people or roles.
+3. **Store.** After the turn, what the turn changed goes back to LittleDB.
+   Suggestions always wait for a person. At `write`, the layer's rule decides
+   when a change goes live.
    - **After a person approves.** The change waits in the Memory tab as one
      **waiting change** per conversation. A later turn's edit to the same file
      replaces the earlier one.
@@ -349,6 +432,60 @@ The Memory tab sits under Improve, next to Agents & Workflows.
 
 Members approve, reject, edit, restore and forget org memory. Admins also change
 a space's review setting and manage people.
+
+## Keep memory tidy
+
+Where Tidy is available, a project admin can set a shared or personal layer to
+**Weekly** in its settings. LittleDB tidies production copies that have changed
+enough. It merges duplicates, keeps the newer memory when two disagree, rewrites
+unclear descriptions and moves files to clearer folders within the copy. Changes
+apply automatically. Pinned memories stay as they are.
+
+Choose **Tidy now** on a shared copy to run it on demand. The
+[memory CLI](/docs/littledb/cli#tidy-memory) can also request a tidy of one
+personal copy using its exact person, organization, layer keys and environment.
+Shared-copy history shows what changed, with before and after revisions.
+Personal tidies show counts. To read a person's memories, use the audited
+**Open** in People.
+
+An admin can undo one tidy from its history or undo every affected copy from
+the layer's last weekly round. Undo restores whole changes where the relevant
+revisions still match and leaves changes that would overwrite later edits or
+bring back erased memory. Check the undo's status while it runs for counts so far.
+
+You can also ask an agent in a chat to tidy the memory folders it can edit.
+
+## Use test memory from your own backend
+
+Create a test environment such as `staging` in LittleDB. With a project key
+that has `ingest`, set `LITTLEDB_MEMORY_ENV=staging` before calling
+`littleDBFromEnv()`. To select an environment for one declaration, pass
+`environment` to `db.memory.layers()`:
+
+```ts
+const db = littleDBFromEnv();
+const memory = db.memory.layers({
+  subject: "finance-desk",
+  environment: "staging",
+  keys: ({ session }) => verifiedMemoryKeys(session.id),
+});
+```
+
+An explicit `environment` wins over `LITTLEDB_MEMORY_ENV`. If you omit both,
+LittleDB uses production. Names match `[a-z0-9][a-z0-9._-]{0,62}`.
+`littleDBFromEnv()` checks the variable at startup, and `db.memory.layers()`
+checks its option when you declare it. An empty string is invalid.
+
+Choose the environment in backend code. Hosted agents use the assignment of
+their branch. The trace `environment` tag keeps its existing meaning. To
+manage test environments and inspect their memory in a terminal, use
+the [memory CLI](/docs/littledb/cli#manage-memory-environments).
+
+Attached memory copies stay pinned to the chat. A later turn that selects a
+different copy receives HTTP 409 and should start a new chat.
+
+When LittleDB refuses a layer's production read, the other eligible layers
+still load. The trace records a warning with the layer ID and memory environment.
 
 ## A person's memory stays private
 

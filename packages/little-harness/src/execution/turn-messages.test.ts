@@ -1,13 +1,16 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Experimental_DownloadFunction, UIMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createHarness } from "../create-harness.js";
 import { HarnessInputError } from "../errors.js";
 import { localHost } from "../local-host/local-host.js";
 import { generateHarness } from "./generate-harness.js";
 import { streamHarness } from "./stream-harness.js";
+import { inMemorySessionLog } from "../remote-session/session-log-store.js";
+import type { HarnessEvent } from "../types.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -102,5 +105,81 @@ describe("prompt", () => {
     const streaming = streamHarness({ harness: h, messages: [{ role: "user", content: "hi" }] as never });
     await expect(streaming.text).rejects.toThrow("messages[0] has no `parts`");
     await expect(streaming.finished).rejects.toBeInstanceOf(HarnessInputError);
+  });
+});
+
+describe("chat attachment downloads", () => {
+  const url = `littledb-file:${"a".repeat(64)}`;
+  const filename = "fixture-private-name.pdf";
+  const bytes = new TextEncoder().encode("%PDF-1.0\n%%EOF");
+  const messages: UIMessage[] = [{
+    id: "m-attachment", role: "user",
+    parts: [{ type: "text", text: "Review this." }, { type: "file", url, filename, mediaType: "application/pdf" }],
+  }];
+
+  it.each(["generate", "stream"] as const)("gives the %s model bytes while storing only the attachment reference", async mode => {
+    const { model, harness: h } = await harness();
+    const downloadFile = vi.fn<Experimental_DownloadFunction>(async () => [{ data: bytes, mediaType: "application/pdf" }]);
+    const events: HarnessEvent[] = [];
+    const sessionLog = inMemorySessionLog();
+    const options = {
+      harness: h, messages, downloadFile, session: "attachment", sessionLog,
+      onEvent: (event: HarnessEvent) => { events.push(event); },
+    };
+    if (mode === "generate") expect((await generateHarness(options)).status).toBe("completed");
+    else {
+      const result = streamHarness(options);
+      expect(await result.text).toBe("ok");
+      expect((await result.finished).status).toBe("completed");
+    }
+
+    const call = mode === "generate" ? model.doGenerateCalls[0] : model.doStreamCalls[0];
+    expect(call?.prompt.find(message => message.role === "user")?.content).toContainEqual(
+      expect.objectContaining({ type: "file", data: { type: "data", data: bytes }, mediaType: "application/pdf" }),
+    );
+    expect(downloadFile).toHaveBeenCalledExactlyOnceWith([{ url: new URL(url), isUrlSupportedByModel: false }]);
+    const trace = JSON.stringify(events.filter(event => event.type === "harness.model.called"));
+    const stored = JSON.stringify(sessionLog.events.find(event => event.type === "harness.model.called")?.payload);
+    for (const record of [trace, stored]) {
+      expect(record).toContain(url);
+      expect(record).not.toContain(filename);
+      expect(record).not.toContain(Buffer.from(bytes).toString("base64"));
+      expect(record).not.toContain("%PDF-");
+    }
+    expect(messages[0]?.parts.at(-1)).toEqual({ type: "file", url, filename, mediaType: "application/pdf" });
+  });
+
+  it("refuses managed attachments with no host reader, or when the reader returns no bytes", async () => {
+    const { model, harness: h } = await harness();
+    await expect(generateHarness({ harness: h, messages })).rejects.toThrow("host downloadFile function");
+    await expect(generateHarness({ harness: h, messages, downloadFile: async () => [null] }))
+      .rejects.toThrow("An attachment could not be read.");
+    expect(model.doGenerateCalls).toHaveLength(0);
+  });
+
+  it("keeps an attachment echoed by a model error out of the failure trace", async () => {
+    const { model, harness: h } = await harness();
+    const echo = Buffer.from(bytes).toString("base64");
+    vi.spyOn(model, "doGenerate").mockRejectedValue(new Error(`Model rejected ${echo}`));
+    const events: HarnessEvent[] = [];
+    await expect(generateHarness({
+      harness: h, messages,
+      downloadFile: async () => [{ data: bytes, mediaType: "application/pdf" }],
+      onEvent: event => { events.push(event); },
+    })).rejects.toThrow("The attachment model request failed.");
+    expect(events.some(event => event.type === "harness.model.failed")).toBe(true);
+    expect(JSON.stringify(events)).not.toContain(echo);
+  });
+
+  it("rejects remote URLs in a chat attachment turn before calling the host reader", async () => {
+    const { model, harness: h } = await harness();
+    const downloadFile = vi.fn<Experimental_DownloadFunction>();
+    const mixed: UIMessage[] = [...messages, {
+      id: "m-http", role: "user",
+      parts: [{ type: "file", url: "https://file.example/fixture.pdf", mediaType: "application/pdf" }],
+    }];
+    await expect(generateHarness({ harness: h, messages: mixed, downloadFile })).rejects.toThrow("Only chat attachment references");
+    expect(downloadFile).not.toHaveBeenCalled();
+    expect(model.doGenerateCalls).toHaveLength(0);
   });
 });

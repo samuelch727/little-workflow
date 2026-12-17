@@ -2,17 +2,21 @@ import { jsonSchema, type ToolSet } from "ai";
 import { canonicalJson } from "../harness-contract-v1/hash.js";
 import * as contract from "../harness-contract-v1/harness.js";
 import type { SnapshotEmitter, SnapshotToolDefinition } from "../execution-snapshot.js";
+import { DEFAULT_CODE_WALL_MS } from "../reviewer-code-limits.js";
 import type {
   CodeBundle,
+  CodeEntryPoint,
   CodeFallbackDecision,
-  CodeIO,
+  LegacyCodeIO,
+  Format3CodeExecutionSnapshot,
+  CodeRunFailure,
   CodeRunLimits,
   CodeRunner,
   CodeRunnerResult,
   CodeSchema,
   CodeToolCallResult,
   CodeToolDefinition,
-  HarnessCodeExecutionSnapshot,
+  LegacyHarnessCodeExecutionSnapshot,
 } from "../reviewer-code-contract.js";
 import {
   codeInstallationPins,
@@ -21,15 +25,29 @@ import {
   type CodeArtifactLoader,
   type codeFileLimits,
 } from "./code-snapshot.js";
+import { openCodeInvocation, prepareCodeInvocation, type ReviewerCodeFormat3Installation, type ReviewerCodeInvocation } from "./code-agent-broker.js";
+import { CodeFlowError } from "../code-flow/run.js";
 import { executeWithToolBudget } from "./tool-budget.js";
+import { createCodeInvocationWall } from "./code-invocation-wall.js";
+import { runCodeHookHostPhase, type CodeHookHostIO, type RunCodeHookHostPhase } from "./code-hook-host-phase.js";
 
 type Json = contract.Json;
-export type CodeToolSnapshot = HarnessCodeExecutionSnapshot<Record<string, never>>;
+export type CodeToolSnapshot = LegacyHarnessCodeExecutionSnapshot<Record<string, never>> | Format3CodeExecutionSnapshot;
 export type CodeToolScope = Readonly<{ snapshot: CodeToolSnapshot; sessionId: string }>;
 type ToolContext = Parameters<NonNullable<ToolSet[string]["execute"]>>[1];
 type Effect = SnapshotToolDefinition["effect"];
 type Mode = "live" | "replay" | "shadow" | "workshop";
 type Route = "model" | "code" | "fallback";
+
+/** The managed host owns the live checks before and after every call through its broker. */
+export type ManagedCodeToolAuthority = Readonly<{
+  timeoutMs: number;
+  prepareRun(request: Readonly<{ bundle: CodeBundle; entry: CodeEntryPoint; tool: string }>, io: CodeHookHostIO): Promise<{
+    run(input: Json, broker: LegacyCodeIO, limits: CodeRunLimits, signal: AbortSignal): Promise<CodeRunnerResult>;
+    assertCurrent(io: CodeHookHostIO): Promise<void>;
+    close(): void;
+  }>;
+}>;
 
 type ToolAccess = {
   route: Route;
@@ -48,6 +66,7 @@ export type CodeToolInstallation = {
   /** Resolve reviewed compiler output for these exact sources and verify all entry exports. */
   loadArtifacts: CodeArtifactLoader;
   toolchain: Parameters<typeof codeInstallationPins>[0];
+  format3?: ReviewerCodeFormat3Installation;
   policy: Parameters<typeof codeInstallationPins>[1];
   files?: Partial<ReturnType<typeof codeFileLimits>>;
   callableTools: readonly string[];
@@ -55,18 +74,22 @@ export type CodeToolInstallation = {
   fallbackTools?: Readonly<Record<string, string>>;
   limits: Omit<CodeRunLimits, "deadlineAtMs"> & { wallMs?: number };
   /** Perform the installation, deployment, principal and session or claim/attempt checks. */
-  assertCurrent(scope: CodeToolScope): void | Promise<void>;
+  assertCurrent(scope: CodeToolScope, io?: CodeHookHostIO): void | Promise<void>;
+  /** For managed hook catalogs only, the installed capability check covers the same authority as assertCurrent. */
+  useManagedCapabilityAuthority?: true;
+  /** Opt in for the qualified native-only managed tool profile. authorize remains the installed route policy. */
+  managedToolAuthority?: ManagedCodeToolAuthority;
   /** Apply the current grant, host limits and disclosure policy for the actual operation. */
-  authorize(scope: CodeToolScope, access: ToolAccess): boolean | Promise<boolean>;
-  mode(scope: CodeToolScope): Mode | Promise<Mode>;
+  authorize(scope: CodeToolScope, access: ToolAccess, io?: CodeHookHostIO): boolean | Promise<boolean>;
+  mode(scope: CodeToolScope, io?: CodeHookHostIO): Mode | Promise<Mode>;
   /** Verify the actual operation and destination. Unverified or unknown effects are mutating. */
-  classify(scope: CodeToolScope, tool: string, input: Json): Effect | Promise<Effect>;
+  classify(scope: CodeToolScope, tool: string, input: Json, io?: CodeHookHostIO): Effect | Promise<Effect>;
   /** Only synthetic or recorded projections for non-live mutating and unknown effects. */
   stub?: (scope: CodeToolScope, tool: string, input: Json, signal?: AbortSignal) => Json | Promise<Json>;
   /** The host validates approved schemas and compiles pure validators. */
   compileSchema(schema: CodeSchema): (value: Json) => boolean | Promise<boolean>;
   /** Ask a runner adapter to cancel an outstanding invocation identified by its IO handle. */
-  cancel?: (io: CodeIO) => void | Promise<void>;
+  cancel?: (io: LegacyCodeIO) => void | Promise<void>;
 };
 
 export type CodeToolFailure = {
@@ -75,8 +98,11 @@ export type CodeToolFailure = {
 };
 
 const MAX_BROKER_CALLS = 32;
+// SDK turns may omit a deadline. Keep the existing short window for a raw tool
+// in that case, since it runs as host code and cannot be forcibly terminated.
+const RAW_FALLBACK_WITHOUT_TURN_DEADLINE_MS = 1_000;
 const RAW_CALL = Symbol("harness.code.rawCall");
-type RawCall = { route: "code" | "fallback"; codeTool: string; open: () => boolean };
+type RawCall = { route: "code" | "fallback"; codeTool?: string; open: () => boolean; managed?: true };
 type ScopedContext = ToolContext & { [RAW_CALL]?: RawCall };
 type RawGuard = {
   isModelCall(context: ScopedContext): boolean;
@@ -102,24 +128,36 @@ function callAccess(name: string, context: ScopedContext) {
   const source = context[RAW_CALL];
   return source === undefined
     ? { route: "model" as const, tool: name }
-    : { route: source.route, tool: name, codeTool: source.codeTool };
+    : { route: source.route, tool: name, ...(source.codeTool === undefined ? {} : { codeTool: source.codeTool }) };
 }
 
 export function codeToolAccess(
   installation: CodeToolInstallation,
   scope: CodeToolScope,
-  checkManagedCurrent?: () => Promise<void>,
+  checkManagedCurrent?: (signal?: AbortSignal) => Promise<void>,
+  hostPhase?: RunCodeHookHostPhase,
+  boundaryAuthority = false,
+  managedTools = false,
 ) {
-  const current = async () => {
-    await installation.assertCurrent(scope);
-    await checkManagedCurrent?.();
+  const current = async (signal?: AbortSignal) => {
+    // The qualified managed host uses the same live authority for both checks.
+    if (!managedTools && !(installation.useManagedCapabilityAuthority && checkManagedCurrent && hostPhase && !scope.snapshot.content.code.tools.length)) {
+      if (hostPhase) await hostPhase(io => installation.assertCurrent(scope, io), signal);
+      else await installation.assertCurrent(scope);
+    }
+    await checkManagedCurrent?.(signal);
   };
-  async function allowed(access: ToolAccess) {
-    await current();
-    return (await installation.authorize(scope, access)) === true;
+  async function allowed(access: ToolAccess, signal?: AbortSignal, live = true) {
+    // Exposing a tool in the internal catalog is preparation. The model dispatch
+    // still checks the whole managed scope immediately before sending that catalog.
+    if (live && (!boundaryAuthority || access.phase !== "expose")) await current(signal);
+    const decision = hostPhase
+      ? await hostPhase(io => installation.authorize(scope, access, io), signal)
+      : await installation.authorize(scope, access);
+    return decision === true;
   }
-  async function requireAccess(access: ToolAccess) {
-    if (!(await allowed(access)))
+  async function requireAccess(access: ToolAccess, signal?: AbortSignal, live = true) {
+    if (!(await allowed(access, signal, live)))
       codeSnapshotError("Current authority refused the code tool operation.");
   }
   function open(context: ScopedContext) {
@@ -132,14 +170,18 @@ export function codeToolAccess(
       const value = contract.json(input);
       const access = { ...callAccess(name, context), phase: "invoke" as const, input: value };
       const checkAccess = async () => {
-        await requireAccess(access);
+        await requireAccess(access, context.abortSignal, context[RAW_CALL]?.managed !== true);
         open(context);
       };
-      await checkAccess();
-      const mode = await installation.mode(scope);
+      if (!boundaryAuthority) await checkAccess();
+      const mode = hostPhase
+        ? await hostPhase(io => installation.mode(scope, io), context.abortSignal)
+        : await installation.mode(scope);
       if (mode !== "live" && mode !== "replay" && mode !== "shadow" && mode !== "workshop")
         codeSnapshotError("Code tool effect mode is unavailable.");
-      const declared = name === "load_skill" ? "read" : await installation.classify(scope, name, value);
+      const declared = name === "load_skill" ? "read" : hostPhase
+        ? await hostPhase(io => installation.classify(scope, name, value, io), context.abortSignal)
+        : await installation.classify(scope, name, value);
       const effect =
         installedEffect === "read" && declared === "read"
           ? "read"
@@ -165,7 +207,7 @@ export function codeToolAccess(
         phase: "disclose",
         input: contract.json(input),
         value: contract.json(value),
-      });
+      }, context.abortSignal, context[RAW_CALL]?.managed !== true);
       open(context);
     },
   };
@@ -233,6 +275,8 @@ export async function assembleCodeTools(options: {
   schemas: InstalledSchemas;
   emit: SnapshotEmitter;
   turnDeadline: () => number | undefined;
+  turnIdentity?: (() => { turnId: string; runId: string } | undefined) | undefined;
+  managed?: ManagedCodeToolAuthority;
 }) {
   const { installation, access, scope, bundle, raw, emit, turnDeadline } = options;
   const hidden = hiddenCodeTools(scope.snapshot.content.code);
@@ -259,11 +303,39 @@ export async function assembleCodeTools(options: {
         },
       }),
       execute: async (rawInput: unknown, context: ToolContext) => {
+        const { managed } = options;
+        const hostPhase = managed && (<T>(operation: (io: CodeHookHostIO) => T | Promise<T>) => runCodeHookHostPhase(
+          Math.min(Date.now() + managed.timeoutMs, turnDeadline() ?? Infinity), context.abortSignal, operation,
+        ));
+        const entry = { file, export: exported };
+        async function checkedInput(): Promise<Json> {
+          const checked = contract.json(rawInput);
+          if ((await input(checked)) !== true) throw new InvalidCodeToolArguments();
+          return checked;
+        }
+        let prepared: { input: Json; invocation: Awaited<ReturnType<ManagedCodeToolAuthority["prepareRun"]>> } | undefined;
+        let preflightFailure: CodeRunnerResult | undefined;
+        if (managed && hostPhase) {
+          try {
+            prepared = await hostPhase(async (hostIO) => {
+              let checked: Json;
+              try { checked = await checkedInput(); }
+              catch { throw new InvalidCodeToolArguments(); }
+              await access.requireAccess({ route: "model", phase: "invoke", tool: name, input: checked }, hostIO.signal, false);
+              hostIO.signal.throwIfAborted();
+              return { input: checked, invocation: await managed.prepareRun({ bundle, entry, tool: name }, hostIO) };
+            });
+          } catch (error) {
+            preflightFailure = { status: "fallback", reason: error instanceof InvalidCodeToolArguments ? "invalid_input" : "authorization_lost" };
+          }
+        }
         const startedAt = Date.now();
-        const deadlineAtMs = Math.min(
-          startedAt + (installation.limits.wallMs ?? 1000),
-          turnDeadline() ?? Infinity,
-        );
+        const wallMs = installation.limits.wallMs ?? DEFAULT_CODE_WALL_MS;
+        const ownerDeadline = turnDeadline();
+        const deadlineAtMs = Math.min(startedAt + wallMs, ownerDeadline ?? Infinity);
+        const wall = scope.snapshot.format === 3
+          ? createCodeInvocationWall(startedAt + wallMs, ownerDeadline, context.abortSignal)
+          : undefined;
         const limits = Object.freeze({
           cpuMs: installation.limits.cpuMs,
           memoryBytes: installation.limits.memoryBytes,
@@ -271,13 +343,14 @@ export async function assembleCodeTools(options: {
           deadlineAtMs,
         });
         const end = new AbortController();
-        const signal = context.abortSignal
-          ? AbortSignal.any([context.abortSignal, end.signal])
-          : end.signal;
+        const deadlineSignal = wall?.timing.signal ?? context.abortSignal;
+        const signal = deadlineSignal ? AbortSignal.any([deadlineSignal, end.signal]) : end.signal;
+        const hasTime = () => wall ? wall.timing.remainingMs() > 0 : Date.now() < deadlineAtMs;
         let open = true;
         let numberOfCalls = 0;
+        let numberOfChildCalls = 0;
         let pending = 0;
-        const isOpen = () => open && !signal.aborted && Date.now() < deadlineAtMs;
+        const isOpen = () => open && !signal.aborted && hasTime();
         const executeRaw = (
           target: string,
           nested: NonNullable<ToolSet[string]["execute"]>,
@@ -293,60 +366,50 @@ export async function assembleCodeTools(options: {
               messages: [],
               context: undefined,
               ...(boundedSignal ? { abortSignal: boundedSignal } : {}),
-              [RAW_CALL]: { route, codeTool: name, open: check },
+              [RAW_CALL]: { route, codeTool: name, open: check, ...(prepared && route === "code" ? { managed: true } : {}) },
             };
             return nested(input, nestedContext);
           });
-        const io: CodeIO = Object.freeze({
-          async callTool(target: string, args: Json): Promise<CodeToolCallResult> {
-            if (!isOpen()) return { status: "error", reason: "expired" };
-            const nested = Object.hasOwn(raw, target) ? raw[target] : undefined;
-            if (
-              !calls.includes(target) ||
-              !nested?.execute ||
-              nested.needsApproval ||
-              ++numberOfCalls > MAX_BROKER_CALLS
-            )
-              return { status: "error", reason: "denied" };
-            let checked: Json;
-            try {
-              checked = contract.json(args);
-              if (contract.utf8Bytes(canonicalJson(checked)) > limits.outputBytes)
-                return { status: "error", reason: "invalid_args" };
-            } catch {
+        async function callRaw(target: string, args: Json, childSignal?: AbortSignal): Promise<CodeToolCallResult> {
+          const callSignal = childSignal ? AbortSignal.any([signal, childSignal]) : signal;
+          const callOpen = () => isOpen() && !callSignal.aborted;
+          if (!callOpen()) return { status: "error", reason: "expired" };
+          const nested = Object.hasOwn(raw, target) ? raw[target] : undefined;
+          if (!calls.includes(target) || !nested?.execute || nested.needsApproval ||
+              (childSignal === undefined && ++numberOfCalls > MAX_BROKER_CALLS))
+            return { status: "error", reason: "denied" };
+          const execute = nested.execute;
+          let checked: Json;
+          try {
+            checked = contract.json(args);
+            if (childSignal === undefined && contract.utf8Bytes(canonicalJson(checked)) > limits.outputBytes)
               return { status: "error", reason: "invalid_args" };
-            }
-            const id = `${context.toolCallId}/code/${numberOfCalls}`;
-            pending++;
-            try {
-              const value = await executeRaw(
-                target,
-                nested.execute,
-                checked,
-                "code",
-                id,
-                isOpen,
-                signal,
-              );
-              if (!isOpen()) return { status: "error", reason: "expired" };
-              const checkedValue = contract.json(value);
-              if (contract.utf8Bytes(canonicalJson(checkedValue)) > limits.outputBytes)
-                return { status: "error", reason: "unavailable" };
-              return { status: "ok", value: checkedValue };
-            } catch (error) {
-              if (!isOpen()) return { status: "error", reason: "expired" };
-              return {
-                status: "error",
-                reason: error instanceof InvalidCodeToolArguments ? "invalid_args" : "denied",
-              };
-            } finally {
-              pending--;
-            }
-          },
-        });
+          } catch {
+            return { status: "error", reason: "invalid_args" };
+          }
+          pending++;
+          try {
+            const id = childSignal
+              ? `${context.toolCallId}/agent/${++numberOfChildCalls}`
+              : `${context.toolCallId}/code/${numberOfCalls}`;
+            const value = await executeRaw(target, execute, checked, "code", id, callOpen, callSignal);
+            if (!callOpen()) return { status: "error", reason: "expired" };
+            const checkedValue = contract.json(value);
+            if (childSignal === undefined && contract.utf8Bytes(canonicalJson(checkedValue)) > limits.outputBytes)
+              return { status: "error", reason: "unavailable" };
+            return { status: "ok", value: checkedValue };
+          } catch (error) {
+            if (!callOpen()) return { status: "error", reason: "expired" };
+            return { status: "error", reason: error instanceof InvalidCodeToolArguments ? "invalid_args" : "denied" };
+          } finally {
+            pending--;
+          }
+        }
+        const io: LegacyCodeIO = Object.freeze({ callTool: (target: string, args: Json) => callRaw(target, args) });
         let timer: ReturnType<typeof setTimeout> | undefined;
         let onAbort: (() => void) | undefined;
         let callStarted = false;
+        let format3Invocation: Awaited<ReturnType<typeof openCodeInvocation>> | undefined;
         const expire = () => {
           open = false;
           end.abort();
@@ -358,13 +421,12 @@ export async function assembleCodeTools(options: {
         const run = async (): Promise<CodeRunnerResult> => {
           let checked: Json;
           try {
-            checked = contract.json(rawInput);
-            if ((await input(checked)) !== true) return { status: "fallback", reason: "invalid_input" };
+            checked = prepared ? prepared.input : await checkedInput();
           } catch {
             return { status: "fallback", reason: "invalid_input" };
           }
           try {
-            await access.requireAccess({ route: "model", phase: "invoke", tool: name, input: checked });
+            if (!prepared) await access.requireAccess({ route: "model", phase: "invoke", tool: name, input: checked });
           } catch {
             return { status: "fallback", reason: "authorization_lost" };
           }
@@ -372,21 +434,53 @@ export async function assembleCodeTools(options: {
           let returned: unknown;
           try {
             callStarted = true;
-            returned = await installation.runner.run(
-              bundle,
-              { file, export: exported },
-              checked,
-              io,
-              limits,
-            );
+            if (scope.snapshot.format === 3) {
+              const parent = options.turnIdentity?.();
+              if (!installation.runner.runFormat3 || !parent || !wall)
+                return { status: "fallback", reason: "runner_unavailable" };
+              const store = installation.format3?.invocations;
+              const assertCurrent = async () => {
+                if (!isOpen()) throw new Error("Code tool invocation has expired.");
+                await access.requireAccess({ route: "model", phase: "invoke", tool: name, input: checked }, signal);
+              };
+              await assertCurrent();
+              const invocation = await prepareCodeInvocation({
+                snapshot: scope.snapshot,
+                sessionId: scope.sessionId,
+                ...parent,
+                invocationId: context.toolCallId,
+                toolCallId: context.toolCallId,
+                door: "code_tool",
+                entry: Object.freeze(entry),
+                calls,
+                signal,
+                ownerSignal: context.abortSignal,
+                assertCurrent,
+              }, checked, store);
+              format3Invocation = await openCodeInvocation(invocation, definition, installation.compileSchema.bind(installation),
+                installation.format3?.agents, io.callTool, callRaw, wall.admitAgent, store);
+              if (!isOpen()) {
+                format3Invocation.close();
+                return deadline;
+              }
+              const result = runnerResult(await installation.runner.runFormat3(
+                bundle, entry, checked, format3Invocation.broker, limits, wall.timing, invocation.inputs,
+              ));
+              if (result.status === "ok") await format3Invocation.seal();
+              returned = result;
+            } else {
+              returned = prepared
+                ? await prepared.invocation.run(checked, io, limits, signal)
+                : await installation.runner.run(bundle, entry, checked, io, limits);
+            }
           } catch {
             return { status: "fallback", reason: "execution_failed" };
           } finally {
             open = false;
             if (pending) end.abort();
           }
-          if (pending) return { status: "fallback", reason: "execution_failed" };
-          if (Date.now() >= deadlineAtMs || context.abortSignal?.aborted) return deadline;
+          if (pending || format3Invocation?.hasPending()) return { status: "fallback", reason: "execution_failed" };
+          if (!hasTime() || deadlineSignal?.aborted) return deadline;
           try {
             const result = runnerResult(returned);
             if (result.status === "fallback") return result;
@@ -395,7 +489,7 @@ export async function assembleCodeTools(options: {
             if (output && (await output(result.value)) !== true)
               return { status: "fallback", reason: "invalid_output" };
             try {
-              await access.requireAccess({
+              if (!prepared) await access.requireAccess({
                 route: "model",
                 phase: "disclose",
                 tool: name,
@@ -405,36 +499,58 @@ export async function assembleCodeTools(options: {
             } catch {
               return { status: "fallback", reason: "authorization_lost" };
             }
-            return Date.now() < deadlineAtMs && !context.abortSignal?.aborted ? result : deadline;
+            return hasTime() && !deadlineSignal?.aborted ? result : deadline;
           } catch {
             return { status: "fallback", reason: "invalid_output" };
           }
         };
         let result: CodeRunnerResult;
         try {
-          if (signal.aborted || Date.now() >= deadlineAtMs) result = deadline;
+          if (preflightFailure) result = preflightFailure;
+          else if (signal.aborted || !hasTime()) result = deadline;
           else {
             const stopped = new Promise<Closed>((resolve) => {
               onAbort = () => {
                 expire();
                 resolve(deadline);
               };
-              context.abortSignal?.addEventListener("abort", onAbort, { once: true });
-              timer = setTimeout(onAbort, Math.max(0, deadlineAtMs - Date.now()));
+              deadlineSignal?.addEventListener("abort", onAbort, { once: true });
+              if (!wall) timer = setTimeout(onAbort, Math.max(0, deadlineAtMs - Date.now()));
             });
             result = await Promise.race([stopped, run()]);
           }
         } finally {
           open = false;
           end.abort();
+          format3Invocation?.close();
           clearTimeout(timer);
-          if (onAbort) context.abortSignal?.removeEventListener("abort", onAbort);
+          if (onAbort) deadlineSignal?.removeEventListener("abort", onAbort);
+          wall?.close();
+        }
+        if (prepared && hostPhase) {
+          try {
+            if (result.status === "ok") {
+              const { value } = result;
+              const { input: checked, invocation } = prepared;
+              await hostPhase(async (hostIO) => {
+                await access.requireAccess({ route: "model", phase: "disclose", tool: name, input: checked, value }, hostIO.signal, false);
+                hostIO.signal.throwIfAborted();
+                await invocation.assertCurrent(hostIO);
+              });
+            }
+          } catch {
+            result = { status: "fallback", reason: "authorization_lost" };
+          } finally {
+            prepared.invocation.close();
+          }
         }
         let fallbackValue: { value: Json } | undefined;
         if (
           result.status === "fallback" &&
           result.reason !== "authorization_lost" &&
-          result.reason !== "invalid_input"
+          result.reason !== "invalid_input" &&
+          !(scope.snapshot.format === 3 && installation.format3?.invocations) &&
+          !format3Invocation?.possibleEffect()
         ) {
           const target = installation.fallbackTools?.[name];
           const fallback = target === undefined ? undefined : raw[target];
@@ -447,27 +563,19 @@ export async function assembleCodeTools(options: {
             !context.abortSignal?.aborted
           ) {
             try {
-              const fallbackSignal = AbortSignal.timeout(installation.limits.wallMs ?? 1000);
-              const abortSignal = context.abortSignal
-                ? AbortSignal.any([context.abortSignal, fallbackSignal])
-                : fallbackSignal;
-              const value = contract.json(
-                await executeRaw(
-                  target,
-                  fallback.execute,
-                  rawInput,
-                  "fallback",
-                  `${context.toolCallId}/fallback`,
-                  () => !abortSignal.aborted,
-                  abortSignal,
-                ),
-              );
-              if (
-                contract.utf8Bytes(canonicalJson(value)) <= limits.outputBytes &&
-                (!output || (await output(value)) === true) &&
-                !abortSignal.aborted
-              )
-                fallbackValue = { value };
+              const outerDeadline = turnDeadline();
+              const fallbackWall = outerDeadline === undefined ? Math.min(wallMs, RAW_FALLBACK_WITHOUT_TURN_DEADLINE_MS) : wallMs;
+              const fallbackDeadline = Math.min(Date.now() + fallbackWall, outerDeadline ?? Infinity);
+              const execute = fallback.execute;
+              fallbackValue = await runCodeHookHostPhase(fallbackDeadline, context.abortSignal, async ({ signal }) => {
+                const value = contract.json(await executeRaw(
+                  target, execute, rawInput, "fallback", `${context.toolCallId}/fallback`,
+                  () => !signal.aborted && Date.now() < fallbackDeadline, signal,
+                ));
+                if (contract.utf8Bytes(canonicalJson(value)) <= limits.outputBytes &&
+                    (!output || (await output(value)) === true)) return { value };
+                return undefined;
+              });
             } catch {
               /* The raw route is unavailable or unauthorized. */
             }
@@ -494,4 +602,138 @@ export async function assembleCodeTools(options: {
     };
   }
   return out;
+}
+
+/** Executes the single entry under the existing fenced raw tool route and owner reply policy. */
+export function bindFormat3CodeFlow(options: {
+  snapshot: Format3CodeExecutionSnapshot;
+  sessionId: string;
+  installation: CodeToolInstallation;
+  access: ReturnType<typeof codeToolAccess>;
+  bundle: CodeBundle;
+  raw: ToolSet;
+  emit: SnapshotEmitter;
+  turnDeadline: () => number | undefined;
+}) {
+  const { snapshot, sessionId, installation, access, bundle, raw, emit, turnDeadline } = options;
+  const flow = snapshot.content.code.flow;
+  const policy = installation.format3?.flow;
+  const runFormat3 = installation.runner.runFormat3;
+  if (!flow) return undefined;
+  if (!policy || !runFormat3) codeSnapshotError("The installed format 3 code flow is unavailable.");
+  const entry = Object.freeze({ file: flow.file, export: flow.export });
+  const calls = flow.calls;
+  return async (
+    parent: { turnId: string; runId: string },
+    input: unknown,
+    turnSignal: AbortSignal | undefined,
+    beforeDelivery: () => Promise<void>,
+    toolBudget: object,
+  ) => {
+    const invocationId = parent.runId;
+    const fail = (reason: CodeRunFailure["reason"]): never => {
+      throw new CodeFlowError({ surface: "flow", path: "fail_closed", reason });
+    };
+    const ownerDeadline = turnDeadline();
+    const guestDeadline = Date.now() + (installation.limits.wallMs ?? DEFAULT_CODE_WALL_MS);
+    const deadlineAtMs = Math.min(guestDeadline, ownerDeadline ?? Infinity);
+    const controller = new AbortController();
+    const signal = turnSignal === undefined ? controller.signal : AbortSignal.any([controller.signal, turnSignal]);
+    const wall = createCodeInvocationWall(guestDeadline, ownerDeadline, signal);
+    let invocation: ReviewerCodeInvocation;
+    const checked = async () => {
+      signal.throwIfAborted();
+      await access.current(signal);
+      if (await policy.authorize(invocation) !== true) fail("authorization_lost");
+      signal.throwIfAborted();
+    };
+    let toolSequence = 0;
+    let childSequence = 0;
+    async function callRaw(name: string, args: Json, childSignal?: AbortSignal): Promise<CodeToolCallResult> {
+      const callSignal = childSignal ? AbortSignal.any([wall.timing.signal, childSignal]) : wall.timing.signal;
+      const target = Object.hasOwn(raw, name) ? raw[name] : undefined;
+      if (!calls.includes(name) || !target?.execute || target.needsApproval) return { status: "error", reason: "denied" };
+      if (callSignal.aborted) return { status: "error", reason: "expired" };
+      try {
+        await checked();
+        const execute = target.execute;
+        const rawInput = contract.json(args);
+        const use = async (abortSignal: AbortSignal | undefined) => {
+          abortSignal?.throwIfAborted();
+          return execute(rawInput, {
+            toolCallId: childSignal ? `${invocationId}/flow/agent/${childSequence++}` : `${invocationId}/flow/${toolSequence++}`,
+            messages: [], context: undefined, abortSignal,
+            [RAW_CALL]: { route: "code", open: () => !callSignal.aborted },
+          } as ScopedContext);
+        };
+        const value = contract.json(await executeWithToolBudget(toolBudget, name, callSignal, use));
+        await checked();
+        callSignal.throwIfAborted();
+        return { status: "ok", value };
+      } catch {
+        return { status: "error", reason: callSignal.aborted ? "expired" : "denied" };
+      }
+    }
+    let host: Awaited<ReturnType<typeof openCodeInvocation>> | undefined;
+    let checkedInput: Json;
+    try {
+      checkedInput = contract.json(input);
+    } catch {
+      wall.close();
+      return fail("invalid_input");
+    }
+    try {
+      const started = Date.now();
+      const result = await wall.run(async () => {
+        const store = installation.format3?.invocations;
+        await access.current(wall.timing.signal);
+        wall.timing.signal.throwIfAborted();
+        invocation = await prepareCodeInvocation({
+          snapshot, sessionId, ...parent, invocationId, door: "code_flow", entry, calls,
+          signal: wall.timing.signal, ownerSignal: turnSignal,
+          assertCurrent: checked,
+        }, checkedInput, store);
+        host = await openCodeInvocation(invocation, flow, installation.compileSchema.bind(installation),
+          installation.format3?.agents, (name, args) => callRaw(name, args), callRaw, wall.admitAgent, store);
+        wall.timing.signal.throwIfAborted();
+        const result = runnerResult(await runFormat3(bundle, entry, checkedInput, host.broker, {
+          cpuMs: installation.limits.cpuMs, memoryBytes: installation.limits.memoryBytes,
+          outputBytes: installation.limits.outputBytes, deadlineAtMs,
+        }, wall.timing, invocation.inputs));
+        if (result.status === "ok") await host.seal();
+        return result;
+      });
+      wall.close();
+      if (host?.hasPending()) return fail("execution_failed");
+      host?.close();
+      host = undefined;
+      if (result.status !== "ok") return fail(result.reason);
+      if (contract.utf8Bytes(canonicalJson(result.value)) > installation.limits.outputBytes) return fail("result_too_large");
+      const disclose = async () => {
+        await checked();
+        const value = await policy.disclose(invocation, contract.json(result.value));
+        if (value === undefined) return fail("authorization_lost");
+        await checked();
+        return contract.json(value);
+      };
+      const output = await disclose();
+      await emit({
+        type: "harness.snapshot.code_run",
+        metadata: { bundleHash: bundle.hash, durationMs: Date.now() - started, outcome: "ok" },
+      });
+      await beforeDelivery();
+      if (contract.digest(await disclose()) !== contract.digest(output)) return fail("authorization_lost");
+      const text = typeof output === "string" ? output
+        : output !== null && typeof output === "object" && !Array.isArray(output) && typeof output.text === "string"
+          ? output.text : "";
+      return { text, output };
+    } catch (error) {
+      if (error instanceof CodeFlowError) throw error;
+      return fail(wall.timing.signal.aborted || wall.timing.remainingMs() <= 0 ? "deadline_exceeded" : "authorization_lost");
+    } finally {
+      controller.abort();
+      host?.close();
+      wall.close();
+    }
+  };
 }

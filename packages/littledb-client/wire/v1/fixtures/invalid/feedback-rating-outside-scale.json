@@ -1,0 +1,10 @@
+{
+  "schema": "feedback-request",
+  "body": {
+    "traceId": "trace_test_1",
+    "rating": {
+      "value": 4,
+      "scale": 3
+    }
+  }
+}

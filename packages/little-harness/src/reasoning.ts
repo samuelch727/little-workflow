@@ -106,3 +106,21 @@ export function withCustomReasoning(name: string, fetch: typeof globalThis.fetch
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
+
+/** Summary requests use the same AI SDK reasoning mapping as ordinary turns. */
+export function contextSummaryReasoning(providerId: string, modelId: string, canDisable?: boolean): { reasoning?: "none" | "low" } {
+  const provider = providerId.split(".")[0];
+  // Older GPT families have no reasoning option.
+  if (provider === "openai" && /^(?:gpt-3|gpt-4|gpt-5-chat)/.test(modelId)) return {};
+  // These adaptive-only Claude models share one output limit for thinking and text.
+  // Low is supported, but does not guarantee any minimum visible output.
+  if (canDisable !== true && provider === "anthropic" && /claude-(?:opus-5-5|fable-5)/.test(modelId)) {
+    return { reasoning: "low" };
+  }
+  // The pinned Anthropic adapter maps none to between_tools on Sonnet 5.5:
+  // no upfront thinking, and summaries supply no tools.
+  if (canDisable ?? (provider === "deepseek" || provider === "anthropic" || provider === "openai")) {
+    return { reasoning: "none" };
+  }
+  return {};
+}

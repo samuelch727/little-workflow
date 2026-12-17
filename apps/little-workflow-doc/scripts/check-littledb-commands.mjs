@@ -166,9 +166,13 @@ function flagsIn(node, env, seen = new Set(), found = new Set()) {
   return found;
 }
 
-const booleansDeclaration = sourceFiles[0].statements.filter(ts.isVariableStatement)
-  .flatMap((node) => [...node.declarationList.declarations]).find((node) => node.name.getText() === 'BOOLEAN_FLAGS');
-const booleans = new Set(value(booleansDeclaration.initializer.arguments[0], new Map()));
+function booleanFlags(name) {
+  const declaration = sourceFiles[0].statements.filter(ts.isVariableStatement)
+    .flatMap(node => [...node.declarationList.declarations]).find(node => node.name.getText() === name);
+  return new Set(value(declaration.initializer.arguments[0], new Map()));
+}
+const booleans = booleanFlags('BOOLEAN_FLAGS');
+const triggerBooleans = booleanFlags('TRIGGER_BOOLEAN_FLAGS');
 const aliases = new Map();
 function readAliases(node) {
   if (ts.isIfStatement(node) && ts.isBinaryExpression(node.expression) && ts.isStringLiteral(node.expression.right)
@@ -246,7 +250,7 @@ export function checkBash(script) {
         const [name, inline] = arg.startsWith('--') ? arg.slice(2).split(/=(.*)/s) : [aliases.get(arg)];
         if (!name) throw new Error(`Unknown short flag ${arg}.`);
         used.push(name);
-        flags[name] = inline ?? (booleans.has(name) || name === 'help' ? 'true' : argv[++i]);
+        flags[name] = inline ?? (booleans.has(name) || name === 'help' || (positional[0] === 'triggers' && triggerBooleans.has(name)) ? 'true' : argv[++i]);
         if (flags[name] === undefined || flags[name].startsWith('--')) throw new Error(`--${name} needs a value.`);
       } else positional.push(arg);
     }

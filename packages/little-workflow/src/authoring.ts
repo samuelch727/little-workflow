@@ -10,12 +10,14 @@ import type { ToolPermissions } from "./permission.js";
 import type { World } from "./world-port.js";
 import type { WorkflowVersionReuseStrategy } from "./workflow-version-reuse.js";
 import type { RunPlan } from "./run-plan.js";
-import type { HarnessMcpConfig } from "@little-stack/harness";
+import type { KeptWorkflowPlan, WorkflowContent } from "./workflow-content.js";
+import type { HarnessMcpConfig, NamedAgent } from "@little-stack/harness";
 import { normalizeSchema, output as outputBuilder } from "./schema.js";
 import { createToolRegistry, type AiSdkTool, type ToolRegistry } from "./tool-registry.js";
 import { runWorkflow as runWorkflowCore } from "./runtime.js";
 import { fixedPlanPlanner, type FixedPlan } from "./fixed-plan.js";
-import type { LwirWorkflow } from "./lwir.js";
+import type { LwirStep, LwirWorkflow } from "./lwir.js";
+import { workflowAgentDefinitions, type WorkflowAgentRunner } from "./workflow-agents.js";
 
 export { isRunFailedError, RunFailedError } from "./runtime.js";
 export type { FixedPlan } from "./fixed-plan.js";
@@ -104,6 +106,7 @@ export type PlannerConfig = {
 
 export type WorkerConfig = {
   readonly harness?: Harness;
+  readonly agentRunner?: WorkflowAgentRunner;
   readonly skills?: readonly Skill[];
   readonly skillMaxRisk?: SkillRiskLevel;
   readonly skillOidcToken?: SkillOidcToken;
@@ -166,6 +169,7 @@ export type WorkflowDefinition<TInput = unknown, TOutput = unknown> = {
   suggestedInputSchema?: InputSchemaLike<unknown>;
   /** Execution model slots. Empty only for a workflow with a fixed `plan` and no model steps. */
   models: readonly ModelSlot[];
+  agents?: readonly NamedAgent[];
   planner: PlannerConfig;
   worker?: WorkerConfig;
   memory?: MemoryConfig;
@@ -222,6 +226,24 @@ export type RunResult<TOutput = unknown> = RunResultBase & {
 
 /** INTERNAL. A completed run as the runtime builds it; `runWorkflow` adds `plan`. */
 export type UnplannedRunResult<TOutput = unknown> = Omit<RunResult<TOutput>, "plan">;
+
+export type PausedRunResult = RunResultBase & {
+  readonly status: "paused";
+  readonly nextStepPath: string;
+};
+
+/** A suspended step requires an explicit release for its exact step path. */
+export type WorkflowSuspension =
+  | { readonly kind: "time"; readonly until: number }
+  | { readonly kind: "time"; readonly durationMs: number }
+  | { readonly kind: "approval"; readonly message?: string; readonly show?: unknown };
+
+export type BeforeWorkflowStep = (step: {
+  readonly runId: RunId;
+  readonly step: LwirStep;
+  readonly stepPath: string;
+  readonly suspension?: WorkflowSuspension;
+}) => "continue" | "pause" | "release" | Promise<"continue" | "pause" | "release">;
 
 export type FailedRunResult = RunResultBase & {
   status: "failed";
@@ -294,6 +316,8 @@ export type RunWorkflowOptions = {
   /** How this run started, recorded on its `RunStarted` event. Child runs record `parentRunId` instead. */
   readonly trigger?: RunTrigger;
   readonly workflowVersionReuseStrategy?: WorkflowVersionReuseStrategy;
+  /** Execute a published plan without invoking the planner. */
+  readonly plan?: KeptWorkflowPlan;
   /**
    * Receives step lifecycle progress after runtime StepScheduled,
    * StepAttemptStarted, StepFailed, and StepCompleted events are recorded.
@@ -306,10 +330,16 @@ export type RunWorkflowOptions = {
   readonly permissions?: ToolPermissions;
 };
 
+/** Opt into a run that can return a paused result between steps. */
+export type PausableRunWorkflowOptions = RunWorkflowOptions & {
+  readonly beforeStep: BeforeWorkflowStep;
+};
+
 /** The internal request built by the public runWorkflow call. */
 export type RunWorkflowRequest<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget> =
   Omit<RunWorkflowOptions, "world"> & {
     world: LocalWorld;
+    readonly beforeStep?: BeforeWorkflowStep;
     workflows: TWorkflow;
     input: NoInfer<InferWorkflowInput<TWorkflow>>;
   };
@@ -324,7 +354,7 @@ export type RuntimeOptions = {
 type WorkflowDefinitionInput = {
   id: string;
   description?: string;
-  /** Rules the runtime adds, word for word, to the system prompt of every `ai.generate` step. */
+  /** Rules the runtime adds, word for word, to the instructions of every `ai.generate` and `agent.run` step. */
   policy?: string;
   /** Human-readable label for runs of this workflow. Defaults to the workflow id if not set. */
   label?: string;
@@ -333,6 +363,7 @@ type WorkflowDefinitionInput = {
   outputSchema?: unknown;
   suggestedInputSchema?: unknown;
   models: readonly ModelSlot[];
+  agents?: readonly NamedAgent[];
   planner: PlannerConfig;
   worker?: WorkerConfig;
   memory?: MemoryConfig;
@@ -492,7 +523,7 @@ export type DefineWorkflowInput = {
   readonly description?: string;
   /**
    * Rules every model step must follow, such as a lending policy. The runtime adds this text, word
-   * for word, to the system prompt of every `ai.generate` step, whoever wrote the plan. The planner
+   * for word, to the instructions of every `ai.generate` and `agent.run` step, whoever wrote the plan. The planner
    * sees it too, and a changed policy sends a saved plan back to the planner for review.
    */
   readonly policy?: string;
@@ -511,6 +542,8 @@ export type DefineWorkflowInput = {
    * `[model(fast, { id: "fast" }), model(deep, { id: "deep" })]`. Use `model` for one.
    */
   readonly models?: readonly unknown[];
+  /** Named definitions available to agent.run steps. */
+  readonly agents?: readonly NamedAgent[];
   /**
    * The planner: a bare model, a `model(...)` slot, or a full `PlannerConfig` (system prompt,
    * skills, custom harness, outer-loop `supervise`). Defaults to the first model.
@@ -537,6 +570,7 @@ export type DefineWorkflowInput = {
 };
 
 const inlineToolRegistryByWorkflow = new WeakMap<object, ToolRegistry>();
+const keptPlanByWorkflow = new WeakMap<object, KeptWorkflowPlan>();
 
 function definitionPolicy(options: DefineWorkflowInput): string {
   if (typeof options.policy !== "string" || options.policy.trim().length === 0) {
@@ -553,6 +587,7 @@ export function inlineToolRegistryFor(workflow: object): ToolRegistry | undefine
 /** A workflow authored via {@link defineWorkflow}: the full definition plus a typed `run` method. */
 export type DefinedWorkflow<TInput = unknown, TOutput = unknown> = WorkflowDefinition<TInput, TOutput> & {
   /** Sugar for `runWorkflow(workflow, input, options)`: the same options and result. */
+  run(input: TInput, options: PausableRunWorkflowOptions): Promise<RunResult<TOutput> | PausedRunResult>;
   run(input: TInput, options?: RunWorkflowOptions): Promise<RunResult<TOutput>>;
 };
 
@@ -577,8 +612,11 @@ export function defineWorkflow<const TDefinition extends DefineWorkflowInput>(
 ): DefinedWorkflow<DefineWorkflowInputOf<TDefinition>, DefineWorkflowOutputOf<TDefinition>> {
   const tools = definitionTools(options);
   const models = definitionModelSlots(options);
+  const agents = workflowAgentDefinitions(options.agents);
   const base = {
     id: options.id,
+    models,
+    ...(agents.length === 0 ? {} : { agents }),
     ...(options.description === undefined ? {} : { description: options.description }),
     ...(options.policy === undefined ? {} : { policy: definitionPolicy(options) }),
     ...(options.label === undefined ? {} : { label: options.label }),
@@ -588,7 +626,6 @@ export function defineWorkflow<const TDefinition extends DefineWorkflowInput>(
   };
   const normalized: WorkflowDefinitionInput = {
     ...base,
-    models,
     planner: definitionPlanner(options, base, models),
     ...(options.worker === undefined ? {} : { worker: options.worker }),
     ...(options.memory === undefined ? {} : { memory: options.memory }),
@@ -613,6 +650,38 @@ export function defineWorkflow<const TDefinition extends DefineWorkflowInput>(
     DefineWorkflowInputOf<TDefinition>,
     DefineWorkflowOutputOf<TDefinition>
   >;
+}
+
+/**
+ * Make an SDK definition from a LittleDB workflow version. The host binds model and tool
+ * implementations and applies the content's resource limits.
+ */
+export function workflowFromContent(content: WorkflowContent, options: {
+  readonly id?: string;
+  readonly resolveModel?: (modelId: string, slotId: string) => unknown;
+  readonly tools?: ToolRegistry;
+} = {}): DefinedWorkflow & { readonly content: WorkflowContent } {
+  const resolveModel = options.resolveModel ?? ((modelId: string) => modelId);
+  const plan = content.plan;
+  const manifest = plan?.lock.capabilityManifest as { readonly models?: readonly {
+    readonly slotId: string;
+    readonly metadata?: ModelSelectionMetadata;
+  }[] } | undefined;
+  const slots = manifest?.models?.length ? manifest.models : [{ slotId: "default", metadata: { id: "default" } }];
+  const workflow = defineWorkflow({
+    id: options.id ?? plan?.lwir.metadata.name ?? "workflow",
+    description: content.goal,
+    ...(content.instructions?.trim() ? { policy: content.instructions } : {}),
+    input: content.input,
+    output: outputBuilder.json({ schema: content.output }),
+    models: slots.map(slot => model(resolveModel(content.models.default, slot.slotId), slot.metadata)),
+    ...(content.models.planner === undefined ? {} : {
+      planner: resolveModel(content.models.planner, "planner"),
+    }),
+    tools: options.tools ?? plan?.lwir.permissions?.tools,
+  });
+  if (plan !== undefined) keptPlanByWorkflow.set(workflow, plan);
+  return Object.assign(workflow, { content });
 }
 
 function definitionModelSlots(options: DefineWorkflowInput): readonly ModelSlot[] {
@@ -726,15 +795,16 @@ function isOutputModeInput(value: unknown): value is LooseOutputModeInput {
 export function buildRunWorkflowOptions<TWorkflow extends AnyAuthoredWorkflow>(
   workflow: TWorkflow,
   input: InferWorkflowInput<TWorkflow>,
-  options?: RunWorkflowOptions,
+  options?: RunWorkflowOptions | PausableRunWorkflowOptions,
 ): RunWorkflowRequest<TWorkflow> {
-  const { world, tools, ...rest } = options ?? {};
+  const { world, tools, plan = keptPlanByWorkflow.get(workflow), ...rest } = options ?? {};
   const resolvedTools = tools ?? inlineToolRegistryFor(workflow);
   return {
     world: world ?? localWorld(),
     workflows: workflow,
     input,
     ...(resolvedTools === undefined ? {} : { tools: resolvedTools }),
+    ...(plan === undefined ? {} : { plan }),
     ...rest,
   } as RunWorkflowRequest<TWorkflow>;
 }
@@ -744,11 +814,21 @@ export function buildRunWorkflowOptions<TWorkflow extends AnyAuthoredWorkflow>(
  * `options.tools` to the tools declared on the workflow; `workflow.run(input, options)` is the same
  * call. A failed run throws {@link RunFailedError}; test for it with `isRunFailedError(error)`.
  */
-export async function runWorkflow<TWorkflow extends AnyAuthoredWorkflow>(
+export function runWorkflow<TWorkflow extends AnyAuthoredWorkflow>(
+  workflow: TWorkflow,
+  input: InferWorkflowInput<TWorkflow>,
+  options: PausableRunWorkflowOptions,
+): Promise<RunResult<InferWorkflowOutput<TWorkflow>> | PausedRunResult>;
+export function runWorkflow<TWorkflow extends AnyAuthoredWorkflow>(
   workflow: TWorkflow,
   input: InferWorkflowInput<TWorkflow>,
   options?: RunWorkflowOptions,
-): Promise<RunResult<InferWorkflowOutput<TWorkflow>>> {
+): Promise<RunResult<InferWorkflowOutput<TWorkflow>>>;
+export async function runWorkflow<TWorkflow extends AnyAuthoredWorkflow>(
+  workflow: TWorkflow,
+  input: InferWorkflowInput<TWorkflow>,
+  options?: RunWorkflowOptions | PausableRunWorkflowOptions,
+): Promise<RunResult<InferWorkflowOutput<TWorkflow>> | PausedRunResult> {
   if (Array.isArray(workflow)) {
     throw new TypeError(
       "runWorkflow runs one workflow. Compose several with asHarnessWorkflow + createHarness({ workflows }).",
@@ -760,7 +840,7 @@ export async function runWorkflow<TWorkflow extends AnyAuthoredWorkflow>(
     );
   }
   return runWorkflowCore(buildRunWorkflowOptions(workflow, input, options)) as Promise<
-    RunResult<InferWorkflowOutput<TWorkflow>>
+    RunResult<InferWorkflowOutput<TWorkflow>> | PausedRunResult
   >;
 }
 

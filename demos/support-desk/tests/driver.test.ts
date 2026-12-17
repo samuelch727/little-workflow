@@ -214,7 +214,7 @@ describe("--dataset", () => {
 });
 
 describe("--worker", () => {
-  it("runs the version it is handed on the item, traces the run, and completes it with scores", async () => {
+  it.each(["safe", "legacy"])("runs a %s claim with the candidate, trace and scores", async (mode) => {
     const gate = JSON.parse(readFileSync(join(DEMO_ROOT, "experiment", "gate-truth.json"), "utf8")).scenarios;
     const g01 = gate.find((scenario: any) => scenario.id === "g01");
     const { turns, ...truth } = g01;
@@ -227,6 +227,7 @@ describe("--worker", () => {
       itemId: "itm_g01",
       versionId: "ver_002",
       repetition: 0,
+      ...(mode === "safe" ? { tools: "safe" } : {}),
       leaseUntil: new Date(Date.now() + 600_000).toISOString(),
       subject: { kind: "harness", slug: "support-desk-test" },
       version: { id: "ver_002", number: 2, content: { system: instructions, model: "deepseek-v4-flash" }, externalId: null },
@@ -250,6 +251,16 @@ describe("--worker", () => {
         }),
       },
     ]);
+    if (mode === "safe") {
+      expect(stub.completions[0]?.body.toolStubs).toEqual({ stubbedToolCalls: 0, unmarkedTools: [] });
+      const episodes = join(DEMO_ROOT, ".episodes");
+      const isolated = readdirSync(episodes).filter((name) => name.startsWith("worker-"))
+        .flatMap((dir) => readdirSync(join(episodes, dir)).filter((name) => name.startsWith("eval-")).map((name) => join(episodes, dir, name)));
+      expect(isolated).toHaveLength(1);
+      expect(readFileSync(join(isolated[0]!, "actions.jsonl"), "utf8")).toContain("refund_order");
+    } else {
+      expect(stub.completions[0]?.body).not.toHaveProperty("toolStubs");
+    }
     const traces = stub.ingests.flatMap((batch) => batch.traces ?? []);
     expect(traces[0]).toMatchObject({ id: "exp_run_1", kind: "experiment", experimentId: "exp_1", versionId: "ver_002", datasetItemId: "itm_g01", environment: "experiment" });
   }, 120_000);

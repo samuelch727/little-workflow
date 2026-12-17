@@ -1,5 +1,5 @@
 import type { UIMessage } from "ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolveLocalHostPaths } from "../local-host/paths.js";
 import { LocalSessionStore } from "../local-host/session-store.js";
 import { withTempDir } from "../test/temp.js";
@@ -7,6 +7,23 @@ import { resolveTraceOptions } from "../trace/options.js";
 import { stageChatMessages } from "./stage-message.js";
 
 describe("stageChatMessages", () => {
+  it("leaves URL-only attachments outside the staging hook", async () => {
+    await withTempDir(async dir => {
+      const session = await new LocalSessionStore(resolveLocalHostPaths({ dataDir: dir }, dir)).getOrCreate({ id: "chat" });
+      const stageMessage = vi.fn(async () => ({}));
+      const result = await stageChatMessages({
+        messages: [{ id: "file", role: "user", parts: [
+          { type: "file", mediaType: "application/pdf", url: `littledb-file:${"a".repeat(64)}` },
+        ] }],
+        session,
+        files: session.files,
+        chat: { stageMessage },
+      });
+      expect(stageMessage).not.toHaveBeenCalled();
+      expect(result).toEqual({ notices: [], stagedMessageIds: [], stripStagedFileParts: false });
+    });
+  });
+
   it("stages file parts from raw UIMessage input once by default", async () => {
     await withTempDir(async (dir) => {
       const hostPaths = resolveLocalHostPaths({ dataDir: dir }, dir);

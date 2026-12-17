@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineWorkflow, localWorld, model, runWorkflow } from "@little-stack/workflow";
 import { MockLanguageModelV3 } from "ai/test";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createLittleDB } from "../client.js";
 import type { ClaimedRun } from "../contract.js";
@@ -102,6 +102,26 @@ async function dataDir() {
 }
 
 describe("workflowEvalWorker", () => {
+  it.each(["workflow", "agent workflow"])("refuses two safe claims in an unconfigured %s worker", async (kind) => {
+    const fake = fakeLittleDB();
+    fake.pendingRuns.push(claimed(1, V1, { tools: "safe" }), claimed(2, V1, { tools: "safe" }));
+    const onError = vi.fn();
+    const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch, onError });
+    const run = vi.fn(async () => ({}));
+    const world = vi.fn(() => { throw new Error("world must not be created"); });
+    const grade = vi.fn();
+    const options = { run, world, grade, concurrency: 2 };
+    const worker = kind === "workflow" ? db.workflowEvalWorker({ ...options, workflow: "support.triage" })
+      : db.agentWorkflowEvalWorker({ ...options, harness: "support", handles: ["support.triage"] });
+    expect(await worker.runOnce()).toEqual({ claimed: 2, completed: 0, failed: 2 });
+    expect(world).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(grade).not.toHaveBeenCalled();
+    const message = 'This eval worker does not run safe experiments. Set safeRuns on the worker once its run changes nothing outside a safe run, or create the experiment with tools: "live".';
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error(message), { operation: "worker.run" });
+    expect(fake.completions.map(({ body }) => body)).toMatchObject([{ error: message }, { error: message }]);
+  });
+
   it("runs each version's content on the item in a traced World, and grades the output", async () => {
     const fake = fakeLittleDB();
     fake.pendingRuns.push(claimed(1, V1), claimed(2, V2));
@@ -198,6 +218,7 @@ describe("agentWorkflowEvalWorker", () => {
       experimentId: "exp_a",
       traceId: "trc_a",
       repetition: 0,
+      tools: "safe",
       leaseUntil: new Date(Date.now() + 60_000).toISOString(),
       subject: { kind: "workflow", slug: "refund_check" },
       version: { id: "ver_proposed", number: 2, content: { ...definition, policy: "Refuse refunds after 30 days." } },
@@ -206,6 +227,7 @@ describe("agentWorkflowEvalWorker", () => {
     const seen: unknown[] = [];
     const worker = db.agentWorkflowEvalWorker({
       harness: "support",
+      safeRuns: true,
       world: () => ({
         appendEvent: async (runId: string, event: { readonly type: string; readonly payload: Readonly<Record<string, unknown>> }) => ({
           runId,
@@ -214,18 +236,20 @@ describe("agentWorkflowEvalWorker", () => {
           payload: event.payload,
         }),
       }),
-      run: async ({ definition: proposed, input, world, handle }) => {
-        seen.push(proposed.policy, input, handle);
+      run: async ({ definition: proposed, input, world, handle, tools }) => {
+        seen.push(proposed.policy, input, handle, tools);
         await world.appendEvent("wf_run", { type: "RunStarted", payload: { input } });
-        return { output: { refundable: false } };
+        return { output: { refundable: false }, toolStubs: { stubbedToolCalls: 1, unmarkedTools: ["lookup_order"] } };
       },
       grade: ({ output, expected }) => [{ name: "correct", value: JSON.stringify(output) === JSON.stringify(expected) ? 1 : 0 }],
     });
     expect(await worker.runOnce()).toEqual({ claimed: 1, completed: 1, failed: 0 });
-    expect(seen).toEqual(["Refuse refunds after 30 days.", { orderId: "o_1" }, "refund_check"]);
+    expect(seen).toEqual(["Refuse refunds after 30 days.", { orderId: "o_1" }, "refund_check", "safe"]);
     const claim = fake.requests.find((r) => r.path === "/v1/worker/claim");
     expect(claim?.body).toMatchObject({ subjects: ["workflow:refund_check"] });
-    expect(fake.completions[0]?.body).toMatchObject({ scores: [{ name: "correct", value: 1 }] });
+    expect(fake.completions[0]?.body).toMatchObject({
+      scores: [{ name: "correct", value: 1 }], toolStubs: { stubbedToolCalls: 1, unmarkedTools: ["lookup_order"] },
+    });
     expect(fake.traces.get("trc_a")).toMatchObject({ workflow: "refund_check", workflowOrigin: "agent", harness: "support", environment: "experiment" });
   });
 });

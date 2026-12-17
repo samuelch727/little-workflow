@@ -1,0 +1,8 @@
+{
+  "schema": "feedback-request",
+  "body": {
+    "traceId": "trace_test_1",
+    "revision": 2,
+    "thumbs": "up"
+  }
+}

@@ -50,6 +50,7 @@ export type { ResolveSkillsOptions, ResolvedSkillDescriptor } from "../skills.js
 
 // ── Runtime and compiler ──────────────────────────────────────────────────────
 export {
+  authoredWorkflowOutputSchema,
   executeWorkflowVersion,
   runWorkflowCycle,
   RuntimeMaxVisitsError,

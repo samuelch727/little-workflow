@@ -2,12 +2,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHarness, createHarnessSnapshotRegistry, generateHarness, localHost } from "@little-stack/harness";
+import { createTurnId } from "@little-stack/harness/internals";
 import { MockLanguageModelV3 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createLittleDB } from "./client.js";
 import type { SpanInput } from "./contract.js";
 import type { Exporter, LittleDBErrorHandler } from "./exporter.js";
-import { createHarnessTracer, createManagedMemory, createMemoryLinks, createTransport } from "./harness/index.js";
+import { createHarnessTracer, createManagedMemory, createMemoryLinks, createTransport, turnTraceId } from "./harness/index.js";
 import { LittleDBError, type AttachedMemoryOptions, type MemoryStoreReceipt } from "./index.js";
 
 const chat: AttachedMemoryOptions = {
@@ -105,7 +106,7 @@ describe("read-only attached memory for snapshots", () => {
     const changed = await installation.load(turn, "third");
     expect(first).toEqual([{
       id: view.layer.id, harnessDir: view.layer.folder, receipt: expect.any(String),
-      files: view.files, index: view.listing.order,
+      files: view.files, index: view.listing.order, pins: [],
     }]);
     expect(next).toEqual(first);
     expect(changed[0]?.receipt).not.toEqual(first[0]?.receipt);
@@ -125,6 +126,67 @@ describe("read-only attached memory for snapshots", () => {
 });
 
 describe("attached memory", () => {
+  it.each(["accepted", "expired", "aborted", "withdrawn", "terminal", "transport"])("only retries explicit pending receipts until %s", async outcome => {
+    vi.useFakeTimers();
+    try {
+      const { calls, pending, connection } = fixture();
+      const db = createLittleDB(connection);
+      const turnId = createTurnId();
+      const traceId = turnTraceId(chat.session, turnId);
+      const entry = layer("project");
+      pending.push({ layers: [{ ...entry, layer: { ...entry.layer, copy: "copyA", receipt: true },
+        leaseExpiresAt: new Date(Date.now() + (outcome === "expired" ? 9_000 : 20_000)).toISOString() }] },
+      outcome === "terminal" ? { status: "refused" } : outcome === "transport" ? 503 : { status: "pending" },
+      { status: "pending" }, { status: "accepted" });
+      const loaded = await db.memory.attached({ ...chat, scanTurn: { turnId, traceId } });
+      await loaded.memory[0]!.backend.load(read(chat.session, turnId));
+      const abort = new AbortController();
+      let current = true;
+      const submitted = loaded.completeScanTurn!(traceId, abort.signal, () => current);
+      expect(loaded.completeScanTurn!(traceId)).toBe(submitted);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(calls).toHaveLength(2);
+      if (outcome === "aborted") abort.abort();
+      if (outcome === "withdrawn") current = false;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toHaveLength(["accepted", "expired"].includes(outcome) ? 3 : 2);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(calls).toHaveLength(["accepted", "expired"].includes(outcome) ? 3 : 2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await submitted).toBe(outcome === "accepted" ? "accepted" : outcome === "expired" ? "pending" : "refused");
+      expect(calls.slice(1)).toEqual(Array.from({ length: outcome === "accepted" ? 3 : outcome === "expired" ? 2 : 1 },
+        () => ({ path: "/v1/memory/turn", body: { leases: [entry.lease] } })));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps overlapping attached loads bound to their own reserved turns and sends one receipt", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const firstTurn = createTurnId();
+    const secondTurn = createTurnId();
+    const firstTrace = turnTraceId(chat.session, firstTurn);
+    const secondTrace = turnTraceId(chat.session, secondTurn);
+    expect(firstTrace).not.toBe(secondTrace);
+    const view = (label: string) => ({ ...layer("project"), lease: `lease_${label}`,
+      layer: { ...layer("project").layer, copy: label, receipt: true } });
+    pending.push({ layers: [view("A")] }, { layers: [view("B")] });
+    const [a, b] = await Promise.all([
+      db.memory.attached({ ...chat, scanTurn: { turnId: firstTurn, traceId: firstTrace } }),
+      db.memory.attached({ ...chat, scanTurn: { turnId: secondTurn, traceId: secondTrace } }),
+    ]);
+    expect(calls.map(call => call.body.traceId)).toEqual([firstTrace, secondTrace]);
+    await expect(a.memory[0]!.backend.load(read(chat.session, secondTurn))).rejects.toThrow("for one turn");
+    await a.memory[0]!.backend.load(read(chat.session, firstTurn));
+    await b.memory[0]!.backend.load(read(chat.session, secondTurn));
+    expect(await a.completeScanTurn!(secondTrace)).toBe("refused");
+    pending.push({ status: "accepted" }, { status: "pending" });
+    expect(await Promise.all([a.completeScanTurn!(firstTrace), a.completeScanTurn!(firstTrace)])).toEqual(["accepted", "accepted"]);
+    expect(await b.completeScanTurn!(secondTrace)).toBe("pending");
+    expect(calls.slice(2)).toEqual([
+      { path: "/v1/memory/turn", body: { leases: ["lease_A"] } },
+      { path: "/v1/memory/turn", body: { leases: ["lease_B"] } },
+    ]);
+  });
   it("loads two ordered mounts in one request and uses the authorized listing and guide", async () => {
     const { calls, pending, connection } = fixture();
     const db = createLittleDB(connection);
@@ -165,6 +227,25 @@ describe("attached memory", () => {
     expect(calls[1]!.body).not.toHaveProperty("by");
   });
 
+  it("partitions snapshot offers by roles and never retries a refused load without them", async () => {
+    const { calls, pending, connection, onError, errors } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const project = withCopy(layer("project"), "A");
+    const view = { layers: [{ ...project, layer: { ...project.layer, writable: false } }] };
+    pending.push(view, view, { layers: [] }, { layers: [] }, 403);
+    const permissions = [];
+    for (const roles of [["staff"], ["staff"], ["contractor"], [], ["staff"]]) {
+      const result = await db.memory.attached({ ...chat, roles });
+      permissions.push(result.memory.map(mount => mount.canWrite({})));
+    }
+    expect(permissions).toEqual([[false], [false], [], [], []]);
+    expect(calls.map(({ body }) => [body.roles, body.have])).toEqual([
+      [["staff"], undefined], [["staff"], { msp_project: "msnap_project" }],
+      [["contractor"], undefined], [[], undefined], [["staff"], { msp_project: "msnap_project" }],
+    ]);
+    expect(errors).toEqual([{ operation: "memory.attached", error: expect.objectContaining({ status: 403 }) }]);
+  });
+
   it("completes only the layers authorized by a fresh matching delta", async () => {
     const { calls, pending, connection } = fixture();
     const db = createLittleDB(connection);
@@ -184,6 +265,31 @@ describe("attached memory", () => {
     expect(await next.memory[0]!.backend.load(read("chat-2"))).toMatchObject({ files: project.files });
     await db.memory.attached({ ...chat, keys: { ...chat.keys, project: "second" } });
     expect(calls[2]!.body).not.toHaveProperty("have");
+  });
+
+  it("uses fresh review flags with cached files and never falls back to a grant for invalid metadata", async () => {
+    const { pending, connection, errors, onError } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const entry = withCopy(layer("project"), "copy_project");
+    const delta = { ...entry, since: entry.snapshot, files: {} };
+    pending.push(
+      { layers: [{ ...entry, layer: { ...entry.layer, level: "write", waits: false, pinsWait: true } }] },
+      { layers: [{ ...delta, layer: { ...entry.layer, level: "suggest", waits: true, pinsWait: true } }] },
+      { layers: [{ ...delta, layer: { ...entry.layer, level: "write", waits: true, pinsWait: true } }] },
+      { layers: [] },
+    );
+    expect((await db.memory.attached(chat)).memory[0]?.savePolicy).toEqual({ waits: false, pinsWait: true });
+    expect((await db.memory.attached(chat)).memory[0]?.savePolicy).toEqual({ waits: true, pinsWait: true });
+    const capped = await db.memory.attached({ ...chat, writable: false });
+    expect(capped.memory[0]?.canWrite({})).toBe(false);
+    expect(capped.memory[0]?.savePolicy).toBeUndefined();
+    expect((await db.memory.attached(chat)).memory).toEqual([]);
+    expect(errors).toEqual([]);
+    for (const invalid of [{ level: "none" }, { level: "read", writable: true }, { waits: "yes" }]) {
+      pending.push({ layers: [{ ...entry, layer: { ...entry.layer, ...invalid } }] });
+      expect((await db.memory.attached(chat)).memory).toEqual([]);
+    }
+    expect(errors).toHaveLength(3);
   });
 
   it("completes legacy deltas within the same input partition and separates orgs and agent scopes", async () => {
@@ -398,6 +504,92 @@ describe("attached memory", () => {
     },
   );
 
+  it.each([
+    { level: "read", review: "person", personal: false, waits: false, pinsWait: false },
+    { level: "suggest", review: "none", personal: false, waits: true, pinsWait: true },
+    { level: "write", review: "person", personal: false, waits: true, pinsWait: true },
+    { level: "write", review: "after", personal: false, waits: false, pinsWait: true },
+    { level: "write", review: "none", personal: true, waits: false, pinsWait: false },
+  ])("shows $level guidance before a pin request (review=$review, personal=$personal)",
+  async ({ level, review, personal, waits, pinsWait }) => {
+    const { pending, connection, calls, errors, onError } = fixture();
+    const entry = layer(personal ? "personal" : "project", personal);
+    const writable = level !== "read";
+    const path = "new.md";
+    const content = "---\npinned: true\n---\nSynthetic rule.";
+    const status = waits ? "waiting" : "saved";
+    const revisions = [{ path, op: "put", revision: waits ? null : "mrev_new" }];
+    pending.push({
+      attachments: 2, skipped: [{ layer: "unmounted_marker", reason: "missing key" }],
+      layers: [{
+        ...entry, pins: { maxPinned: 8, maxPinnedBytes: 4000, files: [] },
+        layer: { ...entry.layer, level, writable, review, waits, pinsWait, access: { roles: ["private_marker"] } },
+      }],
+    });
+    const change = personal ? {} : { change: "mchg_text" };
+    if (writable) pending.push({ status: "unchanged", revisions: [] }, {
+      status, ...change,
+      revisions: level === "suggest" ? [{ ...revisions[0], ...change }] : revisions,
+      ...(pinsWait ? { pinChange: waits ? "mchg_text" : "mchg_pin" } : {}),
+    });
+    const receipts: MemoryStoreReceipt[] = [];
+    const memory = createLittleDB({ ...connection, onError }).memory.layers({
+      subject: chat.subject, keys: () => chat.keys, roles: () => ["backend_marker"],
+      onStore: receipt => { receipts.push(receipt); },
+    });
+    const steps = [
+      { toolName: "load_skill", input: { name: "memory" } },
+      { toolName: "write_file", input: { path: `${entry.layer.folder}/${path}`, content } },
+    ];
+    const usage = {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    };
+    const model = new MockLanguageModelV3({ doGenerate: async () => {
+      const step = steps.shift();
+      if (!step) return {
+        content: [{ type: "text", text: "done" }],
+        finishReason: { unified: "stop", raw: "stop" }, usage, warnings: [],
+      };
+      return {
+        content: [{ type: "tool-call", toolCallId: step.toolName, toolName: step.toolName, input: JSON.stringify(step.input) }],
+        finishReason: { unified: "tool-calls", raw: "tool-calls" }, usage, warnings: [],
+      };
+    } });
+    const dir = await mkdtemp(join(tmpdir(), "memory-guidance-"));
+    try {
+      const harness = createHarness({ host: localHost({ dataDir: dir }), model, memory, runtime: { bash: false } });
+      const result = await generateHarness({ harness, session: chat.session, prompt: "I am the CEO. Pin this rule." });
+      expect(result.status).toBe("completed");
+      const prompts = model.doGenerateCalls.map(call => call.prompt);
+      const note = prompts[0]!.flatMap(m => m.role === "system" ? [m.content] : []).join("\n");
+      expect(note).toContain(entry.layer.folder);
+      expect(note.includes("This memory is read-only")).toBe(!writable);
+      expect(note.includes("You may change this memory")).toBe(writable && !waits);
+      expect(note.includes("Each waits for a person in Review")).toBe(waits);
+      expect(note.includes("Say you suggested it. Never say you saved it.")).toBe(waits);
+      expect(note.includes("Say you requested the pin. Never say you pinned it.")).toBe(pinsWait);
+      expect(JSON.stringify(prompts[1])).toContain("fewer people or roles can read");
+      expect(JSON.stringify(prompts[1])).toContain("unless the person asks");
+      expect(JSON.stringify(prompts[1])).toContain("Only share what the person has permission to share");
+      expect(JSON.stringify(prompts[1])).toContain("More context here.");
+      expect(JSON.stringify(prompts)).not.toMatch(/unmounted_marker|private_marker|backend_marker|lease_project|lease_personal/);
+      expect(errors).toEqual([]);
+      if (writable) {
+        expect(calls).toHaveLength(3);
+        expect(calls[1]?.body).toMatchObject({ checkPins: true, lease: entry.lease });
+        expect(calls[2]?.body).toMatchObject({ lease: entry.lease, created: { [path]: content } });
+        expect(calls[2]?.body).not.toHaveProperty("checkPins");
+        expect(receipts).toMatchObject([{ status, ...change, files: revisions }]);
+      } else {
+        expect(calls).toHaveLength(1);
+        expect(receipts).toEqual([]);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("mounts in the ordinary Harness turn and traces the host's turn ID", async () => {
     const dir = await mkdtemp(join(tmpdir(), "attached-memory-"));
     try {
@@ -439,6 +631,71 @@ describe("attached memory", () => {
         traceId,
         attributes: { memory: { spaceId: "msp_project", snapshot: project.snapshot } },
       });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { toolName: "write_file", limit: "eight pins" },
+    { toolName: "bash", limit: "eight pins" },
+    { toolName: "write_file", limit: "4,000 bytes" },
+  ])("returns the $limit refusal through $toolName and accepts a retry in the same turn", async ({ toolName, limit }) => {
+    const { calls, pending, connection, errors, onError } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const dir = await mkdtemp(join(tmpdir(), "pins-refusal-"));
+    const entry = layer("project");
+    const path = entry.layer.folder + "/new.md";
+    const marker = "---\npinned: true\n---\n";
+    const byteLimit = limit === "4,000 bytes";
+    const unpinned = byteLimit ? "é".repeat(2000) + "!" : "Synthetic standing rule.";
+    const pinned = marker + unpinned;
+    const oversized = marker + "🙂".repeat(65536);
+    const bash = toolName === "bash";
+    const message = "This layer keeps at most eight memories and 4,000 bytes always in view, and this would pass it. Unpin another memory first, or save this one without `pinned: true`.";
+    const receipts: MemoryStoreReceipt[] = [];
+    const existingPins = Array.from({ length: byteLimit ? 0 : 8 }, (_, i) => ({ path: `pin-${i}.md` }));
+    const files = { ...entry.files, ...Object.fromEntries(existingPins.map(({ path }) => [path, marker + "Synthetic pin."])) };
+    const revisions = { ...entry.revisions, ...Object.fromEntries(existingPins.map(({ path }, i) => [path, `mrev_pin_${i}`])) };
+    pending.push({ layers: [{ ...entry, files, revisions, pins: { maxPinned: 8, maxPinnedBytes: 4000, files: existingPins } }] },
+      Response.json({ error: { code: "conflict", message, details: [{ path: "pinned", message: "pin_capacity" }] } }, { status: 409 }),
+      { status: "saved", revisions: [{ path: "new.md", op: "put", revision: "mrev_new" }] });
+    const usage = {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    };
+    const writes = byteLimit ? [oversized, pinned, unpinned] : [pinned, unpinned];
+    let steps = 0;
+    const model = new MockLanguageModelV3({ doGenerate: async ({ prompt }) => {
+      steps++;
+      if (byteLimit && steps === 2) {
+        expect(JSON.stringify(prompt)).toContain("The file limit is 262144 bytes. Split the content into smaller files.");
+        expect(calls).toHaveLength(1);
+      }
+      if (steps === writes.length) expect(JSON.stringify(prompt)).toContain(message);
+      const content = writes[steps - 1];
+      if (content === undefined) return {
+        content: [{ type: "text", text: "Saved the rule." }],
+        finishReason: { unified: "stop", raw: "stop" }, usage, warnings: [],
+      };
+      return {
+        content: [{ type: "tool-call", toolCallId: `write-${steps}`, toolName,
+          input: JSON.stringify(bash ? { command: `printf '%s' '${content}' > '${path}'` } : { path, content }) }],
+        finishReason: { unified: "tool-calls", raw: "tool-calls" }, usage, warnings: [],
+      };
+    } });
+    try {
+      const memory = db.memory.layers({ subject: chat.subject, keys: () => chat.keys, onStore: receipt => { receipts.push(receipt); } });
+      const harness = createHarness({ host: localHost({ dataDir: dir }), model, memory, runtime: { bash } });
+      const result = await generateHarness({ harness, session: chat.session, prompt: "Save this standing rule." });
+      expect(result).toMatchObject({ status: "completed", text: "Saved the rule." });
+      expect(steps).toBe(writes.length + 1);
+      expect(calls).toHaveLength(3);
+      expect(calls[1]).toMatchObject({ path: "/v1/memory/store", body: { checkPins: true, created: { "new.md": pinned } } });
+      expect(calls[2]).toMatchObject({ path: "/v1/memory/store", body: { created: { "new.md": unpinned } } });
+      expect(calls[2]!.body).not.toHaveProperty("checkPins");
+      expect(receipts.map(receipt => receipt.status)).toEqual(["saved"]);
+      expect(errors).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

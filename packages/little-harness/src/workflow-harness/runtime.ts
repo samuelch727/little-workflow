@@ -1,5 +1,6 @@
 import { tool } from "ai";
 import { z } from "zod";
+import { withEffect } from "../tool-effects.js";
 import type {
   HarnessSandbox,
   HarnessRuntimeMount,
@@ -18,7 +19,6 @@ const workflowShellInputSchema = z.object({
   cmd: z.string().optional(),
   command: z.string().optional(),
   cwd: z.string().optional(),
-  timeoutMs: z.number().optional(),
 }).refine((input) => input.command !== undefined || input.cmd !== undefined, {
   message: "Either cmd or command is required.",
 });
@@ -49,8 +49,9 @@ export async function createWorkflowRuntime(
         ...runtime.systemHints(hintOptions),
       ];
     },
-    shellTool() {
-      return tool({
+    shellTool(tasks) {
+      const scopedShell = tasks === undefined ? shell : runtime.shellTool(tasks);
+      return withEffect(tool({
         description: "Run a bash command inside the Workflow harness filesystem.",
         inputSchema: workflowShellInputSchema,
         execute: async (input, executeOptions) => {
@@ -59,20 +60,16 @@ export async function createWorkflowRuntime(
             throw new Error("Either cmd or command is required.");
           }
 
-          const shellInput: { command: string; cwd?: string; timeoutMs?: number } = { command };
+          const shellInput: { command: string; cwd?: string } = { command };
           if (input.cwd !== undefined) {
             shellInput.cwd = input.cwd;
           }
-          if (input.timeoutMs !== undefined) {
-            shellInput.timeoutMs = input.timeoutMs;
-          }
-
-          if (!shell.execute) {
+          if (!scopedShell.execute) {
             throw new Error("Workflow runtime shell tool is not executable.");
           }
-          return shell.execute(shellInput, executeOptions as never);
+          return scopedShell.execute(shellInput, executeOptions as never);
         },
-      });
+      }), "write");
     },
   };
 }

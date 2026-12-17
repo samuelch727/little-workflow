@@ -1,29 +1,38 @@
+import { readFile } from "node:fs/promises";
 import { CliError } from "./auth.js";
 import { NAME_PATTERN } from "../agents/protocol.js";
 
 export const modelLimitsUsage = "models limits [--json]";
 export const modelLimitUsage = "models limit <provider/model> [--context <tokens|auto>] [--output <tokens|auto>]";
 export const contextUsage = "context [--agent <name>] [--json]";
-export const contextSetUsage = "context set [--agent <name>] [--compress-at <tokens|N%>] [--keep <tokens>] [--summaries on|off] [--max-summary-cost <usd>] [--max-output <tokens|none>] [--off|--inherit]";
+export const contextSetUsage = "context set [--agent <name>] [--compress-at <tokens|N%>] [--prepare-at <tokens|N%|off>] [--keep <tokens>] [--summaries on|off] [--summary-model <id|same>] [--summary-instructions <text|none> | --summary-instructions-file <path>] [--max-summary-cost <usd>] [--max-output <tokens|none>] [--off|--inherit]";
 
 const helpText = {
   [modelLimitsUsage]: "Show each allowed model's context window, output limit, and sources.",
   [modelLimitUsage]: "Set at least one model limit. Use auto to clear that override.",
   [contextUsage]: "Show the project or agent context policy, output cap, and their sources.",
-  [contextSetUsage]: "Change the named settings. Use --off to turn compression off, --inherit alone to clear the policy and output cap, or --max-output none to clear only the project output cap.",
+  [contextSetUsage]: [
+    "Change the named settings. Use --off to turn compression off, --inherit alone to clear the policy and output cap, or --max-output none to clear only the project output cap.",
+    "Use --prepare-at off to disable early preparation. Agents with MCP servers currently summarize only at the compression point.",
+    "Use --summary-model same for the agent's own model. A summary model ID must be on the project's model list and available to the organization. If the gateway refuses it at runtime (for example, if the cell does not offer Claude on credits), the agent's own model writes the summary.",
+    "Use --summary-instructions none to clear extra instructions, or --summary-instructions-file to read them from a UTF-8 file. Instructions can be up to 4,000 characters.",
+  ].join("\n"),
 };
 
 export const contextSettingsHelp = (usage: keyof typeof helpText) =>
   `Usage: littledb ${usage}\n${helpText[usage]}`;
 
 type Flags = Record<string, string>;
-type Request = <T>(flags: Flags, method: string, path: string, body?: unknown) => Promise<T>;
+type Request = <T>(flags: Flags, method: string, path: string, body?: unknown, options?: { errorDetails?: boolean }) => Promise<T>;
 type Output = (line: string) => void;
 
 type Compression = {
   compressAt?: number | string;
+  prepareAt?: number | string | false;
   keepRecentTokens?: number;
   summaries?: boolean;
+  summaryModel?: string;
+  summaryInstructions?: string;
   maxSummaryCostUsdPerChat?: number;
 };
 type ContextPolicy = false | Compression;
@@ -37,6 +46,10 @@ type EffectiveContext = {
   contextFrom: Source;
   maxOutputTokens: number | null;
   maxOutputFrom: Source;
+  prepareAtFrom?: Source;
+  summaryModelFrom?: Source;
+  summaryInstructionsFrom?: Source;
+  preparation?: { tokens: number | false; reason?: "prepare_point_not_below_compress_point" };
 };
 type AgentContext = { agent: ContextSettings; effective: EffectiveContext };
 
@@ -53,6 +66,7 @@ export type ModelSetting = {
 };
 export type ModelSettingsView = {
   settings: (ContextSettings & { agentModels?: { default?: string | null; newModelCheck?: boolean } }) | null;
+  contextSettings?: { effective: EffectiveContext };
   agentModels: { choices: (ModelSetting & { limits?: ModelLimits })[] };
 };
 
@@ -155,13 +169,22 @@ export async function runModelLimits(args: string[], flags: Flags, api: Request,
   out(`Updated model limits for ${id}.`);
 }
 
-function policyUpdates(flags: Flags): Compression {
+function compressionPoint(flag: "compress-at" | "prepare-at", value: string): number | string {
+  if (/^(?:[1-9]\d?(?:\.\d)?|100(?:\.0)?)%$/.test(value)) return value;
+  if (value.endsWith("%")) throw new CliError(`--${flag} needs a percentage from 1% to 100%, with up to one decimal place.`);
+  return tokens(flag, value);
+}
+
+async function policyUpdates(flags: Flags, missingValues: ReadonlySet<string>): Promise<Compression> {
   const updates: Compression = {};
-  const at = flags["compress-at"];
-  if (at !== undefined) {
-    if (/^(?:[1-9]\d?(?:\.\d)?|100(?:\.0)?)%$/.test(at)) updates.compressAt = at;
-    else if (at.endsWith("%")) throw new CliError("--compress-at needs a percentage from 1% to 100%, with up to one decimal place.");
-    else updates.compressAt = tokens("compress-at", at);
+  for (const flag of ["prepare-at", "summary-model", "summary-instructions", "summary-instructions-file"]) {
+    if (missingValues.has(flag)) throw new CliError(`--${flag} needs a value.`);
+  }
+  const compressAt = flags["compress-at"];
+  if (compressAt !== undefined) updates.compressAt = compressionPoint("compress-at", compressAt);
+  const prepareAt = flags["prepare-at"];
+  if (prepareAt !== undefined) {
+    updates.prepareAt = prepareAt === "off" ? false : compressionPoint("prepare-at", prepareAt);
   }
   if (flags.keep !== undefined) updates.keepRecentTokens = tokens("keep", flags.keep, 1000);
   const summaries = flags.summaries;
@@ -177,6 +200,16 @@ function policyUpdates(flags: Flags): Compression {
     }
     updates.maxSummaryCostUsdPerChat = cost;
   }
+  const model = flags["summary-model"];
+  if (model !== undefined) updates.summaryModel = model;
+  const instructions = flags["summary-instructions"];
+  const file = flags["summary-instructions-file"];
+  if (instructions !== undefined && file !== undefined) {
+    throw new CliError("Use either --summary-instructions or --summary-instructions-file.");
+  }
+  // The wire policy uses an optional string. An empty string adds no instructions.
+  if (instructions !== undefined) updates.summaryInstructions = instructions === "none" ? "" : instructions;
+  if (file !== undefined) updates.summaryInstructions = await readFile(file, "utf8");
   return updates;
 }
 
@@ -188,9 +221,13 @@ async function readAgentContext(agent: string, flags: Flags, api: Request): Prom
   return match.context;
 }
 
-async function readProjectContext(flags: Flags, api: Request): Promise<ContextSettings> {
-  const { settings } = await api<ModelSettingsView>(flags, "GET", "/settings");
-  return settings ?? {};
+const showPoint = (point: string | number) => typeof point === "number" ? `${point} tokens` : point;
+
+function showInstructions(instructions: string | undefined): string {
+  if (!instructions) return "none";
+  const characters = Array.from(instructions);
+  const preview = JSON.stringify(characters.slice(0, 80).join(""));
+  return `${preview}${characters.length > 80 ? "…" : ""} (${characters.length} characters)`;
 }
 
 function showContext(effective: EffectiveContext, agent: string | undefined, out: Output) {
@@ -202,17 +239,31 @@ function showContext(effective: EffectiveContext, agent: string | undefined, out
   out(`Compression  ${contextPolicy === false ? "off" : "on"} (${from(contextFrom)})`);
   if (contextPolicy !== false) {
     const { compressAt = "90%", keepRecentTokens, summaries = true, maxSummaryCostUsdPerChat } = contextPolicy;
-    out(`  Compress at     ${typeof compressAt === "number" ? `${compressAt} tokens` : compressAt}`);
+    out(`  Compress at     ${showPoint(compressAt)}`);
     out(`  Keep recent     ${keepRecentTokens === undefined ? "up to 20000 tokens, capped at 25% of the window" : `${keepRecentTokens} tokens`}`);
     out(`  Summaries       ${summaries ? "on" : "off"}`);
     out(`  Summary cost    ${maxSummaryCostUsdPerChat === undefined ? "no cap" : `$${maxSummaryCostUsdPerChat} per chat`}`);
+    const { preparation, prepareAtFrom, summaryModelFrom, summaryInstructionsFrom } = effective;
+    if (preparation) {
+      const { prepareAt, summaryModel, summaryInstructions } = contextPolicy;
+      let point = "off";
+      if (preparation.tokens !== false) {
+        const resolved = showPoint(preparation.tokens);
+        point = typeof prepareAt === "string" ? `${prepareAt} (${resolved})` : resolved;
+      } else if (preparation.reason === "prepare_point_not_below_compress_point") {
+        point = "off (preparation point is at or above compression)";
+      }
+      out(`  Prepare at      ${point} (${from(prepareAtFrom ?? "default")})`);
+      out(`  Summary model   ${summaryModel ?? "same"} (${from(summaryModelFrom ?? "default")})`);
+      out(`  Summary instructions  ${showInstructions(summaryInstructions)} (${from(summaryInstructionsFrom ?? "default")})`);
+    }
   }
   out(`Max output   ${maxOutputTokens === null ? "no limit" : `${maxOutputTokens} tokens`} (${from(maxOutputFrom)})`);
 }
 
-export async function runContext(args: string[], flags: Flags, missingAgent: boolean, api: Request, out: Output): Promise<void> {
+export async function runContext(args: string[], flags: Flags, missingValues: ReadonlySet<string>, api: Request, out: Output): Promise<void> {
   const agent = flags.agent;
-  if (missingAgent || (agent !== undefined && !NAME_PATTERN.test(agent))) {
+  if (missingValues.has("agent") || (agent !== undefined && !NAME_PATTERN.test(agent))) {
     throw new CliError("--agent needs a valid agent name.");
   }
   if (args.length === 0) {
@@ -222,8 +273,9 @@ export async function runContext(args: string[], flags: Flags, missingAgent: boo
       const context = await readAgentContext(agent, flags, api);
       return json ? out(JSON.stringify(context, null, 2)) : showContext(context.effective, agent, out);
     }
-    const { contextPolicy, maxOutputTokens } = await readProjectContext(flags, api);
-    const effective: EffectiveContext = {
+    const { settings, contextSettings } = await api<ModelSettingsView>(flags, "GET", "/settings");
+    const { contextPolicy, maxOutputTokens } = settings ?? {};
+    const effective: EffectiveContext = contextSettings?.effective ?? {
       contextPolicy: contextPolicy ?? {},
       contextFrom: contextPolicy == null ? "default" : "project",
       maxOutputTokens: maxOutputTokens ?? null,
@@ -233,10 +285,13 @@ export async function runContext(args: string[], flags: Flags, missingAgent: boo
   }
 
   if (args.length !== 1 || args[0] !== "set") throw new CliError(`Usage: littledb ${contextUsage} or littledb ${contextSetUsage}`);
-  checkFlags(flags, ["agent", "compress-at", "keep", "summaries", "max-summary-cost", "max-output", "off", "inherit"]);
+  checkFlags(flags, [
+    "agent", "compress-at", "prepare-at", "keep", "summaries", "summary-model", "summary-instructions",
+    "summary-instructions-file", "max-summary-cost", "max-output", "off", "inherit",
+  ]);
   const off = booleanFlag(flags, "off");
   const inherit = booleanFlag(flags, "inherit");
-  const updates = policyUpdates(flags);
+  const updates = await policyUpdates(flags, missingValues);
   const updatePolicy = Object.keys(updates).length > 0;
   const output = flags["max-output"];
   if (output === "none" && agent !== undefined) {
@@ -260,17 +315,18 @@ export async function runContext(args: string[], flags: Flags, missingAgent: boo
   } else if (updatePolicy) {
     // The server replaces the policy object. Only saved fields at this level should carry over.
     const current = agent === undefined
-      ? await readProjectContext(flags, api)
+      ? (await api<ModelSettingsView>(flags, "GET", "/settings")).settings
       : (await readAgentContext(agent, flags, api)).agent;
-    const previous = current.contextPolicy || {};
+    const previous = current?.contextPolicy || {};
     patch.contextPolicy = { ...previous, ...updates };
   }
 
+  // Both routes retain maxOutputTokens when the body omits it.
   if (agent === undefined) {
-    await api(flags, "PATCH", "/settings", patch);
+    await api(flags, "PATCH", "/settings", patch, { errorDetails: true });
     out("Updated project context settings.");
   } else {
-    await api(flags, "PUT", `/subjects/${encodeURIComponent(`harness:${agent}`)}/context`, patch);
+    await api(flags, "PUT", `/subjects/${encodeURIComponent(`harness:${agent}`)}/context`, patch, { errorDetails: true });
     out(`Updated context settings for ${agent}.`);
   }
 }

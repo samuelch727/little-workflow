@@ -10,6 +10,7 @@ import {
 import { validateTraceEvent } from "../trace/validate.js";
 import type { ResolvedDynamicWorkflows } from "../dynamic-workflows/config.js";
 import { createInMemoryOrchestrationServices } from "../local-host/in-memory-orchestration-services.js";
+import { toolEffect } from "../tool-effects.js";
 import type { HarnessSandbox, HarnessSession, ResolvedHarnessConfig } from "../types.js";
 
 // --- Task 8 discovery: how the harness exposes bash to a child run ---
@@ -85,7 +86,7 @@ it("snapshots bash as absent when runtime.bash is false", () => {
 
 async function assembleForTest(opts: {
   dynamic: ResolvedDynamicWorkflows | undefined;
-  agents?: boolean;
+  agentGroups?: boolean;
   taskTools?: boolean;
 }) {
   const config = {
@@ -100,9 +101,9 @@ async function assembleForTest(opts: {
     taskTools: opts.taskTools,
     workflows: [],
     ...(opts.dynamic ? { dynamicWorkflows: opts.dynamic } : {}),
-    ...(opts.agents
+    ...(opts.agentGroups
       ? {
-          agents: resolveAgentGroupsOptions({
+          agentGroups: resolveAgentGroupsOptions({
             launcher: {
               startAgentGroup: async () => { throw new Error("not executed"); },
               watchAgentGroup: async () => { throw new Error("not executed"); },
@@ -136,7 +137,7 @@ async function assembleForTest(opts: {
     baseTools: {},
     session,
     turnId: "turn-11",
-    orchestration: opts.agents ? createInMemoryOrchestrationServices() : undefined,
+    orchestration: opts.agentGroups ? createInMemoryOrchestrationServices() : undefined,
   });
 }
 
@@ -235,6 +236,9 @@ it("offers the agent-defined workflows the registry resolves, and none when it f
     });
 
   const approvedOnly = await assemble((records) => records.filter((r) => r.handle === "approved_one"));
+  expect(Object.fromEntries(Object.keys(approvedOnly.turnTools).map((name) => [name, toolEffect(approvedOnly.turnTools, name)]))).toEqual({
+    define_workflow: "write", run_ad_hoc_plan: "write", search_authored_plans: "read", approved_one: "write",
+  });
   expect(approvedOnly.turnTools).toHaveProperty("approved_one");
   expect(approvedOnly.turnTools).not.toHaveProperty("draft_one");
   expect(approvedOnly.turnTools).toHaveProperty("define_workflow");
@@ -357,8 +361,8 @@ it("roots a turn's workflow stores in the session data dir", async () => {
   expect(seen).toEqual(["/data/sessions/session-lit-44/workflows", "session-lit-44/workflows"]);
 });
 
-it("lists and injects Agent Group tools only when agents is configured", async () => {
-  const configured = await assembleForTest({ dynamic: undefined, agents: true });
+it("lists and injects Agent Group tools only when agentGroups is configured", async () => {
+  const configured = await assembleForTest({ dynamic: undefined, agentGroups: true });
   expect(configured.manifest.agentGroupToolNames).toEqual([
     "cancel_agent_group",
     "join_agent_group",

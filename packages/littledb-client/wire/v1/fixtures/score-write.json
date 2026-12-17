@@ -1,0 +1,46 @@
+{
+  "name": "score-write",
+  "description": "Queue a user score without supplying an id, then flush.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/ingest",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "scores": [
+        {
+          "id": "scr_5f42f4c0b2d3256ec7135d8a4efab606",
+          "traceId": "trace_test_1",
+          "spanId": "span_test_child",
+          "name": "helpful",
+          "value": 0,
+          "source": "user"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "traces": 0,
+      "spans": 0,
+      "scores": 1
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "id": "scr_5f42f4c0b2d3256ec7135d8a4efab606",
+      "stats": {
+        "queued": 0,
+        "sent": 6,
+        "dropped": 0
+      }
+    }
+  }
+}

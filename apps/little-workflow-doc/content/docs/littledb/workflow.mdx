@@ -12,6 +12,14 @@ also sent to LittleDB as a trace. The wrapper is still the inner World: reads,
 artifacts, recovery and replay all go to it, and it stays the source of truth.
 It only watches the events the runtime appends.
 
+
+The workflow run's root span names the declared output shape and any declared
+input shape by hash. This works with a plain `db.tracingWorld`, including when
+content capture is off. Managed workflows can also send the declaration at
+resolve. `versionedHarnessWorkflow` supplies it from the bootstrap definition.
+For a direct `managedWorkflow.prepare()` call, supply the authored definition
+with `workflow` on the managed workflow or on the call.
+
 ## Use
 
 ```ts

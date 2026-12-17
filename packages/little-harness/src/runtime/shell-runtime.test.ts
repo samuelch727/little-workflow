@@ -3,6 +3,117 @@ import { expect, it } from "vitest";
 import { createShellRuntime } from "./shell-runtime.js";
 import { resolveTraceOptions } from "../trace/options.js";
 import type { FileWriter, HarnessEventInput } from "../types.js";
+import { createInMemoryOrchestrationServices } from "../local-host/in-memory-orchestration-services.js";
+import { createTaskControlTools } from "../tasks/control-tools.js";
+import { createDeadlineSweeper } from "../execution/deadline-sweeper.js";
+import { createInTurnShellTaskScope, createShellTaskScope } from "./shell-tasks.js";
+import type { ShellCommandResult } from "./shell-runtime.js";
+
+const commandResult = { stdout: "done\n", stderr: "", exitCode: 0 };
+
+function commandFixture(capMs = 2_000) {
+  const sessionId = "session";
+  const services = createInMemoryOrchestrationServices();
+  const tasks = createShellTaskScope({ sessionId, sessionDataDir: "/test/session", services });
+  const controls = createTaskControlTools({
+    sessionId, originTurnId: "turn", ledger: services.tasks, wakeups: services.wakeups,
+    results: services.results, modelFacingSafeOnly: true, shellOnly: true, cancelShellTask: tasks.cancel,
+  });
+  let stopReason: unknown;
+  let finish: ((output: ShellCommandResult) => void) | undefined;
+  let internalTimeout: number | undefined;
+  const runtime = createShellRuntime({
+    workspace: { sessionId, workingDir: "/session", mounts: [] }, files: {} as FileWriter,
+    runtime: { codeRuns: { capMs, checkInMs: 10 } }, supportsCommandAbort: true,
+    async execute(input, context) {
+      internalTimeout = input.timeoutMs;
+      if (input.command === "fast") return commandResult;
+      return new Promise((resolve) => {
+        finish = resolve;
+        context.onOutput("x".repeat(5_000) + "progress\n");
+        context.abortSignal.addEventListener("abort", () => {
+          stopReason = context.abortSignal.reason;
+          resolve({ stdout: "", stderr: "stopped", exitCode: 1 });
+        }, { once: true });
+      });
+    },
+  });
+  return {
+    runtime, tasks, services, sessionId,
+    finish: () => finish?.(commandResult), stopReason: () => stopReason, internalTimeout: () => internalTimeout,
+    control: (name: string, input: unknown) => controls[name]!.execute!(input, {} as never),
+  };
+}
+
+it("retains the fast result and strips model timeout input before execution", async () => {
+  const fixture = commandFixture();
+  const shell = fixture.runtime.shellTool(fixture.tasks);
+  expect(shell.inputSchema).toHaveProperty("shape.command");
+  expect(shell.inputSchema).not.toHaveProperty("shape.timeoutMs");
+  await expect(shell.execute!({ command: "fast", timeoutMs: 1 }, {} as never)).resolves.toEqual(commandResult);
+  expect(fixture.internalTimeout()).toBeGreaterThan(1);
+  expect(await fixture.services.tasks.listTasks()).toEqual([]);
+});
+
+it("reports bounded progress and publishes the ordinary result through task controls", async () => {
+  const fixture = commandFixture();
+  const shell = fixture.runtime.shellTool(fixture.tasks);
+  const running = await shell.execute!({ command: "slow" }, {} as never) as { taskId: string; outputTail: string };
+  expect(running).toMatchObject({ status: "running", taskId: "task_1", elapsedMs: expect.any(Number) });
+  expect(running.outputTail).toHaveLength(4096);
+  expect(running.outputTail.endsWith("progress\n")).toBe(true);
+  const check = await fixture.control("check_task", { taskId: running.taskId });
+  expect(check).toMatchObject({ status: "running", taskId: running.taskId });
+  await expect(fixture.control("set_task_wakeup", { taskIds: [running.taskId], mode: "all" }))
+    .resolves.toMatchObject({ status: "armed" });
+  fixture.finish();
+  await fixture.tasks.drain();
+  await expect(fixture.control("await_tasks", { taskIds: [running.taskId], mode: "all" }))
+    .resolves.toMatchObject({ status: "satisfied", tasks: [{ status: "completed", output: commandResult }] });
+  await expect(createDeadlineSweeper({ durable: fixture.services }).tick()).resolves.toMatchObject({ readyWakeups: 1 });
+});
+
+it("cancels a specific shell task through the command signal", async () => {
+  const fixture = commandFixture();
+  const unrelated = await fixture.services.tasks.reserveTask({ sessionId: fixture.sessionId, kind: "workflow" });
+  await expect(fixture.control("cancel_task", { taskId: unrelated.taskId })).rejects.toThrow(/shell task scope/);
+  const shell = fixture.runtime.shellTool(fixture.tasks);
+  const running = await shell.execute!({ command: "slow" }, {} as never) as { taskId: string };
+  await expect(fixture.control("cancel_task", { taskId: running.taskId })).resolves.toMatchObject({ status: "cancelled" });
+  expect(fixture.stopReason()).toBeInstanceOf(Error);
+  await expect(fixture.control("check_task", { taskId: running.taskId })).resolves.toMatchObject({ status: "cancelled" });
+});
+
+it.each(["with a ledger", "without a ledger"] as const)("enforces the developer cap %s", async (mode) => {
+  const fixture = commandFixture(100);
+  const shell = fixture.runtime.shellTool(mode === "with a ledger" ? fixture.tasks : undefined);
+  const expected = { stdout: "", stderr: "Command reached the host cap of 100 ms.", exitCode: 124 };
+  const result = await shell.execute!({ command: "slow", timeoutMs: 10_000 }, {} as never);
+  if (mode === "with a ledger") {
+    expect(result).toMatchObject({ status: "running", taskId: "task_1" });
+    await fixture.tasks.drain();
+    await expect(fixture.control("await_tasks", { taskIds: ["task_1"], mode: "all" }))
+      .resolves.toMatchObject({ status: "satisfied", tasks: [{ status: "failed", output: expected }] });
+  } else {
+    expect(result).toEqual(expected);
+    expect(await fixture.services.tasks.listTasks()).toEqual([]);
+  }
+  expect(fixture.stopReason()).toMatchObject({ message: expected.stderr });
+});
+
+it("preserves the host-cap result for an in-turn task", async () => {
+  const fixture = commandFixture(100);
+  const scope = createInTurnShellTaskScope();
+  try {
+    const running = await fixture.runtime.shellTool(scope).execute!({ command: "slow" }, {} as never) as { taskId: string };
+    await expect(scope.tools().await_tasks!.execute!({ taskIds: [running.taskId], mode: "all" }, {} as never))
+      .resolves.toEqual({ status: "satisfied", tasks: [{ taskId: running.taskId, status: "failed",
+        output: { stdout: "", stderr: "Command reached the host cap of 100 ms.", exitCode: 124 },
+      }] });
+  } finally {
+    await scope.drain();
+  }
+});
 
 it.each(["provider", "absent", "empty"])("exactly pairs overlapping identical commands (provider IDs: %s) without adding captured content", async mode => {
   const events: HarnessEventInput[] = [];

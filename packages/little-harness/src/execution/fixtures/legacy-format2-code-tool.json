@@ -1,0 +1,96 @@
+{
+  "format": 2,
+  "content": {
+    "harnessFormat": 2,
+    "files": {},
+    "tools": {
+      "load_skill": {
+        "enabled": true,
+        "description": "Open an available skill's SKILL.md or a listed reference from this turn's immutable bundle.",
+        "parameterDescriptions": {},
+        "implementationHash": "sha256:0ba000ec61856f2a5c5acafeed723ff1c639dcf7998b3a65ca2f1e590886a4d5",
+        "schemaHash": "sha256:d296b201c743cc2b998d2c168309c8d3e28eb950c81a40f6e4ba71618fc6deaa"
+      },
+      "read_item": {
+        "enabled": true,
+        "description": "Read a synthetic item.",
+        "parameterDescriptions": {},
+        "implementationHash": "sha256:0ba000ec61856f2a5c5acafeed723ff1c639dcf7998b3a65ca2f1e590886a4d5",
+        "schemaHash": "sha256:cda690fa8f132e92be48ea8850ff62c9e1ab762994e6b637a2e4d29a12d6db72"
+      }
+    },
+    "hooks": {},
+    "code": {
+      "files": {
+        "tools/tidy.ts": "export async function tidy(input: unknown) { return input; }\n"
+      },
+      "tools": [
+        {
+          "name": "tidy",
+          "description": "Summarize a synthetic item.",
+          "file": "tools/tidy.ts",
+          "export": "tidy",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "item": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "item"
+            ],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "item": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "item"
+            ],
+            "additionalProperties": false
+          },
+          "calls": [
+            "read_item"
+          ],
+          "hides": [
+            "read_item"
+          ]
+        }
+      ],
+      "shapers": [],
+      "outputs": []
+    }
+  },
+  "registryHash": "sha256:1257ad194ff996b35b95fb0799dea672ef2c4fff17fb3b031c2f20ce376425bb",
+  "envelopeHash": "sha256:3fff51dd752406e2a04b697cb65a1557eaaef371d764b08ca038089657c2cfb2",
+  "modelDecision": null,
+  "pins": {
+    "runtime": "sha256:6e3e233db1fe619a0bbfb7354a53266e991995c3f6e5058ab6f23a1020f21b6b",
+    "renderer": "sha256:0c32637d676c2e1f705901c93eb8dab7e063b047a38fb997c78e38b8d2eb4df6",
+    "accounting": "sha256:380431a23b60c7685191a80070b1112150da4a94960eb9f0d47df13a25ebe314",
+    "model": "sha256:f4652a51a85f79bd98b38bb47597be9e1b712ca60689c478be9677bdd8f9f7f5",
+    "toolState": "sha256:0ba000ec61856f2a5c5acafeed723ff1c639dcf7998b3a65ca2f1e590886a4d5",
+    "memorySnapshot": "sha256:0ba000ec61856f2a5c5acafeed723ff1c639dcf7998b3a65ca2f1e590886a4d5",
+    "code": {
+      "toolchainHash": "sha256:b61febe6e496f6e867be5871de54c2b489b54fe4394122293b6239cc2c4ef615",
+      "policyHash": "sha256:58f2aba53f9076f0f930809af3145e682dfa16a0e7f63c1f3cfef6e24f9c763c",
+      "declaredOutputsHash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "sourceHash": "sha256:f2c3f1c745d1bc866c57893fe57df64ed07b243dcc5900c9052e206b01de85a3",
+      "artifactHash": "sha256:672ff758411e3ad119da6041129a2ab8edc8f479cdc8ae872284dfd0999f90a7",
+      "files": {
+        "tools/tidy.ts": {
+          "sourceHash": "sha256:c830c9d29dc722aabed711632070f9b508d185e0715141e9eac7b3604e634de0",
+          "artifactHash": "sha256:e147c9eb15c457837360e7a91722147f9111505c1a258484f27fc9a51acb5f9c"
+        }
+      },
+      "bundleHash": "sha256:26004e6b31b853dd4afee714dfd2cd13222616e94f3e9fdb64c24c0913eef059"
+    }
+  },
+  "executionHash": "sha256:00657d3581943794460cf87c7ec9c66a72c1ae88c9949ff6e40ac8805cfcf1c9",
+  "warnings": []
+}

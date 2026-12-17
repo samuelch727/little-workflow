@@ -1,0 +1,42 @@
+{
+  "name": "ingest-finish",
+  "description": "Flush the same trace with its end time, status and output.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/ingest",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "traces": [
+        {
+          "id": "trace_test_1",
+          "startTime": "2026-01-02T03:04:05.000Z",
+          "endTime": "2026-01-02T03:04:06.000Z",
+          "status": "ok",
+          "output": "Test reply."
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "traces": 1,
+      "spans": 0,
+      "scores": 0
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "queued": 0,
+      "sent": 5,
+      "dropped": 0
+    }
+  }
+}

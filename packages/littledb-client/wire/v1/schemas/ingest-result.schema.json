@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "traces": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "spans": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "scores": {
+      "$ref": "#/$defs/__schema0"
+    }
+  },
+  "required": [
+    "traces",
+    "spans",
+    "scores"
+  ],
+  "$defs": {
+    "__schema0": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/ingest-result.schema.json",
+  "title": "Ingest result"
+}

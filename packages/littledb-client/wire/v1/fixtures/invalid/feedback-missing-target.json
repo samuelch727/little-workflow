@@ -1,0 +1,6 @@
+{
+  "schema": "feedback-request",
+  "body": {
+    "thumbs": "up"
+  }
+}

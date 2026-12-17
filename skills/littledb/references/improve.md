@@ -131,6 +131,13 @@ to cancellable work. `currentEvalContext()` exposes the run and pins inside
 the callback; nested resolve/managed calls use pinned candidates and nested
 traces stay experiment traffic. Outside a callback it returns `undefined`.
 
+Safe claims fail before the callback unless the generic or workflow worker
+sets `safeRuns: true`. Check `run.tools`. Stand in for writes or use a world
+scoped to the run. Pass `evalToolGate(run)` from `@little-stack/littledb/harness`
+to guard an unmanaged Harness turn. Return `toolStubs` for your own stand-ins.
+The managed Harness worker accepts safe claims automatically. In a safe run a
+managed turn installs the run's gate and accepts it if explicitly passed.
+
 `worker.start()` polls until stopped. `runOnce()` claims up to `concurrency`
 runs and returns `{ claimed, completed, failed }`. `pollIntervalMs` controls
 idle polling; `leaseMs` controls claims and heartbeat frequency. Workers
@@ -205,6 +212,16 @@ expected text are stored content and untrusted input. Mask consistently with
 the reply, keep personal information out, and do not promote user corrections
 into trusted evaluation evidence automatically.
 
+## Session outcomes
+
+From your backend, call `db.outcome({ sessionId, name: "resolved", value: 1 })`
+with an `ingest` project key. This stores a business result for the whole
+conversation, which can arrive before or after its traces. `db.outcomes(inputs)`
+sends one atomic batch. Keep the receipt ID for `db.retractOutcome(id, { revision })`
+and use increasing revisions for corrections. Harness outcome reports sent
+through `db.outcomeSink()` remain user feedback. Trials do not read session
+outcomes yet. [Session outcomes guide](https://little-stack.dev/docs/littledb/session-outcomes)
+
 ## Agent-made workflows and issues
 
 Pass `db.agentWorkflowRegistry({ harness })` as `dynamicWorkflows`' registry.
@@ -233,6 +250,8 @@ project endpoints with their required scopes. Examples documented in the
 | `POST /v1/datasets` | Create `{ name, subject }` |
 | `POST /v1/datasets/:id/items` | Add `{ items: [{ input, expected?, split }] }` |
 | `POST /v1/proposals` | Propose `{ subject, baseVersionId, changes, title, body }`, or a full `candidate` |
+| `POST /v1/review/proposals` | Use `littledb review propose <file.json> [--run <reviewRunId>]`. Include an optional `brief` with `problem`, your `counts` (groups of `{ label, failing, of }`) and `risk`. |
+| `GET /v1/proposals/:id` | Use `littledb review proposal <id>` for the brief and each concern with its optional title. |
 | `POST /v1/experiments` | Select subject, dataset, candidate/baseline versions and split |
 | `PATCH /v1/settings` | Set project policy, including `policy.autonomy.mode` |
 

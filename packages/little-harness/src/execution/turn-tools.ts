@@ -7,12 +7,18 @@ import { resolveSkillsWithWarnings } from "../skills/skill.js";
 import { createLoadSkillTool } from "../skills/load-skill-tool.js";
 import { withMemorySkill } from "../memory/skill.js";
 import { createMemoryFileTools } from "../memory/file-tools.js";
+import { createTriggerTools, TRIGGER_TOOL_NAMES, triggersAreTestOnly } from "../triggers/tools.js";
+import { toolEffect } from "../tool-effects.js";
+import type { snapshotState } from "./snapshot-turn.js";
 import { createTaskControlTools } from "../tasks/control-tools.js";
 import type { DynamicAllowedCapabilities } from "../dynamic-workflows/types.js";
 import { createTraceErrorEnvelope } from "../trace/error.js";
 import { withStepToolContext } from "../runtime/step-tools.js";
+import type { ToolGate, ToolGateOrigin } from "../tool-gate.js";
+import { AGENT_TOOL } from "../sub-agents/definitions.js";
 import { createHumanInputTurn } from "../human-input/tool.js";
 import { sessionResultsDir } from "../human-input/requests.js";
+import { createInTurnShellTaskScope, createShellTaskScope, type ShellTaskScope } from "../runtime/shell-tasks.js";
 import type { SnapshotTurnCapabilities } from "../snapshot-capabilities.js";
 import type { HumanInputAsk } from "../human-input/types.js";
 import type {
@@ -64,6 +70,9 @@ export type AssembleTurnToolsOptions<TExtraBody = unknown> = {
   authorizeHumanInput?: SnapshotTurnCapabilities["humanInput"];
   /** The executable configured tools for this turn (post abstract-tool partitioning). */
   baseTools: ToolSet;
+  /** Route inherited MCP through step dispatch and require compatible configured workflows. */
+  guardStepTools?: boolean;
+  triggerTools?: ReturnType<typeof createTriggerTools> | undefined;
   session: HarnessSession;
   turnId: string;
   extraBody?: TExtraBody | undefined;
@@ -71,6 +80,7 @@ export type AssembleTurnToolsOptions<TExtraBody = unknown> = {
   onMcpWarning?: (warning: HarnessWarning) => void;
   /** Turn-scoped orchestration services (from PreparedTurn); absent when the host has none. */
   orchestration: HarnessOrchestrationServices | undefined;
+  taskControlMode?: "in-turn" | "off" | undefined;
   abortSignal?: AbortSignal | undefined;
   /** The turn's file store (PreparedTurn `files`), read for the workflows the agent defined. */
   files?: FileWriter | undefined;
@@ -89,6 +99,7 @@ export type AssembledTurnTools = {
   /** Configured + MCP + workflow + task-control + inspection tools, collision-checked. */
   turnTools: ToolSet;
   warnings: HarnessWarning[];
+  shellTasks?: ShellTaskScope;
   /** `ask` for tools' execution context, when the harness has `humanInput`. */
   ask?: HumanInputAsk;
 };
@@ -160,7 +171,7 @@ export async function assembleTurnTools<TExtraBody>(
             ...(config.dynamicWorkflows.define === true ? [DEFINE_WORKFLOW_TOOL_NAME] : []),
           ]
         : [],
-      agentGroupToolNames: config.agents ? [...HARNESS_AGENT_GROUP_TOOL_NAMES] : [],
+      agentGroupToolNames: config.agentGroups ? [...HARNESS_AGENT_GROUP_TOOL_NAMES] : [],
       checkpointToolNames: config.checkpoints
         ? [...HARNESS_CHECKPOINT_TOOL_NAMES]
         : [],
@@ -169,11 +180,13 @@ export async function assembleTurnTools<TExtraBody>(
     warnings.push(...manifest.warnings);
     // What workflow and plan steps call: the configured tools, with the caller's harness context,
     // an idempotency key, and recorded results for tools marked with `once`.
-    const stepTools = withStepToolContext(baseTools, {
+    const stepOptions = {
       sessionId: session.id,
       onceDir: workflowDataPath(options, "once"),
       ...(options.hostDataFs === undefined ? {} : { fs: options.hostDataFs }),
-    });
+    };
+    const stepTools = withStepToolContext(baseTools, stepOptions);
+    const stepMcpTools = options.guardStepTools ? withStepToolContext(mcp.tools, stepOptions) : mcp.tools;
     const workflowTools = resolveHarnessWorkflowTools(config.workflows, {
       sessionId: session.id,
       turnId,
@@ -182,21 +195,28 @@ export async function assembleTurnTools<TExtraBody>(
       ...(options.hostDataFs === undefined ? {} : { fs: options.hostDataFs }),
       abortSignal: options.abortSignal,
       budgets: config.workflowBudgets,
+      requireInheritedToolDispatch: options.guardStepTools,
       parentSnapshot: workflowParentSnapshot({
         tools: stepTools,
-        mcpTools: mcp.tools,
+        mcpTools: stepMcpTools,
         skills: resolvedSkills,
         workflows: config.workflows,
         bash: bashSnapshotFromRuntime(config.runtime),
       }),
     });
+    const shellTasksAllowed = config.runtime?.bash !== false && config.taskTools !== false;
+    const inTurnShellTasks = options.taskControlMode === "in-turn" && shellTasksAllowed
+      ? createInTurnShellTaskScope(options.abortSignal) : undefined;
+    const durableShellTasks = options.taskControlMode === undefined && orchestration !== undefined && shellTasksAllowed
+      ? createShellTaskScope({ sessionId: session.id, sessionDataDir: sessionResultsDir(session), services: orchestration }) : undefined;
+    const shellTasks = inTurnShellTasks ?? durableShellTasks;
     // Infer only from this configuration, never from stored tasks or queued runs.
     // Keep optional values unresolved until assembly: folder loading may add workflows.
     const offerTaskTools = config.taskTools ?? (
-      (config.workflows?.length ?? 0) > 0 || config.agents !== undefined || config.humanInput !== undefined
+      (config.workflows?.length ?? 0) > 0 || config.agentGroups !== undefined || config.humanInput !== undefined
     );
     const offerWorkflowTools = config.workflowTools ?? (config.workflows?.length ?? 0) > 0;
-    const taskControlTools = orchestration === undefined || !offerTaskTools
+    const durableTaskControls = orchestration === undefined || (!offerTaskTools && durableShellTasks === undefined)
       ? {}
       : createTaskControlTools({
           sessionId: session.id,
@@ -204,10 +224,12 @@ export async function assembleTurnTools<TExtraBody>(
           ledger: orchestration.tasks,
           continuations: orchestration.continuations,
           resumeQueue: orchestration.resumeQueue,
-          wakeups: orchestration.wakeups,
+          ...(options.taskControlMode === undefined ? { wakeups: orchestration.wakeups } : { allowParking: false }),
           results: orchestration.results,
           modelFacingSafeOnly: true,
+          ...(durableShellTasks === undefined ? {} : { cancelShellTask: durableShellTasks.cancel, shellOnly: !offerTaskTools }),
         });
+    const taskControlTools = { ...durableTaskControls, ...inTurnShellTasks?.tools(durableTaskControls.await_tasks) };
     const workflowInspectionTools = !offerWorkflowTools ? {} : createWorkflowInspectionTools({
       sessionId: session.id,
       workflows: manifest.workflows,
@@ -230,7 +252,7 @@ export async function assembleTurnTools<TExtraBody>(
           dynamic: config.dynamicWorkflows,
           parentSnapshot: {
             tools: stepTools,
-            mcpTools: mcp.tools,
+            mcpTools: stepMcpTools,
             bash: bashSnapshotFromRuntime(config.runtime),
           },
           model: config.model,
@@ -267,16 +289,16 @@ export async function assembleTurnTools<TExtraBody>(
     if (config.taskTools === true && orchestration === undefined) {
       throw new HarnessInputError("taskTools: true requires durable orchestration services for this turn.");
     }
-    if (config.agents !== undefined && orchestration === undefined) {
+    if (config.agentGroups !== undefined && orchestration === undefined) {
       throw new HarnessInputError("Agent Groups require Harness orchestration services.");
     }
-    const agentGroupTools = config.agents === undefined || orchestration === undefined
+    const agentGroupTools = config.agentGroups === undefined || orchestration === undefined
       ? {}
       : createAgentGroupTools({
           sessionId: session.id,
           originTurnId: turnId,
           ledger: orchestration.tasks,
-          agents: config.agents,
+          agents: config.agentGroups,
           ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         });
     const checkpointTools = config.checkpoints === undefined
@@ -306,6 +328,7 @@ export async function assembleTurnTools<TExtraBody>(
       [mcp.tools, "MCP gateway"],
       [workflowTools, "workflow"],
       [taskControlTools, "task-control"],
+      [options.triggerTools ?? {}, "trigger"],
       [workflowInspectionTools, "workflow-inspection"],
       [dynamicWorkflowTools, "dynamic-workflow"],
       [agentGroupTools, "agent-group"],
@@ -354,6 +377,7 @@ export async function assembleTurnTools<TExtraBody>(
       },
       turnTools,
       warnings,
+      ...(shellTasks === undefined ? {} : { shellTasks }),
       ...(humanInput === undefined ? {} : { ask: humanInput.ask }),
     };
   } catch (error) {
@@ -364,6 +388,44 @@ export async function assembleTurnTools<TExtraBody>(
     }
     throw error;
   }
+}
+
+/** The session-bound host store is only available after snapshot verification. */
+export async function prepareTurnTriggers(
+  triggers: ResolvedHarnessConfig["triggers"],
+  prepared: Pick<PreparedTurn, "triggerStore" | "triggerMode" | "triggerTestSource">,
+  gate: ToolGate | undefined,
+  snapshot: ReturnType<typeof snapshotState>,
+) {
+  const store = triggers === undefined ? undefined : prepared.triggerStore;
+  const testOnly = triggersAreTestOnly(gate, prepared.triggerMode) || prepared.triggerTestSource !== undefined ||
+    (store !== undefined && snapshot?.triggerTestOnly !== undefined && await snapshot.triggerTestOnly());
+  const tools = store === undefined ? undefined : createTriggerTools(store, testOnly, prepared.triggerTestSource);
+  if (snapshot && tools) {
+    // Keep the registry's catalog (and the reviewer's callable tools) separate.
+    // Only the model catalog and this turn's active selection get host tools.
+    const admitted = Object.fromEntries(TRIGGER_TOOL_NAMES.map(name => [name, tools[name]]));
+    snapshot.tools = mergedTurnTools(snapshot.tools, admitted, "trigger");
+    snapshot.activeTools.push(...TRIGGER_TOOL_NAMES);
+  }
+  return {
+    tools, testOnly,
+    trace: (name: string) => snapshot && tools && Object.hasOwn(tools, name)
+      ? { effect: toolEffect(tools, name) } : undefined,
+  };
+}
+
+export function turnToolOrigins(assembled: AssembledTurnTools, configured: ToolSet, host?: ToolSet): Map<string, ToolGateOrigin> {
+  const origins = new Map<string, ToolGateOrigin>();
+  for (const [name, tool] of Object.entries(assembled.turnTools)) {
+    if (Object.hasOwn(assembled.mcp.tools, name)) origins.set(name, "mcp");
+    else if (host !== undefined && Object.hasOwn(host, name) && host[name] === tool) origins.set(name, "host");
+    else if ((TRIGGER_TOOL_NAMES as readonly string[]).includes(name)) origins.set(name, "agent");
+    else if (!Object.hasOwn(configured, name) || AGENT_TOOL in tool) origins.set(name, "builtin");
+    else origins.set(name, "agent");
+  }
+  origins.set("bash", "builtin");
+  return origins;
 }
 
 /**

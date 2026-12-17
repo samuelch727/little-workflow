@@ -45,15 +45,17 @@ const registry = await createHarnessSnapshotRegistry({
   envelope: { allowedTools: ["sample_stock"], defaultTools: ["sample_stock"] },
   code: {
     runner: {
-      async run(_bundle, entry, _input, io) {
+      async run() { return { status: "fallback", reason: "runner_unavailable" }; },
+      async runFormat3(_bundle, entry, _input, invoke) {
         if (entry.file !== "stock.ts" || entry.export !== "stock")
           return { status: "fallback", reason: "runner_unavailable" };
-        const result = await io.callTool("sample_stock", null);
+        const result = await invoke({ kind: "callTool", position: "c0", name: "sample_stock", args: null });
         return result.status === "ok" ? result : { status: "fallback", reason: "tool_denied" };
       },
     },
-    loadArtifacts(files, entries) {
+    loadArtifacts(files, entries, profile) {
       if (
+        profile?.format !== 3 ||
         Object.keys(files).length !== 1 ||
         files["stock.ts"] !== source ||
         entries.length !== 1 ||
@@ -68,6 +70,14 @@ const registry = await createHarnessSnapshotRegistry({
       compilerOptionsHash: pin("example compile options"),
       runnerAbiHash: pin("example ABI"),
       typesModuleHash: pin("example types"),
+    },
+    format3: {
+      toolchain: {
+        compilerHash: pin("example compiler"),
+        compilerOptionsHash: pin("example compile options"),
+        runnerAbiHash: pin("example format 3 ABI"),
+        typesModuleHash: pin("example format 3 types"),
+      },
     },
     policy: {
       capabilityPolicyHash: pin("example authority"),
@@ -121,7 +131,7 @@ const model = new MockLanguageModelV3({
   },
 });
 const content = await registry.admitCode({
-  harnessFormat: 2,
+  harnessFormat: 3,
   files: {},
   code: {
     files: { "stock.ts": source },

@@ -1,0 +1,50 @@
+{
+  "name": "resolve-live",
+  "description": "Resolve the live version for a harness.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/resolve",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "kind": "harness",
+      "slug": "test-live",
+      "channel": "production"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "subjectId": "subject_test_live",
+      "versionId": "ver_test_live",
+      "number": 4,
+      "status": "approved",
+      "mode": "live",
+      "content": {
+        "instructions": "Test live."
+      },
+      "channel": "production"
+    }
+  },
+  "expect": {
+    "attempts": 1,
+    "result": {
+      "kind": "harness",
+      "slug": "test-live",
+      "subjectId": "subject_test_live",
+      "versionId": "ver_test_live",
+      "number": 4,
+      "status": "approved",
+      "mode": "live",
+      "content": {
+        "instructions": "Test live."
+      },
+      "channel": "production"
+    }
+  }
+}

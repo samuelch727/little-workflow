@@ -5,6 +5,8 @@ import type {
 } from "./execution-snapshot.js";
 import type { HarnessRequest, Json } from "./harness-contract-v1/harness.js";
 
+import type { Agents, AgentSpec } from "./sub-agents/contract.js";
+
 export type CodeSchema = Record<string, Json>;
 
 export type CodeEntryPoint = {
@@ -26,8 +28,12 @@ export type CodeToolCallResult =
     };
 
 /** The host binds the tool handle to one invocation and closes it when that invocation ends. */
-export interface CodeIO {
+export interface LegacyCodeIO {
   callTool(name: string, args: Json): Promise<CodeToolCallResult>;
+}
+
+export interface CodeIO extends LegacyCodeIO {
+  agents: Agents;
 }
 
 export type CodeModuleExport<Input extends Json = Json, Output extends Json = Json> = (
@@ -40,7 +46,7 @@ export type CodeRunLimits = {
   cpuMs: number;
   memoryBytes: number;
   outputBytes: number;
-  /** Absolute Unix epoch milliseconds. Neither retries nor tool calls extend it. */
+  /** Initial wall cutoff in Unix epoch milliseconds. Format 3 runners use invocation timing when supplied. */
   deadlineAtMs: number;
 };
 
@@ -68,13 +74,51 @@ export type CodeRunnerResult =
   | { status: "ok"; value: Json }
   | ({ status: "fallback" } & CodeRunFailure);
 
+/** JSON-only operations from one sandbox invocation. */
+export type CodeInvocationOperation = { position: string; phase?: string } & (
+  | { kind: "callTool"; name: string; args: Json }
+  | { kind: "run"; request: Json }
+  | { kind: "generate"; request: Json }
+  | { kind: "budget" | "models" }
+  | { kind: "parallel"; cardinality: number }
+);
+
+/** Trusted host bridge. Guest code receives only the CodeIO facade. */
+export type CodeInvocationBroker = (operation: CodeInvocationOperation) => Promise<Json>;
+
+/** Trusted runner control for the format 3 guest wall. */
+export type CodeInvocationTiming = {
+  readonly signal: AbortSignal;
+  remainingMs(): number;
+  /** Supply only when the guest has no runnable work. Clear before running it again. */
+  waitForAgents(positions: readonly string[]): void;
+};
+
+/** Trusted format 3 inputs fixed before evaluating any module in the bundle. */
+export type CodeInvocationInputs = Readonly<{
+  /** Frozen guest clock for Date.now(), new Date() and Date(). It never measures elapsed time. */
+  clockMs: number;
+  /** 128 bits encoded as 32 lowercase hexadecimal digits. */
+  branchSeed: string;
+}>;
+
 export interface CodeRunner {
   run(
     bundle: CodeBundle,
     entry: CodeEntryPoint,
     input: Json,
-    io: CodeIO,
+    io: LegacyCodeIO,
     limits: Readonly<CodeRunLimits>,
+  ): Promise<CodeRunnerResult>;
+  /** Format 3 entry with an invocation-local sub-agent broker. */
+  runFormat3?(
+    bundle: CodeBundle,
+    entry: CodeEntryPoint,
+    input: Json,
+    io: CodeInvocationBroker,
+    limits: Readonly<CodeRunLimits>,
+    timing: CodeInvocationTiming | undefined,
+    inputs: CodeInvocationInputs,
   ): Promise<CodeRunnerResult>;
 }
 
@@ -88,7 +132,7 @@ export type CodeFallbackDecision = {
   | { surface: "flow"; path: "default_flow" | "fail_closed" }
 );
 
-export type CodeToolDefinition = CodeEntryPoint & {
+export type LegacyCodeToolDefinition = CodeEntryPoint & {
   name: string;
   description: string;
   inputSchema: CodeSchema;
@@ -96,6 +140,13 @@ export type CodeToolDefinition = CodeEntryPoint & {
   calls: readonly string[];
   hides?: readonly string[];
 };
+
+export type CodeSpawnDeclarations = {
+  spawns?: readonly string[];
+  spawnsInline?: boolean;
+};
+
+export type CodeToolDefinition = LegacyCodeToolDefinition & CodeSpawnDeclarations;
 
 export type CodeResultShaper = CodeEntryPoint & { tool: string };
 export type CodeOutputFiller = CodeEntryPoint & {
@@ -123,7 +174,7 @@ export type CodeFlowStep<Models extends InstalledModels> =
   | { kind: "agent"; agent: string };
 
 /** Replaces the default loop and supplies the last step's value as the draft reply. */
-export type CodeFlow<Models extends InstalledModels> = {
+export type LegacyCodeFlow<Models extends InstalledModels> = {
   steps: readonly [CodeFlowStep<Models>, ...CodeFlowStep<Models>[]];
   agents: Readonly<
     Record<string, { prompt: string; model: ModelSlot<Models>; tools: readonly string[] }>
@@ -132,30 +183,30 @@ export type CodeFlow<Models extends InstalledModels> = {
 
 export type CodeFlowStepInput = { previous: Json };
 
-export type HarnessCodeBlock<Models extends InstalledModels> = {
+export type LegacyHarnessCodeBlock<Models extends InstalledModels> = {
   /** TypeScript source keyed by normalized, version-relative path. */
   files: Readonly<Record<string, string>>;
-  tools: readonly CodeToolDefinition[];
+  tools: readonly LegacyCodeToolDefinition[];
   shapers: readonly CodeResultShaper[];
   /** The sole configured filler is the active filler for the reply. */
   outputs: readonly [] | readonly [CodeOutputFiller];
-  flow?: CodeFlow<Models>;
+  flow?: LegacyCodeFlow<Models>;
 };
 
-export type HarnessCodeVersionRequest<Models extends InstalledModels> = Omit<
+export type LegacyHarnessCodeVersionRequest<Models extends InstalledModels> = Omit<
   HarnessRequest,
   "harnessFormat"
 > & {
   harnessFormat: 2;
-  code: HarnessCodeBlock<Models>;
+  code: LegacyHarnessCodeBlock<Models>;
 };
 
-export type HarnessCodeVersionContent<Models extends InstalledModels> = Omit<
+export type LegacyHarnessCodeVersionContent<Models extends InstalledModels> = Omit<
   SnapshotContent,
   "harnessFormat"
 > & {
   harnessFormat: 2;
-  code: HarnessCodeBlock<Models>;
+  code: LegacyHarnessCodeBlock<Models>;
 };
 
 /** Host-computed pins over immutable code, ABI and owner configuration. */
@@ -169,14 +220,42 @@ export type CodeSnapshotPins = {
   declaredOutputsHash: SnapshotDigest;
 };
 
-export type HarnessCodeExecutionSnapshot<Models extends InstalledModels> = Omit<
+export type LegacyHarnessCodeExecutionSnapshot<Models extends InstalledModels> = Omit<
   HarnessExecutionSnapshot,
   "format" | "content" | "pins"
 > & {
   format: 2;
-  content: HarnessCodeVersionContent<Models>;
+  content: LegacyHarnessCodeVersionContent<Models>;
   pins: HarnessExecutionSnapshot["pins"] & { code: CodeSnapshotPins };
 };
+
+/** Replaces the default loop with one pinned export. */
+export type CodeFlow = CodeEntryPoint & CodeSpawnDeclarations & { calls: readonly string[] };
+
+export type HarnessCodeBlock = Omit<LegacyHarnessCodeBlock<Record<string, never>>, "tools" | "flow"> & {
+  tools: readonly CodeToolDefinition[];
+  agents?: Readonly<Record<string, AgentSpec>>;
+  flow?: CodeFlow;
+};
+
+export type HarnessCodeVersionRequest = Omit<HarnessRequest, "harnessFormat"> & {
+  harnessFormat: 3;
+  code: HarnessCodeBlock;
+};
+
+export type HarnessCodeVersionContent = Omit<SnapshotContent, "harnessFormat"> & {
+  harnessFormat: 3;
+  code: HarnessCodeBlock;
+};
+
+export type Format3CodeExecutionSnapshot = Omit<HarnessExecutionSnapshot, "format" | "content" | "pins"> & {
+  format: 3;
+  content: HarnessCodeVersionContent;
+  pins: HarnessExecutionSnapshot["pins"] & { code: CodeSnapshotPins };
+};
+
+export type HarnessCodeExecutionSnapshot<Models extends InstalledModels = never> =
+  [Models] extends [never] ? Format3CodeExecutionSnapshot : LegacyHarnessCodeExecutionSnapshot<Models>;
 
 export type CodeHookInputs = {
   afterToolResult: {

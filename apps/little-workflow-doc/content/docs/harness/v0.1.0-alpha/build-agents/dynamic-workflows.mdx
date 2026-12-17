@@ -270,8 +270,8 @@ dynamicWorkflows: dynamicWorkflows({
    capabilities reproduces the run. A guard refuses to run if a substituted plan
    is ever produced.
 3. **Inline.** In v1 the plan runs to completion inside the `run_ad_hoc_plan` call
-   and returns its result. Runtime and step-count caps bound it (`maxRuntimeMs`
-   defaults to 120s; `maxSteps` to 8).
+   and returns its result. `maxSteps` defaults to 8. Set `maxRuntimeMs` to apply
+   a wall-clock budget. Parent cancellation can stop either kind of run.
 4. **Every submission runs every step.** A plan re-submitted after a failure, or
    recalled for a new input, runs its tools again. Mark tools that write or send
    something with `once`, so they don't run twice (see below), or keep them out of

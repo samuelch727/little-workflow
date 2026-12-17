@@ -1,0 +1,175 @@
+{
+  "scoreId": [
+    {
+      "traceId": "t1",
+      "spanId": null,
+      "name": "quality",
+      "source": "app",
+      "id": "scr_ac9fe08b2cb75dd312009da58b070f6c"
+    },
+    {
+      "traceId": "t1",
+      "spanId": "s1",
+      "name": "quality",
+      "source": "judge",
+      "id": "scr_7c88d984357b51c0d2720fe9ea363153"
+    },
+    {
+      "traceId": "t_test_utf8",
+      "spanId": null,
+      "name": "café",
+      "source": "app",
+      "id": "scr_8680b3a4312de134a288a7f7551184e1"
+    },
+    {
+      "traceId": "t_test_utf8",
+      "spanId": null,
+      "name": "café",
+      "source": "app",
+      "id": "scr_c96598c9d61ca301bfa94c1425880991"
+    },
+    {
+      "traceId": "t_test_utf8",
+      "spanId": "s_test_utf8",
+      "name": "品質🚦",
+      "source": "user",
+      "id": "scr_98e8fdb78cfd3a9085efc815c2f0b233"
+    }
+  ],
+  "feedbackId": [
+    {
+      "userId": "user_test_1",
+      "messageId": "reply_test_1",
+      "id": "fb_44cddfd1b44a946bb0b61c4b01e61aea"
+    },
+    {
+      "userId": "user_test_1",
+      "messageId": "reply_test_1",
+      "selection": {
+        "quote": "🚦 Café",
+        "start": 0,
+        "end": 7,
+        "path": "/text",
+        "ref": "part_test_1"
+      },
+      "id": "fb_4d0f01612d9afb67ef85c010cdfb92be"
+    },
+    {
+      "userId": "user_test_1",
+      "messageId": "reply_test_1",
+      "selection": {
+        "ref": "part_test_2"
+      },
+      "id": "fb_1879868bf37c414421118bf4c6bbf10f"
+    }
+  ],
+  "outcomeId": [
+    {
+      "sessionKey": "sess-1",
+      "name": "resolved",
+      "id": "out_0a4c2b627b3e110f480c3b70d39e7056"
+    },
+    {
+      "sessionKey": "sess-1",
+      "name": "résolu完了🚦",
+      "id": "out_fcf86902e21dd7ecab74c60df7e0b27d"
+    }
+  ],
+  "signUserToken": {
+    "publicTestKey": "littledb-wire-v1-public-test-key-do-not-use",
+    "cases": [
+      {
+        "name": "valid",
+        "options": {
+          "user": "user_test_雪",
+          "connection": "connection_test_1",
+          "expiresInSeconds": 300,
+          "jti": "nonce_test_1",
+          "name": "Test Café"
+        },
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwianRpIjoibm9uY2VfdGVzdF8xIiwibmFtZSI6IlRlc3QgQ2Fmw6kifQ.-Gvff8BwJcSljc4zfHzO61gF19N9ndiOP5SKilTnAmgMzC7ee-ztTMZSortKSIxf",
+        "expect": "accept"
+      },
+      {
+        "name": "expired at exp",
+        "options": {
+          "user": "user_test_雪",
+          "connection": "connection_test_1",
+          "expiresInSeconds": 300,
+          "jti": "nonce_test_1",
+          "name": "Test Café"
+        },
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323345,
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwianRpIjoibm9uY2VfdGVzdF8xIiwibmFtZSI6IlRlc3QgQ2Fmw6kifQ.-Gvff8BwJcSljc4zfHzO61gF19N9ndiOP5SKilTnAmgMzC7ee-ztTMZSortKSIxf",
+        "expect": "expired"
+      },
+      {
+        "name": "changed payload",
+        "options": {
+          "user": "user_test_雪",
+          "connection": "connection_test_1",
+          "expiresInSeconds": 300,
+          "jti": "nonce_test_1",
+          "name": "Test Café"
+        },
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "changedPayload": {
+          "sub": "user_test_changed"
+        },
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3RfY2hhbmdlZCIsImF1ZCI6ImNvbm5lY3Rpb25fdGVzdF8xIiwiaWF0IjoxNzY3MzIzMDQ1LCJleHAiOjE3NjczMjMzNDUsImp0aSI6Im5vbmNlX3Rlc3RfMSIsIm5hbWUiOiJUZXN0IENhZsOpIn0.-Gvff8BwJcSljc4zfHzO61gF19N9ndiOP5SKilTnAmgMzC7ee-ztTMZSortKSIxf",
+        "expect": "invalid_signature"
+      },
+      {
+        "name": "signed memory roles",
+        "options": {
+          "user": "user_test_雪",
+          "connection": "connection_test_1",
+          "expiresInSeconds": 300,
+          "jti": "nonce_test_1",
+          "name": "Test Café",
+          "keys": {
+            "team": "support"
+          },
+          "roles": [
+            "staff",
+            "1.region_a-west"
+          ]
+        },
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwianRpIjoibm9uY2VfdGVzdF8xIiwia2V5cyI6eyJ0ZWFtIjoic3VwcG9ydCJ9LCJuYW1lIjoiVGVzdCBDYWbDqSIsInJvbGVzIjpbInN0YWZmIiwiMS5yZWdpb25fYS13ZXN0Il19.Kgj4W6pfP0K8_F42gXJm86rrEoPR2tr9X-LUlrYvFizg41Xn30ia0J_HU9HQE6MR",
+        "expect": "accept"
+      },
+      {
+        "name": "changed memory roles",
+        "options": {
+          "user": "user_test_雪",
+          "connection": "connection_test_1",
+          "expiresInSeconds": 300,
+          "jti": "nonce_test_1",
+          "name": "Test Café",
+          "keys": {
+            "team": "support"
+          },
+          "roles": [
+            "staff",
+            "1.region_a-west"
+          ]
+        },
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "changedPayload": {
+          "roles": [
+            "executive"
+          ]
+        },
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwianRpIjoibm9uY2VfdGVzdF8xIiwia2V5cyI6eyJ0ZWFtIjoic3VwcG9ydCJ9LCJuYW1lIjoiVGVzdCBDYWbDqSIsInJvbGVzIjpbImV4ZWN1dGl2ZSJdfQ.Kgj4W6pfP0K8_F42gXJm86rrEoPR2tr9X-LUlrYvFizg41Xn30ia0J_HU9HQE6MR",
+        "expect": "invalid_signature"
+      }
+    ]
+  }
+}

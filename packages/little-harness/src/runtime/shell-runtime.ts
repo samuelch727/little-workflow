@@ -1,6 +1,7 @@
 import { tool } from "ai";
 import * as path from "node:path";
 import { z } from "zod";
+import { withEffect } from "../tool-effects.js";
 import { diffSnapshots, snapshotFolder, snapshotFs, type FolderSnapshot } from "../files/diff.js";
 import { toHarnessPath, type ManagedRoot } from "../files/path-policy.js";
 import { createEventId, sha256Hex } from "../ids.js";
@@ -25,43 +26,67 @@ import type {
   HarnessWorkspaceSpec,
 } from "../types.js";
 import type { RuntimeToolBridge } from "./tool-bridge.js";
+import { codeRunDeadlineMessage, resolveCodeRunLimits } from "./code-run-limits.js";
+import type { ShellTaskScope } from "./shell-tasks.js";
 
-export type ShellCommandInput = { command: string; cwd?: string; timeoutMs?: number };
+// Private to the adapters. A spread preserves the budget even if a caller shortens timeoutMs.
+export const hostBudget = Symbol("harness.host-budget");
+export type ShellCommandInput = {
+  command: string;
+  cwd?: string;
+  timeoutMs?: number;
+  readonly [hostBudget]?: { readonly remainingMs: number; readonly capMs: number };
+};
 
 export type ShellCommandResult = { stdout: string; stderr: string; exitCode: number };
 
+type ShellRun = {
+  abortSignal: AbortSignal;
+  deadline: number;
+  onOutput(chunk: string): void;
+};
+
+export type ShellCommandContext = ShellRun & { toolCallId: string; executionId: string };
+
 // Only tier delegation may forward an attempt identity. Public execute options cannot set it.
 const forwardedAttemptToken = Symbol("harness.shell-attempt");
-const forwardedExecutionIds = new WeakMap<object, string>();
+const forwardedAttempts = new WeakMap<object, { executionId?: string; run?: ShellRun }>();
 
 /** Internal tier call channel; deliberately absent from package entry points. */
 export async function forwardShellAttempt<T>(
   executionId: string | undefined,
   toolCallId: string,
-  execute: (options: { toolCallId: string; messages: never[] }) => Promise<T>,
+  execute: (options: { toolCallId: string; messages: never[]; abortSignal?: AbortSignal }) => Promise<T>,
+  run?: ShellRun,
 ): Promise<T> {
   // Object spread/Object.assign preserve this opaque token; the ID stays in the private map.
   const token = {};
-  const options = { toolCallId, messages: [], [forwardedAttemptToken]: token };
-  if (executionId !== undefined) forwardedExecutionIds.set(token, executionId);
+  const options = {
+    toolCallId, messages: [], [forwardedAttemptToken]: token,
+    ...(run === undefined ? {} : { abortSignal: run.abortSignal }),
+  };
+  forwardedAttempts.set(token, {
+    ...(executionId === undefined ? {} : { executionId }),
+    ...(run === undefined ? {} : { run }),
+  });
   try {
     return await execute(options);
   } finally {
-    forwardedExecutionIds.delete(token);
+    forwardedAttempts.delete(token);
   }
 }
 
-function takeExecutionId(options: unknown): string {
+function takeForwardedAttempt(options: unknown) {
   if (isObject(options)) {
     const token = (options as { [forwardedAttemptToken]?: unknown })[forwardedAttemptToken];
     if (isObject(token)) {
-      const forwarded = forwardedExecutionIds.get(token);
+      const forwarded = forwardedAttempts.get(token);
       // A token can forward an identity only once, even across copies of its options.
-      forwardedExecutionIds.delete(token);
-      if (forwarded !== undefined) return forwarded;
+      forwardedAttempts.delete(token);
+      return forwarded;
     }
   }
-  return createEventId();
+  return undefined;
 }
 
 export type CreateShellRuntimeOptions = {
@@ -72,10 +97,15 @@ export type CreateShellRuntimeOptions = {
    * environment keeps them in the child). Failures must be reported as a result with a
    * non-zero exitCode and the message in stderr — never thrown — so the model sees the
    * same tool-result shape from every adapter.
+   * `input.timeoutMs` is the remaining host budget. Cancellable adapters also stop the
+   * current command on `context.abortSignal`, including when the command is queued.
    */
-  execute(input: ShellCommandInput, context: { toolCallId: string; executionId: string }): Promise<ShellCommandResult>;
+  execute(input: ShellCommandInput, context: ShellCommandContext): Promise<ShellCommandResult>;
   toolBridge?: RuntimeToolBridge | undefined;
   runtime?: HarnessRuntimeOptions | undefined;
+  abortSignal?: AbortSignal | undefined;
+  /** Enable task check-in when execute stops an active command on its per-command signal. */
+  supportsCommandAbort?: boolean | undefined;
   /** More lines for the system prompt about this environment, after the workspace's own. */
   hints?: readonly string[] | undefined;
   emit?: ((event: HarnessEventInput) => Promise<HarnessEvent | void>) | undefined;
@@ -111,6 +141,7 @@ export type CreateShellRuntimeOptions = {
 export function createShellRuntime(options: CreateShellRuntimeOptions): HarnessSandbox {
   const { workspace, toolBridge } = options;
   const traceOptions = options.traceOptions ?? resolveTraceOptions(undefined, undefined);
+  const { capMs, checkInMs } = resolveCodeRunLimits(options.runtime?.codeRuns);
   const tier: HarnessExecutionTier = options.tier ?? "next-tier";
   // What the turn used, measured here so every adapter reports it the same way.
   let commands = 0;
@@ -133,24 +164,21 @@ export function createShellRuntime(options: CreateShellRuntimeOptions): HarnessS
       }
       return hints;
     },
-    shellTool() {
-      return tool({
-        description: "Run a bash command inside the Little Harness session filesystem.",
+    shellTool(tasks?: ShellTaskScope) {
+      const taskScope = options.supportsCommandAbort === true ? tasks : undefined;
+      return withEffect(tool({
+        description: "Run a bash command inside the Little Harness session filesystem." + (taskScope === undefined ? "" :
+          taskScope.inTurn === true ? " A long command returns a running task ID. Use check_task, await_tasks, or cancel_task during this turn." :
+            " A long command returns a running task ID. Use check_task, await_tasks, set_task_wakeup, or cancel_task with that ID."),
         inputSchema: z.object({
           command: z.string().describe("Bash command to run inside the harness filesystem."),
           cwd: z.string().optional().describe("Working directory for this command."),
-          timeoutMs: z.number().optional().describe("Abort the command after this many milliseconds."),
         }),
-        execute: async ({ command, cwd, timeoutMs }, executeOptions) => {
-          const input: ShellCommandInput = { command };
-          if (cwd !== undefined) {
-            input.cwd = cwd;
-          }
-          if (timeoutMs !== undefined) {
-            input.timeoutMs = timeoutMs;
-          }
+        execute: async ({ command, cwd }, executeOptions) => {
+          const input = { command, ...(cwd === undefined ? {} : { cwd }) };
           const startedAt = Date.now();
-          const executionId = takeExecutionId(executeOptions);
+          const forwarded = takeForwardedAttempt(executeOptions);
+          const executionId = forwarded?.executionId ?? createEventId();
           const toolCallId =
             isObject(executeOptions) && typeof executeOptions.toolCallId === "string" && executeOptions.toolCallId.length > 0
               ? executeOptions.toolCallId
@@ -177,75 +205,117 @@ export function createShellRuntime(options: CreateShellRuntimeOptions): HarnessS
               },
             });
           }
-          const result = await options.execute(input, { toolCallId, executionId });
-          const output: ShellCommandResult = {
-            stdout: result.stdout,
-            stderr: result.stderr,
-            exitCode: result.exitCode,
+          const controller = new AbortController();
+          let outputTail = "";
+          const commandStartedAt = Date.now();
+          const deadlineError = new Error(codeRunDeadlineMessage(capMs));
+          const abortSignal = options.abortSignal === undefined
+            ? controller.signal : AbortSignal.any([controller.signal, options.abortSignal]);
+          const run = forwarded?.run ?? {
+            abortSignal,
+            deadline: commandStartedAt + capMs,
+            onOutput(chunk: string) { outputTail = (outputTail + chunk.slice(-4096)).slice(-4096); },
           };
-          const durationMs = Date.now() - startedAt;
-          commands += 1;
-          activeMs += durationMs;
-          if (before && options.emit) {
-            await emitTrackedMountChanges(
-              before,
-              await snapshotTrackedMounts(workspace),
-              options.emit,
-              traceOptions,
-              options.files,
+          const execute = async () => {
+            run.abortSignal.throwIfAborted();
+            const remainingMs = Math.max(1, run.deadline - Date.now());
+            return options.execute(
+              { ...input, timeoutMs: remainingMs, [hostBudget]: { remainingMs, capMs } },
+              { ...run, toolCallId, executionId },
             );
-          }
-          await options.emit?.({
-            type: result.exitCode === 0 ? "harness.runtime.command.succeeded" : "harness.runtime.command.failed",
-            occurrenceId: executionId,
-            metadata: {
-              command,
-              toolCallId,
-              executionId,
-              ...(cwd === undefined ? {} : { cwd }),
-              ...(timeoutMs === undefined ? {} : { timeoutMs }),
-              exitCode: result.exitCode,
-              durationMs,
-              stdout: await captureTraceContent({
-                value: result.stdout,
-                label: "runtime/stdout",
-                files: options.files,
-                traceOptions,
-                mediaType: "text/plain",
-              }),
-              stderr: await captureTraceContent({
-                value: result.stderr,
-                label: "runtime/stderr",
-                files: options.files,
-                traceOptions,
-                mediaType: "text/plain",
-              }),
-            },
-          });
-          if (options.emitToolEvents !== false) {
-            await options.emit?.({
-              type: result.exitCode === 0 ? "harness.tool_call.succeeded" : "harness.tool_call.failed",
-              metadata: {
-                toolName: "bash",
-                toolCallId,
-                caller: "runtime",
-                durationMs,
-                output: await captureTraceContent({
-                  value: output,
-                  label: "tool-output/bash",
-                  files: options.files,
-                  traceOptions,
-                }),
-                ...(result.exitCode === 0
-                  ? {}
-                  : { error: createTraceErrorEnvelope(new Error(`Command exited with ${result.exitCode}`)) }),
-              },
-            });
+          };
+          const resultPromise = forwarded?.run === undefined
+            ? runUntilAborted(execute, run.abortSignal, controller, deadlineError, capMs, taskScope?.inTurn === true)
+            : execute();
+          const completion = resultPromise.then(reportResult);
+          if (taskScope === undefined || forwarded?.run !== undefined || checkInMs >= capMs) return completion;
+
+          let checkIn: ReturnType<typeof setTimeout> | number | undefined;
+          try {
+            const first = await Promise.race([
+              resultPromise,
+              new Promise<undefined>((resolve) => { checkIn = setTimeout(() => resolve(undefined), checkInMs); }),
+            ]);
+            if (first !== undefined) return await completion;
+            const taskId = await taskScope.track(completion, controller);
+            return { status: "running" as const, taskId, elapsedMs: Date.now() - commandStartedAt, outputTail };
+          } catch (error) {
+            controller.abort(error);
+            await completion.catch(() => {});
+            throw error;
+          } finally {
+            clearTimeout(checkIn);
           }
 
-          return output;
+          async function reportResult(result: ShellCommandResult): Promise<ShellCommandResult> {
+            const output: ShellCommandResult = {
+              stdout: result.stdout,
+              stderr: result.stderr,
+              exitCode: result.exitCode,
+            };
+            const durationMs = Date.now() - startedAt;
+            commands += 1;
+            activeMs += durationMs;
+            if (before && options.emit) {
+              await emitTrackedMountChanges(
+                before,
+                await snapshotTrackedMounts(workspace),
+                options.emit,
+                traceOptions,
+                options.files,
+              );
+            }
+            await options.emit?.({
+              type: result.exitCode === 0 ? "harness.runtime.command.succeeded" : "harness.runtime.command.failed",
+              occurrenceId: executionId,
+              metadata: {
+                command,
+                toolCallId,
+                executionId,
+                ...(cwd === undefined ? {} : { cwd }),
+                exitCode: result.exitCode,
+                durationMs,
+                stdout: await captureTraceContent({
+                  value: result.stdout,
+                  label: "runtime/stdout",
+                  files: options.files,
+                  traceOptions,
+                  mediaType: "text/plain",
+                }),
+                stderr: await captureTraceContent({
+                  value: result.stderr,
+                  label: "runtime/stderr",
+                  files: options.files,
+                  traceOptions,
+                  mediaType: "text/plain",
+                }),
+              },
+            });
+            if (options.emitToolEvents !== false) {
+              await options.emit?.({
+                type: result.exitCode === 0 ? "harness.tool_call.succeeded" : "harness.tool_call.failed",
+                metadata: {
+                  toolName: "bash",
+                  toolCallId,
+                  caller: "runtime",
+                  durationMs,
+                  output: await captureTraceContent({
+                    value: output,
+                    label: "tool-output/bash",
+                    files: options.files,
+                    traceOptions,
+                  }),
+                  ...(result.exitCode === 0
+                    ? {}
+                    : { error: createTraceErrorEnvelope(new Error(`Command exited with ${result.exitCode}`)) }),
+                },
+              });
+            }
+
+            return output;
+          }
         },
-      });
+      }), "write");
     },
     ...(options.dispose === undefined ? {} : { dispose: options.dispose }),
     usage() {
@@ -259,6 +329,44 @@ export function createShellRuntime(options: CreateShellRuntimeOptions): HarnessS
       };
     },
   };
+}
+
+async function runUntilAborted(
+  execute: () => Promise<ShellCommandResult>,
+  signal: AbortSignal,
+  controller: AbortController,
+  deadlineError: Error,
+  capMs: number,
+  settleOnAbort: boolean,
+): Promise<ShellCommandResult> {
+  const timer = setTimeout(() => controller.abort(deadlineError), capMs);
+  const stopped = (): ShellCommandResult => signal.reason === deadlineError
+    ? { stdout: "", stderr: deadlineError.message, exitCode: 124 }
+    : { stdout: "", stderr: "Shell command cancelled.", exitCode: 1 };
+  let onAbort: (() => void) | undefined;
+  try {
+    if (signal.aborted) return stopped();
+    if (settleOnAbort) {
+      // The host committed to an abortable adapter. Its executor must finish unwinding before
+      // cancellation completes and the turn can release its workspace.
+      try {
+        const result = await execute();
+        return signal.aborted ? stopped() : result;
+      } catch (error) {
+        if (signal.aborted) return stopped();
+        throw error;
+      }
+    }
+    const aborted = new Promise<ShellCommandResult>((resolve) => {
+      onAbort = () => resolve(stopped());
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    const result = await Promise.race([aborted, execute()]);
+    return signal.aborted ? stopped() : result;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+  }
 }
 
 export function trimTrailingSlash(value: string): string {

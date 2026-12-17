@@ -1,3 +1,4 @@
+import type { hostBudget, ShellCommandInput } from "../../runtime/shell-runtime.js";
 import type { HarnessRuntimeMount, HarnessRuntimeOptions, HarnessWorkspaceSpec } from "../../types.js";
 
 /**
@@ -42,6 +43,7 @@ export type ParentToWorkerMessage =
       readonly command: string;
       readonly cwd?: string;
       readonly timeoutMs?: number;
+      readonly hostBudget?: ShellCommandInput[typeof hostBudget];
     }
   | { readonly type: "tool_result"; readonly id: number; readonly ok: true; readonly resultJson: string }
   | { readonly type: "tool_result"; readonly id: number; readonly ok: false; readonly message: string }

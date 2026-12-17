@@ -1,8 +1,9 @@
+import { resolveShapes, type ShapeUploads } from "./shape-uploads.js";
 import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { ResolveResponseSchema, type Caller, type CodeState, type ResolvedModel, type ResolveMode, type SubjectKind } from "./contract.js";
+import { ResolveResponseSchema, type Caller, type CodeState, type DeclaredShapes, type ResolvedModel, type ShapeHash, type ResolveMode, type SubjectKind } from "./contract.js";
 import { withoutModel } from "./models.js";
 import { currentEvalContext, pinFor } from "./eval-context.js";
 import type { LittleDBErrorHandler } from "./exporter.js";
@@ -46,6 +47,8 @@ export type ResolveInput<C = Content> = {
   readonly jsonSchema?: Readonly<Record<string, unknown>> | undefined;
   /** The workflow (and step) running this harness or workflow, so LittleDB learns who calls whom. */
   readonly caller?: Caller | undefined;
+  /** The local input and final output declarations for this subject. */
+  readonly shapes?: DeclaredShapes | undefined;
 };
 
 export type Resolution<C = Content> = {
@@ -83,6 +86,7 @@ export type Resolution<C = Content> = {
 
 export type ResolverOptions = {
   readonly transport: Transport;
+  readonly shapeUploads?: ShapeUploads;
   readonly onError: LittleDBErrorHandler;
   /** Hear when LittleDB opened a proposal for a change in your code. Default: one `console.info` per proposal. */
   readonly onCodeChange?: ((change: CodeChange) => void) | undefined;
@@ -303,9 +307,12 @@ export function createResolver(options: ResolverOptions): Resolver {
     return bootstrapAnswer(input, channel, message, "bootstrap");
   }
 
+  const requestedShapes = new Set<ShapeHash>();
+
   async function fetchResolution(
     input: ResolveInput<unknown>,
     channel: string,
+    shapeRequest: ReturnType<typeof resolveShapes>,
     currentVersionId?: string,
   ): Promise<{ value: Known; ok: boolean; revoked?: boolean }> {
     const subjectKey = subjectKeyOf(input.kind, input.slug, channel);
@@ -316,6 +323,7 @@ export function createResolver(options: ResolverOptions): Resolver {
     }
     try {
       const schema = jsonSchemaOf(input);
+      const { references, schemas } = shapeRequest;
       const raw = await options.transport.request(
         "POST",
         "/resolve",
@@ -326,6 +334,7 @@ export function createResolver(options: ResolverOptions): Resolver {
           ...(input.stickyKey === undefined ? {} : { stickyKey: input.stickyKey }),
           ...(input.bootstrap === undefined ? {} : { bootstrap: input.bootstrap }),
           ...(schema === undefined ? {} : { schema }),
+          ...(references === undefined ? {} : { outputShapes: references }),
           ...(currentVersionId === undefined ? {} : { currentVersionId }),
           ...(input.caller === undefined ? {} : { caller: input.caller }),
         },
@@ -334,7 +343,13 @@ export function createResolver(options: ResolverOptions): Resolver {
       const parsed = ResolveResponseSchema.parse(raw);
       failures = 0;
       openUntil = 0;
-      const { current, code, model, ...answer } = parsed;
+      const { current, code, model, unknownShapes, ...answer } = parsed;
+      for (const hash of unknownShapes ?? []) {
+        const shape = schemas.get(hash);
+        if (shape === undefined) continue;
+        requestedShapes.add(hash);
+        options.shapeUploads?.enqueue(hash, shape);
+      }
       if (code?.state === "changed") {
         const id = code.proposalId ?? code.versionId ?? subjectKey;
         if (!announced.has(id)) {
@@ -374,20 +389,22 @@ export function createResolver(options: ResolverOptions): Resolver {
   }
 
   /** The kept answer for a session, checked again: replaced only when its version was rolled back. */
-  function revalidate(key: string, entry: Entry, input: ResolveInput<unknown>, channel: string): Promise<Resolution<unknown>> {
+  function revalidate(
+    key: string, entry: Entry, input: ResolveInput<unknown>, channel: string, shapeRequest: ReturnType<typeof resolveShapes>,
+  ): Promise<Resolution<unknown>> {
     entry.revalidating ??= (async () => {
       const kept = await entry.value;
       try {
         if (kept.versionId === null) {
           // Nothing was live when the session started: take what is live now.
-          const fresh = await fetchResolution(input, channel);
+          const fresh = await fetchResolution(input, channel, shapeRequest);
           if (fresh.ok) {
             remember(key, { expires: Date.now() + stickyTtlMs, value: Promise.resolve(fresh.value), ok: true, checkedAt: Date.now() });
             return fresh.value;
           }
           return kept;
         }
-        const fresh = await fetchResolution(input, channel, kept.versionId);
+        const fresh = await fetchResolution(input, channel, shapeRequest, kept.versionId);
         if (fresh.ok && fresh.revoked === true) {
           remember(key, { expires: Date.now() + stickyTtlMs, value: Promise.resolve(fresh.value), ok: true, checkedAt: Date.now() });
           return fresh.value;
@@ -427,18 +444,23 @@ export function createResolver(options: ResolverOptions): Resolver {
           ...(pin.model === undefined ? {} : { model: pin.model }),
         });
       }
-      const key = `${input.kind}\u0000${input.slug}\u0000${channel}\u0000${input.stickyKey ?? ""}`;
+      const shapeRequest = resolveShapes(input.shapes);
+      const { references, schemas } = shapeRequest;
+      for (const [hash, shape] of schemas) {
+        if (requestedShapes.has(hash)) options.shapeUploads?.enqueue(hash, shape);
+      }
+      const key = `${input.kind}\u0000${input.slug}\u0000${channel}\u0000${input.stickyKey ?? ""}\u0000${JSON.stringify(references ?? {})}`;
       const now = Date.now();
       const hit = cache.get(key);
       if (hit !== undefined && hit.expires > now) {
         remember(key, hit);
         if (input.stickyKey !== undefined && hit.ok && now - hit.checkedAt >= revalidateMs) {
-          return revalidate(key, hit, generic, channel) as Promise<Resolution<C>>;
+          return revalidate(key, hit, generic, channel, shapeRequest) as Promise<Resolution<C>>;
         }
         return hit.value as Promise<Resolution<C>>;
       }
       const ttl = input.stickyKey === undefined ? cacheTtlMs : stickyTtlMs;
-      const value = fetchResolution(generic, channel).then(({ value, ok }) => {
+      const value = fetchResolution(generic, channel, shapeRequest).then(({ value, ok }) => {
         // A fallback is retried soon; a real answer is kept for the session.
         if (!ok) remember(key, { expires: Date.now() + FAILURE_TTL_MS, value: Promise.resolve(value), ok: false, checkedAt: Date.now() });
         return value;

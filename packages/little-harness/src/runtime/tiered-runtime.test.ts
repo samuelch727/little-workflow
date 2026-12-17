@@ -22,11 +22,13 @@ import type {
 } from "../types.js";
 import { justBashSandbox } from "./just-bash-runtime.js";
 import { createShellRuntime, type ShellCommandResult } from "./shell-runtime.js";
+import { createInTurnShellTaskScope } from "./shell-tasks.js";
 import {
   tieredSandbox,
   TIER_CARRY_OVER_TOOL_CALL_ID,
   TIER_REFUSED_EXIT_CODE,
   TIER_STATE_PROBE_TOOL_CALL_ID,
+  type SandboxTier,
 } from "./tiered-runtime.js";
 
 const packageRoot = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
@@ -109,6 +111,127 @@ function tierViews(calls: readonly TierCall[]): Pick<FakeTier, "modelCommands" |
 }
 
 const OK: ShellCommandResult = { stdout: "", stderr: "", exitCode: 0 };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(complete => { resolve = complete; });
+  return { promise, resolve };
+}
+
+it("retains check-ins for the default tier", async () => {
+  await withTempDir(async dir => {
+    const session = await sessionFor(dir);
+    const runtime = await tieredSandbox()({
+      workspace: localSessionWorkspace(session), files: session.files, runtime: { codeRuns: { checkInMs: 5 } },
+    });
+    const scope = createInTurnShellTaskScope();
+    try {
+      const running = await runtime.shellTool(scope).execute!({ command: "sleep 1; printf done" }, {} as never) as { taskId: string };
+      expect(running).toMatchObject({ status: "running" });
+      await expect(scope.tools().cancel_task!.execute!({ taskId: running.taskId }, {} as never)).resolves.toMatchObject({ status: "cancelled" });
+    } finally {
+      await scope.drain();
+      await runtime.dispose?.();
+    }
+  });
+});
+
+it.each(["echo synthetic", "synthetic-command"])("cancels an opted-in tier and waits for its executor (%s)", async command => {
+  await withTempDir(async dir => {
+    const session = await sessionFor(dir);
+    const aborted = deferred<string>();
+    const unwound = deferred<void>();
+    const tier = (name: string): SandboxTier => ({
+      supportsCommandAbort: true,
+      factory: async options => createShellRuntime({
+        workspace: options.workspace, files: options.files,
+        async execute(_input, context) {
+          await new Promise<void>(resolve => context.abortSignal.addEventListener("abort", () => {
+            aborted.resolve(name);
+            resolve();
+          }, { once: true }));
+          await unwound.promise;
+          return OK;
+        },
+      }),
+    });
+    const next = command === "synthetic-command";
+    const runtime = await tieredSandbox({ tier0: tier("tier-0"), ...(next ? { nextTier: tier("next-tier") } : {}) })({
+      workspace: localSessionWorkspace(session), files: session.files, runtime: { codeRuns: { checkInMs: 5 } },
+    });
+    const scope = createInTurnShellTaskScope();
+    try {
+      const running = await runtime.shellTool(scope).execute!({ command }, {} as never) as { taskId: string };
+      expect(running).toMatchObject({ status: "running", elapsedMs: expect.any(Number), outputTail: "" });
+      let settled = false;
+      const cancelled = Promise.resolve(scope.tools().cancel_task!.execute!({ taskId: running.taskId }, {} as never))
+        .finally(() => { settled = true; });
+      expect(await aborted.promise).toBe(next ? "next-tier" : "tier-0");
+      expect(settled).toBe(false);
+      unwound.resolve();
+      await expect(cancelled).resolves.toEqual({ taskId: running.taskId, status: "cancelled" });
+    } finally {
+      unwound.resolve();
+      await scope.drain();
+      await runtime.dispose?.();
+    }
+  });
+});
+
+it.each(["legacy Tier-0", "undeclared higher tier", "unsupported Tier-0"])("keeps check-ins off with %s", async mode => {
+  await withTempDir(async dir => {
+    const session = await sessionFor(dir);
+    const finish = deferred<void>();
+    const entered = deferred<void>();
+    const factory: HarnessSandboxFactory = async options => createShellRuntime({
+      workspace: options.workspace, files: options.files,
+      async execute() { entered.resolve(); await finish.promise; return OK; },
+    });
+    const tier0 = mode === "legacy Tier-0" ? factory : { factory, supportsCommandAbort: mode !== "unsupported Tier-0" };
+    const runtime = await tieredSandbox({ tier0, ...(mode === "legacy Tier-0" ? {} : {
+      nextTier: mode === "undeclared higher tier" ? { factory } : { factory, supportsCommandAbort: true },
+    }) })({ workspace: localSessionWorkspace(session), files: session.files, runtime: { codeRuns: { checkInMs: 5 } } });
+    const scope = createInTurnShellTaskScope();
+    const command = Promise.resolve(runtime.shellTool(scope).execute!({ command: "echo synthetic" }, {} as never));
+    try {
+      await entered.promise;
+      const waiting = Symbol();
+      expect(await Promise.race([command, new Promise(resolve => setTimeout(() => resolve(waiting), 25))])).toBe(waiting);
+      finish.resolve();
+      await expect(command).resolves.toEqual(OK);
+    } finally {
+      finish.resolve();
+      await scope.drain();
+      await runtime.dispose?.();
+    }
+  });
+});
+
+it("prevents command entry when it is cancelled while a tier is provisioning", async () => {
+  await withTempDir(async dir => {
+    const session = await sessionFor(dir);
+    const provision = deferred<void>();
+    const next = scriptedTier(() => OK);
+    const runtime = await tieredSandbox({ nextTier: { supportsCommandAbort: true, async factory(options) {
+      await provision.promise;
+      return next.factory(options);
+    } } })({ workspace: localSessionWorkspace(session), files: session.files, runtime: { codeRuns: { checkInMs: 5 } } });
+    const scope = createInTurnShellTaskScope();
+    try {
+      const running = await runtime.shellTool(scope).execute!({ command: "synthetic-command" }, {} as never) as { taskId: string };
+      const cancelled = scope.tools().cancel_task!.execute!({ taskId: running.taskId }, {} as never);
+      provision.resolve();
+      await expect(cancelled).resolves.toMatchObject({ status: "cancelled" });
+      expect(next.modelCommands()).toEqual([]);
+      expect(await run(runtime, "echo next command")).toEqual(OK);
+      expect(next.modelCommands()).toEqual(["echo next command"]);
+    } finally {
+      provision.resolve();
+      await scope.drain();
+      await runtime.dispose?.();
+    }
+  });
+});
 
 async function sessionFor(dir: string, id = "chat") {
   return new LocalSessionStore(resolveLocalHostPaths({ dataDir: dir }, dir)).getOrCreate({ id });

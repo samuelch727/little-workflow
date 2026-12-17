@@ -1,9 +1,10 @@
-import type { HarnessExecutionSnapshot, HarnessSession, HarnessSnapshotRegistry, SnapshotContext } from "@little-stack/harness";
+import { declaredShapes, type HarnessShapeSource, type WorkflowShapeSource } from "./output-shape.js";
+import type { HarnessEventContext, HarnessExecutionSnapshot, HarnessSession, HarnessSnapshotRegistry, SnapshotContext, ToolGate } from "@little-stack/harness";
 import { digest as executionDigest } from "./harness-contract-v1/harness.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { ResolvedModelSchema, type Caller, type ResolvedModel } from "./contract.js";
-import { currentEvalContext, evalRunOf, pinFor } from "./eval-context.js";
+import { ResolvedModelSchema, type Caller, type DeclaredShapes, type ResolvedModel } from "./contract.js";
+import { currentEvalContext, currentEvalRun, evalRunOf, pinFor } from "./eval-context.js";
 import type { LittleDBErrorHandler } from "./exporter.js";
 import { readTraceUserId, type HarnessEventLike, type HarnessTracer, type HarnessTracerOptions } from "./harness/tracer.js";
 import { assertWorkflowMemorySubject, readWorkflowMemory, type LayersMemory, type WorkflowMemory } from "./memory.js";
@@ -21,9 +22,11 @@ import type { TracingWorldOptions, WorldLike } from "./workflow/tracing-world.js
  */
 export type ManagedTurnLike<TExtraBody = unknown> = {
   readonly sessionId: string;
+  readonly harness?: HarnessShapeSource | undefined;
   /** The Harness session handle, when called by the turn hook. */
   readonly session?: Pick<HarnessSession, "id" | "dataDir"> | undefined;
   readonly extraBody?: TExtraBody | undefined;
+  readonly toolGate?: ToolGate | undefined;
   readonly trigger?:
     | { readonly kind: string; readonly source?: string | undefined; readonly from?: string | undefined; readonly label?: string | undefined }
     | undefined;
@@ -134,7 +137,7 @@ export type ManagedHarness<C, O> = {
    * traced as the version it parked on, without resolving again, even if another one is live now.
    */
   readonly turnOptions: (turn: ManagedTurnLike) => Promise<
-    O & { onEvent?: (event: HarnessEventLike) => Promise<void>; metadata: ManagedTurnMetadata; pin: { readonly littledb: unknown } }
+    O & { toolGate?: ToolGate; onEvent?: HarnessTracer["onEvent"]; metadata: ManagedTurnMetadata; pin: { readonly littledb: unknown } }
   >;
   /** What a session runs (resolved now if it has not had a turn yet). For reports and tests. */
   session(sessionId: string): Promise<ManagedSession<C, O>>;
@@ -145,13 +148,16 @@ export type ManagedHarness<C, O> = {
   /**
    * Run this harness's experiments here. Inside `run`, a turn of this harness runs the run's
    * version and traces into the run's trace, so `run` only calls `generateHarness`.
+   * Safe experiments automatically guard managed Harness turns.
    */
-  evalWorker(options: Omit<EvalWorkerOptions, "subjects">): EvalWorker;
+  evalWorker(options: Omit<EvalWorkerOptions, "subjects" | "safeRuns">): EvalWorker;
 };
 
 export type ManagedWorkflowOptions<C extends Content, TExtraBody = unknown> = {
   /** The workflow's slug in LittleDB. */
   readonly slug: string;
+  /** The declaration for direct prepare() calls, before the workflow runs. */
+  readonly workflow?: WorkflowShapeSource | undefined;
   readonly channel?: string | undefined;
   /** The step prompts and models as your code has them, e.g. `{ steps: { decide: { prompt, model } } }`. */
   readonly bootstrap: NoInfer<C>;
@@ -188,6 +194,8 @@ export type ManagedWorkflow<C, TExtraBody = unknown> = {
   /** The version to run for this key (a session or user id), and a World to run it in. */
   prepare(options?: {
     readonly stickyKey?: string | undefined;
+    /** A local declaration supplied by versionedHarnessWorkflow or a direct caller. */
+    readonly workflow?: WorkflowShapeSource | undefined;
     readonly caller?: Caller | undefined;
     /** The authorized context the memory keys callback reads for this run. */
     readonly extraBody?: TExtraBody | undefined;
@@ -210,6 +218,19 @@ type Deps = {
   readonly workflowEvalWorker: <W extends WorldLike>(options: WorkflowEvalWorkerOptions<W>) => EvalWorker;
   readonly onError: LittleDBErrorHandler;
 };
+
+async function shapesFor(
+  declaration: HarnessShapeSource | WorkflowShapeSource | undefined,
+  onError: LittleDBErrorHandler,
+): Promise<DeclaredShapes | undefined> {
+  if (declaration === undefined) return undefined;
+  try {
+    return await declaredShapes(declaration);
+  } catch (error) {
+    try { onError(error, { operation: "outputShape" }); } catch { /* Resolve is still usable. */ }
+    return undefined;
+  }
+}
 
 const MAX_SESSIONS = 10_000;
 const MAX_RUN_TRACERS = 100;
@@ -439,12 +460,14 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
       return session;
     }
     const caller = options.caller === undefined ? triggerCaller(turn) : options.caller(turn);
+    const shapes = await shapesFor(turn.harness, deps.onError);
     const resolution = await deps.resolve<C>({
       kind: "harness",
       slug: options.slug,
       channel,
       stickyKey: options.stickyKey === undefined ? turn.sessionId : options.stickyKey(turn),
       bootstrap: options.bootstrap,
+      shapes,
       ...(options.schema === undefined ? {} : { schema: options.schema }),
       ...(options.jsonSchema === undefined ? {} : { jsonSchema: options.jsonSchema }),
       ...(caller === undefined ? {} : { caller }),
@@ -491,8 +514,21 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
     slug: options.slug,
     channel,
     async turnOptions(turn) {
+      const evalContext = currentEvalContext();
+      let safeTools: ReturnType<typeof import("./harness/eval-tool-gate.js").safeEvalTools> | undefined;
+      if (evalContext?.tools === "safe") {
+        const evalRun = currentEvalRun();
+        if (evalRun === undefined || !Object.hasOwn(turn, "toolGate")) {
+          throw new Error("Safe experiment turns require a Harness that passes toolGate to its turnOptions hook.");
+        }
+        const { safeEvalTools } = await import("./harness/eval-tool-gate.js");
+        safeTools = safeEvalTools(evalRun);
+        if (turn.toolGate !== undefined && turn.toolGate !== safeTools.toolGate) {
+          throw new Error("A safe experiment run sets the tool gate of this turn. Remove toolGate from the call or pass evalToolGate(run).");
+        }
+      }
       const typedTurn = turn as ManagedTurnLike<TExtraBody>;
-      const attribution = userIdForTurn === undefined || currentEvalContext() !== undefined
+      const attribution = userIdForTurn === undefined || evalContext !== undefined
         ? undefined
         : attributionFor(turn, readTraceUserId(() => userIdForTurn(typedTurn), deps.onError));
       const session = await prepare(typedTurn);
@@ -528,15 +564,23 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
         },
       };
 
+      if (safeTools !== undefined) {
+        const { toolGate, observe } = safeTools;
+        const onEvent = async (event: HarnessEventLike, context?: HarnessEventContext) => {
+          observe(event);
+          await traced?.onEvent(event, context);
+        };
+        return { ...session.overrides, ...decided, toolGate, onEvent };
+      }
       if (traced === undefined) return { ...session.overrides, ...decided };
       if (turnUser === undefined || run !== undefined) return { ...session.overrides, ...decided, onEvent: traced.onEvent };
       // The hook belongs to one invocation even when turnOptions calls for a session overlap.
       const scoped = attribution === undefined ? undefined : { sessionId: turn.sessionId, userId: attribution };
       let turnId: string | undefined;
-      const onEvent = (event: HarnessEventLike) => {
-        if (event.sessionId !== scoped?.sessionId || !event.turnId) return turnUser.run(undefined, () => traced.onEvent(event));
+      const onEvent = (event: HarnessEventLike, context?: HarnessEventContext) => {
+        if (event.sessionId !== scoped?.sessionId || !event.turnId) return turnUser.run(undefined, () => traced.onEvent(event, context));
         turnId ??= event.turnId;
-        return turnUser.run(turnId === event.turnId ? scoped : undefined, () => traced.onEvent(event));
+        return turnUser.run(turnId === event.turnId ? scoped : undefined, () => traced.onEvent(event, context));
       };
       return { ...session.overrides, ...decided, onEvent };
     },
@@ -549,7 +593,7 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
       return registry;
     },
     evalWorker(workerOptions) {
-      return deps.evalWorker({ ...workerOptions, subjects: [{ kind: "harness", slug: options.slug }] });
+      return deps.evalWorker({ ...workerOptions, safeRuns: true, subjects: [{ kind: "harness", slug: options.slug }] });
     },
   };
 }
@@ -572,6 +616,7 @@ export function createManagedWorkflow<C extends Content, TExtraBody>(options: Ma
               channel,
               ...(prepareOptions.stickyKey === undefined ? {} : { stickyKey: prepareOptions.stickyKey }),
               bootstrap: options.bootstrap,
+              shapes: await shapesFor(prepareOptions.workflow ?? options.workflow, deps.onError),
               ...(options.schema === undefined ? {} : { schema: options.schema }),
               ...(options.jsonSchema === undefined ? {} : { jsonSchema: options.jsonSchema }),
               ...(prepareOptions.caller === undefined ? {} : { caller: prepareOptions.caller }),
@@ -579,7 +624,7 @@ export function createManagedWorkflow<C extends Content, TExtraBody>(options: Ma
           : pinnedResolution("workflow", options.slug, channel, pinned);
       const content = resolution.content ?? options.bootstrap;
       const trace = options.trace;
-      const memory = await readWorkflowMemory(options.memory, {
+      const { memory, warnings: memoryWarnings } = await readWorkflowMemory(options.memory, {
         extraBody: prepareOptions.extraBody,
         // A workflow reads its own view. A version's sticky key can be a chat ID,
         // which must not also select that chat's unapproved edits.
@@ -599,7 +644,13 @@ export function createManagedWorkflow<C extends Content, TExtraBody>(options: Ma
             ...(trace ?? {}),
             workflow: options.slug,
             ...(run === undefined ? { resolution } : run.trace),
-            ...(memoryMetadata.length === 0 ? {} : { metadata: { ...(trace === undefined ? {} : trace.metadata), memory: memoryMetadata } }),
+            ...(memoryMetadata.length === 0 && memoryWarnings === undefined ? {} : {
+              metadata: {
+                ...(trace === undefined ? {} : trace.metadata),
+                ...(memoryMetadata.length === 0 ? {} : { memory: memoryMetadata }),
+                ...(memoryWarnings === undefined ? {} : { memoryWarnings }),
+              },
+            }),
           });
         },
       };

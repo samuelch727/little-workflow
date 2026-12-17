@@ -11,6 +11,7 @@ import {
 import { localHost } from "../local-host/index.js";
 import type { CodeToolCallResult } from "../reviewer-code-contract.js";
 import type { SnapshotCapabilityUse, SnapshotMcpOperation } from "../snapshot-capabilities.js";
+import { legacyCodeToolSnapshot } from "../test/legacy-code-tool-snapshot.js";
 import { withTempDir } from "../test/temp.js";
 import { resumeParked } from "./resume-parked.js";
 
@@ -124,7 +125,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     callableTools: ["lookup_reference", "lookup_archive", "read_file", "ask_label"],
     limits: { cpuMs: 20, memoryBytes: 1_048_576, outputBytes: 4096 },
     assertCurrent: ({ snapshot, sessionId }) => {
-      expect(snapshot.format).toBe(2);
+      expect([2, 3]).toContain(snapshot.format);
       expect(sessionId).toBe("fixture");
     },
     authorize: (_scope, use) => {
@@ -140,7 +141,9 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     mode: () => "live",
     loadArtifacts: (files) => Object.hasOwn(files, brokerFile) ? { [brokerFile]: "export function broker() {}" } : {},
     compileSchema: () => (value) => z.strictObject({}).safeParse(value).success,
+    format3: { toolchain },
     runner: {
+      async runFormat3() { throw new Error("Unexpected fixture format 3 code tool invocation."); },
       run: async (_bundle, _entry, _input, io) => {
         const result = [];
         for (const name of brokerCalls) {
@@ -179,7 +182,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
   const makeRegistry = () => createHarnessSnapshotRegistry({
     runtime: build,
     ...(format === 2 ? { code } : {}),
-    ...(hookProfile ? { assertCurrent: (snapshot) => { expect(snapshot.format).toBe(2); } } : {}),
+    ...(hookProfile ? { assertCurrent: (snapshot) => { expect([2, 3]).toContain(snapshot.format); } } : {}),
     tools: {
       ask_label: { tool: ask, implementationHash: build, effect: "write" },
       ordinary: { tool: ordinary, implementationHash: build, effect: "read" },
@@ -192,7 +195,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
       installation: digest("fixture installation"),
       authorize: (context, use) => {
         expect(context.sessionId).toBe("fixture");
-        expect(context.snapshot.format).toBe(format);
+        expect(context.snapshot.format).toBe(hookProfile && context.snapshot.format === 3 ? 3 : format);
         uses.push(use);
         if (!state.authorized ||
             (use.kind === "mcp" && ((state.denyDispatch && use.phase === "dispatch") || (state.denyResult && use.phase === "result"))) ||
@@ -237,12 +240,12 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
         inputSchema: { type: "object", additionalProperties: false }, calls: brokerCalls,
         hides: brokerCalls.filter(name => name === "lookup_reference"),
       }] : [],
-      shapers: [], outputs: [],
+      shapers: [], outputs: [] as const,
     },
   };
   const context = { model, ...registry.capabilityPins! };
   const snapshot = format === 2
-    ? await registry.codeSnapshot(await registry.admitCode(codeRequest), context)
+    ? await legacyCodeToolSnapshot(registry, context, codeRequest)
     : await registry.snapshot(registry.admit({ ...request, harnessFormat: 1 }).content, context);
   const harnessFor = (selectedModel = model, installedRegistry = registry, codeHooks?: HarnessCodeHooks) => createHarness({
     host: localHost({ dataDir: dir, sandbox: "in-process" }), model: selectedModel,
@@ -251,7 +254,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
   });
   const hookModules = { "review.ts": "export const shape = () => null; export const fill = () => null;" };
   const makeHooks = () => createHarnessCodeHooks(registry, {
-    toolchain, policy, limits: code.limits,
+    toolchain, format3Toolchain: toolchain, policy, limits: code.limits,
     compileSchema: () => value => z.strictObject({ label: z.string() }).safeParse(value).success,
     runner: {
       async run(_bundle, { export: entry }, input, io) {
@@ -272,7 +275,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     reply: { requireTyped: true, projectDraft: draft => draft, authorizeChat: () => undefined, authorizeOutput: () => true },
     loadModules: () => hookModules,
     assertCurrent: (snapshot, sessionId) => {
-      expect(snapshot.format).toBe(2);
+      expect([2, 3]).toContain(snapshot.format);
       expect(sessionId).toBe("fixture");
     },
   });
@@ -429,7 +432,7 @@ describe.each(routes)("format %s snapshot capabilities with %s", (format, mode) 
         expect(f.codeUses).toContainEqual(expect.objectContaining({ route: "code", tool: "lookup_reference", phase: "invoke" }));
         expect(f.codeUses).toContainEqual(expect.objectContaining({ route: "code", tool: "read_file", phase: "disclose" }));
         await expect(f.registry.admitCode({
-          ...f.codeRequest, code: { ...f.codeRequest.code, tools: [{ ...f.codeRequest.code.tools[0], calls: ["ordinary"], hides: [] }] },
+          ...f.codeRequest, harnessFormat: 3, code: { ...f.codeRequest.code, tools: [{ ...f.codeRequest.code.tools[0], calls: ["ordinary"], hides: [] }] },
         })).rejects.toThrow(/owner grant/);
       }));
 
@@ -501,7 +504,7 @@ describe.each(["generate", "stream"] as const)("inline pinned flow with %s", (mo
       const { executionHash: _executionHash, warnings, ...identity } = {
         ...verified.snapshot, content, pins: { ...verified.snapshot.pins, code: pinned.snapshot.pins.code },
       };
-      const snapshot = { ...identity, executionHash: digest(identity), warnings };
+      const snapshot = { ...identity, format: 2 as const, executionHash: digest(identity), warnings };
       const scope = { ...base.scope, binding: f.state.scope };
       const installed = f.harnessFor().config;
       // The synthetic flow host delegates reads to the existing managed SDK tool adapters.
@@ -578,7 +581,7 @@ describe.each(["generate", "stream"] as const)("managed code hooks with %s", (mo
     ], 2, [], true);
     const codeHooks = f.makeHooks();
     const content: Parameters<HarnessCodeHooks["snapshot"]>[0] = {
-      ...f.snapshot.content, harnessFormat: 2,
+      ...f.snapshot.content, harnessFormat: 3,
       code: {
         files: f.hookModules, tools: [],
         shapers: [{ tool: "lookup_reference", file: "review.ts", export: "shape" }],

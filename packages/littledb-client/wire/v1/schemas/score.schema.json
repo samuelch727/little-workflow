@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "traceId": {
+      "$ref": "#/$defs/__schema1"
+    },
+    "spanId": {
+      "$ref": "#/$defs/__schema2"
+    },
+    "name": {
+      "$ref": "#/$defs/__schema3"
+    },
+    "value": {
+      "$ref": "#/$defs/__schema4"
+    },
+    "label": {
+      "$ref": "#/$defs/__schema5"
+    },
+    "comment": {
+      "$ref": "#/$defs/__schema6"
+    },
+    "source": {
+      "$ref": "#/$defs/__schema7"
+    },
+    "metadata": {
+      "$ref": "#/$defs/__schema8"
+    }
+  },
+  "required": [
+    "traceId",
+    "name"
+  ],
+  "$defs": {
+    "__schema0": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "__schema1": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema2": {
+      "$ref": "#/$defs/__schema1"
+    },
+    "__schema3": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema4": {
+      "type": "number"
+    },
+    "__schema5": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "__schema6": {
+      "type": "string",
+      "maxLength": 10000
+    },
+    "__schema7": {
+      "type": "string",
+      "enum": [
+        "app",
+        "human",
+        "judge",
+        "code",
+        "workflow",
+        "pushback",
+        "user"
+      ]
+    },
+    "__schema8": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    }
+  },
+  "$id": "https://little-stack.dev/schemas/littledb/wire/v1/score.schema.json",
+  "title": "Score"
+}

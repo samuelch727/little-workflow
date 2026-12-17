@@ -1,6 +1,7 @@
 import { restrictTier0Commands } from "../../runtime/command-policy.js";
 import { Bash } from "just-bash";
 import { createInterface } from "node:readline";
+import { hostBudget } from "../../runtime/shell-runtime.js";
 import {
   bashOptionsForRuntime,
   buildWorkspaceFs,
@@ -67,6 +68,7 @@ async function handleExec(message: Extract<ParentToWorkerMessage, { type: "exec"
   const executionInput = {
     command: message.command,
     ...(message.timeoutMs === undefined ? {} : { timeoutMs: message.timeoutMs }),
+    ...(message.hostBudget === undefined ? {} : { [hostBudget]: message.hostBudget }),
     cwd: message.cwd ?? currentCwd,
     env: currentEnv,
   };

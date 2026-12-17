@@ -2,6 +2,7 @@ import type { ToolSet } from "ai";
 import { canonicalJson } from "../events/durability.js";
 import { toolCallEventData } from "../execution/tool-events.js";
 import { mcpToolMetadata } from "../mcp-tool-metadata.js";
+import { HarnessInputError } from "../errors.js";
 import { createEventId } from "../ids.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
 import type {
@@ -92,7 +93,7 @@ export function createRuntimeToolBridge<TExtraBody = unknown>(
         throw error;
       }
 
-      const harnessTool = tools[path] as Record<string, unknown> | undefined;
+      const harnessTool = Object.hasOwn(tools, path) ? tools[path] : undefined;
       const execute = harnessTool?.execute;
       if (typeof execute !== "function") {
         const toolCallId = createEventId();
@@ -145,10 +146,13 @@ export function createRuntimeToolBridge<TExtraBody = unknown>(
         scope,
       });
       try {
+        if (options.toolContext.turnToolGate !== undefined && harnessTool?.needsApproval !== undefined && harnessTool.needsApproval !== false) {
+          throw new HarnessInputError("Runtime tool requires approval.", { toolName: path });
+        }
         const result = await execute(parsedArgs.executeInput, {
           toolCallId: executionToolCallId,
           abortSignal: options.abortSignal,
-        });
+        } as Parameters<typeof execute>[1]);
         await emitToolCallEvent(options, {
           type: "harness.tool_call.succeeded",
           toolName: path,
@@ -265,6 +269,7 @@ async function emitToolCallEvent<TExtraBody>(
         input: event.input,
       },
       mcp: mcpToolMetadata(options.tools, event.toolName, runtimeToolInput(event.input)),
+      gate: event.success === undefined ? undefined : options.toolContext.turnToolGate?.trace(event.toolCallId),
       callIndex: event.callIndex,
       ...(event.scope === undefined ? {} : { scope: event.scope }),
       ...(event.success === undefined ? {} : { success: event.success }),

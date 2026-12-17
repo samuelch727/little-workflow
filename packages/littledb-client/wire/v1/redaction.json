@@ -1,0 +1,667 @@
+{
+  "fields": {
+    "trace": {
+      "id": "structure",
+      "name": "structure",
+      "kind": "structure",
+      "status": "structure",
+      "harness": "structure",
+      "workflow": "structure",
+      "workflowOrigin": "structure",
+      "versionId": "structure",
+      "sessionId": "structure",
+      "userId": "structure",
+      "environment": "structure",
+      "experimentId": "structure",
+      "datasetItemId": "structure",
+      "startTime": "structure",
+      "endTime": "structure",
+      "input": "content",
+      "output": "content",
+      "metadata": "content",
+      "tags": "structure",
+      "trigger": {
+        "kind": "structure",
+        "source": "structure",
+        "from": "content",
+        "label": "content",
+        "sessionId": "structure",
+        "turnId": "structure",
+        "toolCallId": "structure",
+        "runId": "structure"
+      },
+      "compute": {
+        "tier": "structure",
+        "provider": "structure",
+        "instanceType": "structure",
+        "vcpu": "structure",
+        "memoryGiB": "structure",
+        "activeMs": "structure",
+        "awakeMs": "structure",
+        "vcpuSeconds": "structure",
+        "costUsd": "structure"
+      },
+      "parentTraceId": "structure",
+      "parentSpanId": "structure"
+    },
+    "span": {
+      "traceId": "structure",
+      "id": "structure",
+      "parentId": "structure",
+      "name": "structure",
+      "type": "structure",
+      "status": "structure",
+      "startTime": "structure",
+      "endTime": "structure",
+      "model": "structure",
+      "provider": "structure",
+      "input": "content",
+      "output": "content",
+      "attributes": "content",
+      "error": {
+        "message": "content",
+        "type": "structure"
+      },
+      "usage": {
+        "inputTokens": "structure",
+        "outputTokens": "structure",
+        "cacheReadTokens": "structure",
+        "cacheWriteTokens": "structure",
+        "reasoningTokens": "structure"
+      },
+      "costUsd": "structure"
+    },
+    "score": {
+      "id": "structure",
+      "traceId": "structure",
+      "spanId": "structure",
+      "name": "structure",
+      "value": "structure",
+      "label": "structure",
+      "comment": "content",
+      "source": "structure",
+      "metadata": "content"
+    },
+    "feedback": {
+      "traceId": "structure",
+      "sessionId": "structure",
+      "spanId": "structure",
+      "userId": "structure",
+      "id": "structure",
+      "revision": "structure",
+      "name": "structure",
+      "thumbs": "structure",
+      "rating": {
+        "value": "structure",
+        "scale": "structure"
+      },
+      "comment": "content",
+      "survey": "structure",
+      "answers": [
+        {
+          "question": "structure",
+          "value": "structure",
+          "scale": "structure",
+          "choice": "structure",
+          "text": "content"
+        }
+      ],
+      "selection": {
+        "quote": "content",
+        "prefix": "content",
+        "suffix": "content",
+        "start": "structure",
+        "end": "structure",
+        "path": "structure",
+        "ref": "structure"
+      },
+      "tags": "structure",
+      "expected": "content",
+      "role": "structure",
+      "metadata": "content"
+    },
+    "outcome": {
+      "sessionId": "structure",
+      "traceId": "structure",
+      "id": "structure",
+      "revision": "structure",
+      "name": "structure",
+      "value": "structure",
+      "label": "content",
+      "amount": "structure",
+      "currency": "structure",
+      "occurredAt": "structure",
+      "final": "structure",
+      "metadata": "content"
+    },
+    "run": {
+      "workerId": "structure",
+      "attempt": "structure",
+      "traceId": "structure",
+      "output": "content",
+      "error": "content",
+      "scores": [
+        {
+          "name": "structure",
+          "value": "structure",
+          "label": "structure",
+          "comment": "content"
+        }
+      ],
+      "toolStubs": {
+        "stubbedToolCalls": "structure",
+        "unmarkedTools": "structure"
+      }
+    }
+  },
+  "vectors": [
+    {
+      "name": "mask-trace",
+      "kind": "trace",
+      "hook": "mask-digits",
+      "value": {
+        "id": "trace47",
+        "name": "turn47",
+        "startTime": 1,
+        "input": {
+          "field47": [
+            "sample47",
+            {
+              "deep48": "sample48"
+            }
+          ]
+        },
+        "output": "sample47",
+        "metadata": {
+          "field47": "sample47"
+        },
+        "tags": [
+          "tag47"
+        ],
+        "trigger": {
+          "kind": "trigger47",
+          "source": "source47",
+          "from": "source47",
+          "label": "label47",
+          "sessionId": "session47"
+        }
+      },
+      "expect": {
+        "value": {
+          "id": "trace47",
+          "name": "turn47",
+          "startTime": 1,
+          "input": {
+            "field#": [
+              "sample#",
+              {
+                "deep#": "sample#"
+              }
+            ]
+          },
+          "output": "sample#",
+          "metadata": {
+            "field#": "sample#"
+          },
+          "tags": [
+            "tag47"
+          ],
+          "trigger": {
+            "kind": "trigger47",
+            "source": "source47",
+            "from": "source#",
+            "label": "label#",
+            "sessionId": "session47"
+          }
+        }
+      }
+    },
+    {
+      "name": "mask-span",
+      "kind": "span",
+      "hook": "mask-digits",
+      "value": {
+        "traceId": "trace47",
+        "id": "span47",
+        "name": "span47",
+        "startTime": 1,
+        "endTime": 2,
+        "model": "model47",
+        "input": [
+          "sample47"
+        ],
+        "output": "sample47",
+        "attributes": {
+          "field47": "sample47"
+        },
+        "error": {
+          "type": "type47",
+          "message": "sample47"
+        },
+        "usage": {
+          "inputTokens": 47
+        },
+        "costUsd": 0.05
+      },
+      "expect": {
+        "value": {
+          "traceId": "trace47",
+          "id": "span47",
+          "name": "span47",
+          "startTime": 1,
+          "endTime": 2,
+          "model": "model47",
+          "input": [
+            "sample#"
+          ],
+          "output": "sample#",
+          "attributes": {
+            "field#": "sample#"
+          },
+          "error": {
+            "message": "sample#",
+            "type": "type47"
+          },
+          "usage": {
+            "inputTokens": 47
+          },
+          "costUsd": 0.05
+        }
+      }
+    },
+    {
+      "name": "mask-score",
+      "kind": "score",
+      "hook": "mask-digits",
+      "value": {
+        "id": "score47",
+        "traceId": "trace47",
+        "name": "score47",
+        "label": "label47",
+        "value": 47,
+        "comment": "sample47",
+        "metadata": {
+          "field47": "sample47"
+        }
+      },
+      "expect": {
+        "value": {
+          "id": "score47",
+          "traceId": "trace47",
+          "name": "score47",
+          "value": 47,
+          "label": "label47",
+          "comment": "sample#",
+          "metadata": {
+            "field#": "sample#"
+          }
+        }
+      }
+    },
+    {
+      "name": "mask-feedback",
+      "kind": "feedback",
+      "hook": "mask-digits",
+      "value": {
+        "traceId": "trace47",
+        "comment": "sample47",
+        "answers": [
+          {
+            "question": "question47",
+            "text": "sample47"
+          }
+        ],
+        "survey": "survey47",
+        "tags": [
+          "tag47"
+        ],
+        "expected": "sample47",
+        "metadata": {
+          "field47": "sample47"
+        },
+        "selection": {
+          "quote": "sample47",
+          "prefix": "prefix47",
+          "suffix": "suffix47",
+          "start": 47,
+          "path": "/field47"
+        }
+      },
+      "expect": {
+        "value": {
+          "traceId": "trace47",
+          "comment": "sample#",
+          "survey": "survey47",
+          "answers": [
+            {
+              "question": "question47",
+              "text": "sample#"
+            }
+          ],
+          "selection": {
+            "quote": "sample#",
+            "prefix": "prefix#",
+            "suffix": "suffix#",
+            "start": 47,
+            "path": "/field47"
+          },
+          "tags": [
+            "tag47"
+          ],
+          "expected": "sample#",
+          "metadata": {
+            "field#": "sample#"
+          }
+        }
+      }
+    },
+    {
+      "name": "mask-outcome",
+      "kind": "outcome",
+      "hook": "mask-digits",
+      "value": {
+        "sessionId": "session47",
+        "id": "outcome47",
+        "name": "name47",
+        "value": 47,
+        "label": "label47",
+        "metadata": {
+          "field47": "sample47"
+        }
+      },
+      "expect": {
+        "value": {
+          "sessionId": "session47",
+          "name": "name47",
+          "value": 47,
+          "label": "label#",
+          "id": "outcome47",
+          "metadata": {
+            "field#": "sample#"
+          }
+        }
+      }
+    },
+    {
+      "name": "mask-run",
+      "kind": "run",
+      "hook": "mask-digits",
+      "value": {
+        "traceId": "trace47",
+        "workerId": "worker47",
+        "attempt": 47,
+        "output": {
+          "field47": "sample47"
+        },
+        "error": "error47",
+        "scores": [
+          {
+            "name": "score47",
+            "value": 47,
+            "label": "label47",
+            "comment": "sample47"
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "workerId": "worker47",
+          "attempt": 47,
+          "traceId": "trace47",
+          "output": {
+            "field#": "sample#"
+          },
+          "error": "error#",
+          "scores": [
+            {
+              "name": "score47",
+              "value": 47,
+              "label": "label47",
+              "comment": "sample#"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "identity",
+      "kind": "trace",
+      "hook": "identity",
+      "value": {
+        "id": "trace47",
+        "name": "turn47",
+        "startTime": 1,
+        "input": {
+          "field47": [
+            "sample47",
+            {
+              "deep48": "sample48"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "value": {
+          "id": "trace47",
+          "name": "turn47",
+          "startTime": 1,
+          "input": {
+            "field47": [
+              "sample47",
+              {
+                "deep48": "sample48"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "changed-structure",
+      "kind": "trace",
+      "hook": "rename",
+      "value": {
+        "id": "trace47",
+        "name": "turn47",
+        "startTime": 1,
+        "input": {
+          "field47": [
+            "sample47",
+            {
+              "deep48": "sample48"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "reason": "changed",
+        "field": "name"
+      }
+    },
+    {
+      "name": "unknown-field",
+      "kind": "trace",
+      "hook": "add-field",
+      "value": {
+        "id": "trace47",
+        "name": "turn47",
+        "startTime": 1,
+        "input": {
+          "field47": [
+            "sample47",
+            {
+              "deep48": "sample48"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "reason": "invalid",
+        "field": null
+      }
+    },
+    {
+      "name": "hook-raises",
+      "kind": "trace",
+      "hook": "raise",
+      "value": {
+        "id": "trace47",
+        "name": "turn47",
+        "startTime": 1,
+        "input": {
+          "field47": [
+            "sample47",
+            {
+              "deep48": "sample48"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "reason": "threw",
+        "field": null
+      }
+    },
+    {
+      "name": "awaitable-result",
+      "kind": "trace",
+      "hook": "awaitable",
+      "value": {
+        "id": "trace47",
+        "name": "turn47",
+        "startTime": 1,
+        "input": {
+          "field47": [
+            "sample47",
+            {
+              "deep48": "sample48"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "reason": "async",
+        "field": null
+      }
+    },
+    {
+      "name": "no-value",
+      "kind": "trace",
+      "hook": "nothing",
+      "value": {
+        "id": "trace47",
+        "name": "turn47",
+        "startTime": 1,
+        "input": {
+          "field47": [
+            "sample47",
+            {
+              "deep48": "sample48"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "reason": "changed",
+        "field": ""
+      }
+    },
+    {
+      "name": "non-json",
+      "kind": "trace",
+      "hook": "not-json",
+      "value": {
+        "id": "trace47",
+        "name": "turn47",
+        "startTime": 1,
+        "input": {
+          "field47": [
+            "sample47",
+            {
+              "deep48": "sample48"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "reason": "not_json",
+        "field": null
+      }
+    },
+    {
+      "name": "colliding-keys",
+      "kind": "trace",
+      "hook": "same-key",
+      "value": {
+        "id": "trace47",
+        "name": "turn47",
+        "startTime": 1,
+        "input": {
+          "first47": 1,
+          "second47": 2
+        }
+      },
+      "expect": {
+        "reason": "key_collision",
+        "field": null
+      }
+    },
+    {
+      "name": "changed-list-entry",
+      "kind": "feedback",
+      "hook": "change-answer",
+      "value": {
+        "traceId": "trace47",
+        "comment": "sample47",
+        "answers": [
+          {
+            "question": "question47",
+            "text": "sample47"
+          }
+        ]
+      },
+      "expect": {
+        "reason": "changed",
+        "field": "answers.[].question"
+      }
+    },
+    {
+      "name": "changed-list-length",
+      "kind": "feedback",
+      "hook": "grow-answers",
+      "value": {
+        "traceId": "trace47",
+        "comment": "sample47",
+        "answers": [
+          {
+            "question": "question47",
+            "text": "sample47"
+          }
+        ]
+      },
+      "expect": {
+        "reason": "changed",
+        "field": "answers"
+      }
+    },
+    {
+      "name": "invalid-content",
+      "kind": "feedback",
+      "hook": "empty-comment",
+      "value": {
+        "traceId": "trace47",
+        "comment": "sample47",
+        "answers": [
+          {
+            "question": "question47",
+            "text": "sample47"
+          }
+        ]
+      },
+      "expect": {
+        "reason": "invalid",
+        "field": null
+      }
+    }
+  ]
+}

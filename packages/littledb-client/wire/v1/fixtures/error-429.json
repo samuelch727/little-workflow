@@ -1,0 +1,60 @@
+{
+  "name": "error-429",
+  "description": "Ingest retries four times, then drops the batch. It uses local backoff even when Retry-After is present.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/ingest",
+    "headers": {
+      "authorization": "Bearer ldb_test_key",
+      "content-type": "application/json"
+    },
+    "body": {
+      "traces": [
+        {
+          "id": "trace_test_1",
+          "startTime": "2026-01-02T03:04:05.000Z"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 429,
+    "headers": {
+      "content-type": "application/json",
+      "retry-after": "3"
+    },
+    "body": {
+      "error": {
+        "code": "rate_limited",
+        "message": "Test rate limit."
+      }
+    }
+  },
+  "expect": {
+    "attempts": 5,
+    "result": {
+      "error": {
+        "status": 429,
+        "code": "rate_limited",
+        "retryable": true,
+        "message": "LittleDB POST /ingest → HTTP 429: Test rate limit."
+      },
+      "info": {
+        "operation": "ingest",
+        "dropped": 1,
+        "attempts": 5
+      },
+      "stats": {
+        "queued": 0,
+        "sent": 0,
+        "dropped": 1
+      }
+    },
+    "retryDelaysMs": [
+      250,
+      500,
+      1000,
+      2000
+    ]
+  }
+}

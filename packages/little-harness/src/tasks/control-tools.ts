@@ -1,5 +1,6 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import { withEffect } from "../tool-effects.js";
 import { createContinuationId, createParkedToolResult } from "../execution/park-resume.js";
 import { presentInputTask } from "../human-input/requests.js";
 import { stableHash } from "../utils/canonical-hash.js";
@@ -12,7 +13,7 @@ import type {
   HarnessWakeupLedger,
   HarnessWakeupRecord,
 } from "./ledger.js";
-import type { AwaitTaskPredicate, HarnessTaskId, HarnessTaskRecord, HarnessTaskStatus } from "./types.js";
+import { SHELL_TASK_PURPOSE, type AwaitTaskPredicate, type HarnessTaskId, type HarnessTaskRecord, type HarnessTaskStatus } from "./types.js";
 
 const taskIdSchema = z.string()
   .regex(/^task_\d+$/u, "Expected a task_N id.") as unknown as z.ZodType<HarnessTaskId>;
@@ -28,28 +29,36 @@ export function createTaskControlTools(config: {
   readonly wakeups?: HarnessWakeupLedger;
   readonly results?: HarnessResultStore;
   readonly modelFacingSafeOnly?: boolean;
+  readonly cancelShellTask?: (taskId: HarnessTaskId) => Promise<void>;
+  readonly shellOnly?: boolean;
+  readonly allowParking?: boolean;
 }): ToolSet {
   const { sessionId, ledger } = config;
   const results = config.results;
   const wakeups = config.wakeups;
   const originTurnId = config.originTurnId;
+  const requireShellTask = async (taskId: HarnessTaskId) => {
+    const task = await requireTask(ledger, sessionId, taskId);
+    if (!isShellTask(task)) throw new Error(`Task ${taskId} is outside the shell task scope.`);
+    return task;
+  };
   const tools: ToolSet = {
-    list_tasks: tool({
+    list_tasks: withEffect(tool({
       description: "List background harness tasks for the current session.",
       inputSchema: z.object({}),
       execute: async () => {
         const tasks = await ledger.listTasks({ sessionId });
-        return { tasks: await presentTasks(tasks, results) };
+        return { tasks: await presentTasks(tasks, results, false) };
       },
-    }),
-    get_task: tool({
+    }), "read"),
+    get_task: withEffect(tool({
       description: "Inspect one background harness task in the current session.",
       inputSchema: z.object({ taskId: taskIdSchema }),
       execute: async ({ taskId }) => {
         return presentAnyTask(await requireTask(ledger, sessionId, taskId), results);
       },
-    }),
-    task_result: tool({
+    }), "read"),
+    task_result: withEffect(tool({
       description:
         "Read the terminal result for one background harness task in the current session. "
         + "Pass include:[\"output\"] to read back the full stored output (compact summary by default).",
@@ -74,8 +83,8 @@ export function createTaskControlTools(config: {
         }
         return presented;
       },
-    }),
-    await_tasks: tool({
+    }), "read"),
+    await_tasks: withEffect(tool({
       description: "Wait until selected background harness tasks satisfy a terminal predicate.",
       inputSchema: z.object({
         taskIds: z.array(taskIdSchema).min(1),
@@ -83,20 +92,22 @@ export function createTaskControlTools(config: {
         maxWaitMs: z.number().int().nonnegative().optional(),
       }),
       execute: async (input, executionOptions) => {
+        if (config.shellOnly) await Promise.all(input.taskIds.map(requireShellTask));
         return awaitTaskPredicate(ledger, sessionId, normalizePredicate(input), {
           executionOptions,
+          ...(config.allowParking === false ? { allowParking: false } : {}),
           ...(config.originTurnId === undefined ? {} : { originTurnId: config.originTurnId }),
           ...(config.continuations === undefined ? {} : { continuations: config.continuations }),
           ...(config.resumeQueue === undefined ? {} : { resumeQueue: config.resumeQueue }),
           ...(results === undefined ? {} : { results }),
         });
       },
-    }),
+    }), config.allowParking === false ? "read" : "write"),
   };
   const wakeupTools = wakeups === undefined || originTurnId === undefined
     ? {}
     : {
-        set_task_wakeup: tool({
+        set_task_wakeup: withEffect(tool({
           description: "Register a wakeup predicate for selected background harness tasks in the current session.",
           inputSchema: z.object({
             taskIds: z.array(taskIdSchema).min(1),
@@ -107,6 +118,7 @@ export function createTaskControlTools(config: {
             message: z.string().optional(),
           }),
           execute: async (input) => {
+            if (config.shellOnly) await Promise.all(input.taskIds.map(requireShellTask));
             return setTaskWakeup({
               ledger,
               wakeups,
@@ -117,23 +129,33 @@ export function createTaskControlTools(config: {
               message: input.note ?? input.message,
             });
           },
-        }),
+        }), "write"),
       };
   const visibleTools = {
-    ...tools,
+    ...(config.shellOnly ? { await_tasks: tools.await_tasks! } : tools),
     ...wakeupTools,
+    ...(config.cancelShellTask === undefined ? {} : {
+      check_task: withEffect(tool({
+        description: "Inspect a background shell command in the current session.",
+        inputSchema: z.object({ taskId: taskIdSchema }),
+        execute: async ({ taskId }) => presentAnyTask(await requireShellTask(taskId), results),
+      }), "read"),
+    }),
   };
 
-  if (config.modelFacingSafeOnly === true) {
+  if (config.modelFacingSafeOnly === true && config.cancelShellTask === undefined) {
     return visibleTools;
   }
 
   return {
     ...visibleTools,
-    cancel_task: tool({
-      description: "Cancel one non-terminal background harness task in the current session.",
+    cancel_task: withEffect(tool({
+      description: config.modelFacingSafeOnly === true
+        ? "Cancel a running shell command in the current session."
+        : "Cancel one non-terminal background harness task in the current session.",
       inputSchema: z.object({ taskId: taskIdSchema }),
       execute: async ({ taskId }) => {
+        if (config.modelFacingSafeOnly === true) await requireShellTask(taskId);
         const task = await ledger.cancelTask({ sessionId, taskId });
         if (task === undefined) {
           throw new Error(`Task ${taskId} was not found in this session.`);
@@ -142,6 +164,7 @@ export function createTaskControlTools(config: {
         // drives any open await_tasks continuation referencing it to a cancelled
         // child outcome (spec line 413 + continuation cancellation contract).
         if (task.status === "cancelled") {
+          await config.cancelShellTask?.(taskId);
           await suppressWakeupsForCancelledTask({
             sessionId,
             taskId,
@@ -157,7 +180,7 @@ export function createTaskControlTools(config: {
         }
         return presentTask(task);
       },
-    }),
+    }), "write"),
   };
 }
 
@@ -266,6 +289,7 @@ async function awaitTaskPredicate(
     readonly continuations?: HarnessContinuationLedger;
     readonly resumeQueue?: HarnessResumeQueue;
     readonly results?: HarnessResultStore;
+    readonly allowParking?: boolean;
   } = {},
 ) {
   const tasks = await Promise.all(predicate.taskIds.map((taskId) => requireTask(ledger, sessionId, taskId)));
@@ -275,6 +299,7 @@ async function awaitTaskPredicate(
     : terminalTasks.length > 0;
 
   if (!satisfied) {
+    if (options.allowParking === false) return { status: "pending" as const };
     if (options.continuations !== undefined && options.originTurnId !== undefined) {
       return parkTaskPredicate({
         sessionId,
@@ -305,15 +330,27 @@ async function awaitTaskPredicate(
 export async function presentTasks(
   tasks: readonly HarnessTaskRecord[],
   results: HarnessResultStore | undefined,
+  includeShellOutput = true,
 ): Promise<Record<string, unknown>[]> {
-  return Promise.all(tasks.map((task) => presentAnyTask(task, results)));
+  return Promise.all(tasks.map((task) => presentAnyTask(task, results, includeShellOutput)));
 }
 
-function presentAnyTask(
+async function presentAnyTask(
   task: HarnessTaskRecord,
   results: HarnessResultStore | undefined,
-): Promise<Record<string, unknown>> | Record<string, unknown> {
-  return task.kind === "input" && results !== undefined ? presentInputTask({ results }, task) : presentTask(task);
+  includeShellOutput = true,
+): Promise<Record<string, unknown>> {
+  if (task.kind === "input" && results !== undefined) return presentInputTask({ results }, task);
+  const presented = presentTask(task);
+  if (includeShellOutput && isShellTask(task) && results !== undefined && task.terminalResultId !== undefined) {
+    const output = await results.get({ sessionId: task.sessionId, resultId: task.terminalResultId });
+    if (output !== undefined) return { ...presented, output: output.value };
+  }
+  return presented;
+}
+
+function isShellTask(task: HarnessTaskRecord): boolean {
+  return task.kind === "bash" && task.purpose === SHELL_TASK_PURPOSE;
 }
 
 async function parkTaskPredicate(options: {

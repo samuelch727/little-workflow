@@ -117,6 +117,15 @@ describe("unified setup planner", () => {
     expect(await readFile(join(root, "tsconfig.json"), "utf8")).toMatch(/JSONC aliases/);
     expect((await planSetup(root, options({ template: "existing-next", workflow: true }))).files).toEqual([]);
   });
+  it.each(["next", "existing-next"] as const)("documents explicit managed browser access for the %s template", async (template) => {
+    const plan = await planSetup(template === "next" ? await temp() : await next(), options({ template, littledb: true }));
+    const generated = (path: string) => plan.files.find(file => file.path === path)!.after!;
+    expect(generated("LITTLE.md")).toContain("littledb chat support --branch <branch>");
+    expect(generated("LITTLE.md")).toContain(`littledb settings set support --users signed --allowed-origins '["http://localhost:3000"]'`);
+    expect(generated("LITTLE.md")).toContain("choose `--users anonymous` explicitly");
+    expect(plan.files.find(file => file.path.endsWith("/little/use-chat-ui.ts"))?.after).toContain("/api/little/chat");
+    expect(generated("package.json")).not.toMatch(/settings set|--users anonymous|allowed-origins/);
+  });
   it("reports a colliding route before any writes", async () => {
     const root = await next();
     await mkdir(join(root, "app/api/little/chat"), { recursive: true });

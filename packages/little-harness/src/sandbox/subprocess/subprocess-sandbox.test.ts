@@ -496,7 +496,7 @@ rl.on("line", (line) => {
     });
   }, 20_000);
 
-  it("enforces timeoutMs from the parent when the worker cannot answer at all", async () => {
+  it.each([0, 500])("enforces the host cap with an unresponsive worker and %dms startup delay", async (startupDelayMs) => {
     await withTempDir(async (dir) => {
       const stubPath = path.join(dir, "unresponsive-worker.cjs");
       await writeFile(
@@ -507,7 +507,9 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.type === "init") {
-    process.stdout.write(JSON.stringify({ type: "ready", id: message.id }) + "\\n");
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ type: "ready", id: message.id }) + "\\n");
+    }, ${startupDelayMs});
   }
   // exec messages are deliberately never answered — a wedged worker.
 });
@@ -519,14 +521,15 @@ rl.on("line", (line) => {
       const runtime = (await factory({
         workspace: localSessionWorkspace(session),
         files: session.files,
+        runtime: { codeRuns: { capMs: 100 } },
       })) as DiagnosableRuntime;
       const shell = runtime.shellTool() as any;
 
-      // The stub also never answers diag: the watchdog must settle this too, not just its exec.
+      // The stub also never answers diag. Killing the worker settles both requests.
       const diagOutcome = runtime.__subprocessDiagnostics().catch((error: unknown) => error);
-      const result = await shell.execute({ command: "echo hi", timeoutMs: 100 }, {});
+      const result = await shell.execute({ command: "echo hi", timeoutMs: 10_000 }, {});
       expect(result.exitCode).toBe(124);
-      expect(result.stderr).toContain("unresponsive");
+      expect(result.stderr).toBe("Command reached the host cap of 100 ms.");
       expect(await diagOutcome).toBeInstanceOf(Error);
 
       await runtime.dispose?.();

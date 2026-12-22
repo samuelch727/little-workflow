@@ -1,0 +1,84 @@
+---
+title: Connect an agent you already have
+description: Add version resolution, traces, feedback and an eval worker to an existing agent.
+---
+
+Keep your existing entry point, tools and state. Add the LittleDB client on
+your server with `pnpm add @little-stack/littledb@alpha`. Each recipe runs
+offline with fictional support orders when `LITTLEDB_URL` is unset.
+
+## 1. Resolve the configuration
+
+Use the prompt and model name in your existing code as the bootstrap. Save
+one session ID per conversation so resolution stays consistent across turns.
+
+```ts
+const subject = { kind: "harness", slug: "support" } as const;
+const resolution = await db.resolve({ ...subject, bootstrap, stickyKey: sessionId });
+const config = resolution.content ?? bootstrap;
+```
+
+Pass `config` to your framework. Resolve with a bootstrap takes `read` and
+`ingest` on the project key. See [API key scopes](/docs/littledb/connect#what-the-api-key-needs).
+
+## 2. Ingest a turn and its spans
+
+Keep one trace ID per turn. Convert the framework's model and tool callbacks
+to spans with that ID and submit them with the harness slug and resolved
+version. For app turns, the server supplies its default environment when the
+trace leaves the field unset.
+
+```ts
+db.ingest({
+  traces: [{
+    id: traceId, kind: "turn", harness: subject.slug,
+    versionId: resolution.versionId ?? undefined, sessionId, startTime, endTime,
+  }],
+  spans,
+});
+```
+
+The recipes capture timings, IDs and names by default. Set `LITTLEDB_CAPTURE_CONTENT=true`
+for the fictional content demo. In your app, use your own consent settings to
+control text capture and apply your redaction policy before sending content.
+Keep keys and provider metadata on the server. See [data and privacy controls](/docs/littledb/private-network).
+
+## 3. Save the user's feedback
+
+Keep the trace ID with the reply. After checking the user can rate that
+reply, send their thumb from your server.
+
+```ts
+await db.feedback({ traceId, thumbs: "down" });
+```
+
+## 4. Run an eval case on its pinned version
+
+The worker receives the assigned trace ID, case and version. Inside the
+callback, `db.resolve()` for that subject returns the pinned version.
+Use the assigned ID and experiment tags on its trace. Keep tools within a
+safe world when opting in to safe runs.
+
+```ts
+const worker = db.evalWorker({
+  subjects: [subject],
+  async run(run) {
+    const output = await runCase(run); // Run your existing turn and use run.trace.
+    return { output, scores: [{ name: "matches", value: Number(output === run.item?.expected) }] };
+  },
+});
+await worker.runOnce();
+```
+
+## Recipes
+
+| Framework | Example | Trace source |
+| --- | --- | --- |
+| Vercel AI SDK | [connect-ai-sdk](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-ai-sdk) | Model and local tool callbacks |
+| OpenAI Agents SDK | [connect-openai-agents](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-openai-agents) | A local trace processor |
+| LangGraph.js | [connect-langgraph](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-langgraph) | Model and tool stream events |
+| Claude Agent SDK | [connect-claude-agent-sdk](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-claude-agent-sdk) | SDK messages and tool hooks, with offline replay |
+
+All four use ingest for a common path that preserves the experiment's
+assigned trace ID. If you already collect OpenTelemetry for app turns, see
+[LittleDB's OTLP support](/docs/littledb#opentelemetry-instead).

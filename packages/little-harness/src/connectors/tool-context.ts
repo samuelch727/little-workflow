@@ -1,5 +1,5 @@
 import type { ToolExecutionOptions } from "ai";
-import { HarnessInputError } from "../errors.js";
+import { HarnessInputError, HarnessParamsRefreshUnavailableError } from "../errors.js";
 import type { HarnessToolExecutionContext } from "../types.js";
 
 /**
@@ -12,6 +12,10 @@ import type { HarnessToolExecutionContext } from "../types.js";
  */
 export type HarnessToolCallContext<TExtraBody = unknown> = ToolExecutionOptions<unknown> &
   HarnessToolExecutionContext<TExtraBody>;
+
+export async function paramsRefreshUnavailable(): Promise<never> {
+  throw new HarnessParamsRefreshUnavailableError();
+}
 
 function hasHarnessToolContext(options: unknown): boolean {
   if (typeof options !== "object" || options === null) {
@@ -34,9 +38,9 @@ function hasHarnessToolContext(options: unknown): boolean {
 export function tryHarnessToolContext<TExtraBody = unknown>(
   options: unknown,
 ): HarnessToolExecutionContext<TExtraBody> | undefined {
-  return hasHarnessToolContext(options)
-    ? (options as HarnessToolExecutionContext<TExtraBody>)
-    : undefined;
+  if (!hasHarnessToolContext(options)) return undefined;
+  const context = options as HarnessToolExecutionContext<TExtraBody>;
+  return typeof context.refreshParams === "function" ? context : { ...context, refreshParams: paramsRefreshUnavailable };
 }
 
 /**

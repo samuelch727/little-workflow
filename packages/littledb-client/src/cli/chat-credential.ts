@@ -6,7 +6,7 @@ const retryAfterMs = 15_000;
 const scopedTesterToken = /^(?:lut3\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}|lut4\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{64})$/;
 
 /** One connection and tester identity for the life of the terminal chat. */
-export function chatCredential(service: ServiceConfig, path: string, connection: string) {
+export function chatCredential(service: ServiceConfig, path: string, connection: string, params?: Record<string, unknown>) {
   const lifetime = new AbortController();
   let held: { token: string; user: string; expiresAt: number } | undefined;
   let pending: Promise<string> | undefined;
@@ -24,7 +24,7 @@ export function chatCredential(service: ServiceConfig, path: string, connection:
   }
 
   async function mint(): Promise<string> {
-    const request = await configuredFetch(service, "POST", `${path}/test-user`, JSON.stringify({ connection }),
+    const request = await configuredFetch(service, "POST", `${path}/test-user`, JSON.stringify({ connection, params }),
       { "content-type": "application/json" }, "error", AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]))
       .catch(() => { throw new CliError("Could not reach the Agents service to get a tester credential."); });
     if (!request.ok) {

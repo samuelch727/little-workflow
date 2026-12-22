@@ -169,6 +169,229 @@
         },
         "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwianRpIjoibm9uY2VfdGVzdF8xIiwia2V5cyI6eyJ0ZWFtIjoic3VwcG9ydCJ9LCJuYW1lIjoiVGVzdCBDYWbDqSIsInJvbGVzIjpbImV4ZWN1dGl2ZSJdfQ.Kgj4W6pfP0K8_F42gXJm86rrEoPR2tr9X-LUlrYvFizg41Xn30ia0J_HU9HQE6MR",
         "expect": "invalid_signature"
+      },
+      {
+        "name": "sealed params",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRBIn0.wZADEJ1s6GKNXrsJl-fKyVqLKgyIWZm80kTwJc6oXuWAmvDvj05KrsYEcw3FyVZL",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "accept",
+        "expectedParams": {
+          "tenant": "demo_雪",
+          "preferences": {
+            "answerLength": "short"
+          },
+          "items": [
+            1,
+            true,
+            null
+          ],
+          "__proto__": {
+            "example": true
+          }
+        }
+      },
+      {
+        "name": "sealed params with a list audience",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjpbImNvbm5lY3Rpb25fdGVzdF8xIiwiY29ubmVjdGlvbl90ZXN0XzIiXSwiaWF0IjoxNzY3MzIzMDQ1LCJleHAiOjE3NjczMjMzNDUsInNlYWxlZCI6IkFnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWhJU0VoSVNFaElTRWhJU0Vvdk9iclVjMFY2c0stRmMxekQ0WnRueXlOSm9tN0lBajZHWHh0NzNmVFQ2aUFXNmU2UGlBR0pEYkdrSkhHNkdVbGFkYzFDMjZ5dGg4TktQZzBCX2cyQi1pODVmY0o1WjBqOExVSUk4SjVsdTMzM0ZUVEVoTDhNVnlrTlptRHFZVXZkaEd3Rk9wR1RzWUUzTjFRWkM3ME40Vk1fZDBSTzVVcFNyUjFSelU0NUVfTGhvS0M0UzRxLU16QSJ9.FiqXKx-ytKUGjEd_faSJ_pkf5bVGuTeydEos4H0aUH6tVRCYJ8FpLx_qklv3hcFt",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "accept",
+        "expectedParams": {
+          "tenant": "demo_雪",
+          "preferences": {
+            "answerLength": "short"
+          },
+          "items": [
+            1,
+            true,
+            null
+          ],
+          "__proto__": {
+            "example": true
+          }
+        }
+      },
+      {
+        "name": "sealed params from the test-memory signer",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJsaXR0bGVkYi10ZXN0OmZpeHR1cmUiLCJhdWQiOiJjb25uZWN0aW9uX3Rlc3RfMSIsImlhdCI6MTc2NzMyMzA0NSwiZXhwIjoxNzY3MzIzMzQ1LCJ0ZXN0TWVtb3J5Ijp7ImVudiI6InFhIiwiY2hhdElkIjoidHJ5LW1lbW9yeTowMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJkZXBsb3ltZW50SWQiOiJkZXBsb3ltZW50LWZpeHR1cmUiLCJnZW5lcmF0aW9uIjoxfSwic2VhbGVkIjoiQXdNREF3TURBd01EQXdNREF3TURBeE1URXhNVEV4TVRFeE1URTNhaXdfdTQ5dHZ2YzhXWHNBMkN0dkllOTJBNFdpWFgzWGZ2aWdaTm1BS011N2dwX1Rzazg3NXFINlpCcnEwWlZOamRERGs5RGcya1BhZ01qVHZjZVJOLWdlcUtNQ1pFVXRnZXJqaXc0Y1ljQmFsMGgwa1ZYbUNINGZYMHN5TWZJdkY3anpSRHNsVjRGWko1LVRLcUNjSmxrMDJaZVM3YXY0N3luNElORkplc2pVZFRWc09YNS0tWlhnIn0.vy2wzp8he7zahwOmKRb9hDNl3zTEnyvXN1cizg7t4_2ukzrcyb09_9NjpDuidlzH",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "testMemory": true,
+        "expect": "accept",
+        "expectedParams": {
+          "tenant": "demo_雪",
+          "preferences": {
+            "answerLength": "short"
+          },
+          "items": [
+            1,
+            true,
+            null
+          ],
+          "__proto__": {
+            "example": true
+          }
+        }
+      },
+      {
+        "name": "changed sealed salt",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQUFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRBIn0.ASDEHwwWNJW41aXDUZFOGmpcrQ1eKWOi02-SpKu03XvC96A8xi730Tm0nD0SsSOV",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "changed sealed iv",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkFSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRBIn0.DoK6EZXisguUyf4R4XMG8ULRjNITuLBem7q0M50WB8aiAovEdGpoX3JqLiotTJNt",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "changed sealed ciphertext",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVQzV0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRBIn0.HSGlk5urmdvAwHTGX82BUC_vhwN0RrClsOT6DLd7KYbd57W-hg6aFyeZFZLZZlrF",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "changed sealed tag",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRRIn0.xa31N9OPm6hxQbIzxcX3QAQwpS5WTmJLSEranrVD4v-pXln0sKsJBRSCZc5oUaOe",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed reused with another sub",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJvdGhlcl90ZXN0X3VzZXIiLCJhdWQiOiJjb25uZWN0aW9uX3Rlc3RfMSIsImlhdCI6MTc2NzMyMzA0NSwiZXhwIjoxNzY3MzIzMzQ1LCJzZWFsZWQiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFSRVJFUkVSRVJFUkVSRVJFVHpXSXZodWh4ajJ0eWd1LVB2NUxUUDBGNFFnTnZkS2NLbHREWS1xYzcwVWFMUktKRlhfcHd1NTkwVUVSaEFDdENsblBfVUFjNDFLaWVCMEVhcVpzakR4a2xpbmtSems2SWdadnB4SHhjR3FjRzl2Y0RQcXY3SnpqblZUSGtjeEJzUDNuQW0xUEhCSm85YnNWVlV4TDl3MFVDRVpCUWlzSG1tSWRXaDk4ZklERkIteFJCTUgxaWNWNEEifQ.mAImLAYBh-yEA4uK2wJ9Qxxvw3XOBdoXsy0cLHKX3rvfoWDmUtmubkXV1JS6RcCz",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed reused with another aud",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzIiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRBIn0.jEDajQ6YgWzVVdYWcNiJ4yQnm6HuApBdsNb-h86QExXdofXHzFFjbGvI6ngZ-SXt",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_2",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed reused with another iat",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDYsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRBIn0.KJRLjM0dobM5LO2Jf9016IXrUkeoN8Elhq3iJae7OWqnJELJurzZd_Peh8VmkvMm",
+        "issuedAtSeconds": 1767323046,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed reused with another exp",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0Niwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRBIn0.M22gEmRgrcUE7qGJCTIGZfuJVkR7Hlrtrppi4Pkae0sAq39VF_WJY5HYfZ1pm6pz",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed is refused on lut3",
+        "kind": "sealed",
+        "token": "lut3.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRBIn0.8ZkTTl45cuVOZilIt02lI8VZ2P4-P1EnNwDauYQITrY",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed is refused on a delete token",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwidXNlIjoiZGVsZXRlIiwib3AiOiJvcF90ZXN0XzEiLCJzZWFsZWQiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFSRVJFUkVSRVJFUkVSRVJFVHpXSXZodWh4ajJ0eWd1LVB2NUxUUDBGNFFnTnZkS2NLbHREWS1xYzcwVWFMUktKRlhfcHd1NTkwVUVSaEFDdENsblBfVUFjNDFLaWVCMEVhcVpzakR4a2xpbmtSems2SWdadnB4SHhjR3FjRzl2Y0RQcXY3SnpqblZUSGtjeEJzUDNuQW0xUEhCSm85YnNWVlV4TDl3MFVDRVpCUWlzSG1tSWRXaDk4ZklERkIteFJCTUgxaWNWNEEifQ.i919rW39Va63O7HOjyoJd6jXPQi8ZnyFFKvX2YvpfGBRg3unYkn2-MMrApd0Q6uZ",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "delete",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed plaintext with an array",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQkFRRUJBUUVCQVFFQkFRRUJBUUVCQlFVRkJRVUZCUVVGQlFVRkdpT3dRdldXQjlOVmFRdjdwYWt3YmVoOGcifQ.jJd7TJh6MQg932pv2VIHrCtVrMqrLB2xsDw4iK8xLW1hxbO46AulD_hNccqe1YQk",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed plaintext with missing params",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQlFVRkJRVUZCUVVGQlFVRkJRVUZCUlVWRlJVVkZSVVZGUlVWRmVqZ3pZOW1KN1M0N2JGNUMyOXJfSHlqMmcifQ.I6zpikGAmeYExv4g6gwFjCA31EVH3QLM08ZTQJdMDrAkCl7xkiTYlI2QuGOQyY84",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed plaintext with array params",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQmdZR0JnWUdCZ1lHQmdZR0JnWUdCaFlXRmhZV0ZoWVdGaFlXRmkxZUFsSFZ5N2dhLUp0SjI2YzlURjJERVlQMDJNUWNOTk5ycTZHWCJ9.hcJIVJTT5xfM2SbPjd0jYomcnr3TSYd-ih85TJs2-dgCIhwzsEwtECdIRo6lCPeC",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed is refused with padding",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMVFAwRjRRZ052ZEtjS2x0RFktcWM3MFVhTFJLSkZYX3B3dTU5MFVFUmhBQ3RDbG5QX1VBYzQxS2llQjBFYXFac2pEeGtsaW5rUnprNklnWnZweEh4Y0dxY0c5dmNEUHF2N0p6am5WVEhrY3hCc1AzbkFtMVBIQkpvOWJzVlZVeEw5dzBVQ0VaQlFpc0htbUlkV2g5OGZJREZCLXhSQk1IMWljVjRBPSJ9.sWegLnfPGLVNYIdC052UOTjhPUnn8ePZnTk6FNYKY5WlDOSmjVcxgis70SNgPfNp",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
+      },
+      {
+        "name": "sealed is refused when too short",
+        "kind": "sealed",
+        "token": "lut4.eyJzdWIiOiJ1c2VyX3Rlc3Rf6ZuqIiwiYXVkIjoiY29ubmVjdGlvbl90ZXN0XzEiLCJpYXQiOjE3NjczMjMwNDUsImV4cCI6MTc2NzMyMzM0NSwic2VhbGVkIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkVSRVJFUkVSRVJFUkVSRVR6V0l2aHVoeGoydHlndS1QdjVMUSJ9.jDDqm8OAGsrAsGzKuPteC76D9louvYOshBo-LBjglw5Nexv0lF8Dx7uB3Zb1sGZV",
+        "issuedAtSeconds": 1767323045,
+        "verifyAtSeconds": 1767323105,
+        "connection": "connection_test_1",
+        "use": "chat",
+        "expect": "invalid_sealed"
       }
     ]
   }

@@ -1,0 +1,11 @@
+{
+  "name": "fixture-use-case",
+  "title": "Fixture use case",
+  "job": "Exercise the bundled template path.",
+  "runs": "own-server",
+  "shows": ["Keyless verification"],
+  "subjects": [{"kind": "harness", "slug": "fixture"}],
+  "firstRun": ["npm test"],
+  "practiceCost": null,
+  "status": "preview"
+}

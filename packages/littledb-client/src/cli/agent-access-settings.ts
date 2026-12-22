@@ -65,9 +65,9 @@ export function agentAccessPatch(flags: Flags): Patch {
   return patch;
 }
 
-export function agentAccessView(agent: string, value: unknown) {
+export function agentAccessView(value: unknown, agent?: string) {
   if (value === undefined) return {};
-  const result = readableSettings.extend({ name: z.literal(agent) }).safeParse(value);
+  const result = readableSettings.extend({ name: agent === undefined ? z.unknown().optional() : z.literal(agent) }).safeParse(value);
   if (!result.success) throw new CliError("LittleDB returned invalid agent access settings.");
   const { name: _, ...settings } = result.data;
   return settings;

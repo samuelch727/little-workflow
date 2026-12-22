@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.9` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.10` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -15,28 +15,28 @@ npx @little-stack/littledb@alpha --help
 
 You’ll see the command list. Use `help` or `--help` to print it again.
 
-**2. Sign in and check your project.** Replace the example origin and project slug with yours.
+**2. Sign in and check your project.** Replace the example project slug with yours.
 
 ```bash
-npx @little-stack/littledb@alpha login --url https://your-littledb.example --project my-project
+npx @little-stack/littledb@alpha login --project my-project
 npx @little-stack/littledb@alpha whoami
 ```
 
-`login [--url <origin>] [--project <slug>] [--key <management-key>]` prints a browser link and a code. Open the link and ask an owner or admin to approve. Here’s an excerpt with example values.
+`login [--url <origin>] [--project <slug>] [--key <management-key>]` signs in to hosted LittleDB at `https://app.littledb.dev` unless you name another one with `--url` or `LITTLEDB_URL`. It prints a browser link and a code. Open the link and ask an owner or admin to approve. Here’s an excerpt with example values.
 
 ```text
-Open https://your-littledb.example/cli/ABCD-EFGH
+Open https://app.littledb.dev/cli/ABCD-EFGH
 Code: ABCD-EFGH
 Signed in to my-project / my-project.
 ```
 
-`whoami [--url <origin>] [--project <slug>] [--key <management-key>]` prints the origin, organization, project and scopes. A browser sign-in saves `read` and `deploy` scopes. With an explicit key, `login` checks a management key and requires `--project` or `LITTLEDB_PROJECT`.
+`whoami [--url <origin>] [--project <slug>] [--key <management-key>]` prints the origin, organization, project and scopes. A browser sign-in saves `read` and `deploy` scopes. With an explicit key, `login` checks a management key and requires `--project` or `LITTLEDB_PROJECT`. It also needs `--url` or `LITTLEDB_URL` when no sign-in is saved, so a key is never sent to a LittleDB you didn't name.
 
 The CLI checks these sources in order.
 
 | Input | Selection order |
 | --- | --- |
-| LittleDB origin | `--url`, `LITTLEDB_URL`, saved sign-in |
+| LittleDB origin | `--url`, `LITTLEDB_URL`, saved sign-in, then hosted LittleDB for a browser `login` |
 | Key for managed-agent commands | `--key`, `LITTLEDB_MANAGEMENT_KEY`, saved sign-in |
 | Project | `--project`, `LITTLEDB_PROJECT`, saved sign-in |
 | Managed-agent destination | `LITTLEDB_AGENTS_URL`, destination saved for or discovered from your LittleDB |
@@ -99,7 +99,9 @@ Successful JSON goes to stdout. HTTP errors report the status and include short 
 
 ## Request browser approval
 
-These commands need alpha.9, matching server support and the approval page. Use the saved browser-approved terminal sign-in. Select a project in
+These commands need matching server support and the approval page.
+`trial-format3` requires CLI alpha.10 or later. Use the saved browser-approved
+terminal sign-in. Select a project in
 its organization with `--project <slug>`, then `LITTLEDB_PROJECT` if the flag
 is absent. The saved project is the default. Selecting another project requires
 the organization recorded at sign-in. The server checks the current permissions
@@ -120,6 +122,7 @@ littledb memory decide <change> <approve|reject> --env <name>
 littledb agents code-editing support --mode automatic --tool lookup
 littledb agents reviewer-code-rollout <agent> shadow <version-id> --deployment-bundle-hash <hash>
 littledb agents reviewer-code-rollout <agent> trial <rollout-id> <version-id> --share <fraction>
+littledb agents reviewer-code-rollout <agent> trial-format3 <version-id> --share <fraction>
 littledb agents reviewer-code-rollout <agent> stop <rollout-id>
 littledb guardrails request-edit <id> '{"status":"watch"}'
 littledb guardrails request-remove <id>
@@ -190,9 +193,10 @@ Keep passwords, credentials and session data out of arguments, notes and reasons
   stale approvals, larger diffs, replacement edits, force and notes use Memory → Review.
 - `PUT /v1/subjects/harness%3A<slug>/reviewer-code-rollout` also accepts a single
   `operation` to request `shadow` (approved `versionId` and `deploymentBundleHash`),
-  `trial` (current `rolloutId`, `versionId`, and `share` from 0.01 to 0.9), or `stop`
-  (current `rolloutId`). The same signed-in person confirms their password in the
-  browser. The server checks their current role and the frozen rollout state.
+  `trial` (current `rolloutId`, `versionId`, and `share` from 0.01 to 0.9),
+  `trial-format3` (exact approved `versionId` and `share` from 0.01 to 0.9 on a supporting server),
+  or `stop` (current `rolloutId`). The same signed-in person confirms their password
+  in the browser. The server checks their current role and the frozen rollout state.
   Inspect a stale or uncertain result before making another request.
 - `PUT /v1/subjects/harness%3A<slug>/reviewer-code-rollout` takes
   `{"operation":{"action":"automatic","deploymentBundleHash":"<hash>","callableTools":["lookup"]}}`.
@@ -334,6 +338,71 @@ People list and open require project admin access. Set `LITTLEDB_URL` and supply
 For managed People Open and Forget, `--env <name>` selects the memory environment and `--scope branch:<name>` is the older spelling for the same environment.
 
 Managed Forget uses the agent slug and exact person ID. Omit `--yes` to preview the target. The memory organization defaults to `default`; pass `--org` for a different memory organization. A confirmed Forget requires an organization management key with `manage` scope or a signed-in admin session, and LittleDB records the action in the audit log. For a management key, set `LITTLEDB_MANAGEMENT_KEY` and `LITTLEDB_URL` and select the project with `--project` or `LITTLEDB_PROJECT`.
+
+### Work with shared memory documents
+
+These commands require a server with the memory document routes. Use the memory
+file ID (`mfile_…`) shown by `list` for `<file>`.
+
+| Command | Result |
+| --- | --- |
+| `littledb memory documents list <layer> [--key name=value ...] [--env <name>]` | Prints `{documents}` with current metadata for one shared copy. |
+| `littledb memory documents show <file> [--env <name>]` | Prints `{document}` with metadata for the current live revision. |
+| `littledb memory documents get <file> [--out <path>] [--env <name>]` | Saves the original to a new file and prints its path as JSON. |
+| `littledb memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--key name=value ...] [--env <name>]` | Adds an original from a local file to the selected writable shared copy and prints the saved document metadata. |
+| `littledb memory documents replace <file> <path> [--revision <id>] [--env <name>]` | Replaces the original at the current revision, preserving the memory's path and text, and prints the saved document metadata. |
+| `littledb memory documents pull <layer> --out <folder> [--key name=value ...] [--env <name>]` | Saves the selected copy's originals in a new folder and prints the count and manifest path as JSON. |
+
+Repeat `--key` for distinct copy keys and use `--key org=<org>` to select a memory
+organization. The commands accept `--project <slug>`. Production is the default
+environment. For a test copy, pass the same `--env` to `show` or `get` that you used
+to list it.
+
+The read commands use the same selected credential, project, and environment throughout. The
+credential needs project read permission and access to the layer. LittleDB audits
+admins-only document opens. A denial ends the command. The cell issues a short-lived
+ticket for the current revision and rechecks the revision and access during redemption.
+The CLI validates the downloaded size and SHA-256 against the listed metadata. If the
+ticket expires or the document becomes unavailable, run the command again to read
+current metadata. A pull is a sequence of individual authorized downloads.
+
+`get` defaults to the current folder and names the output by memory ID with the
+original extension when it is a simple alphanumeric extension. Its `--out` parent
+must exist. `pull` requires a new folder under an existing parent and uses the same
+filename rule. Its `manifest.json` maps each local file to the original filename,
+memory ID and path, listed revision, and SHA-256. A failed pull cleans up its output.
+The commands save originals to disk and print metadata or local paths to the terminal.
+
+For `add`, `<path>` is the local original. The CLI uses the same default memory path
+as the web app. For example, `Rate sheet Dec 2026.pdf` becomes `rate-sheet-dec-2026.md`,
+and `價目表 2026.xlsx` becomes `價目表-2026.md`. An empty normalized stem becomes
+`document.md`. Pass `--memory-path <path>` to choose a relative path in the layer.
+For `replace`, the CLI reads the current revision with the selected credential and
+passes it to the server. Use `--revision <id>` to supply the exact revision yourself,
+including when using a project key that has write access only.
+
+Writes require a project member's `LITTLEDB_SESSION_TOKEN` or a scoped project write
+key in `LITTLEDB_API_KEY`. Set `LITTLEDB_URL` for either credential and select the
+project. A restricted shared layer requires admin access. Both operations use the Registry's
+existing upload bound of 25,000,000 bytes per original. The CLI sends the original bytes
+and derives the content type from common extensions, with `application/octet-stream`
+as the default. Pass `--content-type <type>` to set it explicitly. An occupied add path
+or a stale replacement revision stops the command. If the upload outcome is unclear,
+check the current revision or list the selected copy before retrying.
+
+### Save a waiting Review document
+
+Use `littledb memory changes document <change> --path <path> [--suggestion <id>]
+[--out <path>] [--env <name>] [--project <slug>]`. Set `LITTLEDB_SESSION_TOKEN` to the
+current session of the person who may decide that change. Use the exact memory path
+from the waiting edit. Include `--suggestion` when downloading a specific current
+suggestion. The same credential and edit selector are used when the CLI opens the
+ticket and downloads the original.
+
+The CLI saves to a new local file. By default its name uses the change ID, optional
+suggestion ID, and the original extension if it is a simple alphanumeric extension.
+The CLI verifies the exact edit's reported size. Waiting edit metadata has no SHA-256,
+so the receipt reports `sha256Verified: false`.
 
 ### Manage access to a memory layer
 
@@ -579,11 +648,42 @@ Piped input sends one turn per nonempty message line.
 Use `--file <path>` one or more times to attach local files to the first message.
 In the chat loop, enter `/file <path>` to queue a file for the next message. An
 empty line sends queued files on their own or exits if the queue is empty.
-The CLI reads the file signature and accepts PNG, JPEG, WebP, GIF, and PDF.
+The CLI accepts PNG, JPEG, WebP, GIF, PDF, Word (`.docx`, `.doc`), Excel (`.xlsx`,
+`.xlsm`, `.xls`), OpenDocument (`.odt`, `.ods`, `.odp`), PowerPoint (`.pptx`,
+`.ppt`), CSV, Markdown, and plain text. It recognizes images and PDFs by their
+signatures, Office and OpenDocument files by their extensions and signatures,
+and text files by their extensions. It sends the original bytes and includes
+their SHA-256 when the service offers a larger upload for that file kind. If
+the file is too large, the CLI prints the reported limit.
+
+With the chat document converter off, the model can read UTF-8 CSV, Markdown,
+and plain text attachments as text. The service keeps Word (`.docx`, `.odt`,
+`.doc`), spreadsheets (`.xlsx`, `.xlsm`, `.xls`, `.ods`), and slide decks
+(`.pptx`, `.ppt`, `.odp`) as uploaded and sends the model an omission note.
 
 ```sh
 npx @little-stack/littledb@alpha chat support --branch dev --file ./fixture.pdf
 ```
+
+Use `settings show <agent>` to see **Documents for the model**, **Images for the
+model**, **Largest upload**, and **Earlier files**. With a credential that has
+project write permission, use `settings set` to update the agent's production
+attachment settings.
+
+```bash
+npx @little-stack/littledb@alpha settings set support --documents-for-model pages --image-edge originals
+npx @little-stack/littledb@alpha settings set support --max-file-bytes 1048576 --earlier-files omit
+npx @little-stack/littledb@alpha settings set support --max-file-bytes model --earlier-files send
+```
+
+`--documents-for-model` accepts `auto` (the default), `pages` (page images), and
+`text` (text only). `--image-edge` accepts `2048` (the default) and `originals`.
+`--max-file-bytes` takes a positive whole number in bytes and caps each new chat
+upload at that size or the model's limit, whichever is smaller. Use `model` to
+restore the default model limit. `--earlier-files omit` leaves attachments from
+earlier messages out of later model requests. Use `send` to restore the default
+of sending them again while they fit the model. Each flag preserves the other
+settings. The command prints the attachment settings confirmed by the service.
 
 **6. Manage scheduled or incoming work.** Use your production schedule ID in place of `daily`.
 
@@ -631,7 +731,7 @@ npx @little-stack/littledb@alpha test-user support --branch dev --keys '{"team":
 | `secrets set <NAME> --all-agents` | Sets a fallback value for all agents in the project. |
 | `secrets list --all-agents` | Lists project secret names, update times, and who last changed each secret when available. |
 | `secrets rm <NAME> --all-agents` | Removes the project value. |
-| `settings show <agent> [--branch <branch>]` | Prints connection `memoryKeys` and `memoryRoles`, plus agent-wide `users`, `allowedOrigins` and `limits` when available. For memory roles, `null` means no override and `[]` fixes zero roles. |
+| `settings show <agent> [--branch <branch>]` | Prints connection `memoryKeys` and `memoryRoles`, the agent's attachment settings, and `users`, `allowedOrigins` and `limits` when available. For memory roles, `null` means no override and `[]` fixes zero roles. |
 | `settings set <agent> --memory-keys '<json>' [--branch <branch>]` | Sets the map of fixed memory keys for the production connection or selected branch. |
 | `settings set <agent> --users signed --allowed-origins '["https://app.example"]' --limits '{"maxSteps":20}'` | Updates the supplied access fields through the production settings route. Requires a credential with project `write` permission, such as a project key with `write`. Browser-approved terminal sign-in alone cannot write this route. |
 | `test-user <agent> [--branch <branch>] [--keys '<json>'] [--name <name>]` | Prints a tester token as JSON for the production connection or selected branch, with optional keys and display name. |
@@ -686,6 +786,8 @@ npx @little-stack/littledb@alpha users delete support example-user --branch dev 
 ## Triggers
 
 When trigger management is available for your project, the production list includes triggers and schedules. The list shows each trigger's owner and scope. Copy those values when more than one trigger has the same ID. Use `--json` to keep the response and pagination cursor for scripts.
+
+Trigger list, show, and logs describe failed or interrupted turns in plain language. Use `--json` to read the status and reason codes.
 
 When a spend cap blocks a trigger check, the list shows which cap and its reset time. The list and detail JSON include `capBlock.reason` and `capBlock.resetsAt` in epoch milliseconds. Logs record one deferral per cap window for each trigger.
 
@@ -804,8 +906,8 @@ npx @little-stack/littledb@alpha url support --branch dev
 | `agents` | Lists agents in your project with their production branches and URLs. |
 | `agents code-editing <agent> [--project <slug>]` | Reads reviewer code-editing settings and prints JSON. |
 | `agents code-editing <agent> --mode off\|propose [--surface <id>]... [--tool <name>]... [--all-callable-tools] [--project <slug>]` | Sets Code changes for the current deployment and prints the configured and effective settings. |
-| `status <agent>` | Shows production, user mode, origins, schedules, branches and recent versions. |
-| `versions <agent> [--branch <branch>]` | Lists deployments and the branches serving them. |
+| `status <agent>` | Shows the production code deployment, the LittleDB prompt version live on production, any running trial, user mode, origins, schedules, and branches. |
+| `versions <agent> [--branch <branch>]` | Lists code deployments and the branches serving them, followed by recent LittleDB versions with production live and trial markers. `--branch` filters code deployments only. |
 | `agents code-editing <agent> --mode automatic --tool <name>` | [Requests browser approval](#request-browser-approval) for selected callable tools. |
 | `history <agent>` | Lists branch and release history. |
 | `url <agent> [--branch <branch>]` | Prints the production URL or the selected branch URL. |
@@ -814,11 +916,18 @@ npx @little-stack/littledb@alpha url support --branch dev
 the configured and effective settings, available options, `canChange` and
 `canWiden`. An ineligible agent returns `eligible: false` with a reason.
 
+Code deployments and LittleDB prompt versions have separate version numbers.
+With LittleDB read access, both commands show `none yet` if the agent has no
+subject or version history. An agents-only key shows code deployments and a
+short availability message for LittleDB versions.
+
 Here’s an example excerpt from `status support`.
 
 ```text
 support
   production: main v1  https://agents.your-littledb.example/c/lc_example_prod
+  prompt: LittleDB v2, made by LittleDB, live since 2026-12-21 14:00 UTC — Clarify the delivery window.
+  trial: LittleDB v3, 10% of traffic
 ```
 
 ### Set Code changes for a managed agent
@@ -904,6 +1013,46 @@ Use `littledb policy set` with `--goal <text>`, `--deciding-score <name>`, or `-
 - Use `--trial on` or `--trial off` to set live trials, and `--trial-min-runs <n>` to set the minimum number of runs per side. The minimum is a whole number of at least 5.
 
 The command edits the project's policy by default. Add `--agent <agent>` to edit the agent's override. The saved sign-in needs project admin access. Changing the deciding score or outcome requires an owner's terminal sign-in. Loosening the improvement policy, such as lowering `--trial-min-runs` or setting `--trial off`, requires a terminal sign-in approved by an organization owner. An admin's terminal sign-in receives `owner_required`. If the stored policy changed after the command read it, LittleDB rejects the write.
+
+## Checks from files
+
+Keep checks next to their agent or workflow. The CLI reads `evals/<slug>.json` as
+the evaluator create body without `subject`, `cases/<dataset>.jsonl` as one
+object per line, and `guardrails/<slug>.md` as a rule in plain words. A case needs
+`id` and `input` and can include `expected`, `split` (`dev` or `holdout`) and
+`metadata`. The default split is `dev`. The CLI stores the file's ID in
+`metadata["littledb.caseId"]`. Both that key and `littledb.params` are reserved.
+API-created cases from files do not support `params`.
+
+```bash
+littledb checks apply agents/support --dry-run
+littledb checks apply agents/support --project support --json
+littledb deploy agents/support --branch dev --checks
+```
+
+Use `LITTLEDB_API_KEY` with project `read` and `write` for apply. The project key
+selects its project. A saved `littledb login` can run a dry run. The default scope
+is `harness:<folder name>` for agents and `workflow:<folder name>` for workflows.
+Pass `--subject` for a different registered subject.
+
+The command validates every file before making requests. It reports one result
+per file. Missing evals, datasets and cases are created. Matching checks report
+`same`. Changed checks and names used by another subject report `differs` and
+remain untouched. A dry run reports what it would create. If a case write stops
+partway through, rerun apply to compare the saved cases and add the missing ones.
+
+Expected answers are imported unverified. With a saved terminal sign-in for
+the same project, the CLI shows how many approval requests it will submit, then
+uses the [browser approval flow](#request-browser-approval). Without a matching
+saved sign-in, it prints the commands for requesting attestation later.
+
+Pass `--guardrails` to compare and compile rules. Compiling can use reviewer
+model credit. Drafts are printed for you to review and save in **Guardrails**
+in the app.
+
+`deploy --checks` applies checks after each successful upload. Deploy leaves
+`evals/`, `cases/`, `guardrails/` and `practice/` out of the bundle and retained
+source, including when you deploy without `--checks`.
 
 ## Improve
 

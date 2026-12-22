@@ -1,0 +1,23 @@
+# Connect an agent you already have
+
+Keep your framework, host, tools and state. Each TypeScript recipe uses the
+same fictional support desk and ten cases, with four additions you can copy
+into an existing app.
+
+1. Resolve the instructions and model name before a turn. Supply the
+   configuration already in your app as the bootstrap and fallback.
+2. Observe your framework's model calls and tool executions. Use the resolve
+   slug and version ID on the trace. Content capture is opt-in.
+3. Store the trace ID with the reply and attach the user's feedback to it.
+4. Use an eval worker to run a case on the version assigned to that run.
+   Return the output and a score computed by code.
+
+| Framework | Recipe | Keyless model path |
+| --- | --- | --- |
+| Vercel AI SDK | [connect-ai-sdk](./connect-ai-sdk/README.md) | Scripted language model |
+| OpenAI Agents SDK | [connect-openai-agents](./connect-openai-agents/README.md) | Scripted model inside the Agents SDK runner |
+| LangGraph.js | [connect-langgraph](./connect-langgraph/README.md) | Fake chat model inside a compiled graph |
+| Claude Agent SDK | [connect-claude-agent-sdk](./connect-claude-agent-sdk/README.md) | Fictional SDK messages and hooks replayed through the adapter |
+
+Each folder installs on its own. See [Connect an agent you already have](https://little-stack.dev/docs/littledb/connect-existing-agent)
+for the four calls and the access each needs.

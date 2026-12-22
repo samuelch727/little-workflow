@@ -1,0 +1,19 @@
+{
+  "name": "connect-langgraph",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.2"
+  },
+  "scripts": {
+    "start": "node agent.ts",
+    "test": "node --test test/*.test.ts",
+    "worker": "node worker.ts"
+  },
+  "dependencies": {
+    "@little-stack/littledb": "0.2.0-alpha.10",
+    "zod": "4.6.7",
+    "@langchain/core": "1.5.6",
+    "@langchain/langgraph": "1.8.1"
+  }
+}

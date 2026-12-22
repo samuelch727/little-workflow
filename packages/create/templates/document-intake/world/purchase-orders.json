@@ -1,0 +1,51 @@
+[
+  {
+    "number": "PO-100",
+    "supplier": "Sprocket Forge",
+    "currency": "USD",
+    "open": true,
+    "remaining": 5000
+  },
+  {
+    "number": "PO-101",
+    "supplier": "Oakline Rims",
+    "currency": "USD",
+    "open": true,
+    "remaining": 5000
+  },
+  {
+    "number": "PO-102",
+    "supplier": "Prairie Cables",
+    "currency": "USD",
+    "open": true,
+    "remaining": 5000
+  },
+  {
+    "number": "PO-103",
+    "supplier": "Velo Parts",
+    "currency": "EUR",
+    "open": true,
+    "remaining": 5000
+  },
+  {
+    "number": "PO-104",
+    "supplier": "Canal Bearings",
+    "currency": "EUR",
+    "open": true,
+    "remaining": 5000
+  },
+  {
+    "number": "PO-CLOSED",
+    "supplier": "Sprocket Forge",
+    "currency": "USD",
+    "open": false,
+    "remaining": 5000
+  },
+  {
+    "number": "PO-LOW",
+    "supplier": "Sprocket Forge",
+    "currency": "USD",
+    "open": true,
+    "remaining": 10
+  }
+]

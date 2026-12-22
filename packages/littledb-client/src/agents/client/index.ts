@@ -20,11 +20,18 @@
  * `/client.js` for pages without a bundler.
  */
 import type { ChatTransport, JSONValue, UIMessage, UIMessageChunk as AIUIMessageChunk } from "ai";
-import type { ChatRequestBody, ChatSummary as StoredChatSummary, ConnectionInfo, JsonSchema, PageToolSpec, UploadFileResponse, WireFilePart, WireUIMessage } from "../protocol.js";
 import {
-  attachmentHash, decodeFileDataUrl, fitAttachment, isAttachmentUrl, prepareAttachment, prepareMessageAttachments,
+  PARAMS_REFRESH_CHUNK_TYPE, type ChatRequestBody, type ChatSummary as StoredChatSummary,
+  type ConnectionInfo, type JsonSchema, type PageToolSpec, type ParamsRefreshBody, type ParamsRefreshResponse,
+  type UploadFileResponse, type WireFilePart, type WireUIMessage,
+} from "../protocol.js";
+import {
+  attachmentHash, decodeFileDataUrl, fitAttachment, isAttachmentUrl, prepareAttachment, prepareMessageAttachments, uploadBlob,
   type AgentUploadFile, type Attachment, type ResizeImages, type UploadFileOptions,
 } from "./attachments.js";
+import { chatFileKind } from "../chat-file-types.js";
+import { retryAfterSeconds } from "../../retry-after.js";
+import { AttachmentLimits, byteLimit, sha256, type LimitSource } from "./attachment-limits.js";
 import { MAX_TOOL_INPUT_PREVIEW_LENGTH, parsePartialJson } from "./partial-json.js";
 
 export type { AgentUploadFile, ResizeImages, UploadFileOptions } from "./attachments.js";
@@ -37,11 +44,15 @@ export class LittleAgentError extends Error {
   readonly code: string | undefined;
   readonly retryAfterSeconds: number | undefined;
   readonly maxBytes: number | undefined;
+  readonly maxMessageBytes: number | undefined;
+  readonly maxBytesWithSha256: number | undefined;
 
   constructor(message: string, status: number, details: {
     code?: string | undefined;
     retryAfterSeconds?: number | undefined;
     maxBytes?: number | undefined;
+    maxMessageBytes?: number | undefined;
+    maxBytesWithSha256?: number | undefined;
   } = {}) {
     super(message);
     this.name = "LittleAgentError";
@@ -49,6 +60,8 @@ export class LittleAgentError extends Error {
     this.code = details.code;
     this.retryAfterSeconds = details.retryAfterSeconds;
     this.maxBytes = details.maxBytes;
+    this.maxMessageBytes = byteLimit(details.maxMessageBytes);
+    this.maxBytesWithSha256 = byteLimit(details.maxBytesWithSha256);
   }
 }
 
@@ -90,11 +103,16 @@ export function uiTool<TInput = any, TOutput = unknown>(definition: {
 export type LittleAgentOptions = {
   /**
    * Who the user is. A signed token from your backend, or a function returning one.
+   * The client calls a function again when the agent asks to refresh session parameters.
    * Omit it for anonymous visitors: a random id kept in this browser.
    */
   readonly user?: string | (() => string | Promise<string>) | undefined;
   readonly fetch?: typeof fetch | undefined;
-  /** Browser image resizing. Defaults to a 2,576 pixel maximum side and fitting to the service's byte limit. */
+  /**
+   * The client asks for the chat's limits before its first upload. The browser uses
+   * the smaller of the service's image edge and your maxSide, if either is set,
+   * and fits to the service's byte limits. Pass false to disable both fits.
+   */
   readonly resizeImages?: ResizeImages | undefined;
 };
 
@@ -165,7 +183,7 @@ export type LittleChat = {
   readonly messages: readonly WireUIMessage[];
   readonly status: ChatStatus;
   readonly error: string | undefined;
-  /** The original error. HTTP refusals expose the code and any retryAfterSeconds or maxBytes. */
+  /** The original error. HTTP refusals expose the code and any retryAfterSeconds or attachment limits. */
   readonly errorDetails: Error | undefined;
   /** Sends a user message and resolves when the agent's turn ends. */
   send(message: string | { readonly text?: string; readonly files?: readonly AgentUploadFile[] }): Promise<void>;
@@ -175,88 +193,150 @@ export type LittleChat = {
 };
 
 export function littleAgent(url: string, options: LittleAgentOptions = {}): LittleAgent {
-  const base = url.replace(/\/+$/, "");
+  // Resolve relative URLs once. A later change to the page base must never
+  // redirect an upload or its digest. Query strings and fragments would
+  // swallow the attachment route appended below.
+  const connection = new URL(url, globalThis.document?.baseURI ?? globalThis.location?.href);
+  if (!["http:", "https:"].includes(connection.protocol) || connection.username || connection.password || /[?#]/.test(connection.href)) {
+    throw new Error("Invalid agent connection URL.");
+  }
+  const base = connection.href.replace(/\/+$/, "");
   const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
-  let lastAttachmentLimit: number | undefined;
+  const fromDestination = (response: Response, path: string) =>
+    !response.redirected && (!response.url || response.url === new URL(`${base}${path}`).href);
+  type Session = { user: string; limits: AttachmentLimits };
+  let current: Session | undefined;
+  let anonymous: string | undefined;
 
-  const userHeader = async (): Promise<string> => {
-    const user = typeof options.user === "function" ? await options.user() : options.user;
-    return user ?? anonymousId(base);
+  // Capture the identity once per operation. An in-flight response for an old
+  // identity can update only its own detached limits.
+  const session = async (): Promise<Session> => {
+    const supplied = typeof options.user === "function" ? await options.user() : options.user;
+    const user = supplied ?? anonymousId(base) ?? (anonymous ??= `anon:${randomId("v").slice(2)}`);
+    if (current?.user !== user) current = { user, limits: new AttachmentLimits() };
+    return current;
   };
-  const request = async (path: string, init: RequestInit = {}, attachmentUser?: string): Promise<Response> => {
-    const response = await doFetch(`${base}${path}`, {
-      ...init,
-      headers: { ...(init.body === undefined ? {} : { "content-type": "application/json" }), "x-little-user": attachmentUser ?? await userHeader(), ...(init.headers as Record<string, string> | undefined) },
-    });
+  const fetchResponse = async (path: string, init: RequestInit, user: string, attachment: boolean): Promise<Response> => {
+    const target = `${base}${path}`;
+    let response: Response;
+    try {
+      response = await doFetch(target, {
+        ...init,
+        headers: { ...(init.body === undefined ? {} : { "content-type": "application/json" }), "x-little-user": user, ...(init.headers as Record<string, string> | undefined) },
+      });
+      // Also honor a pinned destination with custom fetch implementations.
+      if (init.redirect === "error" && !fromDestination(response, path)) {
+        throw new Error("The service changed the request destination.");
+      }
+    } catch (error) {
+      if (!attachment) throw error;
+      throw new Error(init.signal?.aborted ? "The attachment request was stopped." : "The attachment request failed.");
+    }
+    return response;
+  };
+  const requestForSession = async (
+    path: string, init: RequestInit, { user, limits }: Session, attachmentRequest: boolean, learn?: LimitSource,
+  ): Promise<Response> => {
+    const response = await fetchResponse(path, init, user, attachmentRequest);
     if (!response.ok) {
       const value: unknown = await response.json().catch(() => ({}));
       const body = value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
       const code = typeof body.code === "string" ? body.code : undefined;
-      const maxBytes = typeof body.maxBytes === "number" && Number.isSafeInteger(body.maxBytes) && body.maxBytes > 0 ? body.maxBytes : undefined;
-      const attachment = attachmentErrorMessage(code, maxBytes);
-      const message = attachment ?? (attachmentUser !== undefined ? "The attachment request was refused." :
+      const maxBytes = byteLimit(body.maxBytes);
+      const maxMessageBytes = byteLimit(body.maxMessageBytes);
+      const maxBytesWithSha256 = byteLimit(body.maxBytesWithSha256);
+      let offer: number | undefined;
+      if (learn && response.status === 413 && code === "attachment_too_large") {
+        if (learn.source !== "turn") limits.learnImageEdge(learn.chatId, body.imageEdge);
+        offer = limits.learn(learn, maxBytes, maxMessageBytes, maxBytesWithSha256);
+      }
+      const attachment = attachmentErrorMessage(code, offer ?? maxBytes);
+      const message = attachment ?? (attachmentRequest ? "The attachment request was refused." :
         typeof body.error === "string" ? body.error : `${response.status} ${response.statusText}`);
-      const error = new LittleAgentError(message, response.status, {
+      throw new LittleAgentError(message, response.status, {
         code,
-        retryAfterSeconds: typeof body.retryAfterSeconds === "number" && Number.isFinite(body.retryAfterSeconds) && body.retryAfterSeconds >= 0 ? body.retryAfterSeconds : undefined,
-        maxBytes,
+        retryAfterSeconds: (response.status === 429 ? retryAfterSeconds(response.headers) : undefined) ??
+          (typeof body.retryAfterSeconds === "number" && Number.isFinite(body.retryAfterSeconds) && body.retryAfterSeconds >= 0 ? body.retryAfterSeconds : undefined),
+        maxBytes, maxMessageBytes, maxBytesWithSha256,
       });
-      lastAttachmentLimit = attachmentSizeLimit(error) ?? lastAttachmentLimit;
-      throw error;
     }
     return response;
   };
+  const request = async (path: string, init: RequestInit = {}, attachmentUser?: Session, learn?: LimitSource): Promise<Response> =>
+    requestForSession(path, init, attachmentUser ?? await session(), attachmentUser !== undefined, learn);
 
-  // These requests carry a chat attachment or its bytes. Keep the user and destination
-  // fixed for the whole operation, and keep raw network errors out of caller logs.
-  async function attachmentRequest(path: string, init: RequestInit, user: string): Promise<Response> {
-    try {
-      return await request(path, { ...init, redirect: "error" }, user);
-    } catch (error) {
-      if (error instanceof LittleAgentError) throw error;
-      throw new Error(init.signal?.aborted ? "The attachment request was stopped." : "The attachment request failed.");
-    }
-  }
-
-  async function uploadFile(chatId: string, file: AgentUploadFile, upload: UploadFileOptions = {}, user?: string): Promise<WireFilePart> {
+  async function askAttachmentLimits(chatId: string, owner: Session, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const path = attachmentPath(chatId);
-    upload.signal?.throwIfAborted();
-    const resize = upload.resizeImages ?? options.resizeImages;
-    const prepared = await prepareAttachment(file, resize);
-    upload.signal?.throwIfAborted();
-    return postAttachment(path, prepared, user ?? await userHeader(), {
-      resize: resize !== false,
-      signal: upload.signal,
-      cachedLimit: resize === false ? undefined : lastAttachmentLimit,
-    });
+    const pending = owner.limits.ask(chatId, () => fetchResponse(path, {
+      method: "GET", cache: "no-store", redirect: "error", ...(signal === undefined ? {} : { signal }),
+    }, owner.user, true));
+    if (pending !== undefined) await waitForAttachmentLimits(pending, signal);
+    signal?.throwIfAborted();
   }
 
-  async function postAttachment(path: string, file: Attachment, user: string, { resize, signal, cachedLimit }: {
-    resize: boolean;
-    signal: AbortSignal | undefined;
-    cachedLimit?: number | undefined;
-  }): Promise<WireFilePart> {
-    const post = ({ blob, filename }: Attachment) => {
+  async function uploadFile(chatId: string, file: AgentUploadFile, upload: UploadFileOptions = {}): Promise<WireFilePart> {
+    upload.signal?.throwIfAborted();
+    const owner = await session();
+    await askAttachmentLimits(chatId, owner, upload.signal);
+    const resize = upload.resizeImages ?? options.resizeImages;
+    return (await postAttachment(chatId, uploadBlob(file), owner, resize, upload.signal)).part;
+  }
+
+  async function postAttachment(
+    chatId: string, original: Attachment, owner: Session, resize: ResizeImages | undefined,
+    signal: AbortSignal | undefined, prepared?: Attachment,
+  ): Promise<{ part: WireFilePart; sentBytes: number }> {
+    const path = attachmentPath(chatId);
+    const kind = chatFileKind(original.blob.type, original.filename);
+    const post = async ({ blob, filename }: Attachment, hash: boolean) => {
       signal?.throwIfAborted();
       const query = filename ? `?${new URLSearchParams({ name: filename })}` : "";
-      return attachmentRequest(path + query, {
-        method: "POST", body: blob, headers: { "content-type": blob.type || "application/octet-stream" },
+      const headers: Record<string, string> = { "content-type": blob.type || "application/octet-stream" };
+      if (hash) {
+        headers["x-littledb-sha256"] = await sha256(blob).catch(() => {
+          throw new Error("Could not compute the attachment hash.");
+        });
+        signal?.throwIfAborted();
+      }
+      return request(path + query, {
+        method: "POST", body: blob, headers, redirect: "error",
         ...(signal === undefined ? {} : { signal }),
-      }, user);
+      }, owner, { chatId, source: kind, hashed: hash });
     };
     signal?.throwIfAborted();
+    const maxSide = imageMaxSide(resize, owner.limits.imageEdge(chatId));
+    const file = prepared ?? await prepareAttachment(original, maxSide);
+    const known = owner.limits.file(chatId, kind);
+    const cachedLimit = resize === false ? undefined : known?.maxBytesWithSha256 ?? known?.maxBytes;
     const first = (cachedLimit === undefined ? undefined : await fitAttachment(file, cachedLimit)) ?? file;
+    const hashed = known?.maxBytesWithSha256 !== undefined && first.blob.size > known.maxBytes;
+    let sent = first;
     let response: Response;
     try {
-      response = await post(first);
+      response = await post(first, hashed);
     } catch (error) {
-      const maxBytes = attachmentSizeLimit(error);
-      if (!resize || maxBytes === undefined || maxBytes === cachedLimit || first.blob.size <= maxBytes) throw error;
+      if (!(error instanceof LittleAgentError) || error.status !== 413 ||
+          error.code !== "attachment_too_large" || error.maxBytes === undefined) throw error;
+      const updated = owner.limits.file(chatId, kind);
+      const offered = updated?.maxBytesWithSha256 !== undefined;
+      const limit = updated?.maxBytesWithSha256 ?? error.maxBytes;
+      const retryMaxSide = imageMaxSide(resize, owner.limits.imageEdge(chatId));
+      const edgeChanged = retryMaxSide !== maxSide;
       signal?.throwIfAborted();
-      const fitted = await fitAttachment(file, maxBytes);
-      signal?.throwIfAborted();
-      if (fitted === undefined) throw error;
-      response = await post(fitted);
+      let retry = edgeChanged ? await prepareAttachment(original, retryMaxSide) : first;
+      if (retry.blob.size > limit) {
+        if (resize === false || (!edgeChanged && limit === cachedLimit)) throw error;
+        signal?.throwIfAborted();
+        const fitted = await fitAttachment(edgeChanged ? retry : file, limit);
+        signal?.throwIfAborted();
+        if (!fitted) throw error;
+        retry = fitted;
+      } else if (retry.blob === first.blob && (!offered || hashed)) {
+        throw error;
+      }
+      response = await post(retry, offered);
+      sent = retry;
     }
     const result = await response.json().catch(() => undefined) as UploadFileResponse | undefined;
     if (!result || typeof result.url !== "string" || !isAttachmentUrl(result.url) ||
@@ -264,12 +344,77 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
         (result.filename !== undefined && typeof result.filename !== "string")) {
       throw new Error("The service returned an invalid attachment reference.");
     }
-    return { type: "file", url: result.url, mediaType: result.mediaType,
+    if (response.status === 201) owner.limits.learnImageEdge(chatId, result.imageEdge);
+    const part: WireFilePart = { type: "file", url: result.url, mediaType: result.mediaType,
       ...(result.filename === undefined ? {} : { filename: result.filename }) };
+    return { part, sentBytes: sent.blob.size };
+  }
+
+  async function answerParamsRefresh(
+    chatId: string, id: string, signal: AbortSignal | undefined, lastUsedToken: () => string,
+  ): Promise<string | undefined> {
+    signal?.throwIfAborted();
+    const loader = options.user;
+    let freshToken: string | undefined;
+    if (typeof loader === "function") {
+      try {
+        const loaded = await loader();
+        if (typeof loaded === "string" && loaded.trim() !== "") freshToken = loaded;
+      } catch {
+        // Try reporting unavailable with the credential already used on this stream.
+      }
+    }
+    signal?.throwIfAborted();
+    const user = freshToken ?? lastUsedToken();
+    if (typeof user !== "string" || user.trim() === "") return;
+    if (freshToken === undefined && typeof loader === "function" && user.trimStart().startsWith("anon:")) return;
+    const body: ParamsRefreshBody = freshToken === undefined ? { id, unavailable: true } : { id };
+    const response = await fetchResponse(`/chats/${encodeURIComponent(chatId)}/params-refresh`, {
+      method: "POST", redirect: "error", body: JSON.stringify(body), signal: signal ?? null,
+    }, user, false);
+    if (freshToken === undefined || !response.ok) {
+      await response.body?.cancel();
+      return;
+    }
+    const result = await response.json() as ParamsRefreshResponse | null;
+    return result?.delivered === true ? freshToken : undefined;
+  }
+
+  function chatChunks(
+    response: Response, path: string, chatId: string, signal: AbortSignal | undefined, streamUser: string,
+    onChunk?: (chunk: UIMessageChunk) => void,
+  ) {
+    if (response.body === null) throw new Error("The service sent no stream.");
+    const canRefresh = fromDestination(response, path);
+    // Keep the credential of this stream and its acknowledged refreshes in the stream only.
+    let lastUsedToken = streamUser;
+    let requestNumber = 0;
+    let deliveredRequest = 0;
+    return sseChunks(response.body).pipeThrough(new TransformStream<UIMessageChunk, UIMessageChunk>({
+      transform(chunk, controller) {
+        if (chunk.type === PARAMS_REFRESH_CHUNK_TYPE) {
+          const { data } = chunk;
+          if (canRefresh && chunk.transient === true && data !== null && typeof data === "object" &&
+              Object.keys(data).length === 1 && Object.hasOwn(data, "id") && "id" in data &&
+              typeof data.id === "string" && data.id.length !== 0) {
+            const number = ++requestNumber;
+            void answerParamsRefresh(chatId, data.id, signal, () => lastUsedToken).then(token => {
+              if (token !== undefined && number > deliveredRequest) {
+                lastUsedToken = token;
+                deliveredRequest = number;
+              }
+            }).catch(() => undefined);
+          }
+          return;
+        }
+        controller.enqueue(chunk);
+        onChunk?.(chunk);
+      },
+    }));
   }
 
   /** Posts one turn and returns its chunks, running the page's tools as their calls arrive. */
-  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: string): Promise<ReadableStream<UIMessageChunk>> => {
+  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: Session): Promise<ReadableStream<UIMessageChunk>> => {
     const tools = chatOptions.tools ?? {};
     const context = typeof chatOptions.context === "function" ? chatOptions.context() : chatOptions.context;
     const body: ChatRequestBody = {
@@ -281,9 +426,10 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
         .map(([name]) => name),
       ...(context === undefined ? {} : { context }),
     };
-    const init = { method: "POST", body: JSON.stringify(body), ...(signal === undefined ? {} : { signal }) };
-    const response = await (attachmentUser === undefined ? request("/chat", init) :
-      attachmentRequest("/chat", init, attachmentUser));
+    const init: RequestInit = { method: "POST", body: JSON.stringify(body), ...(signal === undefined ? {} : { signal }) };
+    if (attachmentUser !== undefined) init.redirect = "error";
+    const owner = attachmentUser ?? await session();
+    const response = await requestForSession("/chat", init, owner, attachmentUser !== undefined, { chatId, source: "turn" });
     const runTool = async (chunk: UIMessageChunk) => {
       const toolName = String(chunk.toolName);
       const toolCallId = String(chunk.toolCallId);
@@ -297,18 +443,13 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
       } catch (error) {
         result = { error: error instanceof Error ? error.message : String(error) };
       }
-      await request(`/chats/${encodeURIComponent(chatId)}/tool-results`, { method: "POST", body: JSON.stringify({ toolCallId, ...result }) }).catch(() => undefined);
+      await request(`/chats/${encodeURIComponent(chatId)}/tool-results`, { method: "POST", body: JSON.stringify({ toolCallId, ...result }) }, attachmentUser).catch(() => undefined);
     };
-    return sseChunks(response.body!).pipeThrough(
-      new TransformStream<UIMessageChunk, UIMessageChunk>({
-        transform(chunk, controller) {
-          controller.enqueue(chunk);
-          if (chunk.type === "tool-input-available" && typeof chunk.toolName === "string" && tools[chunk.toolName] !== undefined) {
-            void runTool(chunk);
-          }
-        },
-      }),
-    );
+    return chatChunks(response, "/chat", chatId, signal, owner.user, (chunk) => {
+      if (chunk.type === "tool-input-available" && typeof chunk.toolName === "string" && tools[chunk.toolName] !== undefined) {
+        void runTool(chunk);
+      }
+    });
   };
 
   async function chats(options: ChatPageOptions): Promise<ChatPage> {
@@ -336,8 +477,8 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     readFile: async (chatId, part) => {
       const hash = attachmentHash(part.url);
       if (hash === undefined) throw invalidAttachment("Pass an uploaded attachment reference.");
-      const response = await attachmentRequest(`${attachmentPath(chatId)}/${hash}`, { method: "GET" }, await userHeader());
-      return response.blob();
+      const response = await request(`${attachmentPath(chatId)}/${hash}`, { method: "GET", redirect: "error" }, await session());
+      return response.blob().catch(() => { throw new Error("The attachment request failed."); });
     },
     transport: (chatOptions = {}) => ({
       sendMessages: async ({ chatId, messages, abortSignal }) => {
@@ -345,24 +486,30 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
         if (last === undefined || last.role !== "user") throw new Error("The last message must be the user's.");
         // Validate every part before starting any upload.
         const parts = last.parts.map(part => part.type === "file" ? transportFile(part) : { part });
-        const user = last.parts.some(part => part.type === "file") ? await userHeader() : undefined;
+        const owner = last.parts.some(part => part.type === "file") ? await session() : undefined;
+        if (owner !== undefined && parts.some(entry => "file" in entry)) {
+          await askAttachmentLimits(chatId, owner, abortSignal);
+        }
         const wireParts: unknown[] = [];
         let position = 0;
         for (const entry of parts) {
           wireParts.push("file" in entry
-            ? await uploadOne(++position, () => uploadFile(chatId, entry.file, { signal: abortSignal }, user))
+            ? await uploadOne(++position, async () => (await postAttachment(
+              chatId, uploadBlob(entry.file), owner!, options.resizeImages, abortSignal,
+            )).part)
             : entry.part);
           if ("part" in entry && entry.part.type === "file") position += 1;
         }
         // The service streams AI SDK's own chunks (createUIMessageStreamResponse).
-        return (await turn(chatId, { ...last, parts: wireParts }, chatOptions, abortSignal, user)) as ReadableStream<AIUIMessageChunk>;
+        return (await turn(chatId, { ...last, parts: wireParts }, chatOptions, abortSignal, owner)) as ReadableStream<AIUIMessageChunk>;
       },
       reconnectToStream: async ({ chatId, abortSignal }) => {
-        const response = await request(`/chats/${encodeURIComponent(chatId)}/stream?cursor=0`, { method: "GET", signal: abortSignal ?? null });
+        const path = `/chats/${encodeURIComponent(chatId)}/stream?cursor=0`;
+        const owner = await session();
+        const response = await requestForSession(path, { method: "GET", signal: abortSignal ?? null }, owner, false);
         if (response.status === 204) return null;
-        if (response.body === null) throw new Error("The service sent no stream.");
         // A fresh page needs the full reply. Read its chunks without the send path's tool runner.
-        return sseChunks(response.body) as ReadableStream<AIUIMessageChunk>;
+        return chatChunks(response, path, chatId, abortSignal, owner.user) as ReadableStream<AIUIMessageChunk>;
       },
     }),
     chat: (chatOptions = {}) => {
@@ -415,21 +562,34 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
           if (files.length === 0) messages = [...before, user];
           changed();
           try {
-            const attachmentUser = files.length ? await userHeader() : undefined;
+            const attachmentUser = files.length ? await session() : undefined;
             if (attachmentUser !== undefined) {
-              const maxBytes = lastAttachmentLimit;
+              await askAttachmentLimits(id, attachmentUser, signal);
+              const { maxBytes, maxMessageBytes } = attachmentUser.limits.message(id);
+              const originals = files.map(uploadBlob);
+              const resize = options.resizeImages;
+              let remainingBytes = maxBytes;
               let prepared: Attachment[] | undefined;
-              if (maxBytes !== undefined && options.resizeImages !== false) {
-                prepared = await prepareMessageAttachments(files, options.resizeImages, maxBytes, signal);
-                if (prepared === undefined) {
-                  throw new LittleAgentError(attachmentTooLargeMessage(maxBytes), 413, { code: "attachment_too_large", maxBytes });
+              let preparedFrom = 0;
+              let preparedEdge: number | undefined;
+              for (const [index, original] of originals.entries()) {
+                const maxSide = imageMaxSide(resize, attachmentUser.limits.imageEdge(id));
+                if (remainingBytes !== undefined && resize !== false && (prepared === undefined || maxSide !== preparedEdge)) {
+                  // A preceding upload can change the edge for the rest of the message.
+                  prepared = await prepareMessageAttachments(originals.slice(index), maxSide, remainingBytes, signal);
+                  if (prepared === undefined) {
+                    throw new LittleAgentError(attachmentTooLargeMessage(maxBytes), 413, {
+                      code: "attachment_too_large", maxBytes, maxMessageBytes,
+                    });
+                  }
+                  preparedFrom = index;
+                  preparedEdge = maxSide;
                 }
-              }
-              for (const [index, file] of files.entries()) {
-                const attachment = prepared?.[index];
-                parts.push(await uploadOne(index + 1, () => attachment === undefined
-                  ? uploadFile(id, file, { signal }, attachmentUser)
-                  : postAttachment(attachmentPath(id), attachment, attachmentUser, { resize: true, signal })));
+                const { part, sentBytes } = await uploadOne(index + 1, () => postAttachment(
+                  id, original, attachmentUser, resize, signal, prepared?.[index - preparedFrom],
+                ));
+                parts.push(part);
+                if (remainingBytes !== undefined) remainingBytes -= sentBytes;
               }
               signal.throwIfAborted();
               messages = [...before, user];
@@ -465,12 +625,6 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
   return agent;
 }
 
-function attachmentSizeLimit(error: unknown): number | undefined {
-  if (error instanceof LittleAgentError && error.status === 413 && error.code === "attachment_too_large") {
-    return error.maxBytes;
-  }
-}
-
 function attachmentTooLargeMessage(maxBytes: number | undefined): string {
   return maxBytes === undefined ? "The attachment is too large." :
     `The attachment is too large. The limit is ${(maxBytes / 1024 ** 2).toFixed(1)} MB.`;
@@ -478,6 +632,7 @@ function attachmentTooLargeMessage(maxBytes: number | undefined): string {
 
 function attachmentErrorMessage(code: string | undefined, maxBytes: number | undefined): string | undefined {
   switch (code) {
+    case "attachment_hash_mismatch": return "The file changed on the way to the service. Try again.";
     case "unsupported_attachment_type": return "This attachment format is unsupported.";
     case "attachment_too_large": return attachmentTooLargeMessage(maxBytes);
     case "invalid_attachment": return "The attachment reference is invalid for this chat.";
@@ -496,6 +651,24 @@ function attachmentPath(chatId: string): string {
   return `/chats/${encodeURIComponent(chatId)}/files`;
 }
 
+function imageMaxSide(resize: ResizeImages | undefined, edge: number | null | undefined): number | undefined {
+  if (resize === false) return;
+  const maxSide = byteLimit(resize?.maxSide);
+  if (edge == null) return maxSide;
+  return maxSide === undefined ? edge : Math.min(maxSide, edge);
+}
+
+function waitForAttachmentLimits(pending: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (signal === undefined) return pending;
+  signal.throwIfAborted();
+  // A caller sharing the read can stop waiting without cancelling another upload.
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 function transportFile({ type, url, mediaType, filename }: Extract<UIMessage["parts"][number], { type: "file" }>):
   { part: WireFilePart } | { file: AgentUploadFile } {
   if (typeof url !== "string" || typeof mediaType !== "string" ||
@@ -510,7 +683,7 @@ function transportFile({ type, url, mediaType, filename }: Extract<UIMessage["pa
   }
 }
 
-async function uploadOne(position: number, upload: () => Promise<WireFilePart>): Promise<WireFilePart> {
+async function uploadOne<T>(position: number, upload: () => Promise<T>): Promise<T> {
   try {
     return await upload();
   } catch (error) {
@@ -611,6 +784,8 @@ export class MessageBuilder {
 
   apply(chunk: UIMessageChunk): void {
     switch (chunk.type) {
+      case PARAMS_REFRESH_CHUNK_TYPE:
+        return;
       case "start":
         if (typeof chunk.messageId === "string") this.#id = chunk.messageId;
         if (chunk.messageMetadata !== undefined) this.#metadata = chunk.messageMetadata;
@@ -700,20 +875,21 @@ export class MessageBuilder {
 }
 
 /** An anonymous visitor's id, kept in this browser per agent URL. */
-function anonymousId(base: string): string {
+function anonymousId(base: string): string | undefined {
   const key = `little-agent-user:${base}`;
   try {
-    const existing = globalThis.localStorage?.getItem(key);
-    if (existing !== null && existing !== undefined) return existing;
-    const created = `anon:${randomId("v").slice(2)}`;
-    globalThis.localStorage?.setItem(key, created);
-    return created;
+    const storage = globalThis.localStorage;
+    if (storage) {
+      const existing = storage.getItem(key);
+      if (existing != null) return existing;
+      const created = `anon:${randomId("v").slice(2)}`;
+      storage.setItem(key, created);
+      return created;
+    }
   } catch {
-    return (memoryIds[key] ??= `anon:${randomId("v").slice(2)}`);
+    // Fall back to a client-local identity when storage is unavailable.
   }
 }
-
-const memoryIds: Record<string, string> = {};
 
 function randomId(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12));

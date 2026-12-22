@@ -1,4 +1,5 @@
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -44,6 +45,10 @@ it("chat --file uploads each explicit file before the first chat and /file queue
     requests.push({ method: request.method, path: url.pathname, body: contentType === "application/json"
       ? await request.json() : await request.text() });
     if (url.pathname.endsWith("/files")) {
+      if (request.method === "GET") {
+        expect(url.search).toBe("");
+        return Response.json({ pdf: { maxBytes: 256 }, maxMessageBytes: 512 });
+      }
       expect(contentType).toBe("application/pdf");
       expect(url.searchParams.get("name")).toBe("synthetic photo.jpg");
       return Response.json({ url: reference, mediaType: contentType, bytes: document.length }, { status: 201 });
@@ -58,28 +63,71 @@ it("chat --file uploads each explicit file before the first chat and /file queue
   const prefix = "/c/lc_fixture";
   const part = { type: "file", url: reference, mediaType: "application/pdf" };
   expect(requests.map(request => [request.method, request.path])).toEqual([
-    ["GET", prefix], ["POST", `${prefix}/chats/fixture-id/files`], ["POST", `${prefix}/chats/fixture-id/files`],
+    ["GET", prefix], ["GET", `${prefix}/chats/fixture-id/files`],
+    ["POST", `${prefix}/chats/fixture-id/files`], ["POST", `${prefix}/chats/fixture-id/files`],
     ["POST", `${prefix}/chat`], ["POST", `${prefix}/chats/fixture-id/files`], ["POST", `${prefix}/chat`], ["POST", `${prefix}/chat`],
   ]);
-  expect(requests[1]?.body).toBe(document);
-  expect(requests[3]?.body).toMatchObject({ message: { parts: [{ type: "text", text: lines[0] }, part, part] } });
-  expect(requests[5]?.body).toMatchObject({ message: { parts: [{ type: "text", text: lines[2] }, part] } });
-  expect(requests[6]?.body).toMatchObject({ message: { parts: [{ type: "text", text: lines[3] }] } });
+  expect(requests[2]?.body).toBe(document);
+  expect(requests[4]?.body).toMatchObject({ message: { parts: [{ type: "text", text: lines[0] }, part, part] } });
+  expect(requests[6]?.body).toMatchObject({ message: { parts: [{ type: "text", text: lines[2] }, part] } });
+  expect(requests[7]?.body).toMatchObject({ message: { parts: [{ type: "text", text: lines[3] }] } });
   expect(JSON.stringify(output.mock.calls)).not.toMatch(/synthetic photo|%PDF-/);
 });
 
 it("chat --file rejects unsupported content and symlinks before any request", async () => {
   const { dir, path } = await localFixture();
   const fake = join(dir, "unrecognized.pdf");
+  const zip = join(dir, "unrecognized.zip");
   const link = join(dir, "link.pdf");
   await writeFile(fake, "Synthetic text without a supported file signature.");
+  await writeFile(zip, Buffer.from("PK\x03\x04synthetic"));
   await symlink(path, link);
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
   await expect(main(["chat", base, "--file", fake])).rejects.toThrow("Chat attachments must be PNG");
+  await expect(main(["chat", base, "--file", zip])).rejects.toThrow("Chat attachments must be PNG");
   await expect(main(["chat", base, "--file", link])).rejects.toThrow("Could not open the chat attachment.");
   await expect(main(["chat", base, "--file"])).rejects.toThrow("Pass a local path");
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("chat --file uploads an Office type with the hash from its own kind's limit advice", async () => {
+  const { dir } = await localFixture();
+  const path = join(dir, "synthetic.DOCX");
+  const data = Buffer.from("PK\x03\x04synthetic");
+  const mediaType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  await writeFile(path, data);
+  vi.mocked(createInterface).mockReturnValue({
+    close: vi.fn(),
+    async *[Symbol.asyncIterator]() { yield "Read the file."; },
+  } as unknown as ReturnType<typeof createInterface>);
+  vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const routes: string[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    routes.push(`${request.method} ${url.pathname}`);
+    if (request.url === base) return Response.json({ agent: "fixture", branch: "dev" });
+    if (url.pathname.endsWith("/chat")) {
+      expect(await request.json()).toMatchObject({ message: { parts: [
+        { type: "text", text: "Read the file." }, { type: "file", url: reference, mediaType },
+      ] } });
+      return new Response("data: [DONE]\n\n");
+    }
+    if (request.method === "GET") {
+      return Response.json({ image: { maxBytes: 32 }, word: { maxBytes: 4, maxBytesWithSha256: 32 }, maxMessageBytes: 64 });
+    }
+    expect(request.headers.get("content-type")).toBe(mediaType);
+    expect(url.searchParams.get("name")).toBe("synthetic.DOCX");
+    expect(request.headers.get("x-littledb-sha256")).toBe(createHash("sha256").update(data).digest("hex"));
+    expect(Buffer.from(await request.arrayBuffer())).toEqual(data);
+    return Response.json({ url: reference, mediaType, bytes: data.length }, { status: 201 });
+  });
+  await main(["chat", base, "--chat", "fixture-id", "--file", path], true);
+  expect(routes).toEqual([
+    "GET /c/lc_fixture", "GET /c/lc_fixture/chats/fixture-id/files",
+    "POST /c/lc_fixture/chats/fixture-id/files", "POST /c/lc_fixture/chat",
+  ]);
 });
 
 it("chat --file reports the service's size limit after sending the original bytes once", async () => {
@@ -97,8 +145,9 @@ it("chat --file reports the service's size limit after sending the original byte
   const maxBytes = 2359296;
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const request = new Request(input, init);
-    if (request.method === "GET") return Response.json({ agent: "fixture", branch: "dev" });
+    if (request.url === base) return Response.json({ agent: "fixture", branch: "dev" });
     expect(new URL(request.url).pathname).toBe("/c/lc_fixture/chats/fixture-id/files");
+    if (request.method === "GET") return new Response(null, { status: 405 });
     expect(request.headers.get("content-type")).toBe("image/jpeg");
     expect(new Uint8Array(await request.arrayBuffer())).toEqual(image);
     return Response.json({ code: "attachment_too_large", error: "fixture refusal", maxBytes }, { status: 413 });
@@ -108,6 +157,6 @@ it("chat --file reports the service's size limit after sending the original byte
   const error = await main(["chat", base, "--chat", "fixture-id", "--file", path]).catch((error: unknown) => error);
   expect(error).toMatchObject({ code: "attachment_too_large", maxBytes });
   expect(formatCliError(error)).toContain("Could not upload attachment 1. The attachment is too large. The limit is 2.3 MB.");
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "GET", "POST"]);
   expect(decode).not.toHaveBeenCalled();
 });

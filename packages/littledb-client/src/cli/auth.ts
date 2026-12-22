@@ -1,5 +1,6 @@
 import { safeMessage } from "../network-diagnostics.js";
 export { safeMessage } from "../network-diagnostics.js";
+import { HOSTED_ORIGIN } from "./hosted.js";
 import { commandHint } from "./messages.js";
 import { cliFetch as fetch } from "./network.js";
 import { spawn } from "node:child_process";
@@ -65,7 +66,7 @@ export async function savedConfig(legacy = false) {
   if (s) return { url: s.url, key: s.key, project: s.project?.slug };
   return legacy ? ((await read<LegacyLogin>(legacyFile())) ?? {}) : {};
 }
-function origin(value: string) {
+export function origin(value: string) {
   try {
     const u = new URL(value);
     if (
@@ -186,8 +187,7 @@ export type AgentPullSignIn = {
 /** Resolve Create's terminal sign-in without using an ambient API key or agents URL. */
 export async function agentPullConnection({ url, project, interactive, report }: AgentPullSignIn): Promise<ServiceConfig> {
   const saved = await savedLogin();
-  const address = url ?? saved?.url ?? process.env.LITTLEDB_URL;
-  const target = address === undefined ? undefined : origin(address);
+  const target = origin(url ?? saved?.url ?? (process.env.LITTLEDB_URL || HOSTED_ORIGIN));
   const slug = project ?? (saved === undefined ? process.env.LITTLEDB_PROJECT : undefined);
   if (slug !== undefined && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug))
     throw new CliError("Choose a valid project slug with --project <slug>.");
@@ -197,8 +197,9 @@ export async function agentPullConnection({ url, project, interactive, report }:
     typeof value.project?.slug === "string" && (slug === undefined || slug === value.project.slug);
   let active = saved;
   if (!matches(active)) {
-    const command = `littledb login --url ${target === undefined ? "<LittleDB>" : JSON.stringify(target)}${slug ? ` --project ${slug}` : ""}`;
-    if (!interactive || target === undefined) throw new CliError(`Run ${command} to sign in to LittleDB, then retry.`);
+    // A saved sign-in decides where a bare `login` goes, so name the address whenever there is one.
+    const command = `littledb login${target === HOSTED_ORIGIN && saved === undefined ? "" : ` --url ${JSON.stringify(target)}`}${slug ? ` --project ${slug}` : ""}`;
+    if (!interactive) throw new CliError(`Run ${command} to sign in to LittleDB, then retry.`);
     await login({ url: target, ...(slug ? { project: slug } : {}) }, (line) => report(safeMessage(line)), { openBrowser: () => {} });
     active = await savedLogin();
     if (!matches(active)) throw new CliError(`The approved sign-in did not match the requested destination. Run ${command} and retry.`);
@@ -293,7 +294,7 @@ export async function config(
     );
   if (!key)
     throw new CliError(
-      `Not signed in. Run littledb login${url ? ` --url ${origin(url)}` : " --url <LittleDB>"}. Ask an organization owner or admin to approve.`,
+      `Not signed in. Run littledb login${url && origin(url) !== HOSTED_ORIGIN ? ` --url ${origin(url)}` : ""}. Ask an organization owner or admin to approve.`,
     );
   let agentsUrl = process.env.LITTLEDB_AGENTS_URL || undefined;
   if (legacy)
@@ -335,7 +336,7 @@ export async function config(
   if (!agentsUrl && !url) agentsUrl = old?.url;
   if (!agentsUrl && !url)
     throw new CliError(
-      "No LittleDB address is known. Set LITTLEDB_URL, pass --url <LittleDB>, or run littledb login --url <LittleDB>.",
+      "No LittleDB address is known for this key. Set LITTLEDB_URL, pass --url <LittleDB>, or run littledb login.",
     );
   if (!agentsUrl)
     throw new CliError(
@@ -347,12 +348,14 @@ export async function config(
         ? "A LittleDB management key needs the project: --project <slug>, or LITTLEDB_PROJECT."
         : "Choose a project with --project <slug> or LITTLEDB_PROJECT, then run login again.",
     );
+  // The saved names describe the saved key and its own project, not whatever was chosen instead.
+  const names = key === s?.key ? s : undefined;
   return {
     url: origin(agentsUrl),
     key,
     project,
-    organizationName: s?.organization?.name,
-    projectName: s?.project?.name,
+    organizationName: names?.organization?.name,
+    projectName: project === names?.project?.slug ? names?.project?.name : undefined,
   };
 }
 
@@ -394,11 +397,12 @@ export async function login(
 ) {
   const s = await savedLogin();
   const address = flags.url || process.env.LITTLEDB_URL || s?.url;
-  if (!address)
+  // A key says nothing about which LittleDB it belongs to, so it never goes to the default.
+  if (!address && flags.key)
     throw new CliError(
-      "Usage: littledb login --url <LittleDB> [--project <slug>].",
+      `Name the LittleDB this key belongs to: --url <LittleDB> or LITTLEDB_URL. Hosted LittleDB is ${HOSTED_ORIGIN}.`,
     );
-  const url = origin(address);
+  const url = origin(address || HOSTED_ORIGIN);
   const server = await cliServiceConfig(url);
   if (flags.key) {
     if (!flags.key.startsWith("ldbm_"))
@@ -543,7 +547,7 @@ export async function login(
     if (data.status === "denied" || data.status === "expired") {
       await rm(pendingFile(), { force: true });
       throw new CliError(
-        `Sign-in ${data.status}. Run littledb login --url ${url} to start again.`,
+        `Sign-in ${data.status}. Run littledb login${url === HOSTED_ORIGIN && !s ? "" : ` --url ${url}`} to start again.`,
       );
     }
     throw new CliError(
@@ -579,7 +583,7 @@ export async function whoami(out: (s: string) => void, flags: Flags = {}) {
   const project =
     flags.project ?? process.env.LITTLEDB_PROJECT ?? saved?.project?.slug;
   if (!saved && (!url || !key || !project))
-    throw new CliError("Not signed in. Run littledb login --url <LittleDB>.");
+    throw new CliError("Not signed in. Run littledb login.");
   if (
     url &&
     key &&

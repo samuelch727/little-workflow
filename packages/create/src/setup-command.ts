@@ -2,16 +2,19 @@ import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { AGENT_NAME_PATTERN, pullStandardAgent } from "@little-stack/littledb/agents/pull";
-import { invokingPackageManager, planSetupProject, SETUP_DEFAULTS, type ResolvedSetupOptions, type SetupOptions } from "./setup-plan.js";
+import { discoverTemplates, FRAMEWORK_TEMPLATES, isFrameworkTemplate, NATIVE_BUILD_PACKAGE, selectTemplate } from "./bundled-templates.js";
+import { invokingPackageManager, planSetupProject, SETUP_DEFAULTS, useCaseOptions, type SetupOptions } from "./setup-plan.js";
 import { applySetupPlan, readText, recoverSetup } from "./setup-transaction.js";
 
-type Io = { cwd?: string; stdout?: (text: string) => void | Promise<void>; stderr?: (text: string) => void | Promise<void>; isTTY?: boolean };
+type Io = { templatesRoot?: string; cwd?: string; stdout?: (text: string) => void | Promise<void>; stderr?: (text: string) => void | Promise<void>; isTTY?: boolean };
 export const setupUsage = `Usage: npm create @little-stack@alpha [directory] -- [options]
 
 Target: a directory, or --here for the current directory.
   --here                    Use the current directory as the target
-  --template <name>         node (default), next, existing-node, or existing-next
-                            Existing templates add Little to the target app
+  --template <name>         node (default), next, existing-next, existing-node,
+                            or a bundled use-case template
+  --list-templates          List bundled use-case templates without a directory
+  --json                    Print --list-templates as JSON
   --littledb                Leave deployed model selection to the LittleDB project
   --agent <name>            Start from an agent made in the LittleDB web app
   --littledb-url <origin>    LittleDB sign-in origin for --agent
@@ -27,7 +30,7 @@ Target: a directory, or --here for the current directory.
   --install                 Install dependencies with lifecycle scripts disabled
   --no-install              Generate only (default in noninteractive mode)
   --allow-native-build      Permit only better-sqlite3's build after --install
-  --verify                  Run generated typecheck and deterministic keyless smoke
+  --verify                  Run keyless verification for the selected template
   --rollback                Recover an interrupted transaction in --here/directory
   --help                    Show this help
 
@@ -41,9 +44,28 @@ Examples:
   npm create @little-stack@alpha -- --here --template existing-next --plan
 `;
 
-type Parsed = { dir?: string; agent?: string; littledbUrl?: string; project?: string; options: Omit<ResolvedSetupOptions, "model" | "packageManager" | "agent"> & Pick<SetupOptions, "model" | "packageManager">; plan: boolean; yes: boolean; install: boolean; verify: boolean; native: boolean; here: boolean; rollback: boolean; explicitTemplate: boolean; noInstall: boolean };
+type Parsed = {
+  dir?: string;
+  agent?: string;
+  littledbUrl?: string;
+  project?: string;
+  options: SetupOptions;
+  plan: boolean;
+  yes: boolean;
+  install: boolean;
+  verify: boolean;
+  native: boolean;
+  here: boolean;
+  rollback: boolean;
+  noInstall: boolean;
+  listTemplates: boolean;
+  json: boolean;
+};
 function parseArgs(args: readonly string[]): Parsed {
-  const result: Parsed = { options: { ...SETUP_DEFAULTS }, plan: false, yes: false, install: false, verify: false, native: false, here: false, rollback: false, explicitTemplate: false, noInstall: false };
+  const result: Parsed = {
+    options: {}, plan: false, yes: false, install: false, verify: false, native: false,
+    here: false, rollback: false, noInstall: false, listTemplates: false, json: false,
+  };
   const fields: Record<string, keyof SetupOptions> = { "--template": "template", "--provider": "provider", "--model": "model", "--package-manager": "packageManager", "--route": "route", "--page": "page" };
   const pullFields = { "--agent": "agent", "--littledb-url": "littledbUrl", "--project": "project" } as const;
   for (let i = 0; i < args.length; i++) {
@@ -57,8 +79,9 @@ function parseArgs(args: readonly string[]): Parsed {
       const value = inline ?? args[++i];
       if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
       (result.options as unknown as Record<string, unknown>)[fields[flag!]!] = value;
-      if (flag === "--template") result.explicitTemplate = true;
     } else if (arg === "--here") { result.here = true; }
+    else if (arg === "--list-templates") result.listTemplates = true;
+    else if (arg === "--json") result.json = true;
     else if (arg === "--plan") result.plan = true;
     else if (arg === "--yes" || arg === "-y") result.yes = true;
     else if (arg === "--littledb") result.options.littledb = true;
@@ -73,10 +96,9 @@ function parseArgs(args: readonly string[]): Parsed {
     else result.dir = arg;
   }
   if (result.here && result.dir) throw new Error("Choose a directory or --here, not both.");
-  if (result.agent !== undefined && !AGENT_NAME_PATTERN.test(result.agent)) throw new Error("Invalid agent name.");
   if (!result.agent && (result.littledbUrl !== undefined || result.project !== undefined)) throw new Error("--littledb-url and --project require --agent.");
-  if (!["node", "next", "existing-next", "existing-node"].includes(result.options.template)) throw new Error("Template must be node, next, existing-next, or existing-node.");
   if (result.options.packageManager && !["npm", "pnpm", "yarn"].includes(result.options.packageManager)) throw new Error("Package manager must be npm, pnpm, or yarn.");
+  if (result.json && !result.listTemplates) throw new Error("--json requires --list-templates.");
   return result;
 }
 
@@ -89,22 +111,48 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
       return 0;
     }
     const parsed = parseArgs(args);
+    if (parsed.listTemplates) {
+      const templates = (await discoverTemplates(io.templatesRoot)).map(template => template.metadata);
+      if (parsed.json) await out(`${JSON.stringify(templates, null, 2)}\n`);
+      else if (templates.length === 0) await out("No bundled use-case templates in this release.\n");
+      else await out(templates.map(template =>
+        `${template.name}  ${template.title}${template.status === "preview" ? " (preview)" : ""} — ${template.job}\n`,
+      ).join(""));
+      return 0;
+    }
+    let bundled = parsed.options.template ? await selectTemplate(parsed.options.template, io.templatesRoot) : undefined;
+    const validateChoice = () => {
+      if (bundled) useCaseOptions(bundled, parsed.options, [
+        ...(parsed.here ? ["--here"] : []),
+        ...(parsed.agent ? ["--agent"] : []),
+      ]);
+      if (parsed.agent !== undefined && !AGENT_NAME_PATTERN.test(parsed.agent)) throw new Error("Invalid agent name.");
+    };
+    validateChoice();
     const tty = io.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
     let interactiveInstall = false;
     if (tty && !parsed.yes && !parsed.plan && !parsed.rollback) {
-      await out("Little Harness is included. Workflow is optional. Use --littledb for a managed-model starter.\n");
+      if (!bundled) await out("Little Harness is included. Workflow is optional. Use --littledb for a managed-model starter.\n");
       const readline = createInterface({ input: process.stdin, output: process.stdout });
       try {
         if (!parsed.here && !parsed.dir) parsed.dir = (await readline.question("Project directory [little-app]: ")).trim() || "little-app";
-        if (!parsed.explicitTemplate) {
-          const answer = (await readline.question("Template: new Next.js app, standalone Node agent, or add to an existing app [next/node/existing-next/existing-node; next]: ")).trim() || "next";
-          if (!["node", "next", "existing-next", "existing-node"].includes(answer)) throw new Error("Template must be node, next, existing-next, or existing-node.");
-          parsed.options.template = answer as ResolvedSetupOptions["template"];
+        if (!parsed.options.template) {
+          const templates = await discoverTemplates(io.templatesRoot);
+          const names = [...FRAMEWORK_TEMPLATES, ...templates.map(template => template.metadata.name)];
+          const choices = ["next", ...names.filter(name => name !== "next")];
+          const answer = (await readline.question(`Template: new Next.js app, standalone Node agent, or add to an existing app${templates.length ? " or choose a use case" : ""} [${choices.join("/")}; next]: `)).trim() || "next";
+          bundled = templates.find(template => template.metadata.name === answer);
+          if (!bundled && !isFrameworkTemplate(answer)) throw new Error(`Unknown template ${JSON.stringify(answer)}. Valid templates: ${names.join(", ")}.`);
+          parsed.options.template = answer;
+          validateChoice();
         }
-        parsed.options.workflow = parsed.options.workflow || (await readline.question("Add Little Workflow's durable keyless example? [y/N]: ")).toLowerCase() === "y";
-        parsed.options.provider = (await readline.question(`Live provider (any Harness catalog id) [${parsed.options.provider}]: `)).trim() || parsed.options.provider;
-        parsed.options.model = (await readline.question(`Live model [${parsed.options.model ?? "catalog default"}]: `)).trim() || parsed.options.model;
-        if (!parsed.options.template.startsWith("existing-") && !parsed.options.packageManager) {
+        if (!bundled) {
+          parsed.options.workflow = parsed.options.workflow || (await readline.question("Add Little Workflow's durable keyless example? [y/N]: ")).toLowerCase() === "y";
+          const provider = parsed.options.provider ?? SETUP_DEFAULTS.provider;
+          parsed.options.provider = (await readline.question(`Live provider (any Harness catalog id) [${provider}]: `)).trim() || provider;
+          parsed.options.model = (await readline.question(`Live model [${parsed.options.model ?? "catalog default"}]: `)).trim() || parsed.options.model;
+        }
+        if ((bundled || !parsed.options.template.startsWith("existing-")) && !parsed.options.packageManager) {
           const defaultManager = invokingPackageManager();
           const manager = (await readline.question(`Package manager [npm/pnpm/yarn; ${defaultManager}]: `)).trim();
           if (manager && !["npm", "pnpm", "yarn"].includes(manager)) throw new Error("Package manager must be npm, pnpm, or yarn.");
@@ -136,8 +184,10 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
         interactive: tty && !parsed.yes,
         report: (line) => { void err(`${line}\n`); },
       }),
-    } : undefined);
-    await out(`${JSON.stringify({ root: plan.root, options: plan.options, files: plan.files.map(f => ({ path: f.path, action: f.before === null ? "create" : "merge", ...(f.path === "package.json" ? { before: f.before && JSON.parse(f.before), after: JSON.parse(f.after) } : {}) })), warnings: plan.warnings, conflicts: plan.conflicts }, null, 2)}\n`);
+    } : undefined, bundled);
+    const nativeBuild = bundled?.metadata.nativeBuild ?? (parsed.options.workflow ? [NATIVE_BUILD_PACKAGE] : []);
+    const verifyCommand = bundled?.metadata.verify;
+    await out(`${JSON.stringify({ root: plan.root, options: plan.options, files: plan.files.map(f => ({ path: f.path, action: f.before === null ? "create" : "merge", ...(f.path === "package.json" ? { before: f.before && JSON.parse(f.before), after: JSON.parse(f.after) } : {}) })), warnings: plan.warnings, conflicts: plan.conflicts, ...(bundled && { verify: verifyCommand }) }, null, 2)}\n`);
     if (parsed.plan) return plan.conflicts.length ? 1 : 0;
     if (plan.conflicts.length) throw new Error("No files changed. Resolve the previewed conflicts, then rerun.");
     if (!parsed.yes) {
@@ -146,27 +196,33 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
       try {
         if ((await readline.question("Apply these changes? [y/N]: ")).toLowerCase() !== "y") { await out("Cancelled; no files changed.\n"); return 0; }
         if (interactiveInstall && !parsed.noInstall) parsed.install ||= (await readline.question("Install dependencies with lifecycle scripts disabled? [y/N]: ")).toLowerCase() === "y";
-        if (parsed.install && parsed.options.workflow && !parsed.native) parsed.native = (await readline.question("Allow only better-sqlite3's native build? [y/N]: ")).toLowerCase() === "y";
-        if (parsed.install) parsed.verify ||= (await readline.question("Run typecheck and keyless smoke? [Y/n]: ")).toLowerCase() !== "n";
+        if (parsed.install && nativeBuild.length && !parsed.native) parsed.native = (await readline.question(`Allow only ${nativeBuild.join(", ")}'s native build? [y/N]: `)).toLowerCase() === "y";
+        if (parsed.install) parsed.verify ||= (await readline.question(verifyCommand ? `Run keyless verification (${verifyCommand})? [Y/n]: ` : "Run typecheck and keyless smoke? [Y/n]: ")).toLowerCase() !== "n";
       } finally { readline.close(); }
     }
-    if (parsed.install && plan.options.workflow && !parsed.native) throw new Error("Workflow install requires explicit --allow-native-build. No files changed; use --no-install to generate only.");
-    if (parsed.install) await checkInstallBoundary(root, plan.options.packageManager!);
+    if (parsed.install && nativeBuild.length && !parsed.native) {
+      const reason = bundled ? `Template ${bundled.metadata.name} install requires explicit --allow-native-build for ${nativeBuild.join(", ")}.` : "Workflow install requires explicit --allow-native-build.";
+      throw new Error(`${reason} No files changed; use --no-install to generate only.`);
+    }
+    if (parsed.install) await checkInstallBoundary(root, plan.options.packageManager);
     await applySetupPlan(plan, { complete: async () => {
       if (parsed.install) {
-        const manager = plan.options.packageManager!;
+        const manager = plan.options.packageManager;
         await run(manager, ["install", "--ignore-scripts", ...(manager === "pnpm" ? ["--no-frozen-lockfile"] : [])], root);
-        if (plan.options.workflow) {
-          // npm rebuild targets just this named package, also with pnpm's node_modules layout.
-          await run("npm", ["rebuild", "better-sqlite3", "--ignore-scripts=false"], root);
+        if (nativeBuild.length) {
+          // npm rebuild targets just these named packages, also with pnpm's node_modules layout.
+          await run("npm", ["rebuild", ...nativeBuild, "--ignore-scripts=false"], root);
         }
       }
-      if (parsed.verify) {
+      if (parsed.verify && verifyCommand) {
+        // This command comes from the shipped template, with no user input interpolated.
+        await run(verifyCommand, [], root, { LITTLE_DEMO: "1" }, true);
+      } else if (parsed.verify) {
         await run(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "-p", "tsconfig.little.json"], root);
         await run(process.execPath, [join(root, "node_modules/tsx/dist/cli.mjs"), "scripts/little-smoke.mts"], root, { LITTLE_DEMO: "1" });
       }
     } });
-    await out(`${plan.files.length ? "Little project ready" : "Already configured (no file changes)"}. ${parsed.install ? "Dependencies installed. " : "Install dependencies before running. "}${parsed.verify ? "Typecheck and keyless smoke passed. " : ""}See LITTLE.md.\n`);
+    await out(`${plan.files.length ? "Little project ready" : "Already configured (no file changes)"}. ${parsed.install ? "Dependencies installed. " : "Install dependencies before running. "}${parsed.verify ? (bundled ? "Keyless verification passed. " : "Typecheck and keyless smoke passed. ") : ""}See ${bundled ? "README.md" : "LITTLE.md"}.\n`);
     return 0;
   } catch (error) { await err(`${error instanceof Error ? error.message : String(error)}\n`); return 1; }
 }
@@ -185,9 +241,9 @@ async function checkInstallBoundary(root: string, manager: string): Promise<void
     if (await readText(root, ".yarnrc.yml") !== null) throw new Error("Yarn Berry/PnP is not supported by the filesystem CLI loader. Use --no-install or a Yarn Classic node_modules project.");
   }
 }
-async function run(command: string, args: string[], cwd: string, extraEnv: Record<string, string> = {}): Promise<void> {
+async function run(command: string, args: string[], cwd: string, extraEnv: Record<string, string> = {}, shell = false): Promise<void> {
   await new Promise<void>((accept, reject) => {
-    const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, ...extraEnv }, shell: false });
+    const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, ...extraEnv }, shell });
     const interrupt = () => child.kill("SIGTERM");
     process.on("SIGINT", interrupt); process.on("SIGTERM", interrupt);
     const cleanup = () => { process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt); };

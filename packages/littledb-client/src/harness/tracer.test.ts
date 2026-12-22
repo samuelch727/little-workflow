@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHarness, generateHarness, localHost } from "@little-stack/harness";
+import { createHarness, generateHarness, harnessToolContext, localHost, virtualHost } from "@little-stack/harness";
 import { tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -89,6 +89,91 @@ async function harnessWith(onEvent: Parameters<typeof createHarness>[0]["onEvent
 }
 
 describe("harnessTracer", () => {
+  it("upserts one outcome-only refresh span per occurrence on an open turn", async () => {
+    const { event, fake } = recordLiveSpans({ captureContent: false });
+    const type = "harness.params.refresh";
+    const hidden = "fixture-not-for-export";
+    const success = { outcome: "refreshed", source: "page", params: { hidden }, error: { message: hidden }, callback: hidden };
+    await event(type, success, { occurrenceId: "before-turn" });
+    expect(fake.ingestBatches).toHaveLength(0);
+
+    await event("harness.session.started");
+    const initial = fake.ingestBatches.length;
+    await event(type, { ...success, source: hidden }, { occurrenceId: "invalid-source" });
+    await event(type, { ...success, outcome: hidden }, { occurrenceId: "invalid-outcome" });
+    await event(type, success, { eventId: "no-occurrence" });
+    await event(type, success, { occurrenceId: "missing-session", sessionId: "other-session" });
+    expect(fake.ingestBatches).toHaveLength(initial);
+
+    await event(type, success, { occurrenceId: "page-refresh", eventId: "original" });
+    await event(type, success, { occurrenceId: "page-refresh", eventId: "replayed" });
+    await event(type, { ...success, outcome: "unavailable" }, { occurrenceId: "unavailable-refresh" });
+
+    const exported = fake.ingestBatches.slice(initial) as IngestBatch[];
+    expect(exported).toHaveLength(3);
+    expect(exported.every(batch => batch.traces === undefined)).toBe(true);
+    expect(exported[0]?.spans).toEqual(exported[1]?.spans);
+    expect([...fake.spans.values()].filter(span => span.name === type)).toEqual([
+      { traceId: liveTraceId, id: "params-refresh:turn-1:page-refresh", parentId: "turn", name: type, type: "event",
+        startTime: liveAt, endTime: liveAt, status: "ok", attributes: { outcome: "refreshed", source: "page" } },
+      { traceId: liveTraceId, id: "params-refresh:turn-1:unavailable-refresh", parentId: "turn", name: type, type: "event",
+        startTime: liveAt, endTime: liveAt, status: "ok", attributes: { outcome: "unavailable" } },
+    ]);
+    expect(JSON.stringify(exported)).not.toContain(hidden);
+
+    await event("harness.session.completed");
+    const completed = fake.ingestBatches.length;
+    await event(type, success, { occurrenceId: "after-turn" });
+    expect(fake.ingestBatches).toHaveLength(completed);
+  });
+
+  it.each([
+    { outcome: "refreshed", enabled: true },
+    { outcome: "unavailable", enabled: true },
+    { outcome: "refreshed", enabled: false },
+  ] as const)("records a shared $outcome refresh only when trace recording is enabled ($enabled)", async ({ outcome, enabled }) => {
+    const fake = fakeLittleDB();
+    const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch, flushIntervalMs: 60_000 });
+    const tracer = db.harnessTracer({ harness: "refresh-fixture", captureContent: false });
+    const observer = vi.fn();
+    const callers: Promise<unknown>[] = [];
+    const fixtureValue = "fixture-param-or-error";
+    const supplier = vi.fn(async () => {
+      if (outcome === "unavailable") throw new Error(fixtureValue);
+      return { params: { sample: fixtureValue }, source: "page" as const };
+    });
+    const harness = createHarness({
+      host: virtualHost(), model: supportModel(), runtime: { bash: false }, trace: enabled ? {} : false,
+      tools: {
+        lookup_order: tool({ inputSchema: z.object({ orderId: z.string() }), execute: async (_input, options) => {
+          const { refreshParams } = harnessToolContext(options);
+          callers.push(refreshParams(), refreshParams());
+          await Promise.allSettled(callers);
+          return "Complete.";
+        } }),
+      },
+      onEvent: async (event, context) => {
+        if (event.type === "harness.params.refresh") observer(event.metadata);
+        await tracer.onEvent(event, context);
+      },
+    });
+    const result = await generateHarness({ harness, session: "refresh-session", prompt: "Look up the order.", refreshParams: supplier });
+    await tracer.flush();
+    const afterFlush = fake.ingestBatches.length;
+    await tracer.flush();
+
+    expect(result.status).toBe("completed");
+    expect(supplier).toHaveBeenCalledTimes(1);
+    expect(callers).toHaveLength(2);
+    expect(callers[0]).toBe(callers[1]);
+    const attributes = outcome === "refreshed" ? { outcome, source: "page" } : { outcome };
+    expect(observer).toHaveBeenCalledExactlyOnceWith(attributes);
+    const refreshSpans = [...fake.spans.values()].filter(span => span.name === "harness.params.refresh");
+    expect(refreshSpans.map(span => span.attributes)).toEqual(enabled ? [attributes] : []);
+    expect(fake.ingestBatches).toHaveLength(afterFlush);
+    expect(JSON.stringify(fake.ingestBatches)).not.toContain(fixtureValue);
+  });
+
   it("records stand-in reason, stubbed state and effects on LittleDB tool spans", async () => {
     const { event, fake } = recordLiveSpans({ captureContent: true });
     const call = { toolName: "counter", toolCallId: "c1", input: captured('{"label":"one"}') };

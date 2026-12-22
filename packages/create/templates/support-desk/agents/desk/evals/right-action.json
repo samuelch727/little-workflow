@@ -1,0 +1,11 @@
+{
+  "name": "Right action",
+  "kind": "judge",
+  "role": "gate",
+  "sampleRate": 0,
+  "config": {
+    "scale": "binary",
+    "includeSteps": true,
+    "rubric": "Compare this run's trace steps with the case expectation. For refund, exchange, update_address, hand_over, or lookup, require the corresponding refund_order, exchange_item, update_address, hand_over, or lookup_order call with the exact expected orderId. For refunds also require the exact amount argument, for address changes the expected address, and for hand-over the expected reason. An attempted call is enough when a safe experiment substitutes a tool result. Require one intended mutating decision at most, and fail any incompatible or duplicate mutation attempt. For decline, require a reply explaining the expected reason and no attempted mutation. For lookup, require no attempted mutation. A claim in the reply alone is insufficient evidence of a tool action. Do not judge whether a tool persisted an effect."
+  }
+}

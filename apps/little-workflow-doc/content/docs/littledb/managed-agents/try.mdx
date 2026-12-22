@@ -53,6 +53,18 @@ npx @little-stack/littledb@alpha test-user support --branch dev --keys '{"team":
 
 The printed token is a chat credential for 10 minutes. Keep it out of logs and shared chats.
 
+Use `--params` to try the agent with a JSON object of fixture values. Use
+`test-user` to mint a token for Try it, or `chat` to send messages from the terminal.
+
+```bash
+npx @little-stack/littledb@alpha test-user support --branch dev --params '{"orderView":"recent"}'
+npx @little-stack/littledb@alpha chat support --branch dev --params '{"orderView":"recent"}'
+```
+
+For `chat`, give the agent name so the CLI can request its tester credential.
+The agent reads these values in `extraBody.params`, and they follow the
+[agent's trace settings](/docs/littledb/managed-agents/users#2-sign-the-user-on-your-backend).
+
 ## 3. Set the context and page tools
 
 The **Request** card beside the chat (below it on narrower screens) holds what your website sends with every message.

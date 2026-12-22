@@ -5,7 +5,7 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.9`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.10`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
 
@@ -29,7 +29,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 
 | Need | Read | Use |
 | --- | --- | --- |
-| Start a project that uses LittleDB | [connect-and-trace.md](references/connect-and-trace.md) | `npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify`, then `npx @little-stack/littledb@alpha login --url <your LittleDB URL> --project <slug>` |
+| Start a project that uses LittleDB | [connect-and-trace.md](references/connect-and-trace.md) | `npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify`, then `npx @little-stack/littledb@alpha login --project <slug>` |
 | Connect an app | connect-and-trace | `createLittleDB({ url, apiKey })` or `littleDBFromEnv()` (reads `LITTLEDB_URL` and `LITTLEDB_API_KEY`; with no URL it runs offline and mounts no managed memory); `await db.shutdown()` before exit |
 | Give a Harness managed memory | connect-and-trace | Declare `db.memory.layers({ keys })` in `createHarness` with the `db.managedHarness` turn hook. Supply `subject` for a harness without that hook. Pass verified keys for future attachments. Custom hosts can use `db.memory.attached()` for one turn. |
 | Prove the connection | connect-and-trace | `await db.check()` returns `{ ok, url, ... }` or throws a `LittleDBError` naming the missing scope, a proxy, TLS or reachability problem |
@@ -41,7 +41,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 | Work with a hosted workflow | [cli.md](references/cli.md) | `workflows create`, `workflows draft`, `workflows edit`, `workflows try`, `workflows publish`, `workflows approve`, `workflows reject`, `pull <slug> --workflow` |
 | Read shape history | [cli.md](references/cli.md) | `littledb shapes <agent>` or `littledb shapes workflow:<slug>` with project `read` access. Add `--json` for the full API response. |
 | Mask what is sent | connect-and-trace | `trace: { redaction: { metadataKeys } }` on the harness. Mask outgoing client content with `createLittleDB({ redact })` in TypeScript or `LittleDB.from_env(redact=...)` in Python. |
-| Sign in and inspect | [cli.md](references/cli.md) | `login --url <your LittleDB URL> --project <slug>` (browser approval; `--key` or `LITTLEDB_MANAGEMENT_KEY` + `LITTLEDB_PROJECT` for CI), `whoami`, `logout` |
+| Sign in and inspect | [cli.md](references/cli.md) | `login --project <slug>` (browser approval on hosted LittleDB, `https://app.littledb.dev`; add `--url <origin>` for another one; `--key` or `LITTLEDB_MANAGEMENT_KEY` + `LITTLEDB_PROJECT` for CI), `whoami`, `logout` |
 | Deploy and operate an agent | cli, [managed-agents.md](references/managed-agents.md) | `deploy agents --all --branch dev`, `agents`, `status <agent>`, `versions`, `history`, `promote <agent> <branch\|vN>`, `rollback`, `production <agent> <branch>`, `url`, `chat <agent> --branch dev` |
 | Agent settings | cli, managed-agents | `secrets set\|list\|rm`, `users`, `origins`, `schedules`, `triggers`, `limits`, `context`, `retention`, `webhooks`, `email`, `user-secret` |
 | Models and money | [models-and-provider-keys.md](references/models-and-provider-keys.md) | `models list\|add\|rm\|use\|limits\|limit` (`--credits` or `--own-key` for `add`), `credits`, provider keys in Settings → Model providers (project key, then organization, then the server's) |
@@ -53,6 +53,8 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 Use `littledb memory --help` for People, shared-layer copies, and test environments. With project admin access, use `littledb memory layer set <layer> --learn off|daily|weekly` to set a shared layer’s learning cadence. Pass `--env <name>` to select the memory environment. For managed People Open and Forget, `--scope branch:<name>` is the older spelling of the same choice. Preview managed Forget with its agent slug and the intended `--env`. Confirm with `--yes` using an authorized management key or signed-in admin session. For your own SDK backend, `db.memory.layers({ environment })` overrides `LITTLEDB_MEMORY_ENV` from `littleDBFromEnv()`. Omitting both selects production. See the CLI reference for environment commands and credential requirements.
 
 Where Tidy is available, admins set `littledb memory layer set <layer> --tidy off|weekly` or request `littledb memory tidy <layer>` for one exact copy. Pass repeated `--key name=value` selectors, `--key org=<org>` for a specific memory organization, and `--person <user>` for a personal copy. Tidy history lists shared copies only. Show and undo a single tidy by ID and same environment. Use `--round` with a weekly round ID. Round commands use production. Check `undo.running` before treating undo counts as final.
+
+When a managed chat and its server support documents, a person can ask the agent to keep a chat file in a memory layer. Layer roles govern access and edits awaiting review are suggestions. A successful SDK write check only verifies the proposed edit. See `littledb/memory.mdx#keeping-a-file`.
 
 ## Implementation Notes
 

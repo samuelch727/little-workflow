@@ -172,6 +172,8 @@ export type HarnessEvent<TEventType extends string = HarnessEventType> = {
 
 /** Local, in-memory context passed to event handlers, outside the durable event. */
 export type HarnessEventContext = {
+  /** This diagnostic was delivered to callbacks while trace recording was disabled. */
+  readonly traceDisabled?: true | undefined;
   readonly turnShape?: {
     readonly inputType?: string | undefined;
     readonly inputDefinition?: Pick<HarnessInputType, "inputSchema" | "output"> | undefined;
@@ -371,6 +373,13 @@ export type HarnessActiveConnector = {
   endpoint?: SessionConnectorEndpoint | undefined;
 };
 
+/** The host supplies the next session parameters for a running turn. */
+export type HarnessParamsSupplier = (request: {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly signal: AbortSignal;
+}) => Promise<{ readonly params: JsonObject; readonly source: "page" | "route" }>;
+
 export type HarnessToolExecutionContext<TExtraBody = unknown> = {
   session: HarnessSession;
   files: FileWriter;
@@ -379,6 +388,10 @@ export type HarnessToolExecutionContext<TExtraBody = unknown> = {
   agents?: import("./sub-agents/contract.js").Agents | undefined;
   connector?: HarnessActiveConnector | undefined;
   extraBody?: TExtraBody | undefined;
+  /** Refreshes session parameters for later tool calls. This call retains its `extraBody` snapshot. */
+  refreshParams: () => Promise<JsonObject>;
+  /** @internal Only used to take the next tool call's snapshot. */
+  refreshedToolContext?: (() => { extraBody: TExtraBody } | undefined) | undefined;
   abortSignal?: AbortSignal | undefined;
   /** Trusted effect-boundary guard; failure prevents actual tool execution. */
   beforeInvocation?: () => void | Promise<void>;
@@ -565,8 +578,8 @@ export type HarnessMemoryBackend<TExtraBody = unknown> = {
   /** Ask the host to pass the prepared turn's ID to load and store. */
   includeTurnId?: true;
   load: (options: PersistentDirLoadOptions<TExtraBody>) => Promise<PersistentDirLoadResult> | PersistentDirLoadResult;
-  /** Check the proposed diff with the store while a file tool can still return a refusal. */
-  checkPins?: (options: PersistentDirStoreOptions<TExtraBody>) => Promise<string | undefined>;
+  /** Check the proposed diff without storing it. `checkDocument` marks a tool that wrote a document line. */
+  checkPins?: (options: PersistentDirStoreOptions<TExtraBody> & { checkDocument?: true }) => Promise<string | undefined>;
   store?: (options: PersistentDirStoreOptions<TExtraBody>) => Promise<void> | void;
 };
 

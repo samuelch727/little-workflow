@@ -112,6 +112,106 @@ function scriptedFetch(requests: { url: string; method: string; authorization: s
   };
 }
 
+it.each(["generate", "stream"] as const)("uses a parameter during %s and retries the same authorized request once", async mode => {
+  const bodies: Rpc[] = [];
+  const values: Array<string | null> = [];
+  const refreshParams = vi.fn(async () => ({ params: { access: "two" }, source: "page" as const }));
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    expect(request.redirect).toBe("error");
+    if (request.method === "GET") return new Response(null, { status: 405 });
+    if (request.method === "DELETE") return new Response(null, { status: 204 });
+    const rpc = await request.json() as Rpc;
+    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (rpc.method === "tools/call") {
+      bodies.push(rpc);
+      const value = request.headers.get("authorization");
+      values.push(value);
+      if (value !== "Bearer two") return new Response(null, { status: 401 });
+    }
+    return Response.json(fixtureReply(rpc));
+  };
+  const model = scriptedModel([{ name: "mcp_call_tool", input: { server: "tasks", tool: "get_task" } }]);
+  const harness = createHarness({
+    host: virtualHost(), model, runtime: { bash: false },
+    mcp: { servers: [{ ...tasks, transport: { type: "http", url, fetch }, auth: { param: { bearer: "access" } } }] },
+  });
+  const options = { harness, prompt: "Look up a fixture task.", extraBody: { params: { access: "one" } }, refreshParams };
+  const result = mode === "generate" ? generateHarness(options) : streamHarness(options).finished;
+  await expect(result).resolves.toMatchObject({ status: "completed" });
+  expect(values).toEqual(["Bearer one", "Bearer two"]);
+  expect(bodies[0]).toEqual(bodies[1]);
+  expect(refreshParams).toHaveBeenCalledTimes(1);
+});
+
+it.each([401, 403])("stops after the permitted attempts when a server keeps returning %s", async status => {
+  const values: Array<string | null> = [];
+  const refreshParams = vi.fn(async () => ({ access: "second-public-credential" }));
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    values.push(request.headers.get("x-fixture"));
+    return new Response(request.headers.get("x-fixture"), { status });
+  };
+  const onUnavailable = vi.fn();
+  const gateway = await resolveHarnessMcpGateway({
+    servers: [{
+      ...tasks, transport: { type: "http", url, fetch },
+      auth: { param: { header: "x-fixture", name: "access" } },
+    }],
+  }, {
+    turn: { ...turn, extraBody: { params: { access: "first-public-credential" } } },
+    paramsContext: { refreshParams }, onUnavailable,
+  });
+  try {
+    expect(gateway.manifest.servers[0]?.state).toBe("unavailable");
+    expect(values).toEqual(status === 401 ? ["first-public-credential", "second-public-credential"] : ["first-public-credential"]);
+    expect(refreshParams).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith({ server: "tasks", reason: "The MCP server refused the sign-in." });
+  } finally {
+    await gateway.close();
+  }
+});
+
+it.each([{}, { access: 42 }, Object.create({ access: "inherited" })])("keeps a server unavailable without a string parameter", async params => {
+  const createClient = vi.fn<HarnessMcpCreateClient>();
+  const onUnavailable = vi.fn();
+  const gateway = await resolveHarnessMcpGateway({
+    servers: [{ ...tasks, auth: { param: { bearer: "access" } } }],
+  }, { turn: { ...turn, extraBody: { params } }, createClient, onUnavailable });
+  try {
+    expect(createClient).not.toHaveBeenCalled();
+    expect(gateway.manifest.servers[0]?.state).toBe("unavailable");
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith({
+      server: "tasks", reason: 'MCP parameter "access" must provide a string HTTP header value.',
+    });
+  } finally {
+    await gateway.close();
+  }
+});
+
+it("discovers a parameter-authenticated server using the current turn parameters", async () => {
+  const sent: { url: string; method: string; authorization: string | null }[] = [];
+  const gateway = await resolveHarnessMcpGateway({
+    servers: [{
+      ...tasks, transport: { type: "http", url, fetch: scriptedFetch(sent) },
+      auth: { param: { bearer: "access" } },
+    }],
+  }, {
+    turn,
+    paramsContext: {
+      refreshParams: vi.fn(),
+      refreshedToolContext: () => ({ extraBody: { params: { access: "current-fixture" } } }),
+    },
+  });
+  try {
+    expect(gateway.manifest.servers[0]?.state).toBe("ready");
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.every(({ authorization }) => authorization === "Bearer current-fixture")).toBe(true);
+  } finally {
+    await gateway.close();
+  }
+});
+
 it("reads pinned MCP annotations through aliases and the gateway without calling remote tools", async () => {
   const definitions = [
     { name: "inspect", annotations: { readOnlyHint: true } },

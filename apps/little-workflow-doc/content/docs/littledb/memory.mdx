@@ -112,6 +112,24 @@ nothing. Never copy those values into a token or a memory request.
 A role name matches `[a-z0-9][a-z0-9._-]{0,62}`. For example, `staff` and
 `1.region_a-west` are valid. The token and request size limits apply.
 
+## Keeping a file
+
+This feature requires a managed chat that shows the file reference and a server that
+can verify it. When the person asks to keep or share a file, the agent writes one
+memory with `document: littledb-file:<sha256>` in its frontmatter. The memory's
+`description` identifies the document and who sent it, and its body captures what
+matters. The existing layer roles and audience determine who may use it.
+
+The SDK checks a proposed document edit during the file tool call using the existing
+memory store route in check-only mode. The check creates no hold, revision or
+suggestion. The turn's normal store makes the save or submits it for review. The
+agent describes a change waiting in Review as a suggestion.
+
+When the managed runtime supplies the read-only `/documents` folder, a document's
+text uses the same layer and relative path as its memory. The agent reads the text
+first and opens pages or a PDF only when the runtime offers those paths and the
+question needs a chart, a table or a layout.
+
 ## Keep a memory always in view
 
 For a short standing rule or fact, add `pinned: true` to the file's frontmatter.

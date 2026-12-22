@@ -6,6 +6,7 @@ import { z } from "zod";
 import { HarnessInputError } from "./errors.js";
 import { canonicalJson } from "./events/durability.js";
 import { mcpConnectToolName, mcpEndpoint, validateMcpAuthConfig } from "./mcp-config.js";
+import { resolveMcpParamAuth } from "./mcp-param-auth.js";
 import {
   MCP_DECLARED_TOO_SHORT,
   mcpDisplayText,
@@ -22,7 +23,7 @@ import {
 import { registerMcpConnectTool, registerMcpToolMetadata, type McpToolMetadata } from "./mcp-tool-metadata.js";
 import { withEffect, withToolEffectResolver, type ToolEffect } from "./tool-effects.js";
 import { registerMcpGateEffect } from "./tool-gate.js";
-import type { SkillInput } from "./types.js";
+import type { HarnessToolExecutionContext, SkillInput } from "./types.js";
 
 const DEFAULT_LIST_TOOL_NAME = "mcp_list_tools";
 const DEFAULT_CALL_TOOL_NAME = "mcp_call_tool";
@@ -41,6 +42,8 @@ export type HarnessMcpConfig = {
 export type HarnessMcpAuthConfig =
   | { readonly agent: { readonly bearer: string } }
   | { readonly agent: { readonly header: string; readonly secret: string } }
+  | { readonly param: { readonly bearer: string } }
+  | { readonly param: { readonly header: string; readonly name: string } }
   | { readonly user: "oauth"; readonly scopes?: readonly string[] };
 
 export type HarnessMcpAuthRequest = {
@@ -195,6 +198,7 @@ export type ResolveHarnessMcpGatewayOptions = {
   readonly createClient?: HarnessMcpCreateClient;
   readonly configuredToolNames?: readonly string[];
   readonly turn?: Omit<HarnessMcpAuthRequest, "server">;
+  readonly paramsContext?: Pick<HarnessToolExecutionContext, "refreshParams" | "refreshedToolContext"> | undefined;
   readonly onUnavailable?: (details: { server: string; reason: string; header?: string }) => void | Promise<void>;
   readonly onConnect?: (details: Omit<McpConnectResult, "type">) => void | Promise<void>;
   /** A credential wired by hand is too short to search for in the server's answers (plan D17). */
@@ -279,14 +283,16 @@ export async function resolveHarnessMcpGateway(
       const description = staticRedactor?.text(mcpDisplayText(server.description)) ?? server.description;
       const manifest = { id: server.id, description, transport, tools: [] };
       let readyAuth: ReadyMcpAuth | undefined;
-      if (server.auth !== undefined && endpoint !== undefined) {
+      if (server.auth !== undefined && endpoint !== undefined && server.transport.type !== "stdio") {
         let auth: HarnessMcpAuthResult;
         if (options.turn === undefined) {
           throw new HarnessInputError("MCP sign-in requires turn context.", { server: server.id });
         }
         if (options.turn.signal?.aborted) throw new DOMException("MCP sign-in was aborted.", "AbortError");
         try {
-          auth = await config.auth!({ ...options.turn, server: { id: server.id, url: endpoint.href, auth: server.auth } });
+          auth = "param" in server.auth
+            ? resolveMcpParamAuth(server.auth.param, endpoint, server.transport.fetch, options.turn.extraBody, options.paramsContext)
+            : await config.auth!({ ...options.turn, server: { id: server.id, url: endpoint.href, auth: server.auth } });
         } catch {
           auth = { status: "unavailable", reason: SIGN_IN_REFUSED };
         }

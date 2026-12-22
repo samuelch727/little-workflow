@@ -1,6 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
+import { paramsRefreshUnavailable } from "../connectors/tool-context.js";
 import { resolveLocalHostPaths } from "../local-host/paths.js";
 import { LocalSessionStore } from "../local-host/session-store.js";
 import { withTempDir } from "../test/temp.js";
@@ -28,6 +29,7 @@ describe("wrapToolsWithHarnessContext", () => {
           session,
           files: session.files,
           artifacts: session.artifacts,
+          refreshParams: paramsRefreshUnavailable,
         },
         new Map([
           ["call_1", { modelStepId: "step_2", sequenceIndex: 3 }],
@@ -77,6 +79,7 @@ describe("wrapToolsWithHarnessContext", () => {
           session,
           files: session.files,
           artifacts: session.artifacts,
+          refreshParams: paramsRefreshUnavailable,
           extraBody: { userId: "u1" },
           abortSignal: controller.signal,
         },
@@ -112,6 +115,7 @@ describe("wrapToolsWithHarnessContext", () => {
           session,
           files: session.files,
           artifacts: session.artifacts,
+          refreshParams: paramsRefreshUnavailable,
           toolResultSpooling: {
             maxInlineBytes: 32,
             previewBytes: 12,
@@ -161,6 +165,7 @@ describe("wrapToolsWithHarnessContext", () => {
           session,
           files: session.files,
           artifacts: session.artifacts,
+          refreshParams: paramsRefreshUnavailable,
           toolResultSpooling: {
             maxInlineBytes: 1,
           },
@@ -209,6 +214,7 @@ describe("wrapToolsWithHarnessContext", () => {
           session,
           files: session.files,
           artifacts: session.artifacts,
+          refreshParams: paramsRefreshUnavailable,
           toolResultSpooling: {
             maxInlineBytes: 32,
           },

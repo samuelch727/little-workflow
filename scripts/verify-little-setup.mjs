@@ -18,7 +18,13 @@ const workflowTarball = candidateTarball("--workflow-tarball", "workflow");
 const harnessTarball = candidateTarball("--harness-tarball", "harness");
 const managers = args.includes("--existing-only") ? [] : args.includes("--managers") ? value("--managers").split(",") : ["npm", "pnpm"];
 const templates = args.includes("--templates") ? value("--templates").split(",") : ["node", "next"];
-const littledbTarball = candidateTarball("--littledb-tarball", "littledb");
+const frameworkTemplates = templates.filter(name => name === "node" || name === "next");
+const scopedTarballs = {
+  "@little-stack/harness": harnessTarball,
+  "@little-stack/workflow": workflowTarball,
+  "@little-stack/littledb": candidateTarball("--littledb-tarball", "littledb"),
+};
+const littledbTarball = scopedTarballs["@little-stack/littledb"];
 function overrideHarness(pkg, manager) {
   pkg.dependencies["@little-stack/harness"] = `file:${harnessTarball}`;
   if (manager === "pnpm") pkg.pnpm = { ...pkg.pnpm, overrides: { ...pkg.pnpm?.overrides, "@little-stack/harness": `file:${harnessTarball}` } };
@@ -45,10 +51,11 @@ assert.equal(packed.dependencies["@little-stack/workflow"], undefined);
 assert(!JSON.stringify(packed).match(/workspace:|little-compute|@little-stack\/compute/));
 assert.equal(packed.dependencies["@little-stack/littledb"], packed.version);
 const createFiles = run("tar", ["-tzf", tarball], root).trim().split("\n");
-for (const file of ["dist/cli.js", "dist/index.d.ts", "README.md", "LICENSE"]) {
+for (const file of ["dist/cli.js", "dist/index.d.ts", "README.md", "LICENSE", "templates/README.md"]) {
   assert(createFiles.includes(`package/${file}`), file);
 }
-assert(!createFiles.some(file => /(?:^|\/)(?:src|tests?|__snapshots__)\/|\.(?:test|spec)\./.test(file)));
+assert(!createFiles.some(file => !file.startsWith("package/templates/") && /(?:^|\/)(?:src|tests?|__snapshots__)\/|\.(?:test|spec)\./.test(file)));
+assert(!createFiles.some(file => file.startsWith("package/templates/fixture-use-case/")));
 const workflowPacked = packedManifest(workflowTarball);
 const harnessPacked = packedManifest(harnessTarball);
 assert.equal(workflowPacked.name, "@little-stack/workflow");
@@ -81,6 +88,16 @@ const harnessCli = join(consumer, "node_modules/.bin/little-harness");
 assert.equal(run(harnessCli, ["--version"], consumer).trim(), packed.version);
 assert.equal(run(workflowCli, ["--version"], consumer).trim(), packed.version);
 assert.match(run(cli, ["--help"], consumer), /npm create @little-stack@alpha[\s\S]*--rollback/);
+const catalog = JSON.parse(run(cli, ["--list-templates", "--json"], consumer, "bundled-template-list"));
+const packedNames = createFiles.flatMap(file => file.match(/^package\/templates\/([^/]+)\/template\.json$/)?.[1] ?? []);
+assert.deepEqual(catalog.map(({ name }) => name).sort(), packedNames.sort());
+const unknownTemplate = run(cli, ["--template", "nope"], consumer, "bundled-template-unknown", 1);
+assert.match(unknownTemplate, /Valid templates: node, next, existing-next, existing-node/);
+const bundledTemplates = templates.filter(name => !frameworkTemplates.includes(name)).map(name => {
+  const entry = catalog.find(template => template.name === name);
+  assert(entry, `Unknown qualification template: ${name}`);
+  return entry;
+});
 run(process.execPath, ["--input-type=module", "-e", `
   import assert from "node:assert/strict";
   import * as create from "@little-stack/create";
@@ -128,7 +145,7 @@ async function verifyAddCommands(dir, workflow, name) {
   assert.match(run("tar", ["-xOf", littledbTarball, "package/dist/cli.js"], root), /^#!\/usr\/bin\/env node\n/);
   const installedClient = join(consumer, "node_modules/.bin/littledb");
   assert.equal(run(installedClient, ["--version"], consumer).trim(), packed.version);
-  assert.match(run(installedClient, ["--help"], consumer, "littledb-help-with-peers"), /login --url/);
+  assert.match(run(installedClient, ["--help"], consumer, "littledb-help-with-peers"), /login \[--url/);
   for (const command of ["login", "deploy", "chat", "secrets"]) {
     assert.match(run(installedClient, [command, "--help"], consumer), /littledb/);
   }
@@ -144,7 +161,7 @@ async function verifyAddCommands(dir, workflow, name) {
   for (const peer of ["harness", "workflow"]) {
     assert.throws(() => run(process.execPath, ["-e", `require.resolve('@little-stack/${peer}')`], standalone));
   }
-  assert.match(run(join(standalone, "node_modules/.bin/littledb"), ["--help"], standalone, "littledb-help-without-peers"), /login --url/);
+  assert.match(run(join(standalone, "node_modules/.bin/littledb"), ["--help"], standalone, "littledb-help-without-peers"), /login \[--url/);
   assert.match(run(process.execPath, ["--input-type=module", "-e", "import {createLittleDB} from '@little-stack/littledb'; console.log(typeof createLittleDB)"], standalone), /function/);
   run(process.execPath, ["--input-type=module", "-e", `
     import assert from 'node:assert/strict';
@@ -171,7 +188,7 @@ run("npm", ["pack", "--ignore-scripts", "--pack-destination", root], join(consum
 const evidence = [];
 for (const manager of managers) {
   assert(["npm", "pnpm", "yarn"].includes(manager));
-  for (const template of templates) for (const workflow of [false, true]) {
+  for (const template of frameworkTemplates) for (const workflow of [false, true]) {
     const name = `${manager}-${template}-${workflow ? "workflow" : "harness"}`;
     const dir = join(root, name);
     const flags = [dir, "--template", template, "--package-manager", manager, "--yes", "--no-install", ...(workflow ? ["--workflow"] : [])];
@@ -213,9 +230,44 @@ for (const manager of managers) {
     evidence.push({ manager, template, workflow, install: "passed", typecheck: "passed", keyless: "passed", build: template === "next" ? "passed" : "n/a", rerun: "no-op" });
     console.log(`Passed ${name}`);
   }
+  for (const template of bundledTemplates) {
+    const name = `${manager}-${template.name}`;
+    const dir = join(root, name);
+    const options = [dir, "--template", template.name, "--package-manager", manager, "--yes"];
+    if (template.nativeBuild?.length) {
+      const refusal = run(cli, [...options, "--install"], root, `${name}-native-consent`, 1);
+      assert.match(refusal, /install requires explicit --allow-native-build/);
+    }
+    const flags = [...options, "--no-install", ...(template.nativeBuild?.length ? ["--allow-native-build"] : [])];
+    run(cli, flags, root, `${name}-generate`);
+    const path = join(dir, "package.json");
+    const manifest = await readFile(path, "utf8");
+    const pkg = JSON.parse(manifest);
+    assert.equal(pkg.name, name);
+    assert(!manifest.includes("__LITTLE_STACK_VERSION__"));
+    for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+      for (const [dependency, spec] of Object.entries(pkg[section] ?? {})) {
+        assert(!/^(?:workspace|catalog|link|file):/.test(spec), `${name}: ${dependency} must be standalone`);
+        if (Object.hasOwn(scopedTarballs, dependency)) {
+          assert.equal(spec, packed.version);
+          pkg[section][dependency] = `file:${scopedTarballs[dependency]}`;
+        }
+      }
+    }
+    // Resolve the packed SDK candidates when one of them depends on another.
+    if (pkg.dependencies?.["@little-stack/harness"]) overrideHarness(pkg, manager);
+    await writeFile(path, JSON.stringify(pkg, null, 2));
+    run(manager, ["install", "--ignore-scripts", ...(manager === "pnpm" ? ["--no-frozen-lockfile"] : [])], dir, `${name}-install`);
+    if (template.nativeBuild?.length) run("npm", ["rebuild", ...template.nativeBuild, "--ignore-scripts=false"], dir, `${name}-native`);
+    await writeFile(path, manifest);
+    run(cli, [...flags, "--verify"], root, `${name}-verify`);
+    assert.deepEqual(JSON.parse(run(cli, [...flags, "--plan"], root, `${name}-rerun`)).files, []);
+    evidence.push({ manager, template: template.name, install: "passed", keyless: "passed", verify: template.verify, rerun: "no-op" });
+    console.log(`Passed ${name}`);
+  }
 }
 // Existing Next layouts use custom scripts, aliases, config, env and a pre-existing chat route.
-for (const src of templates.includes("next") ? [false, true] : []) {
+for (const src of frameworkTemplates.includes("next") ? [false, true] : []) {
   const name = `existing-${src ? "src-app" : "app"}`;
   const dir = join(root, name), app = src ? "src/app" : "app";
   await mkdir(join(dir, app, "api/chat"), { recursive: true });

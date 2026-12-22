@@ -60,6 +60,7 @@ import type {
   HarnessEventInput,
   HarnessSandbox,
   HarnessRuntimeOptions,
+  HarnessParamsSupplier,
   HarnessSession,
   HarnessToolExecutionContext,
   HarnessTrigger,
@@ -102,6 +103,7 @@ import { logicalTurnBudget, modelInvocationGuard } from "./logical-turn-budget.j
 import { createTurnLimiter, HarnessTurnLimitError, turnLimitCause } from "./turn-limits.js";
 import { resolveTurnMemory } from "../memory/turn-memory.js";
 import { triggerMetadata } from "./turn-trigger.js";
+import { turnParams } from "./turn-params.js";
 
 export type StreamHarnessOptions<TInput = unknown, TExtraBody = unknown, TOutput = unknown> =
   HarnessAgentOptions & {
@@ -115,6 +117,8 @@ export type StreamHarnessOptions<TInput = unknown, TExtraBody = unknown, TOutput
     input?: TInput;
     session?: string | HarnessSession;
     extraBody?: TExtraBody;
+    /** A trusted host's supplier for in-turn session parameter refreshes. */
+    refreshParams?: HarnessParamsSupplier;
     output?: Output.Output<TOutput>;
     abortSignal?: AbortSignal;
     /** Awaited at each actual provider invocation; rejection blocks I/O. Requires concrete model handles. */
@@ -312,6 +316,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
     let resolvedMcp: ResolvedHarnessMcpGateway | undefined;
     let turnRuntime: HarnessSandbox | undefined;
     let shellTasks: ShellTaskScope | undefined;
+    let stopParamsRefresh: (() => void) | undefined;
     // The turn emitter is built inside the try (it needs `prepared`), but the `finally`
     // that disposes the runtime has to report a disposal failure through it.
     let emitTurnEventForDispose:
@@ -523,6 +528,12 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       }
 
       const triggers = await prepareTurnTriggers(config.triggers, prepared, options.toolGate, snapshot);
+      const { stop, ...paramsContext } = turnParams({
+        sessionId: session.id, turnId, extraBody: options.extraBody, supplier: options.refreshParams,
+        abortSignal: options.abortSignal, beforeInvocation,
+        emit: event => emitTurnEvent(event, traceOptions.enabled ? undefined : { traceDisabled: true }),
+      });
+      stopParamsRefresh = stop;
       const assembled = await assembleTurnTools({
         config,
         authorizeHumanInput: snapshot === undefined || config.humanInput === undefined
@@ -540,6 +551,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         hostDataDir: prepared.dataDir,
         hostDataFs: prepared.dataFs,
         extraBody: options.extraBody,
+        paramsContext,
         emit: emitTurnEvent,
         onMcpWarning: (warning) => { warnings.push(warning); },
       });
@@ -585,6 +597,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       });
       const toolContext: HarnessToolExecutionContext<TExtraBody> = {
         ...turnToolBudget(config.workflowBudgets, warnings),
+        ...paramsContext,
         session,
         files: toolFiles,
         artifacts: createArtifactAccessor(toolFiles, session.artifacts),
@@ -1215,6 +1228,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       }
       throw error;
     } finally {
+      stopParamsRefresh?.();
       limits.dispose();
       // Dispose the environment first: closing MCP can throw on the success path, and the
       // sandbox child process must be reaped regardless. Normally it is already gone (both

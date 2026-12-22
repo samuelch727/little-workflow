@@ -1,0 +1,6 @@
+{
+  "secret": "littledb-public-params-refresh-test-key",
+  "body": "{\"id\":\"refresh-fixture\",\"user\":\"user-fixture-雪\",\"connection\":\"lc_fixture\",\"chatId\":\"chat-fixture\",\"reason\":\"tool\"}",
+  "timestamp": "1795000000",
+  "signature": "sha384=74bab815b7d71f12bdb8f1155d2e7dc5e525765dfe98025a7996bef954c6b26ae6c2f22b94b52e367aafffc2ae4ea5c7"
+}

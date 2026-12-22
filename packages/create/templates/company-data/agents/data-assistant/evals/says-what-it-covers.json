@@ -1,0 +1,10 @@
+{
+  "kind": "judge",
+  "name": "Says what it covers",
+  "role": "watch",
+  "sampleRate": 0.25,
+  "config": {
+    "rubric": "Pass when the answer identifies the period and scope (such as team, region or product) covered by each figure. A refusal may instead identify the scope the user can ask about.",
+    "scale": "binary"
+  }
+}

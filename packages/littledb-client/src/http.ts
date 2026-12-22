@@ -1,4 +1,5 @@
 import { diagnoseNetworkError, safeMessage, type NetworkDiagnostic, type NetworkProblem } from "./network-diagnostics.js";
+import { retryAfterSeconds } from "./retry-after.js";
 
 /** A LittleDB request that failed: an HTTP error status, a timeout, or no connection at all. */
 export class LittleDBError extends Error {
@@ -11,13 +12,16 @@ export class LittleDBError extends Error {
   readonly problem?: NetworkProblem;
   /** Safe, actionable connection guidance. */
   readonly hint?: string;
+  /** The service's Retry-After for a rate limit, in seconds, when supplied. */
+  readonly retryAfterSeconds?: number;
 
-  constructor(message: string, status: number, code: string, details?: unknown, diagnostic?: NetworkDiagnostic & { readonly cause: unknown }) {
+  constructor(message: string, status: number, code: string, details?: unknown, diagnostic?: NetworkDiagnostic & { readonly cause: unknown }, retryAfter?: number) {
     super(message, diagnostic === undefined ? undefined : { cause: diagnostic.cause });
     this.name = "LittleDBError";
     this.status = status;
     this.code = code;
     if (details !== undefined) this.details = details;
+    if (retryAfter !== undefined) this.retryAfterSeconds = retryAfter;
     if (diagnostic !== undefined) {
       this.problem = diagnostic.problem;
       if (diagnostic.hint !== undefined) this.hint = diagnostic.hint;
@@ -91,6 +95,8 @@ export function createTransport(options: {
         response.status,
         typeof error?.code === "string" ? safe(error.code) : `http_${response.status}`,
         error?.details,
+        undefined,
+        response.status === 429 ? retryAfterSeconds(response.headers) : undefined,
       );
     }
     return json;

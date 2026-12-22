@@ -1,6 +1,7 @@
 import { asSchema, jsonSchema } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { paramsRefreshUnavailable } from "./connectors/tool-context.js";
 import { HarnessInputError } from "./errors.js";
 import { resolveHarnessMcpGateway } from "./mcp.js";
 import { createTurnToolGate, safeToolGate } from "./tool-gate.js";
@@ -1294,6 +1295,7 @@ it("runs trusted MCP read-only hints and stubs unknown or untrusted effects with
     const session = await virtualHost().sessions.getOrCreate({ id: "fixture" });
     const tools = wrapToolsWithHarnessContext(gateway.tools, {
       session, files: session.files, artifacts: session.artifacts,
+      refreshParams: paramsRefreshUnavailable,
       turnToolGate: createTurnToolGate(gate, origins),
     });
     const call = tools.mcp_call_tool!.execute!;

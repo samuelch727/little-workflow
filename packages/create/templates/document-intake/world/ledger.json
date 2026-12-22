@@ -1,0 +1,22 @@
+[
+  {
+    "invoiceNumber": "DUP-INBOX",
+    "poNumber": "PO-100",
+    "total": 12
+  },
+  {
+    "invoiceNumber": "DUP-DEV",
+    "poNumber": "PO-100",
+    "total": 12
+  },
+  {
+    "invoiceNumber": "DUP-HOLDOUT",
+    "poNumber": "PO-100",
+    "total": 12
+  },
+  {
+    "invoiceNumber": "DUP-PRACTICE",
+    "poNumber": "PO-100",
+    "total": 12
+  }
+]

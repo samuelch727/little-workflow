@@ -1,0 +1,12 @@
+Pebble Bikes | FICTIONAL INVOICE
+Supplier: Prairie Cables
+Country: US
+Invoice: INBOX-0008
+Date: 09/01/2026
+PO: PO-102
+Currency: USD
+Line: Brake kit | 2 | 28.00
+Line: Packing | 1 | 5.00
+Net: 33.00
+Tax: 3.30
+Total: 36.30

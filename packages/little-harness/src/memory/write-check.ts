@@ -1,7 +1,7 @@
 import { HarnessInputError } from "../errors.js";
 import { diffSnapshots, type FolderSnapshot } from "../files/diff.js";
 import type { HarnessSession, PersistentDir } from "../types.js";
-import { memoryPinnedBody } from "./memory.js";
+import { memoryHasDocumentLine, memoryPinnedBody } from "./memory.js";
 
 type MemoryMount<TExtraBody> = {
   dir: PersistentDir<TExtraBody>;
@@ -10,7 +10,7 @@ type MemoryMount<TExtraBody> = {
   writable: boolean;
 };
 
-/** Reuse the store's capacity refusal while the calling file tool can still return it to the model. */
+/** Ask the store about pins and documents while the file tool can still return a refusal. */
 export function createMemoryWriteCheck<TExtraBody, Mount extends MemoryMount<TExtraBody>>(options: {
   loaded: readonly Mount[];
   snapshot: (mount: Mount) => Promise<FolderSnapshot>;
@@ -34,19 +34,27 @@ export function createMemoryWriteCheck<TExtraBody, Mount extends MemoryMount<TEx
         const before = beforeTool[i]!;
         const snapshot = await options.snapshot(item);
         const changed = diffSnapshots(before, snapshot);
-        const hasPin = Object.values({ ...changed.created, ...changed.updated })
-          .some(content => memoryPinnedBody(content) !== undefined);
-        if (!hasPin) continue;
-        const message = await dir.checkPins!({
-          extraBody: options.extraBody,
-          session,
-          ...(dir.includeTurnId && options.turnId !== undefined ? { turnId: options.turnId } : {}),
-          harnessDir: dir.harnessDir,
-          changes: diffSnapshots(item.before, snapshot),
-          snapshot,
-          cursor: item.cursor,
-          sessionHostPaths: options.hostPaths,
-        });
+        const written = [...Object.values(changed.created), ...Object.values(changed.updated)];
+        const checkDocument = written.some(memoryHasDocumentLine);
+        if (!checkDocument && !written.some(content => memoryPinnedBody(content) !== undefined)) continue;
+        let message: string | undefined;
+        try {
+          message = await dir.checkPins!({
+            extraBody: options.extraBody,
+            session,
+            ...(dir.includeTurnId && options.turnId !== undefined ? { turnId: options.turnId } : {}),
+            harnessDir: dir.harnessDir,
+            changes: diffSnapshots(item.before, snapshot),
+            snapshot,
+            cursor: item.cursor,
+            sessionHostPaths: options.hostPaths,
+            ...(checkDocument ? { checkDocument: true } : {}),
+          });
+        } catch (error) {
+          if (!checkDocument) throw error;
+          // Hosts may refuse a check before the request, for example after a copy changes.
+          message = "The document could not be verified. Try saving again shortly.";
+        }
         if (!message) continue;
         for (const file of Object.keys(changed.created)) {
           await session.files.remove(`${dir.harnessDir}/${file}`);

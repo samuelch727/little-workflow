@@ -32,6 +32,23 @@ The generated `LITTLE.md` explains local chat, keyless smoke tests, and your mod
 options. `--littledb` prepares an agent whose model is selected by a LittleDB
 project when deployed. Local verification uses the included mock model.
 
+## Use-case templates
+
+List the use-case projects bundled in your version of Create. Use `--json` for
+their manifests, including preview status.
+
+```sh
+npm create @little-stack@alpha -- --list-templates
+npm create @little-stack@alpha -- --list-templates --json
+npm create @little-stack@alpha my-project -- --template NAME --plan
+```
+
+Replace `NAME` with a name from the list and supply an empty target directory. Use
+`--yes --no-install` to generate files only, or `--yes --install --verify` to
+install and run the template's keyless check. A template that declares
+`better-sqlite3` needs `--allow-native-build` for installation. Follow the
+generated README for the first local run.
+
 ## Start from a LittleDB agent
 
 ```sh

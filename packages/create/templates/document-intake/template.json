@@ -1,0 +1,33 @@
+{
+  "name": "document-intake",
+  "title": "Document intake",
+  "job": "Check fictional supplier invoices against purchase orders and book or flag them.",
+  "runs": "workflow",
+  "shows": [
+    "Managed workflows",
+    "Code-scored experiments",
+    "Feedback and outcomes"
+  ],
+  "subjects": [
+    {
+      "kind": "workflow",
+      "slug": "intake"
+    }
+  ],
+  "firstRun": [
+    "npm test",
+    "npm run intake -- world/inbox/inv-0007.txt",
+    "littledb login --url \"$LITTLEDB_URL\" --project \"$LITTLEDB_PROJECT\"",
+    "npm run register",
+    "LITTLEDB_API_KEY=\"$LITTLEDB_CHECKS_KEY\" littledb checks apply workflows/intake --project \"$LITTLEDB_PROJECT\"",
+    "littledb api PATCH /v1/subjects/workflow:intake --project \"$LITTLEDB_PROJECT\" --data '{\"policy\":{\"gates\":{\"scores\":[\"correct\"]}}}'",
+    "npm run worker",
+    "npm run practice"
+  ],
+  "verify": "npm test",
+  "nativeBuild": [
+    "better-sqlite3"
+  ],
+  "practiceCost": null,
+  "status": "ready"
+}

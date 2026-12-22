@@ -2,7 +2,7 @@ import type { ToolSet } from "ai";
 import type { IFileSystem } from "just-bash";
 import { join, posix } from "node:path";
 import { HarnessInputError } from "../errors.js";
-import { resolveHarnessMcpGateway, type ResolvedHarnessMcpGateway } from "../mcp.js";
+import { resolveHarnessMcpGateway, type ResolvedHarnessMcpGateway, type ResolveHarnessMcpGatewayOptions } from "../mcp.js";
 import { resolveSkillsWithWarnings } from "../skills/skill.js";
 import { createLoadSkillTool } from "../skills/load-skill-tool.js";
 import { withMemorySkill } from "../memory/skill.js";
@@ -76,6 +76,7 @@ export type AssembleTurnToolsOptions<TExtraBody = unknown> = {
   session: HarnessSession;
   turnId: string;
   extraBody?: TExtraBody | undefined;
+  paramsContext?: ResolveHarnessMcpGatewayOptions["paramsContext"];
   emit?: (event: HarnessEventInput) => Promise<void>;
   onMcpWarning?: (warning: HarnessWarning) => void;
   /** Turn-scoped orchestration services (from PreparedTurn); absent when the host has none. */
@@ -138,6 +139,7 @@ export async function assembleTurnTools<TExtraBody>(
         extraBody: options.extraBody,
         ...(options.abortSignal === undefined ? {} : { signal: options.abortSignal }),
       },
+      paramsContext: options.paramsContext,
       onUnavailable: async (metadata) => {
         // The warning may name the header a refusal is about; the event keeps its fixed shape.
         warn({ code: "mcp_server_unavailable", message: metadata.reason, metadata });

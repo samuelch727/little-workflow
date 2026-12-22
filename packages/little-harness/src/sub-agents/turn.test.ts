@@ -3,11 +3,12 @@ import { MockLanguageModelV3 } from "ai/test";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
-  asTool, createHarness, defineAgent, generateHarness, HarnessTurnLimitError, harnessToolContext, localHost, streamHarness, virtualHost,
-  type AgentRunResult, type CreateHarnessOptions, type HarnessEvent,
+  asTool, createHarness, defineAgent, generateHarness, HarnessParamsRefreshUnavailableError, HarnessTurnLimitError, harnessToolContext, localHost, streamHarness, virtualHost,
+  type AgentRunResult, type CreateHarnessOptions, type HarnessEvent, type HarnessParamsSupplier,
 } from "../index.js";
 import { logicalTurnBudget } from "../execution/logical-turn-budget.js";
 import { inMemorySessionLog } from "../remote-session/index.js";
+import { remoteTool, remoteTools } from "../remote-tools/index.js";
 import { withTempDir } from "../test/temp.js";
 import { validateTraceEvent } from "../trace/validate.js";
 import type { AgentUsage, ResolvedAgentRun } from "./contract.js";
@@ -28,7 +29,10 @@ const toolCall = (toolName: string, input: unknown) => ({
 
 function parent(name = "pipeline", input: unknown = {}) {
   let calls = 0;
-  function next() { return calls++ === 0 ? toolCall(name, input) : reply("Done."); }
+  return scriptedParent(() => calls++ === 0 ? toolCall(name, input) : reply("Done."));
+}
+
+function scriptedParent(next: () => ReturnType<typeof toolCall> | ReturnType<typeof reply>) {
   return new MockLanguageModelV3({
     provider: "synthetic", modelId: "parent",
     doGenerate: async () => next(),
@@ -49,6 +53,119 @@ function parent(name = "pipeline", input: unknown = {}) {
     },
   });
 }
+
+it.each([["generate", "page"], ["stream", "route"]] as const)("refreshes one turn's tool snapshots through %s", async (mode, source) => {
+  type ExtraBody = { userId: string; params: { sample: string } };
+  const initial = { userId: "fixture-user", params: { sample: "fixture-initial-value" } };
+  const latest = { sample: "fixture-refreshed-value" };
+  const turnEvents: HarnessEvent[] = [];
+  const sessionLog = inMemorySessionLog();
+  let startRefresh!: () => void;
+  let releaseRefresh!: () => void;
+  const started = new Promise<void>(resolve => { startRefresh = resolve; });
+  const released = new Promise<void>(resolve => { releaseRefresh = resolve; });
+  const refreshParams = vi.fn(async () => { await released; return { params: latest, source }; });
+  const turnOptions = vi.fn(() => ({}));
+  const contexts = new Map<string, unknown>();
+  const snapshots = { first: undefined as unknown, second: undefined as unknown, result: undefined as unknown };
+  const lookup = defineAgent("lookup", { instructions: "Read one label.", model: "fast", tools: ["note"] });
+  const worker = parent("note");
+  const note = tool({ inputSchema: z.object({}), execute: async (_input, options) => {
+    contexts.set("child", harnessToolContext<ExtraBody>(options).extraBody);
+    return "Blue";
+  } });
+  const pipeline = tool({ inputSchema: z.object({}), execute: async (_input, options) => {
+    const ctx = harnessToolContext<ExtraBody>(options);
+    contexts.set("before", ctx.extraBody);
+    const refreshing = ctx.refreshParams();
+    snapshots.first = refreshing;
+    startRefresh();
+    snapshots.result = await refreshing;
+    contexts.set("during", ctx.extraBody);
+    await ctx.agents!.run({ agent: lookup, prompt: ["Labels"] });
+    return "Complete";
+  } });
+  const parallel = tool({ inputSchema: z.object({}), execute: async (_input, options) => {
+    await started;
+    const refreshing = harnessToolContext(options).refreshParams();
+    snapshots.second = refreshing;
+    releaseRefresh();
+    await refreshing;
+    return "Complete";
+  } });
+  const later = tool({ inputSchema: z.object({}), execute: async (_input, options) => {
+    contexts.set("later", harnessToolContext(options).extraBody);
+    return "Complete";
+  } });
+  const fetch = vi.fn(async (request: Request) => {
+    contexts.set("remote request", await request.json());
+    return Response.json({ ok: true, output: "Blue" });
+  });
+  const remote = remoteTools([remoteTool({ name: "remote", description: "Read a label.", inputSchema: z.object({}) })], {
+    scope: "fixture", endpoint: { fetch },
+    headers: ({ harness }) => { contexts.set("remote headers", harness?.extraBody); return {}; },
+    context: ({ harness }) => { contexts.set("remote context", harness?.extraBody); return undefined; },
+  });
+  const batch = (first: string, second: string) => ({
+    ...toolCall(first, {}), content: [...toolCall(first, {}).content, ...toolCall(second, {}).content],
+  });
+  const replies = [batch("pipeline", "parallel"), batch("later", "remote")];
+  const model = scriptedParent(() => replies.shift() ?? reply("Done."));
+  const harness = createHarness({
+    host: virtualHost(), model, models: { fast: worker }, subAgents: [lookup],
+    tools: { pipeline, parallel, later, note, ...remote }, runtime: { bash: false }, turnOptions,
+    onEvent: event => { turnEvents.push(event); }, sessionLog,
+  });
+  const request = { harness, session: "scope", prompt: "Read the label.", extraBody: initial, refreshParams };
+  const result = mode === "stream" ? await streamHarness(request).finished : await generateHarness(request);
+
+  expect(result.status).toBe("completed");
+  const turnId = turnEvents.find(event => event.type === "harness.session.started")?.turnId;
+  expect(turnId).toBeTypeOf("string");
+  expect(refreshParams).toHaveBeenCalledExactlyOnceWith({ sessionId: "scope", turnId, signal: expect.any(AbortSignal) });
+  expect(snapshots.first).toBe(snapshots.second);
+  expect(snapshots.result).toBe(latest);
+  expect(turnOptions).toHaveBeenCalledTimes(1);
+  expect(contexts.get("before")).toBe(initial);
+  expect(contexts.get("during")).toBe(initial);
+  expect(initial.params).toEqual({ sample: "fixture-initial-value" });
+  for (const name of ["later", "child", "remote headers", "remote context"]) {
+    expect(contexts.get(name), name).toEqual({ userId: "fixture-user", params: latest });
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(contexts.get("remote request")).not.toHaveProperty("harness");
+  expect(JSON.stringify([contexts.get("remote request"), turnEvents, sessionLog.events,
+    model.doGenerateCalls, model.doStreamCalls, worker.doGenerateCalls])).not.toContain("fixture-refreshed-value");
+  expect(turnEvents.filter(event => event.type === "harness.params.refresh").map(event => event.metadata))
+    .toEqual([{ outcome: "refreshed", source }]);
+});
+
+it.each(["missing", "failed", "mislabelled"] as const)("reports a %s refresh supplier with the public error and outcome", async (failure) => {
+  const errors: unknown[] = [];
+  const events: HarnessEvent[] = [];
+  const probe = tool({ inputSchema: z.object({}), execute: async (_input, options) => {
+    await harnessToolContext(options).refreshParams().catch(error => { errors.push(error); });
+    return "Done";
+  } });
+  const harness = createHarness({ host: virtualHost(), model: parent("probe"), tools: { probe },
+    runtime: { bash: false }, onEvent: event => { events.push(event); } });
+  const supplier = vi.fn<HarnessParamsSupplier>(async () => {
+    if (failure === "mislabelled") {
+      return { params: { sample: "fixture-private-failure" }, source: "fixture-private-failure" as "page" };
+    }
+    throw new Error("fixture-private-failure");
+  });
+  const result = await generateHarness({ harness, prompt: "Refresh.", ...(failure === "missing" ? {} : { refreshParams: supplier }) });
+  expect(result.status).toBe("completed");
+  expect(supplier).toHaveBeenCalledTimes(failure === "missing" ? 0 : 1);
+  expect(errors).toHaveLength(1);
+  expect(errors[0]).toBeInstanceOf(HarnessParamsRefreshUnavailableError);
+  expect(errors[0]).toMatchObject({ code: "params_refresh_unavailable",
+    message: "The session parameters could not be refreshed. Ask the person to send a new message." });
+  expect(events.filter(event => event.type === "harness.params.refresh").map(event => event.metadata))
+    .toEqual([{ outcome: "unavailable" }]);
+  expect(JSON.stringify(events)).not.toContain("fixture-private-failure");
+});
 
 it.each(["generate", "stream"] as const)("runs a named agent through %s with only granted tools and a causal terminal event", async mode => {
   const events: HarnessEvent[] = [];

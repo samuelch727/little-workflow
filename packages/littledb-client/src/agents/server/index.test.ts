@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createContext, runInContext } from "node:vm";
-import { createHmac } from "node:crypto";
+import { createHmac, hkdfSync } from "node:crypto";
 import { build } from "esbuild";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CLI_OR_BUNDLE_TEST_TIMEOUT_MS } from "../../test/cli-bundle-timeout.js";
-import { sendAgentEvent, signUserToken } from "./index.js";
+import { paramsRefreshRoute, sendAgentEvent, signUserToken } from "./index.js";
 
 // Synthetic SHA-384 vectors using the same claims as plan #348 vectors 1 and 3.
 const secret = "test-user-secret-not-a-real-one";
@@ -25,6 +25,92 @@ const deletion = {
   op: "op-00000001",
 };
 const invalidClaims = /^Invalid lut4 token claims\.$/;
+
+// Public fixture shared with python/littledb/tests/test_server.py.
+const refreshFixture = JSON.parse(readFileSync(new URL("../../../wire/v1/params-refresh-vector.json", import.meta.url), "utf8")) as {
+  secret: string; body: string; timestamp: string; signature: string;
+};
+
+function refreshSignature(body: string, timestamp = refreshFixture.timestamp) {
+  const key = hkdfSync("sha384", refreshFixture.secret, "", "littledb/user-token/params-refresh/v1", 48);
+  return "sha384=" + createHmac("sha384", Buffer.from(key)).update(`${timestamp}.${body}`).digest("hex");
+}
+
+function refreshRequest({ body = refreshFixture.body, timestamp = refreshFixture.timestamp, signature = refreshFixture.signature } = {}) {
+  return new Request("https://developer.fixture.invalid/refresh", {
+    method: "POST", body,
+    headers: { "x-littledb-timestamp": timestamp, "x-littledb-signature": signature },
+  });
+}
+
+describe("paramsRefreshRoute", () => {
+  it("verifies the shared fixture with an overlapping key and binds the reply to the request", async () => {
+    expect(refreshSignature(refreshFixture.body) === refreshFixture.signature).toBe(true);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(nowSeconds * 1000);
+    try {
+      const context = { user: "user-fixture-雪", connection: "lc_fixture", chatId: "chat-fixture", reason: "tool" };
+      const handler = vi.fn(() => ({ user: "ignored-user", connection: "ignored-connection", expiresInSeconds: 90 }));
+      const response = await paramsRefreshRoute(["other-public-fixture", refreshFixture.secret], handler)(refreshRequest());
+      expect(handler).toHaveBeenCalledExactlyOnceWith(context);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const expected = await signUserToken(refreshFixture.secret, { ...context, expiresInSeconds: 90 }, nowSeconds);
+      expect((await response.json()).token === expected).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("answers signed out for null", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue((nowSeconds + 300) * 1000);
+    try {
+      const body = refreshFixture.body.replace('"tool"', '"turn-start"');
+      const handler = vi.fn(() => null);
+      const response = await paramsRefreshRoute(refreshFixture.secret, handler)(refreshRequest({ body, signature: refreshSignature(body) }));
+      expect(handler).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "turn-start" }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ signedOut: true });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps handler errors out of the response", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(nowSeconds * 1000);
+    try {
+      const response = await paramsRefreshRoute(refreshFixture.secret, () => {
+        throw new Error("synthetic application detail");
+      })(refreshRequest());
+      expect(response.status).toBe(500);
+      expect(await response.text()).toBe("");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([
+    ["bad signature", () => refreshRequest({ signature: "sha384=" + "0".repeat(96) }), 0],
+    ["old timestamp", () => refreshRequest(), 301],
+    ["future timestamp", () => refreshRequest(), -301],
+    ["changed raw body", () => refreshRequest({ body: refreshFixture.body + "\n" }), 0],
+    ["wrong method", () => new Request("https://developer.fixture.invalid/refresh"), 0],
+    ["invalid payload", () => {
+      const body = '{"reason":"turn-start"}';
+      return refreshRequest({ body, signature: refreshSignature(body) });
+    }, 0],
+  ] as const)("rejects a %s with no detail", async (_name, request, age) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue((nowSeconds + age) * 1000);
+    try {
+      const handler = vi.fn(() => null);
+      const response = await paramsRefreshRoute(refreshFixture.secret, handler)(request());
+      expect(response.status).toBe(401);
+      expect(await response.text()).toBe("");
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
 
 it("signs the exact event bytes and surfaces a retryable response without following redirects", async () => {
   const event = { id: "synthetic-event", event: "stock.updated", data: { count: 5 }, userToken: "synthetic-proof" };
@@ -58,6 +144,52 @@ describe("signUserToken", () => {
 
   it("matches the fixed-clock deletion vector", async () => {
     expect(await signUserToken(secret, deletion, nowSeconds) === deleteVector).toBe(true);
+  });
+
+  it("keeps explicit undefined params byte-compatible for chat and deletion", async () => {
+    expect(await signUserToken(secret, { ...options, params: undefined }, nowSeconds) === chatVector).toBe(true);
+    expect(await signUserToken(secret, { ...deletion, params: undefined }, nowSeconds) === deleteVector).toBe(true);
+  });
+
+  it("refuses params on a deletion token", async () => {
+    await expect(signUserToken(secret, { ...deletion, params: {} }, nowSeconds)).rejects.toThrow(invalidClaims);
+  });
+
+  const cyclic: Record<string, unknown> = {};
+  cyclic.nested = [cyclic];
+  const invalidParams: [string, unknown][] = [
+    ["null", null], ["a string", "{}"], ["an array", []], ["a date", new Date(0)],
+    ["an object with a custom prototype", Object.create({ inherited: true })],
+    ["a nested date", { value: new Date(0) }], ["a non-finite number", { value: [Infinity] }],
+    ["NaN", { value: NaN }], ["a bigint", { value: 1n }], ["a function", { value: () => {} }],
+    ["a symbol", { value: Symbol() }], ["a symbol key", { [Symbol()]: true }],
+    ["a cycle", cyclic], ["undefined in an array", { value: [undefined] }], ["a sparse array", { value: Array(2) }],
+    ["an array property", { value: Object.assign([true], { extra: 1 }) }],
+    ["a hidden property", Object.defineProperty({}, "hidden", { value: true })],
+    ["a custom JSON transform", { toJSON: () => ({ changed: true }) }],
+  ];
+  it.each(invalidParams)("refuses params containing %s with a fixed error", async (_name, params) => {
+    await expect(signUserToken(secret, { ...options, params: params as Record<string, never> }, nowSeconds))
+      .rejects.toThrow(invalidClaims);
+  });
+
+  it("rejects accessors without reading them", async () => {
+    let accessed = false;
+    const params = { get value() { accessed = true; return true; } };
+    await expect(signUserToken(secret, { ...options, params }, nowSeconds)).rejects.toThrow(invalidClaims);
+    expect(accessed).toBe(false);
+  });
+
+  it("applies the same 24,000-character limit to the complete token with sealed params", async () => {
+    const withText = (length: number) => signUserToken(secret, {
+      ...options, params: { text: "x".repeat(length) },
+    }, nowSeconds);
+    expect((await withText(13_332)).length).toBe(24_000);
+    for (const size of [13_333, 25_000]) {
+      await expect(withText(size)).rejects.toThrow(
+        /^The signed user token would exceed the token size limit\. Pass fewer or smaller params\.$/,
+      );
+    }
   });
 
   it("keeps omitted roles byte-compatible and signs explicit lists within the existing token size limit", async () => {

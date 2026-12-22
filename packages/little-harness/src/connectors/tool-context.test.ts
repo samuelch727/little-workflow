@@ -17,6 +17,7 @@ import {
 } from "./web-rich.js";
 import {
   harnessToolContext,
+  paramsRefreshUnavailable,
   tryHarnessToolContext,
   type HarnessToolCallContext,
 } from "./tool-context.js";
@@ -29,6 +30,7 @@ function fakeToolCallOptions(): Record<string, unknown> {
     session: { id: "s1" },
     files: {},
     artifacts: {},
+    refreshParams: paramsRefreshUnavailable,
     connector: {
       id: "slack",
       kind: "chat-sdk",
@@ -44,6 +46,12 @@ describe("harnessToolContext", () => {
     const ctx = harnessToolContext(options);
     expect(ctx).toBe(options);
     expect(ctx.connector?.endpoint?.threadId).toBe("T1");
+  });
+
+  it("supplies the unavailable method for a context created before refresh support", async () => {
+    const { refreshParams: _legacyMethod, ...options } = fakeToolCallOptions();
+    await expect(harnessToolContext(options).refreshParams()).rejects.toMatchObject({ code: "params_refresh_unavailable" });
+    expect(options).not.toHaveProperty("refreshParams");
   });
 
   it("throws a HarnessInputError with a hint when executed outside a Little Harness run", () => {

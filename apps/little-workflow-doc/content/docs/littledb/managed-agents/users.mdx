@@ -52,6 +52,7 @@ export async function GET(request: Request) {
     user: session.user.id,
     connection: "lc_example_dev", // The last part of the connection URL.
     expiresInSeconds: 300,
+    params: { locale: "en", orderView: "recent" }, // Example values for your tools.
   });
   return Response.json({ token }, { headers: { "cache-control": "no-store" } });
 }
@@ -64,6 +65,75 @@ The example token expires after five minutes. Fetch a fresh token when the clien
 To give this person's chats their own memory, add `keys` and `name` to the same call.
 See [Managed website chats](/docs/littledb/memory#managed-website-chats).
 Pass it to [the website client](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server) through its `user` option.
+
+Use `params` to pass tenant IDs, preferences, or other values from your backend to your tools.
+Supply a plain JSON object. The SDK encrypts it inside the chat token while it passes through the
+browser. LittleDB makes it available unchanged for that turn as `extraBody.params`.
+
+When the agent captures trace content, its project team can read the parameters in the turn's
+trace, subject to the agent's trace redaction settings. LittleDB passes any JWT through without
+checking it. Keep unprotected secrets out of these traces. If a value needs to remain protected,
+encrypt it on your backend before putting it in `params`.
+
+### Refresh parameters during a turn
+
+When your tool needs fresh values, call `harnessToolContext(options).refreshParams()`. LittleDB
+first asks the open page for a fresh user token. If the page cannot answer, LittleDB asks the
+refresh URL configured for the connection. The promise returns the new object, and later tool calls
+in the turn receive it in `extraBody.params`. If neither source answers, the promise rejects with
+the code `params_refresh_unavailable`.
+
+Mount `paramsRefreshRoute` as a POST handler on your backend. Use your application's authorization
+rules to choose which values this user and connection can receive. Return `null` when your backend
+cannot authorize the request.
+
+```ts
+import { paramsRefreshRoute } from "@little-stack/littledb/agents/server";
+
+const secret = process.env.LITTLEDB_USER_SECRET;
+if (!secret) throw new Error("Configure LITTLEDB_USER_SECRET on the backend.");
+
+export const POST = paramsRefreshRoute(secret, async ({ user, connection, chatId, reason }) => {
+  const params = await authorizedParamsForTurn({ user, connection, chatId, reason });
+  return params === null ? null : { params, expiresInSeconds: 300 };
+});
+```
+
+Implement `authorizedParamsForTurn` using your application's authorization and parameter lookup.
+LittleDB sends the fields `id` (the refresh request ID), `user`, `connection`, `chatId`, and `reason`.
+The helper verifies the signature over the raw body and checks the five-minute timestamp window.
+It returns `{ token }` for the verified user and connection or `{ signedOut: true }` for `null`.
+During signing key rotation, pass the overlapping user secrets as an array.
+
+`reason` is `"tool"` when a tool requests fresh parameters. A turn that begins without a user token,
+such as a scheduled or incoming event turn, asks the configured route once with `"turn-start"`.
+The turn runs without parameters when the route is absent, unavailable, or answers signed out.
+
+Set the HTTPS address for production or use `--branch` for a development connection. Use an address
+without user information or a fragment. LittleDB does not follow redirects.
+
+```bash
+npx @little-stack/littledb@alpha settings set support --branch dev --params-refresh-url https://app.example/api/agent-params-refresh
+npx @little-stack/littledb@alpha settings show support --branch dev
+npx @little-stack/littledb@alpha settings set support --branch dev --clear-params-refresh-url
+```
+
+### Test parameters for experiments
+
+Save one test parameter fixture for the agent. `--test-params` replaces the
+whole fixture with a JSON object, and `--clear-test-params` removes it. An empty
+object sets an empty fixture. Use these commands without `--branch`. Setting or
+clearing the fixture requires project write permission.
+
+```bash
+npx @little-stack/littledb@alpha settings set support --test-params '{"locale":"en","orderView":"recent"}'
+npx @little-stack/littledb@alpha settings show support
+npx @little-stack/littledb@alpha settings set support --clear-test-params
+```
+
+`settings show` includes `testParams` when the fixture is set and no branch is
+selected. See [Session parameters in managed experiments](/docs/littledb/experiments#session-parameters-in-managed-experiments)
+for replay, refresh, and baseline reuse.
 
 ## 3. List the users in the intended scope
 

@@ -60,8 +60,6 @@ export function decodeFileDataUrl(part: Pick<FileUIPart, "url" | "mediaType" | "
   return { data, mediaType: part.mediaType, filename: part.filename };
 }
 
-// Claude's high-resolution vision tier reads up to this side length (9 December 2026).
-const defaultMaxSide = 2576;
 const resizeTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 type CanvasTools = {
@@ -75,9 +73,8 @@ function browserCanvas(): CanvasTools | undefined {
   return { decode: blob => createImageBitmap(blob), encode: drawImage };
 }
 
-export async function resizeImage(blob: Blob, resize: ResizeImages | undefined): Promise<Blob> {
-  const maxSide = resize === false ? 0 : resize?.maxSide ?? defaultMaxSide;
-  if (!resizeTypes.has(blob.type) || !Number.isSafeInteger(maxSide) || maxSide < 1) return blob;
+async function resizeImage(blob: Blob, maxSide: number | undefined): Promise<Blob> {
+  if (maxSide === undefined || !resizeTypes.has(blob.type)) return blob;
   const canvas = browserCanvas();
   if (canvas === undefined) return blob;
   try {
@@ -121,9 +118,9 @@ export async function fitImage(blob: Blob, maxBytes: number, canvas = browserCan
   }
 }
 
-export async function prepareAttachment(file: AgentUploadFile, resize: ResizeImages | undefined): Promise<Attachment> {
-  const { blob, filename } = uploadBlob(file);
-  return { blob: await resizeImage(blob, resize), filename };
+export async function prepareAttachment(file: Attachment, maxSide: number | undefined): Promise<Attachment> {
+  const blob = await resizeImage(file.blob, maxSide);
+  return blob === file.blob ? file : { blob, filename: file.filename };
 }
 
 export async function fitAttachment(file: Attachment, maxBytes: number): Promise<Attachment | undefined> {
@@ -135,8 +132,8 @@ export async function fitAttachment(file: Attachment, maxBytes: number): Promise
 }
 
 export async function prepareMessageAttachments(
-  files: readonly AgentUploadFile[],
-  resize: ResizeImages | undefined,
+  files: readonly Attachment[],
+  maxSide: number | undefined,
   maxBytes: number,
   signal: AbortSignal,
 ): Promise<Attachment[] | undefined> {
@@ -144,7 +141,7 @@ export async function prepareMessageAttachments(
   let totalBytes = 0;
   for (const file of files) {
     signal.throwIfAborted();
-    const attachment = await prepareAttachment(file, resize);
+    const attachment = { ...await prepareAttachment(file, maxSide) };
     attachments.push(attachment);
     totalBytes += attachment.blob.size;
   }

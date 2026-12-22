@@ -1,0 +1,12 @@
+{
+  "name": "support-desk",
+  "title": "Support desk",
+  "job": "Help Pebble Bikes customers with orders, returns, and exchanges.",
+  "runs": "managed",
+  "shows": ["Managed agents", "Feedback", "Evals", "Experiments"],
+  "subjects": [{ "kind": "harness", "slug": "desk" }],
+  "firstRun": ["npm test", "npm run dev"],
+  "verify": "npm test",
+  "practiceCost": { "usd": 0.1, "model": "DeepSeek Flash", "date": "2026-12-21" },
+  "status": "ready"
+}

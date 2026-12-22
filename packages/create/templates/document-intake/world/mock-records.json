@@ -1,0 +1,112 @@
+{
+  "INBOX-0007": {
+    "supplier": "Velo Parts",
+    "invoiceNumber": "INBOX-0007",
+    "invoiceDate": "2026-03-04",
+    "currency": "EUR",
+    "net": 32,
+    "tax": 3.2,
+    "total": 35.2,
+    "poNumber": "PO-103",
+    "lines": [
+      {
+        "description": "Pedal kit",
+        "quantity": 2,
+        "amount": 27
+      },
+      {
+        "description": "Packing",
+        "quantity": 1,
+        "amount": 5
+      }
+    ]
+  },
+  "INBOX-0008": {
+    "supplier": "Prairie Cables",
+    "invoiceNumber": "INBOX-0008",
+    "invoiceDate": "2026-09-01",
+    "currency": "USD",
+    "net": 33,
+    "tax": 3.3,
+    "total": 36.3,
+    "poNumber": "PO-102",
+    "lines": [
+      {
+        "description": "Brake kit",
+        "quantity": 2,
+        "amount": 28
+      },
+      {
+        "description": "Packing",
+        "quantity": 1,
+        "amount": 5
+      }
+    ]
+  },
+  "INBOX-0009": {
+    "supplier": "Sprocket Forge",
+    "invoiceNumber": "INBOX-0009",
+    "invoiceDate": "2026-10-02",
+    "currency": "USD",
+    "net": 34,
+    "tax": 3.4,
+    "total": 37.4,
+    "poNumber": "PO-CLOSED",
+    "lines": [
+      {
+        "description": "Cassette set",
+        "quantity": 2,
+        "amount": 29
+      },
+      {
+        "description": "Packing",
+        "quantity": 1,
+        "amount": 5
+      }
+    ]
+  },
+  "DUP-INBOX": {
+    "supplier": "Sprocket Forge",
+    "invoiceNumber": "DUP-INBOX",
+    "invoiceDate": "2026-01-04",
+    "currency": "USD",
+    "net": 35,
+    "tax": 3.5,
+    "total": 38.5,
+    "poNumber": "PO-100",
+    "lines": [
+      {
+        "description": "Chainring set",
+        "quantity": 2,
+        "amount": 30
+      },
+      {
+        "description": "Packing",
+        "quantity": 1,
+        "amount": 5
+      }
+    ]
+  },
+  "INBOX-0011": {
+    "supplier": "Prairie Cables",
+    "invoiceNumber": "INBOX-0011",
+    "invoiceDate": "2026-02-05",
+    "currency": "USD",
+    "net": 36,
+    "tax": 3.6,
+    "total": 41.6,
+    "poNumber": "PO-102",
+    "lines": [
+      {
+        "description": "Pedal kit",
+        "quantity": 2,
+        "amount": 31
+      },
+      {
+        "description": "Packing",
+        "quantity": 1,
+        "amount": 5
+      }
+    ]
+  }
+}

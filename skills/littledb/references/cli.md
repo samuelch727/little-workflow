@@ -5,12 +5,14 @@ Use the installed client's README and help for the commands in this reference.
 ## Select credentials
 
 ```sh
-npx @little-stack/littledb@alpha login --url "$LITTLEDB_URL" --project <slug>
+npx @little-stack/littledb@alpha login --project <slug>
 npx @little-stack/littledb@alpha whoami
 ```
 
-`LITTLEDB_URL` means your LittleDB URL: an HTTP(S) origin without a path,
-query, fragment or embedded credentials. Browser login opens an approval page.
+Browser login goes to hosted LittleDB, `https://app.littledb.dev`. For another
+LittleDB, pass `--url <origin>` or set `LITTLEDB_URL`: an HTTP(S) origin without
+a path, query, fragment or embedded credentials. A saved sign-in keeps its own
+address. Browser login opens an approval page.
 An organization owner or admin approves the terminal for the chosen project.
 The management key is saved atomically with mode `0600` in
 `~/.config/littledb/config.json`, with destination, organization, project and
@@ -23,14 +25,14 @@ while the app asks you to revoke an unused key.
 
 For CI, inject `LITTLEDB_URL`, `LITTLEDB_MANAGEMENT_KEY` and `LITTLEDB_PROJECT`
 through the job's environment facility, with no sign-in file. Login also
-accepts `--key <management-key> --project <slug>` to validate/save an existing
-key. Prefer environment injection; never substitute a real key into an argument.
+accepts `--key <management-key> --url <origin> --project <slug>` to validate/save
+an existing key. A key is never sent to the hosted default. Prefer environment injection; never substitute a real key into an argument.
 
 For agent-service commands, selection works as follows:
 
 | Input | Precedence |
 | --- | --- |
-| LittleDB destination | `--url`, `LITTLEDB_URL`, saved login |
+| LittleDB destination | `--url`, `LITTLEDB_URL`, saved login, then `https://app.littledb.dev` for browser login only |
 | Key | `--key`, `LITTLEDB_MANAGEMENT_KEY`, saved key |
 | Project | `--project`, `LITTLEDB_PROJECT`, saved project, compatibility config |
 | Agents destination | Discovered from LittleDB; `LITTLEDB_AGENTS_URL` overrides it |
@@ -99,8 +101,8 @@ the status. Leave this command for the person to invoke.
 
 **Request browser approval**
 
-Check installed help and support for the approval page first. The unreleased
-client uses the saved terminal sign-in. Choose a project in its organization
+Check installed help and support for the approval page first. The client uses
+the saved terminal sign-in. Choose a project in its organization
 with `--project <slug>` or `LITTLEDB_PROJECT`, or use the saved project. Only
 the person who authorized that sign-in can decide.
 
@@ -125,6 +127,9 @@ the person who authorized that sign-in can decide.
   requests a quiet run of an approved version. Use `trial <rollout-id> <version-id> --share <fraction>`
   for a trial, or `stop <rollout-id>` to request stopping the current rollout. Leave the password
   and decision to the signed-in person in the browser.
+- `littledb agents reviewer-code-rollout <agent> trial-format3 <version-id> --share <fraction>`
+  requests owner approval in the browser for an exact approved format 3 version on a supporting server.
+  Use a share from 0.01 through 0.9.
 - `littledb guardrails request-edit <id> <json>` requests an owner review of
   a loosening edit. `guardrails request-remove <id>` requests removal.
 - `littledb settings request-outcomes <json|null>` requests replacement or clearing
@@ -270,6 +275,30 @@ in the selected project. For managed People Open and Forget, `--env <name>`
 selects the memory environment and `--scope branch:<name>` is the older
 spelling for the same environment.
 
+Use `littledb memory documents list <layer>` for live document metadata in a shared
+copy. Repeat `--key name=value`, including `--key org=<org>` when selecting a memory
+organization. Use the memory file ID with `documents show <file>` for current metadata
+and `documents get <file> [--out <path>]` to save one original. Use `documents pull
+<layer> --out <folder>` to save a whole copy in a new folder with `manifest.json`.
+Carry the selected `--env` and `--project` across commands. LittleDB checks the same
+credential and current revision when redeeming each short-lived ticket. A denied or
+expired download fails, and the CLI verifies size and SHA-256 before saving. Keep
+originals on disk and use the manifest or metadata to report what was saved.
+
+Use `memory documents add <layer> <path>` to keep a local original in a writable
+shared copy. The default path matches the web app (`Rate sheet.pdf` becomes
+`rate-sheet.md`). Set `--memory-path` to choose a different path and
+`--summary` for a one-line description. `memory documents replace <file> <path>`
+preserves the memory path and text. The CLI reads the current revision, or takes
+the exact ID from `--revision`. Both commands accept `--content-type` and send the
+original bytes under the Registry's existing 25,000,000-byte limit. Check the
+selected copy or current revision before retrying an interrupted upload.
+
+Use `memory changes document <change> --path <path> [--suggestion <id>]
+[--out <path>]` to save a waiting Review original with a decision-maker's
+`LITTLEDB_SESSION_TOKEN`. Carry the selected `--env` and `--project`. The CLI verifies
+the exact edit's byte count and returns `sha256Verified: false` for waiting originals.
+
 | Memory environment command | Effect |
 | --- | --- |
 | `littledb memory env list` | List environments, layers and branch assignments. |
@@ -305,7 +334,7 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | Command syntax | Effect |
 | --- | --- |
 | `npx @little-stack/littledb@alpha help` | Print summary; `--help` also works. |
-| `npx @little-stack/littledb@alpha login --url <your-LittleDB-URL> [--project <slug>] [--key <management-key>]` | Browser approval, or validate/save a management key. |
+| `npx @little-stack/littledb@alpha login [--url <your-LittleDB-URL>] [--project <slug>] [--key <management-key>]` | Browser approval on hosted LittleDB unless another address is named, or validate/save a management key. |
 | `npx @little-stack/littledb@alpha logout` | Remove local sign-in files. |
 | `npx @little-stack/littledb@alpha whoami [--url <your-LittleDB-URL>] [--project <slug>] [--key <management-key>]` | Show selected identity/scopes. |
 | `npx @little-stack/littledb@alpha build [folder] [--name <name>] [--out <file>]` | Bundle one folder locally; default `.`. |
@@ -314,8 +343,8 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha agents` | List agents and production pointers. |
 | `littledb agents code-editing <agent> [--project <slug>]` | Read reviewer code-editing settings as JSON using the LittleDB control API with project read access. |
 | `littledb agents code-editing <agent> --mode off\|propose [--surface <id>]... [--tool <name>]... [--all-callable-tools] [--project <slug>]` | Use an owner's terminal sign-in to enable Propose or widen Code changes. Admins can narrow or disable it. Automatic requires browser password confirmation. Propose needs a surface. Repeat flags to replace a list, omit to preserve it, or use `--all-callable-tools` instead of `--tool` for all tools marked callable. Off clears both lists and takes no list flags. Check configured and effective JSON. A promotion resets the setting to Off. Review the new deployment before retrying a conflict. |
-| `npx @little-stack/littledb@alpha status <agent>` | Inspect production, branches, versions and schedules. |
-| `npx @little-stack/littledb@alpha versions <agent> [--branch <branch>]` | List versions, optionally by deployment branch. |
+| `npx @little-stack/littledb@alpha status <agent>` | Inspect the production code deployment, the LittleDB prompt version live on production, any running trial, branches and schedules. |
+| `npx @little-stack/littledb@alpha versions <agent> [--branch <branch>]` | List code deployments and recent LittleDB versions separately. LittleDB versions show production live and trial markers. `--branch` filters code deployments only. |
 | `npx @little-stack/littledb@alpha history <agent>` | Inspect pointer/deployment history. |
 | `npx @little-stack/littledb@alpha promote <agent> <branch-or-vN> [--to <branch>]` | Move target pointer to an existing deployment. |
 | `npx @little-stack/littledb@alpha rollback <agent> [--branch <branch>] [--to vN]` | Move a branch back, optionally to a named version. |
@@ -328,21 +357,22 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha secrets set <NAME> --all-agents` | Read a project-wide value from stdin/hidden input. |
 | `npx @little-stack/littledb@alpha secrets list --all-agents` | List project-wide names. |
 | `npx @little-stack/littledb@alpha secrets rm <NAME> --all-agents` | Remove project-wide value. |
-| `npx @little-stack/littledb@alpha settings show <agent> [--branch <branch>]` | Print connection `memoryKeys` and `memoryRoles`, plus agent-wide `users`, `allowedOrigins` and `limits` when available. For memory roles, `null` means no override and `[]` fixes zero roles. |
+| `npx @little-stack/littledb@alpha settings show <agent> [--branch <branch>]` | Print connection `memoryKeys` and `memoryRoles`, the agent's attachment settings, and `users`, `allowedOrigins` and `limits` when available. For memory roles, `null` means no override and `[]` fixes zero roles. |
 | `npx @little-stack/littledb@alpha settings set <agent> --memory-keys '<json>' [--branch <branch>]` | Replace fixed memory keys for production or the selected branch. Use `'{}'` to clear them. A fixed value takes precedence over the same signed token key. |
 | `npx @little-stack/littledb@alpha settings set <agent> --users signed --allowed-origins '["https://app.example"]' --limits '{"maxSteps":20}'` | Set any of these agent access fields through the production settings route. Requires project `write` permission. Browser-approved terminal sign-in alone cannot write this route. |
+| `npx @little-stack/littledb@alpha settings set <agent> [--documents-for-model auto\|pages\|text] [--image-edge 2048\|originals] [--max-file-bytes <positive integer>\|model] [--earlier-files send\|omit]` | Update the supplied production attachment settings with project `write` permission. Use `model` to restore the model's upload limit and `send` to resume sending earlier files. |
 | `npx @little-stack/littledb@alpha test-user <agent> [--branch <branch>] [--keys '<json>'] [--name <name>]` | Print a ten-minute tester token as JSON for production or the selected branch. The token is a chat credential. |
 | `npx @little-stack/littledb@alpha users <agent> anonymous\|signed` | Choose visitor authentication mode. |
 | `npx @little-stack/littledb@alpha users list <agent> [--branch <branch>]` | Page through production or branch end users. |
 | `npx @little-stack/littledb@alpha users export <agent> <user> [--branch <branch>] [--out <file>] [--files 0\|1]` | Export user data; no `--out` means stdout. |
 | `npx @little-stack/littledb@alpha users delete <agent> <user> [--branch <branch>] --yes` | Delete scoped user data; inspect completion/retained data. |
 | `npx @little-stack/littledb@alpha origins <agent> <origin,...\|*>` | Set allowed website origins. |
-| `npx @little-stack/littledb@alpha chat <agent-or-url> [--branch <branch>] [--chat <id>] [--context <json>] [--file <path> ...]` | Read stdin or open an interactive terminal. An agent name uses the existing developer tester credential for the selected connection, including on a private agent. A raw URL uses an anonymous identity. Repeat `--file` for initial PNG, JPEG, WebP, GIF, or PDF attachments, or queue one with `/file <path>`. An empty line sends queued files or exits. |
+| `npx @little-stack/littledb@alpha chat <agent-or-url> [--branch <branch>] [--chat <id>] [--context <json>] [--file <path> ...]` | Read stdin or open an interactive terminal. An agent name uses the existing developer tester credential for the selected connection, including on a private agent. A raw URL uses an anonymous identity. Repeat `--file` for initial PNG, JPEG, WebP, GIF, PDF, Word, Excel, OpenDocument, PowerPoint, CSV, Markdown, or plain text attachments, or queue one with `/file <path>`. An empty line sends queued files or exits. |
 | `npx @little-stack/littledb@alpha schedules <agent>` | Inspect production schedules. |
 | `npx @little-stack/littledb@alpha schedules run\|pause\|resume <agent> <id>` | Queue, pause or resume a production schedule. |
 | `npx @little-stack/littledb@alpha triggers <agent> [--scope <scope>]` | List triggers with owner, scope and any spend-cap reset. The production list includes schedules. |
 | `npx @little-stack/littledb@alpha triggers show <agent> <id> --owner <owner>` | Read trigger details. Add `--source` for pinned source with verified project provenance. |
-| `npx @little-stack/littledb@alpha triggers logs <agent> <id> --owner <owner>` | Read retained fire, failure and cap-window deferral records. |
+| `npx @little-stack/littledb@alpha triggers logs <agent> <id> --owner <owner>` | Read retained fire, failure and cap-window deferral records. Use `--json` for status and reason codes. |
 | `npx @little-stack/littledb@alpha triggers run\|pause\|resume\|approve\|decline\|remove <agent> <id> --owner <owner>` | Manage a trigger after `littledb login` for the selected project, with current project write permission. Use `run --fire` to skip its check. |
 | `npx @little-stack/littledb@alpha triggers approval <agent> auto\|ask [--scope <scope>]` | Change trigger approval for production or a branch with project write permission. |
 | `npx @little-stack/littledb@alpha limits <agent> [<limit-flags>]` | Read limits, or patch supplied limits. |
@@ -374,6 +404,20 @@ Use the saved browser-approved terminal login at its original origin. These comm
 - `littledb views` lists personal and shared views. `views create <name> --filters '{"owner":"me"}'` starts private. `views update <view-id>` accepts `--name`, replacement `--filters`, `--position`, `--shared` or `--private`. `views remove <view-id>` deletes it. `views issues [<view-id>]` and inbox pages take `--limit` and `--cursor`. `views counts [--project <slug>]` returns project totals.
 - `littledb ask [<session-id>] "<message>"` submits and follows an Ask turn. Select a project with `--project <slug>`. Use `--no-wait` to return early. `ask stream <session-id>` polls again and `ask stop <session-id>` requests a stop. Use `ask list`, `create`, `show`, `update`, `seen` and `remove` for session management.
 - Read reply sequences with `ask show <session-id>`. Use `ask ratings <session-id>` before `ask rate <session-id> <seq> up|down`. Repeating a thumb clears it. Only rate a reply at the person's request. Leave pending tool decisions to the person in the app.
+
+## Checks from files
+
+Use `littledb checks apply <folder> --dry-run` with a saved terminal sign-in.
+To create missing evals and cases, use a project `LITTLEDB_API_KEY` with both
+`read` and `write`. Existing content is compared and preserved. The file
+directories are `evals/`, `cases/` and `guardrails/`. Pass `--guardrails` only
+when the user requests compilation, which may incur reviewer charges. The
+command prints unsaved drafts for review in the app.
+
+Expected answers require a person's import attestation. The CLI can send an
+approval request for the signed-in project, or print `datasets attest-expected`
+commands to run later. `deploy --checks` applies checks after uploading each
+agent. Checks and practice files stay out of deployed agent source and bundles.
 
 ## Improvement reads and agent authoring
 
@@ -587,6 +631,10 @@ Apps control their own transport: see [private-network.md](private-network.md).
 Unhandled failures exit `1` with a sanitized message. `401` means credential
 refusal; `403` may name a missing scope. Use login and owner/admin approval for
 that scope; retrying the same insufficient key cannot grant it.
+
+`status` and `versions` show `none yet` for an unregistered LittleDB subject or
+empty version history. With an agents-only key, both show code deployments and
+a short availability message for LittleDB versions.
 
 Read every workspace result. Successful uploads remain deployed when another
 agent fails. Inspect status, fix the named failure, then retry; unchanged

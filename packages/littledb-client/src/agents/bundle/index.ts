@@ -18,8 +18,8 @@ import * as esbuild from "esbuild";
 import { declaredShapes, type HarnessShapeSource } from "../../output-shape.js";
 import type { ShapeSides } from "../../contract.js";
 import { manifestMcpDiagnostic, parseManifestMcp, parseSandboxSpec, type AgentManifest, type JsonSchema, type ManifestMcpServer, type ManifestTool, type SandboxSpec, type ScheduleSpec } from "../protocol.js";
-import { agentEntry, compileAgentBundle } from "./compiler.js";
-import { privateSourceName } from "../source.js";
+import { agentEntry, assertNoCheckInputs, compileAgentBundle } from "./compiler.js";
+import { checkDirectoryName, privateSourceName } from "../source.js";
 import { compilerInputs, packageInputs, resolutionInputs, TraversalInputs } from "./provenance.js";
 
 export type BundleResult = {
@@ -71,6 +71,7 @@ export async function bundleAgent(folder: string, options: { name?: string | und
   const bundle = built.outputFiles[0]!.text;
 
   const graphDir = realpathSync(dir);
+  assertNoCheckInputs(graphDir, Object.keys(built.metafile!.inputs));
   const codeInputs = Object.keys(built.metafile!.inputs).map((file) => resolve(graphDir, file)).filter(existsSync);
   const textInputs = [
     ...(instructions === undefined ? [] : [join(dir, "instructions.md")]),
@@ -255,6 +256,9 @@ function inspectMcp(config: HarnessMcpConfig | undefined, warnings: string[]): r
       const auth = server.auth;
       const manifestAuth: ManifestMcpServer["auth"] = auth === undefined ? { mode: "none" }
         : "user" in auth ? { mode: "user", ...(auth.scopes === undefined ? {} : { scopes: auth.scopes }) }
+        : "param" in auth ? ("bearer" in auth.param
+          ? { mode: "param", header: "authorization", scheme: "bearer", name: auth.param.bearer }
+          : { mode: "param", header: auth.param.header, name: auth.param.name })
         : "bearer" in auth.agent ? { mode: "agent", header: "authorization", scheme: "bearer", secret: auth.agent.bearer }
         : { mode: "agent", header: auth.agent.header, secret: auth.agent.secret };
       return [{ id: server.id, description: server.description, transport: transport.type, url: transport.url, auth: manifestAuth }];
@@ -353,10 +357,10 @@ async function sourceFiles(dir: string): Promise<string[]> {
     .map((entry) => join(dir, entry));
 }
 
-async function walk(dir: string): Promise<string[]> {
+async function walk(dir: string, excludeChecks = false): Promise<string[]> {
   const out: string[] = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (privateSourceName(entry.name)) continue;
+    if (privateSourceName(entry.name) || excludeChecks && checkDirectoryName(entry.name)) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) out.push(...(await walk(path)));
     else if (entry.isFile()) out.push(path);
@@ -366,7 +370,7 @@ async function walk(dir: string): Promise<string[]> {
 
 async function hashFolder(dir: string): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const file of await walk(dir)) {
+  for (const file of await walk(dir, true)) {
     if (relative(dir, file).split(sep, 1)[0]?.toLowerCase() === "knowledge") continue;
     if ((await stat(file)).size > 5_000_000) continue;
     out[relative(dir, file).split(sep).join("/")] = createHash("sha256").update(await readFile(file)).digest("hex").slice(0, 16);

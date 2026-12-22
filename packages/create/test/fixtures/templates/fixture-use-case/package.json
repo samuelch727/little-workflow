@@ -1,0 +1,7 @@
+{
+  "name": "fixture-use-case",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test smoke.mjs"},
+  "devDependencies": {"@little-stack/harness": "__LITTLE_STACK_VERSION__"}
+}

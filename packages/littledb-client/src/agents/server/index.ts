@@ -8,8 +8,16 @@ const reservedMemoryKeys = new Set(["person", "agent", "scope"]);
 // Matches the managed service's lut4 verifier. HMAC-SHA384 takes 64 base64url characters.
 const maxTokenLength = 24_000;
 const invalidClaims = "Invalid lut4 token claims.";
+const paramsTooLarge = "The signed user token would exceed the token size limit. Pass fewer or smaller params.";
+const sealedInfo = "littledb/user-token/lut4/sealed/v1";
+const paramsRefreshInfo = "littledb/user-token/params-refresh/v1";
+const paramsRefreshWindowMs = 300_000;
+const refreshBodyDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export type AgentEventData = null | boolean | number | string | readonly AgentEventData[] | { readonly [key: string]: AgentEventData };
+
+type UserTokenParam = null | boolean | number | string | readonly UserTokenParam[] |
+  { readonly [key: string]: UserTokenParam | undefined };
 
 export type AgentEvent = {
   readonly id: string;
@@ -53,15 +61,100 @@ export type SignUserTokenOptions = {
   roles?: readonly string[] | undefined;
   /**
    * Display name the person is known by, 1 to 200 characters without control characters.
-   * Never use a private name. The SDK signs the token without encrypting it, so anyone
-   * who holds it, including the browser, can read its claims.
+   * Never use a private name. Anyone who holds the token, including the browser,
+   * can read every claim except the encrypted parameters.
    *
    * When a managed chat loads personal memory, the planned integration will use this name
    * in the personal folder description in the person's own chat and as their label in
    * LittleDB's People view for authorized members of the project team.
    */
   name?: string | undefined;
+  /**
+   * Backend-provided parameters for this chat turn, encrypted in transit through the browser.
+   * Undefined object properties are omitted.
+   */
+  params?: Readonly<Record<string, UserTokenParam | undefined>> | undefined;
 };
+
+export type ParamsRefreshContext = {
+  readonly user: string;
+  readonly connection: string;
+  readonly chatId: string;
+  readonly reason: "tool" | "turn-start";
+};
+
+type ParamsRefreshOptions = Omit<SignUserTokenOptions, "user" | "connection" | "use" | "op"> &
+  Partial<Pick<SignUserTokenOptions, "user" | "connection">>;
+
+/** Verify a LittleDB refresh request and return a chat token from the developer's backend. */
+export function paramsRefreshRoute(
+  secret: string | readonly string[],
+  handler: (context: ParamsRefreshContext) => ParamsRefreshOptions | null | Promise<ParamsRefreshOptions | null>,
+): (request: Request) => Promise<Response> {
+  const secrets = typeof secret === "string" ? [secret] : [...secret];
+  return async (request) => {
+    let verified: Awaited<ReturnType<typeof verifyRefreshRequest>>;
+    try {
+      verified = await verifyRefreshRequest(request, secrets);
+    } catch {
+      return new Response(null, { status: 401 });
+    }
+    if (verified === undefined) return new Response(null, { status: 401 });
+
+    const { context, signingSecret } = verified;
+    try {
+      const options = await handler(context);
+      const headers = { "cache-control": "no-store" };
+      if (options === null) return Response.json({ signedOut: true }, { headers });
+      if (typeof options !== "object" || Array.isArray(options)) return new Response(null, { status: 500 });
+      const token = await signUserToken(signingSecret, {
+        ...options, user: context.user, connection: context.connection, use: "chat",
+      });
+      return Response.json({ token }, { headers });
+    } catch {
+      return new Response(null, { status: 500 });
+    }
+  };
+}
+
+async function verifyRefreshRequest(
+  request: Request,
+  secrets: readonly string[],
+): Promise<{ context: ParamsRefreshContext; signingSecret: string } | undefined> {
+  if (request.method !== "POST") return undefined;
+  const timestamp = request.headers.get("x-littledb-timestamp");
+  const hex = /^sha384=([0-9a-f]{96})$/i.exec(request.headers.get("x-littledb-signature") ?? "")?.[1];
+  if (hex === undefined || timestamp === null || !/^\d{1,12}$/.test(timestamp) ||
+      Math.abs(Date.now() - Number(timestamp) * 1000) > paramsRefreshWindowMs) return undefined;
+
+  const body = await request.arrayBuffer();
+  const prefix = encoder.encode(`${timestamp}.`);
+  const message = new Uint8Array(prefix.length + body.byteLength);
+  message.set(prefix);
+  message.set(new Uint8Array(body), prefix.length);
+  const signature = Uint8Array.from(hex.match(/../g)!, byte => Number.parseInt(byte, 16));
+  const subtle = globalThis.crypto.subtle;
+  let signingSecret: string | undefined;
+  for (const candidate of secrets) {
+    if (typeof candidate !== "string" || candidate === "" || /\p{Surrogate}/u.test(candidate)) continue;
+    const material = await subtle.importKey("raw", encoder.encode(candidate), "HKDF", false, ["deriveKey"]);
+    const key = await deriveUserHmacKey(subtle, material, paramsRefreshInfo, "verify");
+    if (await subtle.verify("HMAC", key, signature, message)) {
+      signingSecret = candidate;
+      break;
+    }
+  }
+  if (signingSecret === undefined) return undefined;
+
+  const payload: unknown = JSON.parse(refreshBodyDecoder.decode(body));
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const { id, user, connection, chatId, reason } = payload as Record<string, unknown>;
+  if (typeof id !== "string" || id === "" || typeof chatId !== "string" || chatId === "" ||
+      typeof user !== "string" || user.length < 1 || user.length > 200 || /\p{Surrogate}/u.test(user) ||
+      typeof connection !== "string" || !connectionPattern.test(connection) ||
+      (reason !== "tool" && reason !== "turn-start")) return undefined;
+  return { context: Object.freeze({ user, connection, chatId, reason }), signingSecret };
+}
 
 function checkedMemoryKeys(value: SignUserTokenOptions["keys"]): SignUserTokenOptions["keys"] {
   if (value === undefined) return undefined;
@@ -88,6 +181,99 @@ function base64url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype === null || prototype === Object.prototype) return true;
+  const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+  return Object.getPrototypeOf(prototype) === null && typeof constructor === "function" &&
+    Function.prototype.toString.call(constructor) === Function.prototype.toString.call(Object);
+}
+
+function encodeParams(params: unknown): Uint8Array<ArrayBuffer> {
+  let json = '{"params":';
+  const active = new Set<object>();
+  const stack: { value: object; keys: (string | symbol)[]; index: number; array: boolean; wroteEntry: boolean }[] = [];
+
+  function write(text: string): void {
+    json += text;
+    // Once the plaintext exceeds the token limit, the encoded envelope cannot fit.
+    if (json.length > maxTokenLength) throw new Error(paramsTooLarge);
+  }
+
+  // Walk data properties without invoking accessors or toJSON. Use a stack so the
+  // token size limit is the only depth bound, and native JSON escaping for each leaf.
+  function append(value: unknown): void {
+    if (value === null || typeof value === "string" || typeof value === "boolean" ||
+        (typeof value === "number" && Number.isFinite(value))) {
+      write(Object.is(value, -0) ? "-0" : JSON.stringify(value));
+      return;
+    }
+    const array = Array.isArray(value);
+    if (!(array || isPlainObject(value)) || active.has(value)) throw new Error(invalidClaims);
+    const keys = Reflect.ownKeys(value);
+    // Arrays must have exactly their indices and length as own properties.
+    if (array && keys.length !== value.length + 1) throw new Error(invalidClaims);
+    active.add(value);
+    stack.push({ value, keys, index: 0, array, wroteEntry: false });
+    write(array ? "[" : "{");
+  }
+
+  try {
+    if (!isPlainObject(params) || Array.isArray(params)) throw new Error(invalidClaims);
+    append(params);
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!;
+      if (frame.index === frame.keys.length - (frame.array ? 1 : 0)) {
+        write(frame.array ? "]" : "}");
+        active.delete(frame.value);
+        stack.pop();
+        continue;
+      }
+      const key = frame.array ? String(frame.index) : frame.keys[frame.index];
+      frame.index++;
+      if (typeof key !== "string") throw new Error(invalidClaims);
+      const property = Object.getOwnPropertyDescriptor(frame.value, key);
+      if (!property || !("value" in property) || (!frame.array && !property.enumerable)) throw new Error(invalidClaims);
+      if (!frame.array && property.value === undefined) continue;
+      if (frame.wroteEntry) write(",");
+      if (!frame.array) write(`${JSON.stringify(key)}:`);
+      append(property.value);
+      frame.wroteEntry = true;
+    }
+  } catch (error) {
+    if (json.length > maxTokenLength) throw error;
+    throw new Error(invalidClaims);
+  }
+  return encoder.encode(`${json}}`);
+}
+
+async function sealParams(
+  subtle: SubtleCrypto,
+  material: CryptoKey,
+  plaintext: Uint8Array<ArrayBuffer>,
+  claims: { sub: string; aud: string; iat: number; exp: number },
+): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-384", salt, info: encoder.encode(sealedInfo) },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"],
+  );
+  const additionalData = encoder.encode(JSON.stringify([sealedInfo, claims.sub, claims.aud, claims.iat, claims.exp]));
+  const ciphertextAndTag = new Uint8Array(await subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData, tagLength: 128 }, key, plaintext,
+  ));
+  const bytes = new Uint8Array(salt.length + iv.length + ciphertextAndTag.length);
+  bytes.set(salt);
+  bytes.set(iv, salt.length);
+  bytes.set(ciphertextAndTag, salt.length + iv.length);
+  return base64url(bytes);
+}
+
 /** Sign a user token for one connection on a backend with Web Crypto. */
 export async function signUserToken(
   secret: string,
@@ -101,7 +287,7 @@ export async function signUserToken(
   if (options === null || typeof options !== "object" || Array.isArray(options)) {
     throw new Error(invalidClaims);
   }
-  const { user, connection, expiresInSeconds = 300, jti, use = "chat", op, name } = options;
+  const { user, connection, expiresInSeconds = 300, jti, use = "chat", op, name, params } = options;
   const roles = parseMemoryRoles(options);
   if (
     roles === null ||
@@ -112,7 +298,7 @@ export async function signUserToken(
     expiresInSeconds < 1 || expiresInSeconds > 3_600 ||
     (jti !== undefined && !isIdentifier(jti)) ||
     (use !== "chat" && use !== "delete") ||
-    (use === "delete" ? !isIdentifier(op) : op !== undefined) ||
+    (use === "delete" ? !isIdentifier(op) || params !== undefined : op !== undefined) ||
     (name !== undefined && (typeof name !== "string" || name.length < 1 || name.length > 200 || /\p{Cc}/u.test(name)))
   ) {
     throw new Error(invalidClaims);
@@ -122,7 +308,7 @@ export async function signUserToken(
     throw new Error(invalidClaims);
   }
 
-  const payload = base64url(encoder.encode(JSON.stringify({
+  const claims = {
     sub: user,
     aud: connection,
     iat: nowSeconds,
@@ -133,23 +319,31 @@ export async function signUserToken(
     keys: checkedMemoryKeys(options.keys),
     name,
     roles,
-  })));
-  const message = `lut4.${payload}`;
-  if (message.length + 65 > maxTokenLength) throw new Error(invalidClaims);
+  };
+  const plaintext = params === undefined ? undefined : encodeParams(params);
+  if (plaintext !== undefined && plaintext.length > maxTokenLength) throw new Error(paramsTooLarge);
   const subtle = globalThis.crypto.subtle;
   const material = await subtle.importKey("raw", encoder.encode(secret), "HKDF", false, ["deriveKey"]);
-  const key = await subtle.deriveKey(
+  const sealed = plaintext === undefined ? undefined : await sealParams(subtle, material, plaintext, claims);
+  const payload = base64url(encoder.encode(JSON.stringify({ ...claims, sealed })));
+  const message = `lut4.${payload}`;
+  if (message.length + 65 > maxTokenLength) throw new Error(params === undefined ? invalidClaims : paramsTooLarge);
+  const key = await deriveUserHmacKey(subtle, material, "littledb/user-token/lut4/v1", "sign");
+  const signature = await subtle.sign("HMAC", key, encoder.encode(message));
+  return `${message}.${base64url(new Uint8Array(signature))}`;
+}
+
+function deriveUserHmacKey(subtle: SubtleCrypto, material: CryptoKey, info: string, usage: "sign" | "verify"): Promise<CryptoKey> {
+  return subtle.deriveKey(
     {
       name: "HKDF",
       hash: "SHA-384",
       salt: new Uint8Array(0),
-      info: encoder.encode("littledb/user-token/lut4/v1"),
+      info: encoder.encode(info),
     },
     material,
     { name: "HMAC", hash: "SHA-384", length: 384 },
     false,
-    ["sign"],
+    [usage],
   );
-  const signature = await subtle.sign("HMAC", key, encoder.encode(message));
-  return `${message}.${base64url(new Uint8Array(signature))}`;
 }

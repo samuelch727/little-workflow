@@ -1,0 +1,30 @@
+{
+  "name": "company-data",
+  "title": "Company data assistant",
+  "job": "Answer Pebble Bikes staff questions about fictional people and sales data from an agent running on your own server.",
+  "runs": "own-server",
+  "shows": [
+    "Managed prompts",
+    "Local tool access",
+    "Eval worker",
+    "Trace redaction",
+    "Practice traffic"
+  ],
+  "subjects": [
+    {
+      "kind": "harness",
+      "slug": "data-assistant"
+    }
+  ],
+  "firstRun": [
+    "npm test",
+    "npm run dev",
+    "npm exec -- littledb checks apply agents/data-assistant",
+    "npm exec -- littledb api PATCH /v1/subjects/harness:data-assistant --data '{\"policy\":{\"gates\":{\"scores\":[\"right_answer\"]}}}'",
+    "npm run worker",
+    "npm run practice"
+  ],
+  "verify": "npm test",
+  "practiceCost": null,
+  "status": "ready"
+}

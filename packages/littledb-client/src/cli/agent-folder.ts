@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:p
 import { promisify } from "node:util";
 import {
   checkFolderPaths, MAX_SOURCE_BYTES, MAX_SOURCE_FILE_BYTES, MAX_SOURCE_FILES,
-  privateSourceName, sourcePath, type SourceFile,
+  checkDirectoryName, privateSourceName, sourcePath, type SourceFile,
 } from "../agents/source.js";
 import { CliError } from "./auth.js";
 
@@ -113,7 +113,7 @@ export async function captureAgentSource(folder: string): Promise<{ source: Capt
 
   async function scan(dir: string, parent: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (privateSourceName(entry.name) || !parent && entry.name.toLowerCase() === "knowledge") continue;
+      if (privateSourceName(entry.name) || !parent && (entry.name.toLowerCase() === "knowledge" || checkDirectoryName(entry.name))) continue;
       const location = join(dir, entry.name);
       const path = parent ? `${parent}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) continue;
@@ -132,7 +132,7 @@ export async function captureAgentSource(folder: string): Promise<{ source: Capt
   async function selectGitFile(path: string): Promise<void> {
     // Git summarizes submodules and untracked nested checkouts as directory entries.
     const parts = (path.endsWith("/") ? path.slice(0, -1) : path).split("/");
-    if (parts.some(privateSourceName) || parts[0]?.toLowerCase() === "knowledge") return;
+    if (parts.some(privateSourceName) || parts[0]?.toLowerCase() === "knowledge" || checkDirectoryName(parts[0]!)) return;
     if (!sourcePath(parts.join("/"))) throw new CliError("The agent source contains an unsupported relative path.");
     if (path.endsWith("/")) return;
     let dir = root;

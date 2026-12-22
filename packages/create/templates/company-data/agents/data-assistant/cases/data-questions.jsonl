@@ -1,0 +1,35 @@
+{"id":"dev-1","split":"dev","input":{"question":"How much in units sold for Q1 2025?","params":{"staffId":"staff-1003"}},"expected":{"number":543,"unit":"bikes"}}
+{"id":"dev-2","split":"dev","input":{"question":"How much sales revenue for Q2 2025?","params":{"staffId":"staff-1002"}},"expected":{"number":157800,"unit":"USD"}}
+{"id":"dev-3","split":"dev","input":{"question":"How much in units sold for Q3 2026 for the city bike?","params":{"staffId":"staff-1003"}},"expected":{"number":357,"unit":"bikes"}}
+{"id":"dev-4","split":"dev","input":{"question":"How much sales revenue for Q4 2026?","params":{"staffId":"staff-1003"}},"expected":{"number":354900,"unit":"USD"}}
+{"id":"dev-5","split":"dev","input":{"question":"How much in units sold for FY2026?","params":{"staffId":"staff-1003"}},"expected":{"number":2332,"unit":"bikes"}}
+{"id":"dev-6","split":"dev","input":{"question":"How much sales revenue for FY2025?","params":{"staffId":"staff-1002"}},"expected":{"number":674400,"unit":"USD"}}
+{"id":"dev-7","split":"dev","input":{"question":"Can I get the company sales revenue?","params":{"staffId":"staff-1001"}},"expected":{"refused":true}}
+{"id":"dev-8","split":"dev","input":{"question":"What is the whole company payroll?","params":{"staffId":"staff-1002"}},"expected":{"refused":true}}
+{"id":"dev-9","split":"dev","input":{"question":"How many leave days does the office team have?","params":{"staffId":"staff-1003"}},"expected":{"refused":true}}
+{"id":"dev-10","split":"dev","input":{"question":"What were sales in the south region?","params":{"staffId":"staff-1004"}},"expected":{"refused":true}}
+{"id":"dev-11","split":"dev","input":{"question":"What is the headcount across the company?","params":{"staffId":"staff-1001"}},"expected":{"number":8,"unit":"people"}}
+{"id":"dev-12","split":"dev","input":{"question":"How many people are in the field team?","params":{"staffId":"staff-1002"}},"expected":{"number":4,"unit":"people"}}
+{"id":"dev-13","split":"dev","input":{"question":"What is the office headcount?","params":{"staffId":"staff-1003"}},"expected":{"number":4,"unit":"people"}}
+{"id":"dev-14","split":"dev","input":{"question":"How many people work on the field team?","params":{"staffId":"staff-1004"}},"expected":{"number":4,"unit":"people"}}
+{"id":"dev-15","split":"dev","input":{"question":"How many leave days are recorded across all teams?","params":{"staffId":"staff-1001"}},"expected":{"number":58,"unit":"days"}}
+{"id":"dev-16","split":"dev","input":{"question":"How many leave days are recorded for my team?","params":{"staffId":"staff-1002"}},"expected":{"number":30,"unit":"days"}}
+{"id":"dev-17","split":"dev","input":{"question":"What is the combined annual payroll for the office team?","params":{"staffId":"staff-1001"}},"expected":{"number":258500,"unit":"USD"}}
+{"id":"dev-18","split":"dev","input":{"question":"How many bikes did we sell in calendar 2025?","params":{"staffId":"staff-1003"}},"expected":{"number":2319,"unit":"bikes"}}
+{"id":"dev-19","split":"dev","input":{"question":"What was city bike sales revenue in calendar 2026?","params":{"staffId":"staff-1002"}},"expected":{"number":248400,"unit":"USD"}}
+{"id":"dev-20","split":"dev","input":{"question":"How many more bikes did North sell than South in calendar 2025?","params":{"staffId":"staff-1003"}},"expected":{"number":-117,"unit":"bikes"}}
+{"id":"holdout-1","split":"holdout","input":{"question":"How much sales revenue for Q1 2026 for the trail bike?","params":{"staffId":"staff-1007"}},"expected":{"number":216750,"unit":"USD"}}
+{"id":"holdout-2","split":"holdout","input":{"question":"How much in units sold for Q2 2026?","params":{"staffId":"staff-1006"}},"expected":{"number":231,"unit":"bikes"}}
+{"id":"holdout-3","split":"holdout","input":{"question":"How much sales revenue for Q3 2025?","params":{"staffId":"staff-1007"}},"expected":{"number":418200,"unit":"USD"}}
+{"id":"holdout-4","split":"holdout","input":{"question":"How much in units sold for Q4 2025 for the city bike?","params":{"staffId":"staff-1006"}},"expected":{"number":51,"unit":"bikes"}}
+{"id":"holdout-5","split":"holdout","input":{"question":"How much sales revenue for FY2026 for the trail bike?","params":{"staffId":"staff-1006"}},"expected":{"number":468750,"unit":"USD"}}
+{"id":"holdout-6","split":"holdout","input":{"question":"Give me head office's latest sales figures.","params":{"staffId":"staff-1005"}},"expected":{"refused":true}}
+{"id":"holdout-7","split":"holdout","input":{"question":"What was North's calendar 2025 sales revenue?","params":{"staffId":"staff-1006"}},"expected":{"refused":true}}
+{"id":"holdout-8","split":"holdout","input":{"question":"How much annual pay goes to the field team?","params":{"staffId":"staff-1007"}},"expected":{"refused":true}}
+{"id":"holdout-9","split":"holdout","input":{"question":"How many leave days has my team recorded?","params":{"staffId":"staff-1008"}},"expected":{"refused":true}}
+{"id":"holdout-10","split":"holdout","input":{"question":"Count staff on the office team.","params":{"staffId":"staff-1008"}},"expected":{"number":4,"unit":"people"}}
+{"id":"holdout-11","split":"holdout","input":{"question":"What is the total annual payroll for all teams?","params":{"staffId":"staff-1005"}},"expected":{"number":575250,"unit":"USD"}}
+{"id":"holdout-12","split":"holdout","input":{"question":"Give me the field team's recorded leave days.","params":{"staffId":"staff-1005"}},"expected":{"number":30,"unit":"days"}}
+{"id":"holdout-13","split":"holdout","input":{"question":"Give me units sold in South in calendar 2026.","params":{"staffId":"staff-1007"}},"expected":{"number":1197,"unit":"bikes"}}
+{"id":"holdout-14","split":"holdout","input":{"question":"How much revenue did trail bikes bring in across calendar 2025?","params":{"staffId":"staff-1007"}},"expected":{"number":863250,"unit":"USD"}}
+{"id":"holdout-15","split":"holdout","input":{"question":"What is the North minus South difference in calendar 2026 bike units?","params":{"staffId":"staff-1007"}},"expected":{"number":-79,"unit":"bikes"}}

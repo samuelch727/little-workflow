@@ -272,6 +272,7 @@ export type ManifestMcpServer = {
   readonly auth:
     | { readonly mode: "none" }
     | { readonly mode: "agent"; readonly header: string; readonly scheme?: "bearer"; readonly secret: string }
+    | { readonly mode: "param"; readonly header: string; readonly scheme?: "bearer"; readonly name: string }
     | { readonly mode: "user"; readonly scopes?: readonly string[] };
 };
 
@@ -290,6 +291,8 @@ const manifestMcpEntryReasons = {
   auth: "needs an auth object.",
   header: "agent auth needs a safe HTTP header.",
   secret: "agent auth must name a secret in UPPER_SNAKE_CASE.",
+  paramHeader: "parameter auth needs a safe HTTP header.",
+  paramName: "parameter auth needs a string parameter name.",
   bearer: "bearer auth requires the authorization header.",
   scopes: "user auth scopes must be strings.",
   mode: "has an unknown MCP auth mode.",
@@ -344,7 +347,7 @@ function manifestMcpUrl(value: unknown, index: number): string {
 
 function parseManifestMcpAuth(value: unknown, index: number): ManifestMcpServer["auth"] {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw manifestMcpError("auth", index);
-  const { mode, header, scheme, secret, scopes } = value as Record<string, unknown>;
+  const { mode, header, scheme, secret, name, scopes } = value as Record<string, unknown>;
   switch (mode) {
     case "none": return { mode };
     case "agent": {
@@ -354,6 +357,14 @@ function parseManifestMcpAuth(value: unknown, index: number): ManifestMcpServer[
       if (typeof secret !== "string" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(secret)) throw manifestMcpError("secret", index);
       if (scheme !== undefined && (scheme !== "bearer" || header.toLowerCase() !== "authorization")) throw manifestMcpError("bearer", index);
       return { mode, header: header.toLowerCase(), secret, ...(scheme === undefined ? {} : { scheme }) };
+    }
+    case "param": {
+      if (typeof header !== "string" || !HEADER_NAME.test(header) || ["host", "cookie", "content-length", "content-type"].includes(header.toLowerCase())) {
+        throw manifestMcpError("paramHeader", index);
+      }
+      if (typeof name !== "string") throw manifestMcpError("paramName", index);
+      if (scheme !== undefined && (scheme !== "bearer" || header.toLowerCase() !== "authorization")) throw manifestMcpError("bearer", index);
+      return { mode, header: header.toLowerCase(), name, ...(scheme === undefined ? {} : { scheme }) };
     }
     case "user": {
       if (scopes !== undefined && (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string"))) throw manifestMcpError("scopes", index);
@@ -515,6 +526,23 @@ export type ToolResultBody = {
   readonly error?: string | undefined;
 };
 
+export const PARAMS_REFRESH_CHUNK_TYPE = "data-littledb-params-refresh";
+
+/** A transient control chunk asking the SDK to call the page's user loader again. */
+export type ParamsRefreshChunk = {
+  readonly type: typeof PARAMS_REFRESH_CHUNK_TYPE;
+  readonly data: { readonly id: string };
+  readonly transient: true;
+};
+
+/** `POST <connection>/chats/<chatId>/params-refresh`. The user token goes in `x-little-user`. */
+export type ParamsRefreshBody = {
+  readonly id: string;
+  readonly unavailable?: true;
+};
+
+export type ParamsRefreshResponse = { readonly delivered: boolean };
+
 /** `GET <connection>`: what a website needs to know about the agent behind a URL. */
 export type ConnectionInfo = {
   readonly agent: string;
@@ -534,6 +562,7 @@ export type UploadFileResponse = {
   readonly mediaType: string;
   readonly bytes: number;
   readonly filename?: string | undefined;
+  readonly imageEdge?: number | null;
 };
 
 /** AI SDK file part as JSON. A chat request uses the URL returned by the upload route. */

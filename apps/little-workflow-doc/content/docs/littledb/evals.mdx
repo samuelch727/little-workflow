@@ -53,6 +53,13 @@ A code check applies an exact rule. This one passes when the reply contains `Fie
 }
 ```
 
+### From files
+
+Put one evaluator create body in each `evals/<slug>.json` and omit `subject`.
+Use [`littledb checks apply`](/docs/littledb/cli#checks-from-files) to create
+the missing evals. Existing names are compared project-wide. File-based gate
+evals follow the same trust and controls as evals created in the app.
+
 ## Watch-only or gate
 
 A watch-only eval never decides anything. It can't keep a change from going live, and it can't roll one back. Its scores are recorded for you to review, and they still appear in the release watch's checks. A gate eval can supply scores for comparing a candidate with the live version before a change goes live, according to your policy. Leave `role` out and the eval is a gate.

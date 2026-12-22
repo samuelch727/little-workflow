@@ -34,6 +34,24 @@ app with a chat page. Run `npm create @little-stack@alpha -- --help` for all opt
 A new project defaults to the invoking package manager. For an existing app the
 project's lockfile or `packageManager` field takes precedence.
 
+## Use-case templates
+
+See them in [Starter templates](/docs/get-started/templates), or list the ones
+bundled in your version of Create. Use `--json` for their manifests, including
+preview status.
+
+```sh
+npm create @little-stack@alpha -- --list-templates
+npm create @little-stack@alpha -- --list-templates --json
+npm create @little-stack@alpha my-project -- --template NAME --plan
+```
+
+Replace `NAME` with a name from the list and supply an empty target directory. Use
+`--yes --no-install` to generate files only, or `--yes --install --verify` to
+install and run the template's keyless check. A template that declares
+`better-sqlite3` needs `--allow-native-build` for installation. Follow the
+generated README for the first local run.
+
 ## Start from a LittleDB agent
 
 Use `--agent` with `@little-stack/create` alpha.8 or later to bring a standard

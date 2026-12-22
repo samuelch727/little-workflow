@@ -2,6 +2,7 @@ import { createUIMessageStreamResponse, readUIMessageStream, type UIMessage, typ
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { littleAgent, LittleAgentError, MessageBuilder, type ChatPage, type ChatSummary, type ChatUpdate } from "./index.js";
 import { MAX_TOOL_INPUT_PREVIEW_LENGTH } from "./partial-json.js";
+import { PARAMS_REFRESH_CHUNK_TYPE, type ParamsRefreshChunk } from "../protocol.js";
 
 const connection = "https://agent.example/c/lc_test";
 const user = "anon:fake-user";
@@ -55,6 +56,207 @@ async function readAssistant(stream: ReadableStream<UIMessageChunk>): Promise<UI
   for await (const update of readUIMessageStream({ stream, terminateOnError: true })) message = update;
   return message;
 }
+
+describe("session parameter refresh", () => {
+  const chatId = "chat:refresh";
+  const refresh: ParamsRefreshChunk = { type: PARAMS_REFRESH_CHUNK_TYPE, transient: true, data: { id: "request-1" } };
+  const visible: UIMessageChunk = { type: "data-visible", data: { label: "Ready" } };
+  const firstToken = "fixture-user-token";
+  const freshToken = "fixture-refreshed-token";
+
+  function replyWithRefresh() {
+    return createUIMessageStreamResponse({ stream: new ReadableStream<UIMessageChunk>({
+      start(controller) {
+        controller.enqueue({ type: "start", messageId: "assistant" });
+        controller.enqueue({ ...refresh, data: { id: "invalid", extra: true } });
+        controller.enqueue({ ...refresh, data: { id: "" } });
+        controller.enqueue(refresh);
+        controller.enqueue(visible);
+        controller.enqueue({ type: "finish" });
+        controller.close();
+      },
+    }) });
+  }
+
+  it.each(["plain chat", "transport send", "transport resume"] as const)("answers internally during %s", async (mode) => {
+    const user = vi.fn<() => Promise<string>>().mockResolvedValueOnce(firstToken).mockResolvedValueOnce(freshToken);
+    const posts: { token: string | null; body: unknown; redirect: RequestRedirect }[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url === `${connection}/chats/chat%3Arefresh/params-refresh` && request.method === "POST") {
+        posts.push({ token: request.headers.get("x-little-user"), body: await request.json(), redirect: request.redirect });
+        return Response.json({ delivered: true });
+      }
+      expect(request.headers.get("x-little-user")).toBe(firstToken);
+      if (mode === "transport resume") {
+        expect(request.url).toBe(`${connection}/chats/chat%3Arefresh/stream?cursor=0`);
+        expect(request.method).toBe("GET");
+      } else {
+        expect(request.url).toBe(`${connection}/chat`);
+        expect(request.method).toBe("POST");
+      }
+      return replyWithRefresh();
+    });
+    const agent = littleAgent(connection, { user, fetch });
+    if (mode === "plain chat") {
+      const onChange = vi.fn();
+      const chat = agent.chat({ id: chatId, onChange });
+      await chat.send("Hello");
+      expect(chat.status).toBe("ready");
+      expect(chat.messages.at(-1)?.parts).toEqual([visible]);
+      expect(JSON.stringify(onChange.mock.calls)).not.toContain(PARAMS_REFRESH_CHUNK_TYPE);
+    } else {
+      const transport = agent.transport();
+      const stream = mode === "transport resume" ? await transport.reconnectToStream({ chatId })
+        : await transport.sendMessages({ chatId, trigger: "submit-message", messageId: "user", abortSignal: undefined,
+          messages: [{ id: "user", role: "user", parts: [{ type: "text", text: "Hello" }] }] });
+      expect(stream).not.toBeNull();
+      const chunks: UIMessageChunk[] = [];
+      const reader = stream!.getReader();
+      for (let next = await reader.read(); !next.done; next = await reader.read()) chunks.push(next.value);
+      expect(chunks.map(chunk => chunk.type)).toEqual(["start", "data-visible", "finish"]);
+    }
+    await vi.waitFor(() => expect(posts).toEqual([{ token: freshToken, body: { id: "request-1" }, redirect: "error" }]));
+    expect(user).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports unavailable for a fixed token and drops a refused post", async () => {
+    const posts: { token: string | null; body: unknown }[] = [];
+    const { agent } = fakeAgent(async request => {
+      if (request.url === `${connection}/chat`) return replyWithRefresh();
+      expect(request.url).toBe(`${connection}/chats/chat%3Arefresh/params-refresh`);
+      posts.push({ token: request.headers.get("x-little-user"), body: await request.json() });
+      return Response.json({ error: "Fixture refusal" }, { status: 401 });
+    });
+    const chat = agent.chat({ id: chatId });
+    await chat.send("Hello");
+    await vi.waitFor(() => expect(posts).toEqual([{ token: user, body: { id: "request-1", unavailable: true } }]));
+    expect(chat.messages.at(-1)?.parts).toEqual([visible]);
+    expect(chat.status).toBe("ready");
+    expect(chat.error).toBeUndefined();
+  });
+
+  it.each(["throws during send", "returns empty during resume"] as const)("answers unavailable when the loader %s", async (failure) => {
+    const user = vi.fn<() => Promise<string>>().mockResolvedValueOnce(firstToken);
+    if (failure === "throws during send") user.mockRejectedValueOnce(new Error("fixture loader error"));
+    else user.mockResolvedValueOnce("");
+    const posts: { token: string | null; body: unknown; redirect: RequestRedirect }[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method === "POST" && request.url === `${connection}/chats/chat%3Arefresh/params-refresh`) {
+        posts.push({ token: request.headers.get("x-little-user"), body: await request.json(), redirect: request.redirect });
+        return Response.json({ error: "Fixture refusal" }, { status: 401 });
+      }
+      expect(request.headers.get("x-little-user")).toBe(firstToken);
+      expect(request.url).toBe(failure === "throws during send" ? `${connection}/chat` : `${connection}/chats/chat%3Arefresh/stream?cursor=0`);
+      return replyWithRefresh();
+    });
+    const agent = littleAgent(connection, { user, fetch });
+    if (failure === "throws during send") {
+      const chat = agent.chat({ id: chatId });
+      await chat.send("Hello");
+      expect(chat.messages.at(-1)?.parts).toEqual([visible]);
+      expect(chat.error).toBeUndefined();
+    } else {
+      const stream = await agent.transport().reconnectToStream({ chatId });
+      expect((await readAssistant(stream!))?.parts).toEqual([visible]);
+    }
+    await vi.waitFor(() => expect(posts).toEqual([{ token: firstToken, body: { id: "request-1", unavailable: true }, redirect: "error" }]));
+    expect(user).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the failing chat's stream token when another chat has already used a different token", async () => {
+    const user = vi.fn<() => Promise<string>>().mockResolvedValueOnce(firstToken)
+      .mockResolvedValueOnce("fixture-other-chat-token").mockRejectedValueOnce(new Error("fixture loader error"));
+    let firstStream: ReadableStreamDefaultController<UIMessageChunk> | undefined;
+    const posts: { token: string | null; body: unknown }[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url === `${connection}/chats/chat%3Arefresh/params-refresh`) {
+        posts.push({ token: request.headers.get("x-little-user"), body: await request.json() });
+        return Response.json({ delivered: false });
+      }
+      expect(request.url).toBe(`${connection}/chat`);
+      const { chatId: requestedChat } = await request.json();
+      return createUIMessageStreamResponse({ stream: new ReadableStream<UIMessageChunk>({
+        start(controller) {
+          if (requestedChat === chatId) firstStream = controller;
+          else controller.close();
+        },
+      }) });
+    });
+    const agent = littleAgent(connection, { user, fetch });
+    const first = agent.chat({ id: chatId }).send("Hello");
+    await vi.waitFor(() => expect(firstStream).toBeDefined());
+    await agent.chat({ id: "other-chat" }).send("Hello");
+    firstStream!.enqueue(refresh);
+    firstStream!.close();
+    await first;
+    await vi.waitFor(() => expect(posts).toEqual([{ token: firstToken, body: { id: "request-1", unavailable: true } }]));
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([true, false])("uses the refreshed token as fallback only when delivery was acknowledged (%s)", async (delivered) => {
+    const user = vi.fn<() => Promise<string>>().mockResolvedValueOnce(firstToken)
+      .mockResolvedValueOnce(freshToken).mockRejectedValueOnce(new Error("fixture loader error"));
+    let live!: ReadableStreamDefaultController<UIMessageChunk>;
+    const posts: { token: string | null; body: unknown }[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url === `${connection}/chat`) {
+        return createUIMessageStreamResponse({ stream: new ReadableStream<UIMessageChunk>({
+          start(controller) { live = controller; live.enqueue(refresh); },
+        }) });
+      }
+      expect(request.url).toBe(`${connection}/chats/chat%3Arefresh/params-refresh`);
+      const body = await request.json();
+      posts.push({ token: request.headers.get("x-little-user"), body });
+      if (body.id === "request-1") {
+        // Let the in-memory acknowledgement reach the client before the next control chunk.
+        setImmediate(() => {
+          live.enqueue({ ...refresh, data: { id: "request-2" } });
+          live.close();
+        });
+      }
+      return Response.json({ delivered: body.id === "request-1" && delivered });
+    });
+    const chat = littleAgent(connection, { user, fetch }).chat({ id: chatId });
+    await chat.send("Hello");
+    await vi.waitFor(() => expect(posts).toEqual([
+      { token: freshToken, body: { id: "request-1" } },
+      { token: delivered ? freshToken : firstToken, body: { id: "request-2", unavailable: true } },
+    ]));
+    expect(chat.error).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["", "anon:fixture-visitor"])("skips a failed loader's fallback without an authenticated stream token (%j)", async (previous) => {
+    const user = vi.fn<() => Promise<string>>().mockResolvedValueOnce(previous).mockResolvedValueOnce("");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => replyWithRefresh());
+    const chat = littleAgent(connection, { user, fetch }).chat({ id: chatId });
+    await chat.send("Hello");
+    expect(user).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(chat.messages.at(-1)?.parts).toEqual([visible]);
+  });
+
+  it("hides refresh chunks from a stream returned for a different origin", async () => {
+    const user = vi.fn<() => Promise<string>>().mockResolvedValue(firstToken);
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+      const response = replyWithRefresh();
+      Object.defineProperty(response, "url", { value: "https://other.example/c/lc_test/chat" });
+      return response;
+    });
+    const chat = littleAgent(connection, { user, fetch }).chat({ id: chatId });
+    await chat.send("Hello");
+    expect(user).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(chat.messages.at(-1)?.parts).toEqual([visible]);
+    expect(chat.error).toBeUndefined();
+  });
+});
 
 describe("managed chat reconnect", () => {
   it("returns null for a chat with no running reply", async () => {

@@ -10,7 +10,8 @@
     "verify:site": "node scripts/verify-site.mjs",
     "check:littledb": "node scripts/check-littledb-commands.mjs",
     "postinstall": "fumadocs-mdx",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --test src/lib/templates.test.ts"
   },
   "dependencies": {
     "fumadocs-core": "16.8.11",

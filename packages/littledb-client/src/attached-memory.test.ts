@@ -59,6 +59,12 @@ function fixture() {
 }
 
 const read = (session = chat.session, turnId = "turn-1") => ({ session: { id: session }, turnId });
+const documentLine = `document: littledb-file:${"a".repeat(64)}`;
+const documentMemory = `---\ndescription: A synthetic plan from Sam.\n${documentLine}\n---\nSynthetic milestone.`;
+
+function documentError(status: number, code: string, reason: string, path = "document") {
+  return Response.json({ error: { code, message: "private response text", details: [{ path, message: reason }] } }, { status });
+}
 
 function rejectedResponse(status: number, code: string) {
   return Response.json({
@@ -510,13 +516,13 @@ describe("attached memory", () => {
     { level: "write", review: "person", personal: false, waits: true, pinsWait: true },
     { level: "write", review: "after", personal: false, waits: false, pinsWait: true },
     { level: "write", review: "none", personal: true, waits: false, pinsWait: false },
-  ])("shows $level guidance before a pin request (review=$review, personal=$personal)",
+  ])("shows $level guidance before keeping and pinning a file (review=$review, personal=$personal)",
   async ({ level, review, personal, waits, pinsWait }) => {
     const { pending, connection, calls, errors, onError } = fixture();
     const entry = layer(personal ? "personal" : "project", personal);
     const writable = level !== "read";
     const path = "new.md";
-    const content = "---\npinned: true\n---\nSynthetic rule.";
+    const content = documentMemory.replace(documentLine, `pinned: true\n${documentLine}`);
     const status = waits ? "waiting" : "saved";
     const revisions = [{ path, op: "put", revision: waits ? null : "mrev_new" }];
     pending.push({
@@ -573,6 +579,8 @@ describe("attached memory", () => {
       expect(JSON.stringify(prompts[1])).toContain("unless the person asks");
       expect(JSON.stringify(prompts[1])).toContain("Only share what the person has permission to share");
       expect(JSON.stringify(prompts[1])).toContain("More context here.");
+      expect(JSON.stringify(prompts[1])).toContain("The choice belongs to the person");
+      expect(JSON.stringify(prompts[1])).toContain("Say a file was kept only once the save is confirmed.");
       expect(JSON.stringify(prompts)).not.toMatch(/unmounted_marker|private_marker|backend_marker|lease_project|lease_personal/);
       expect(errors).toEqual([]);
       if (writable) {
@@ -585,6 +593,87 @@ describe("attached memory", () => {
         expect(calls).toHaveLength(1);
         expect(receipts).toEqual([]);
       }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { name: "valid document without pin metadata", answer: () => ({ status: "unchanged", revisions: [] }), saved: true },
+    { name: "invalid duplicate line and CRLF", content: `\uFEFF---\r\n${documentLine}\r\ndocument: invalid\r\n---\r\nFixture.`,
+      answer: () => documentError(400, "invalid", "document_invalid"), refusal: "Use one document line" },
+    { name: "file outside this chat", answer: () => documentError(409, "conflict", "document_not_in_chat"),
+      refusal: "That file is not in this chat." },
+    { name: "changed document on a shell edit", answer: () => documentError(409, "conflict", "document_changed"),
+      refusal: "The document or its memory changed.", bash: true },
+    { name: "unavailable store", answer: () => documentError(503, "unavailable", "document_unavailable") },
+    { name: "network failure", answer: () => new Error("private response text") },
+    { name: "unknown detail", answer: () => documentError(409, "conflict", "document_unknown") },
+    { name: "wrong field", answer: () => documentError(409, "conflict", "document_not_in_chat", "body") },
+    { name: "wrong status", answer: () => documentError(400, "conflict", "document_not_in_chat") },
+    { name: "malformed response", answer: () => new Response("private response text") },
+    { name: "missing revisions", answer: () => ({ status: "unchanged" }) },
+    { name: "nonempty revisions", answer: () => ({ status: "unchanged", revisions: [{ revision: "mrev_fixture" }] }) },
+    { name: "unexpected change in the response", answer: () => ({ status: "unchanged", revisions: [], change: "mchg_fixture" }) },
+    { name: "unexpected success status", answer: () => Response.json({ status: "unchanged", revisions: [] }, { status: 202 }) },
+    { name: "save response", answer: () => ({ status: "saved", revisions: [] }) },
+    { name: "waiting response", answer: () => ({ status: "waiting", revisions: [], change: "mchg_fixture" }) },
+  ])("checks document writes with $name", async ({ answer, saved, refusal, bash, content = documentMemory }) => {
+    const { calls, pending, connection, errors, onError } = fixture();
+    const db = createLittleDB({ ...connection, onError });
+    const entry = layer("project");
+    const receipts: MemoryStoreReceipt[] = [];
+    const relative = bash ? "a.md" : "new.md";
+    const path = `${entry.layer.folder}/${relative}`;
+    const storedContent = content.replace(/^\uFEFF/, "");
+    const revisions = [{ path: relative, op: "put", revision: "mrev_fixture" }];
+    pending.push({ layers: [entry] }, answer());
+    if (saved) pending.push({ status: "saved", revisions });
+    const mount = await db.memory.attached({ ...chat, onStore: receipt => { receipts.push(receipt); } });
+    const usage = {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    };
+    let toolCalled = false;
+    const model = new MockLanguageModelV3({ doGenerate: async ({ prompt }) => {
+      if (toolCalled) {
+        const observed = JSON.stringify(prompt);
+        expect(observed).toContain(saved ? '"ok":true' : refusal ?? "The document could not be verified.");
+        expect(observed).not.toContain("private response text");
+        expect(receipts).toEqual([]);
+        return { content: [{ type: "text", text: "Done." }], finishReason: { unified: "stop", raw: "stop" }, usage, warnings: [] };
+      }
+      toolCalled = true;
+      const toolName = bash ? "bash" : "write_file";
+      const input = bash
+        ? { command: `printf '%s' '${content}' > '${path}' && rm '${entry.layer.folder}/b.md'` }
+        : { path, content };
+      return {
+        content: [{ type: "tool-call", toolCallId: "write-document", toolName, input: JSON.stringify(input) }],
+        finishReason: { unified: "tool-calls", raw: "tool-calls" }, usage, warnings: [],
+      };
+    } });
+    const dir = await mkdtemp(join(tmpdir(), "document-check-"));
+    try {
+      const harness = createHarness({ host: localHost({ dataDir: dir }), model, memory: mount.memory, runtime: { bash: bash === true } });
+      const result = await generateHarness({ harness, session: chat.session, prompt: "Keep the synthetic plan." });
+      expect(result.status).toBe("completed");
+      expect(model.doGenerateCalls).toHaveLength(2);
+      expect(calls[0]).toMatchObject({ path: "/v1/memory/layers/load", body: { session: chat.session } });
+      expect(calls[1]).toEqual({ path: "/v1/memory/store", body: {
+        lease: entry.lease, checkPins: true, created: bash ? {} : { [relative]: storedContent },
+        updated: bash ? { [relative]: storedContent } : {}, deleted: bash ? ["b.md"] : [],
+        base: bash ? { "a.md": "mrev_a", "b.md": "mrev_b" } : {},
+      } });
+      expect(calls).toHaveLength(saved ? 3 : 2);
+      if (saved) {
+        expect(calls[2]).toMatchObject({ path: "/v1/memory/store", body: { created: { [relative]: content } } });
+        expect(calls[2]!.body).not.toHaveProperty("checkPins");
+        expect(receipts).toMatchObject([{ status: "saved", files: revisions }]);
+      } else {
+        expect(receipts).toMatchObject([{ status: "unchanged", files: [] }]);
+      }
+      expect(errors).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

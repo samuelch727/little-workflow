@@ -58,11 +58,24 @@ export function validateMcpAuthConfig(config: HarnessMcpConfig | undefined, conf
     if (server.transport.type !== "http" && server.transport.type !== "sse") {
       throw new HarnessInputError("MCP server auth requires an HTTP or SSE transport.", details);
     }
+    if (auth === null || typeof auth !== "object" || Array.isArray(auth)) {
+      throw new HarnessInputError("MCP server auth must declare an agent account, user OAuth, or a turn parameter.", details);
+    }
+    if ("param" in auth) {
+      const { param } = auth;
+      if (Object.keys(auth).length !== 1 || param === null || typeof param !== "object" || Array.isArray(param) ||
+          ("bearer" in param ? Object.keys(param).length !== 1 || typeof param.bearer !== "string"
+            : Object.keys(param).length !== 2 || typeof param.name !== "string" || typeof param.header !== "string"
+              || !HEADER_NAME.test(param.header) || UNSAFE_HEADERS.has(param.header.toLowerCase()))) {
+        throw new HarnessInputError("MCP parameter auth must name a bearer parameter or a safe HTTP header and parameter.", details);
+      }
+      if (server.transport.authProvider !== undefined) {
+        throw new HarnessInputError("MCP parameter auth cannot be combined with a transport authProvider.", details);
+      }
+      continue;
+    }
     if (typeof config.auth !== "function") {
       throw new HarnessInputError(`MCP server ${server.id} declares auth. Pass an mcp.auth resolver to createHarness.`, details);
-    }
-    if (auth === null || typeof auth !== "object" || Array.isArray(auth)) {
-      throw new HarnessInputError("MCP server auth must declare an agent account or user OAuth.", details);
     }
     if ("agent" in auth) {
       const agent = auth.agent;

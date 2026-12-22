@@ -122,13 +122,18 @@ async function savedApiLogin(approval = false) {
   return { ...saved, url };
 }
 
-/** Resolve the saved terminal login locally for a direct LittleDB REST request. */
-export async function savedApiConnection(projectFlag: string | undefined, { approval = false } = {}) {
-  const saved = await savedApiLogin(approval);
+function savedApiProject(saved: Login, projectFlag: string | undefined): string {
   const project = projectFlag ?? (process.env.LITTLEDB_PROJECT || saved.project?.slug);
   if (typeof project !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(project)) {
     throw new CliError("Choose a valid project slug with --project <slug>.");
   }
+  return project;
+}
+
+/** Resolve the saved terminal login locally for a direct LittleDB REST request. */
+export async function savedApiConnection(projectFlag: string | undefined, { approval = false } = {}) {
+  const saved = await savedApiLogin(approval);
+  const project = savedApiProject(saved, projectFlag);
   // A terminal login belongs to one organization. Its saved project is the default.
   // The server resolves the target within the key's organization and rechecks membership.
   const organization = approval ? saved.organization?.slug : undefined;
@@ -144,6 +149,15 @@ export async function savedApiConnection(projectFlag: string | undefined, { appr
     }
   }
   return { url: saved.url, key: saved.key, project, ...(organization ? { organization } : {}) };
+}
+
+/** Use the agents service designated by this saved sign-in. The Worker verifies terminal provenance. */
+export async function savedGatewayKeyConnection(projectFlag?: string): Promise<ServiceConfig> {
+  const saved = await savedApiLogin();
+  const project = savedApiProject(saved, projectFlag);
+  const agentsUrl = saved.agentsUrl ?? (await cliServiceConfig(saved.url, "error")).agentsUrl;
+  if (!agentsUrl) throw new CliError("This LittleDB has no agents service.");
+  return { url: origin(agentsUrl), project, key: saved.key };
 }
 
 /** Explicit memory credentials need an explicit origin. A saved key stays bound to its login. */
@@ -359,8 +373,8 @@ export async function config(
   };
 }
 
-async function cliServiceConfig(url: string) {
-  const response = await fetch(url + "/api/cli/config");
+async function cliServiceConfig(url: string, redirect?: RequestRedirect) {
+  const response = await fetch(url + "/api/cli/config", redirect === undefined ? undefined : { redirect });
   if (!response.ok)
     throw new CliError("Could not read LittleDB configuration. Check --url and try login again.");
   return (await response.json()) as { agentsUrl: string | null };

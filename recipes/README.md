@@ -21,3 +21,9 @@ into an existing app.
 
 Each folder installs on its own. See [Connect an agent you already have](https://little-stack.dev/docs/littledb/connect-existing-agent)
 for the four calls and the access each needs.
+
+## Build a page an agent can draw on
+
+[openui-dashboards](./openui-dashboards/README.md) is a whole app instead: an HR team asks for a
+dashboard, an agent lays it out with OpenUI, and the page fills it with the figures the person
+looking at it may see. It runs without keys and installs on its own.

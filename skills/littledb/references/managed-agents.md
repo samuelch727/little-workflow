@@ -324,6 +324,7 @@ retained data and exits with failure so the operation can be continued.
 Numeric patch flags are `--turns-per-user-per-minute`, `--turns-per-user-per-day`,
 `--new-users-per-address-per-hour`, `--turns-per-connection-per-minute`,
 `--max-turn-seconds`, `--max-steps` and `--compute-seconds-per-user-per-day`.
+Use `--max-steps none` to clear the optional hosted model-step limit.
 `npx @little-stack/littledb@alpha retention support [--idle-days <n>|--off]`
 reads or changes idle-user deletion. Review retention as a data-deletion policy,
 not a way to clear a test chat. Credit caps are separate from these limits.

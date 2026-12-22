@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { main } from "./main.js";
+import { openBrowser } from "./auth.js";
 import { documentPathFor } from "./memory-documents.js";
+
+vi.mock("node:os", async original => ({ ...await original<typeof import("node:os")>(), homedir: vi.fn() }));
+vi.mock("./auth.js", async original => ({ ...await original<typeof import("./auth.js")>(), openBrowser: vi.fn() }));
 
 const origin = "https://littledb.example";
 const key = "ldb_synthetic_read";
@@ -29,6 +33,8 @@ let folder: string;
 
 beforeEach(async () => {
   folder = await realpath(await mkdtemp(join(tmpdir(), "littledb-memory-documents-")));
+  vi.mocked(homedir).mockReturnValue(folder);
+  vi.mocked(openBrowser).mockClear();
   vi.stubEnv("LITTLEDB_URL", origin);
   vi.stubEnv("LITTLEDB_PROJECT", project);
   vi.stubEnv("LITTLEDB_API_KEY", key);
@@ -37,6 +43,7 @@ beforeEach(async () => {
   request.mockReset().mockRejectedValue(new Error("Unexpected fixture request"));
   vi.stubGlobal("fetch", request);
   output.mockClear();
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
   vi.spyOn(process.stdout, "write").mockImplementation(chunk => {
     output(String(chunk));
     return true;
@@ -223,99 +230,191 @@ test.each([
   expect(documentPathFor(filename)).toBe(path);
 });
 
+const terminalKey = "ldbm_synthetic_terminal";
+const organization = "synthetic-organization";
+const approvalId = "apr_" + "a".repeat(96);
+const createApproval = `${origin}/v1/approvals`;
+const redeem = new URL(`${createApproval}/${approvalId}/document-upload`);
+
+async function savedTerminal() {
+  const config = join(folder, ".config", "littledb");
+  await mkdir(config, { recursive: true });
+  await writeFile(join(config, "config.json"), JSON.stringify({ key: terminalKey, url: origin, scopes: ["read", "deploy"],
+    organization: { slug: organization }, project: { slug: project } }));
+}
+
+function documentApproval(status = "ready", approvalOrigin = origin) {
+  request.mockResolvedValueOnce(Response.json({ id: approvalId, url: `${approvalOrigin}/approve/${approvalId}`,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), interval: 5 }, { status: 201 }));
+  if (approvalOrigin === origin) {
+    request.mockResolvedValueOnce(Response.json(status === "ready" || status === "pending" ? { status } : {
+      status, results: status === "approved" ? [{ index: 0, status: 201, json: { applied: true } }] : [],
+    }));
+  }
+}
+
+function expectIntent(index: number, expected: object) {
+  const [url, init] = request.mock.calls[index - 1]!;
+  expect(url).toBe(createApproval);
+  expect(init).toMatchObject({ method: "POST", redirect: "error", credentials: "omit",
+    headers: { authorization: `Bearer ${terminalKey}`, "x-littledb-org": organization, "x-littledb-project": project } });
+  const { requests: [intent] } = JSON.parse(String(init?.body));
+  expect(intent).toMatchObject({ method: "POST", path: "/v1/approvals/document-upload",
+    bodySha256: createHash("sha256").update(intent.bodyJson).digest("hex") });
+  expect(JSON.parse(intent.bodyJson)).toEqual(expected);
+}
+
+function expectRedemption(index: number, data: Uint8Array, mediaType: string) {
+  expect(request).toHaveBeenNthCalledWith(index, redeem, {
+    method: "PUT", redirect: "manual",
+    headers: { accept: "application/json", authorization: `Bearer ${terminalKey}`, "x-littledb-org": organization,
+      "x-littledb-project": project, "content-type": mediaType },
+    body: data,
+  });
+}
+
 test.each([
   ["Rate sheet Dec 2026.pdf", "rate-sheet-dec-2026.md", "application/pdf"],
   ["價目表 2026.xlsx", "價目表-2026.md", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
   ["_ --__.bin", "document.md", "application/octet-stream"],
-])("add sends the web default memory path for %s", async (filename, path, mediaType) => {
+])("add asks the browser to approve the web default memory path for %s", async (filename, path, mediaType) => {
+  await savedTerminal();
   const local = join(folder, filename);
   const saved = { ...document, filename, path, mediaType, hasText: false };
   await writeFile(local, bytes);
+  documentApproval();
   request.mockResolvedValueOnce(Response.json(saved, { status: 201 }));
-
   await run("add", "msp_fixture", local);
 
-  const query = new URLSearchParams({ path, filename, bytes: String(bytes.length), sha256: document.sha256 });
-  expect(request).toHaveBeenCalledExactlyOnceWith(new URL(`${layerPath}?${query}`, origin), {
-    method: "POST", redirect: "manual",
-    headers: { accept: "application/json", authorization: `Bearer ${key}`, "x-littledb-project": project, "content-type": mediaType },
-    body: bytes,
-  });
+  expectIntent(1, { target: { kind: "add", spaceId: "msp_fixture", path, env: "production" },
+    filename, bytes: bytes.length, sha256: document.sha256, mediaType });
+  expectRedemption(3, bytes, mediaType);
   expect(output).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(saved)}\n`);
 });
 
-test("add preserves an explicit memory path and uploads original bytes with the exact copy selectors and requested Content-Type", async () => {
+test("add may exit with a pending approval and resume it from the same sign-in", async () => {
+  await savedTerminal();
   const filename = "Synthetic résumé & plan.pdf";
   const local = join(folder, filename);
-  const memoryPath = "Plans/Fixture _ 價目表.md";
+  const path = "Plans/Fixture _ 價目表.md";
   const summary = "Synthetic plan & budget";
-  const saved = { ...document, filename, path: memoryPath, mediaType: "application/pdf", hasText: false };
+  const mediaType = "application/pdf";
+  const saved = { ...document, filename, path, mediaType, hasText: false };
   await writeFile(local, bytes);
-  request.mockResolvedValueOnce(Response.json({ ...saved, original: "ignored response data" }, { status: 201 }));
-  await run("add", "msp_fixture", local, "--memory-path", memoryPath, "--summary", summary, "--key", "org=owner & team",
-    "--key", "group=sample/one", "--content-type", "Application/PDF", "--env", "qa", "--project", project);
+  const args = ["add", "msp_fixture", local, "--memory-path", path, "--summary", summary, "--key", "org=owner & team",
+    "--key", "group=sample/one", "--content-type", "Application/PDF", "--env", "qa", "--project", project];
+  documentApproval("pending");
+  await run(...args, "--no-wait");
+  expect(openBrowser).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(output).not.toHaveBeenCalled();
 
-  const query = new URLSearchParams({ org: "owner & team", keys: JSON.stringify({ group: "sample/one" }), env: "qa", summary,
-    path: memoryPath, filename, bytes: String(bytes.length), sha256: document.sha256 });
-  expect(request).toHaveBeenCalledExactlyOnceWith(new URL(`${layerPath}?${query}`, origin), {
-    method: "POST", redirect: "manual",
-    headers: { accept: "application/json", authorization: `Bearer ${key}`, "x-littledb-project": project, "content-type": "Application/PDF" },
-    body: bytes,
-  });
+  documentApproval();
+  request.mockResolvedValueOnce(Response.json({ ...saved, original: "ignored response data" }, { status: 201 }));
+  await run(...args);
+  const intent = { target: { kind: "add", spaceId: "msp_fixture", path, org: "owner & team", keys: { group: "sample/one" }, env: "qa", summary },
+    filename, bytes: bytes.length, sha256: document.sha256, mediaType };
+  expectIntent(1, intent);
+  expectIntent(3, intent);
+  expectRedemption(5, bytes, mediaType);
   expect(output).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(saved)}\n`);
 });
 
-test("replace reads the current revision in the selected environment, then sends it once with the original bytes", async () => {
+test.each(["ready", "approved"])("--no-wait redeems an exact %s approval from the saved sign-in", async status => {
+  await savedTerminal();
+  const local = join(folder, "document.pdf");
+  await writeFile(local, bytes);
+  const saved = { ...document, filename: "document.pdf", path: "document.md", hasText: false };
+  documentApproval(status);
+  request.mockResolvedValueOnce(Response.json(saved, { status: 201 }));
+
+  await run("add", "msp_fixture", local, "--no-wait");
+
+  expectIntent(1, { target: { kind: "add", spaceId: "msp_fixture", path: saved.path, env: "production" },
+    filename: saved.filename, bytes: bytes.length, sha256: document.sha256, mediaType: "application/pdf" });
+  expectRedemption(3, bytes, saved.mediaType);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(openBrowser).not.toHaveBeenCalled();
+  expect(output).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(saved)}\n`);
+});
+
+test("replacement without an explicit revision recovers the same intent after a lost response", async () => {
+  await savedTerminal();
   const local = join(folder, "replacement.csv");
   const saved = { ...document, revision: "mrev_replaced", filename: "replacement.csv", mediaType: "text/csv", hasText: false };
   await writeFile(local, bytes);
-  request.mockResolvedValueOnce(Response.json({ document })).mockResolvedValueOnce(Response.json(saved));
+  documentApproval();
+  request.mockRejectedValueOnce(new Error("Synthetic lost response"));
+  await expect(run("replace", document.id, local, "--env", "qa")).rejects.toThrow("Repeat the same command");
+  documentApproval("approved");
+  request.mockResolvedValueOnce(Response.json(saved));
   await run("replace", document.id, local, "--env", "qa");
 
-  expectRequest(1, `${documentPath}?env=qa`);
-  const query = new URLSearchParams({ env: "qa", revision: document.revision, filename: saved.filename,
-    bytes: String(bytes.length), sha256: document.sha256 });
-  expect(request).toHaveBeenNthCalledWith(2, new URL(`${documentPath}?${query}`, origin), {
-    method: "PUT", redirect: "manual",
-    headers: { accept: "application/json", authorization: `Bearer ${key}`, "x-littledb-project": project, "content-type": "text/csv" },
-    body: bytes,
-  });
-  expect(request).toHaveBeenCalledTimes(2);
+  const intent = { target: { kind: "replace", fileId: document.id, env: "qa" },
+    filename: saved.filename, bytes: bytes.length, sha256: document.sha256, mediaType: saved.mediaType };
+  expectIntent(1, intent);
+  expectIntent(4, intent);
+  expectRedemption(3, bytes, saved.mediaType);
+  expectRedemption(6, bytes, saved.mediaType);
   expect(output).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(saved)}\n`);
 });
 
-test("a pinned replacement uses no read and a revision conflict does not retry or print the response body", async () => {
+test("a pinned replacement retains the explicit revision and refuses a stale target", async () => {
+  await savedTerminal();
   const local = join(folder, "synthetic-private-name.custom");
   await writeFile(local, bytes);
+  documentApproval();
   request.mockResolvedValueOnce(Response.json({ error: "synthetic-private-name.custom and private body" }, { status: 409 }));
   await expect(run("replace", document.id, local, "--revision", document.revision)).rejects.toThrow(
     /^LittleDB API returned HTTP 409\. The document or its revision changed\. Read the current revision before trying again\.$/,
   );
-  expect(request).toHaveBeenCalledTimes(1);
-  expect((request.mock.calls[0]?.[0] as URL).searchParams.get("revision")).toBe(document.revision);
-  expect(request.mock.calls[0]?.[1]).toMatchObject({ method: "PUT", headers: { "content-type": "application/octet-stream" } });
+  expect(request).toHaveBeenCalledTimes(3);
+  expectIntent(1, { target: { kind: "replace", fileId: document.id, revision: document.revision, env: "production" },
+    filename: "synthetic-private-name.custom", bytes: bytes.length, sha256: document.sha256, mediaType: "application/octet-stream" });
+  expectRedemption(3, bytes, "application/octet-stream");
   expect(output).not.toHaveBeenCalled();
+});
+
+test.each(["denied", "expired"])("an approval marked %s never sends the file", async status => {
+  await savedTerminal();
+  const local = join(folder, "fixture.pdf");
+  await writeFile(local, bytes);
+  documentApproval(status);
+  await expect(run("add", "msp_fixture", local, "--no-wait")).rejects.toThrow(`Document approval ${status}`);
+  expect(openBrowser).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+test("an ordinary API key and an approval link on a different origin cannot send the file", async () => {
+  const local = join(folder, "fixture.pdf");
+  await writeFile(local, bytes);
+  await expect(run("add", "msp_fixture", local)).rejects.toThrow("sign in");
+  expect(request).not.toHaveBeenCalled();
+  await savedTerminal();
+  documentApproval("pending", "https://other.example");
+  await expect(run("add", "msp_fixture", local)).rejects.toThrow("signed-in LittleDB origin");
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 test.each([
-  ["transport failure", () => { throw new Error("synthetic-private-upload.pdf and original contents"); }, "did not confirm"],
   ["ambiguous success", () => Response.json({ filename: "synthetic-private-upload.pdf" }, { status: 201 }), "did not confirm"],
   ["redirect", () => Response.redirect("https://other.example/"), "Redirects are disabled"],
   ["unavailable Registry", () => new Response("synthetic-private-upload.pdf", { status: 503 }), "Document storage is unavailable"],
-] as const)("a document upload with %s goes out only once and directs the caller to verify before retrying", async (_kind, respond, message) => {
+] as const)("a document upload with %s goes out only once and keeps the original private", async (_kind, respond, message) => {
+  await savedTerminal();
   const local = join(folder, "synthetic-private-upload.pdf");
   await writeFile(local, bytes);
+  documentApproval();
   request.mockImplementationOnce(async () => respond());
   const result = run("add", "msp_fixture", local);
   await expect(result).rejects.toThrow(message);
-  await expect(result).rejects.toThrow("Check the current document or shared copy before retrying.");
   await expect(result).rejects.not.toThrow("synthetic-private-upload.pdf");
-  expect(request).toHaveBeenCalledTimes(1);
-  expect((request.mock.calls[0]?.[0] as URL).searchParams.get("path")).toBe("synthetic-private-upload.md");
+  expect(request).toHaveBeenCalledTimes(3);
   expect(output).not.toHaveBeenCalled();
 });
 
-test("add mirrors B3's inclusive upload bound and rejects empty or oversized originals before requesting an upload", async () => {
+test("add retains the inclusive upload bound and rejects invalid lengths before requesting approval", async () => {
+  await savedTerminal();
   const local = join(folder, "fixture.bin");
   await writeFile(local, "");
   await expect(run("add", "msp_fixture", local)).rejects.toThrow("non-empty file");
@@ -324,17 +423,15 @@ test("add mirrors B3's inclusive upload bound and rejects empty or oversized ori
   expect(request).not.toHaveBeenCalled();
 
   await truncate(local, 25_000_000);
-  request.mockImplementationOnce(async (target, options) => {
-    const url = target as URL;
+  documentApproval();
+  request.mockImplementationOnce(async (_target, options) => {
     expect((options?.body as Uint8Array).byteLength).toBe(25_000_000);
-    expect(url.searchParams.get("bytes")).toBe("25000000");
     const sha256 = createHash("sha256").update(options?.body as Uint8Array).digest("hex");
-    expect(url.searchParams.get("sha256")).toBe(sha256);
     return Response.json({ ...document, path: "fixture.md", filename: "fixture.bin", bytes: 25_000_000,
       sha256, mediaType: "application/octet-stream", hasText: false }, { status: 201 });
   });
   await run("add", "msp_fixture", local);
-  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledTimes(3);
   expect(output).toHaveBeenCalledTimes(1);
 });
 

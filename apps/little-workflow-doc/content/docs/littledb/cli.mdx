@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.11` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.12` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -18,7 +18,7 @@ You’ll see the command list. Use `help` or `--help` to print it again.
 **2. Sign in and check your project.** Replace the example project slug with yours.
 
 ```bash
-npx @little-stack/littledb@alpha login --url https://app.littledb.dev --project my-project
+npx @little-stack/littledb@alpha login --project my-project
 npx @little-stack/littledb@alpha whoami
 ```
 
@@ -83,6 +83,18 @@ littledb projects rename "Experiments" --project sandbox
 ```
 
 To create a separate organization, run `littledb orgs create "Example lab" --slug example-lab`. The slug is optional. The terminal approver must still be an admin or owner and meet this installation's signup and ownership rules. The new organization starts with a default project. The saved sign-in remains bound to the original organization.
+
+## Gateway keys
+
+A browser-approved terminal sign-in with current deploy access can manage a project's gateway keys. Select the project with `--project <slug>`, `LITTLEDB_PROJECT` or the saved project.
+
+```bash
+littledb gateway-keys create --label "Backend app"
+littledb gateway-keys list
+littledb gateway-keys revoke <id>
+```
+
+Create can set up the project on the agents service. It prints the gateway base URL and shows the key once. Keep the key in a backend secret store. It authorizes model calls on the project's credits, within its caps. List shows active key metadata, and calls that start after a successful revoke are refused.
 
 ## Make a REST request
 
@@ -349,8 +361,8 @@ file ID (`mfile_…`) shown by `list` for `<file>`.
 | `littledb memory documents list <layer> [--key name=value ...] [--env <name>]` | Prints `{documents}` with current metadata for one shared copy. |
 | `littledb memory documents show <file> [--env <name>]` | Prints `{document}` with metadata for the current live revision. |
 | `littledb memory documents get <file> [--out <path>] [--env <name>]` | Saves the original to a new file and prints its path as JSON. |
-| `littledb memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--key name=value ...] [--env <name>]` | Adds an original from a local file to the selected writable shared copy and prints the saved document metadata. |
-| `littledb memory documents replace <file> <path> [--revision <id>] [--env <name>]` | Replaces the original at the current revision, preserving the memory's path and text, and prints the saved document metadata. |
+| `littledb memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--key name=value ...] [--env <name>] [--no-wait]` | Asks the browser to approve adding one local file to the selected shared copy. |
+| `littledb memory documents replace <file> <path> [--revision <id>] [--env <name>] [--no-wait]` | Asks the browser to approve replacing one original while preserving its memory path and text. |
 | `littledb memory documents pull <layer> --out <folder> [--key name=value ...] [--env <name>]` | Saves the selected copy's originals in a new folder and prints the count and manifest path as JSON. |
 
 Repeat `--key` for distinct copy keys and use `--key org=<org>` to select a memory
@@ -377,18 +389,15 @@ For `add`, `<path>` is the local original. The CLI uses the same default memory 
 as the web app. For example, `Rate sheet Dec 2026.pdf` becomes `rate-sheet-dec-2026.md`,
 and `價目表 2026.xlsx` becomes `價目表-2026.md`. An empty normalized stem becomes
 `document.md`. Pass `--memory-path <path>` to choose a relative path in the layer.
-For `replace`, the CLI reads the current revision with the selected credential and
-passes it to the server. Use `--revision <id>` to supply the exact revision yourself,
-including when using a project key that has write access only.
+For `replace`, LittleDB binds the current revision. Use `--revision <id>` to supply
+the exact revision yourself.
 
-Writes require a project member's `LITTLEDB_SESSION_TOKEN` or a scoped project write
-key in `LITTLEDB_API_KEY`. Set `LITTLEDB_URL` for either credential and select the
-project. A restricted shared layer requires admin access. Both operations use the Registry's
-existing upload bound of 25,000,000 bytes per original. The CLI sends the original bytes
-and derives the content type from common extensions, with `application/octet-stream`
-as the default. Pass `--content-type <type>` to set it explicitly. An occupied add path
-or a stale replacement revision stops the command. If the upload outcome is unclear,
-check the current revision or list the selected copy before retrying.
+Add and replace require a saved terminal sign-in with project write access.
+Approve the exact file and destination in the browser. With `--no-wait`, a ready
+approval uploads immediately and a pending approval prints the browser link
+and exits. Repeat the command with the same sign-in and file to resume or recover
+a result that is still live. The existing limit is 25,000,000 bytes per upload.
+Use `--content-type` to set the media type.
 
 ### Save a waiting Review document
 
@@ -738,7 +747,7 @@ npx @little-stack/littledb@alpha test-user support --branch dev --keys '{"team":
 
 `settings set` replaces the whole map (`'{}'` clears it), a connection’s value wins over the same key on a signed token, and `test-user` prints a ten-minute token that is a chat credential. These three commands are in the CLI from `0.2.0-alpha.7`. [Fix a key on a connection URL](/docs/littledb/memory#fix-a-key-on-a-connection-url) has when to use them.
 
-For agent access, `--users` takes `signed` or `anonymous`. `--allowed-origins` replaces the list with up to 100 HTTP or HTTPS origins and accepts `'*'` as an array entry for any origin. `--limits` updates the supplied positive integer fields. It accepts `turnsPerUserPerMinute`, `turnsPerUserPerDay`, `newUsersPerAddressPerHour`, `turnsPerConnectionPerMinute`, `maxTurnSeconds` (up to 900) and `maxSteps` (up to 100).
+For agent access, `--users` takes `signed` or `anonymous`. `--allowed-origins` replaces the list with up to 100 HTTP or HTTPS origins and accepts `'*'` as an array entry for any origin. `--limits` updates the supplied positive integer fields. It accepts `turnsPerUserPerMinute`, `turnsPerUserPerDay`, `newUsersPerAddressPerHour`, `turnsPerConnectionPerMinute`, `maxTurnSeconds` (up to 900) and `maxSteps`. Set `maxSteps` to `null` in a patch to clear it. Settings omit `maxSteps` when it is unset.
 
 The memory role options require support from the agents service.
 Use `settings set <agent> --memory-roles staff,editor [--branch <branch>]` to set

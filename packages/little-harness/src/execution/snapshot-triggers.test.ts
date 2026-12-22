@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { tool, type ToolSet } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -5,7 +6,7 @@ import { z } from "zod";
 import { digest } from "../harness-contract-v1/harness.js";
 import {
   createHarness, createHarnessCodeHooks, createHarnessSnapshotRegistry, generateHarness, safeToolGate, streamHarness, toolEffect,
-  type HarnessEvent,
+  type HarnessEvent, type HarnessExecutionSnapshot,
 } from "../index.js";
 import { localHost } from "../local-host/index.js";
 import { createInProcessCodeRunnerForTests } from "../sandbox.js";
@@ -37,6 +38,8 @@ type Options = {
   hooks?: boolean;
   prepared?: Pick<PreparedTurn, "triggerMode" | "triggerTestSource">;
   calls?: Record<string, unknown>;
+  files?: Record<string, string>;
+  denySkillDisclosure?: boolean;
 };
 
 async function fixture(dir: string, format: 1 | 2 | 3, options: Options = {}) {
@@ -93,7 +96,9 @@ async function fixture(dir: string, format: 1 | 2 | 3, options: Options = {}) {
         return "checked";
       }),
       loadArtifacts: files => files, compileSchema: () => () => true,
-      callableTools: ["read"], assertCurrent() {}, authorize: () => true,
+      callableTools: ["read"], assertCurrent() {},
+      authorize: (_scope, access) => !(options.denySkillDisclosure &&
+        access.tool === "load_skill" && access.phase === "disclose"),
       classify: () => "read", mode: () => options.shadow ? "shadow" : "live",
     },
   });
@@ -109,11 +114,12 @@ async function fixture(dir: string, format: 1 | 2 | 3, options: Options = {}) {
     assertCurrent() {}, loadModules: () => ({}),
     reply: { projectDraft: draft => draft.text, authorizeChat: text => text, authorizeOutput: () => false },
   }) : undefined;
-  const base = registry.admit({ harnessFormat: 1, files: {} }).content;
+  const files = options.files ?? {};
+  const base = registry.admit({ harnessFormat: 1, files }).content;
   const executionSnapshot = codeHooks
     ? await codeHooks.snapshot({ ...base, harnessFormat: 3, code: { files: {}, tools: [], shapers: [], outputs: [] } }, context, {})
     : format === 1 ? await registry.snapshot(base, context)
-    : format === 2 ? await legacyCodeToolSnapshot(registry, context, { code, files: {} })
+    : format === 2 ? await legacyCodeToolSnapshot(registry, context, { code, files })
     : await registry.codeSnapshot(await registry.admitCode({ harnessFormat: 3, files: {}, code }), context);
   const harness = createHarness({
     ...(codeHooks ? { codeHooks } : {}),
@@ -191,6 +197,110 @@ describe.each(["generate", "stream"] as const)("%s snapshot triggers", api => {
       }
       if (options.format === 2) expect(f.store.test).toHaveBeenCalledWith(inputs.test_trigger, options.prepared.triggerTestSource);
       else expect(f.store.test).not.toHaveBeenCalled();
+    }));
+});
+
+describe.each(["generate", "stream"] as const)("%s snapshot skill lookup", api => {
+  const files = {
+    "skills/one/SKILL.md": "---\nname: one\ndescription: First synthetic skill\n---\n[Guide](../../references/guide.md)",
+    "skills/two/SKILL.md": "---\nname: two\ndescription: Second synthetic skill\n---\nSecond synthetic skill.",
+    "references/guide.md": "Synthetic guide.",
+  };
+
+  it("answers after one empty format 1 lookup and preserves the stored installation", () =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, 1, {
+        enabled: false,
+        calls: { load_skill: { name: "guess" } },
+      });
+      // This installation was saved before the loader's error response changed.
+      const stored = JSON.parse(await readFile(new URL("./fixtures/empty-format1-skill-catalog.json", import.meta.url), "utf8")) as HarnessExecutionSnapshot;
+      expect(f.turn.executionSnapshot).toEqual(stored);
+      expect(stored.content.tools.load_skill?.enabled).toBe(true);
+
+      const turn = { ...f.turn, executionSnapshot: stored };
+      if (api === "generate") {
+        await expect(generateHarness(turn)).resolves.toMatchObject({ status: "completed", text: "done" });
+      } else {
+        const streamed = streamHarness(turn);
+        await expect(streamed.finished).resolves.toMatchObject({ status: "completed" });
+        await expect(streamed.text).resolves.toBe("done");
+      }
+      const calls = api === "generate" ? f.model.doGenerateCalls : f.model.doStreamCalls;
+      expect(calls).toHaveLength(2);
+      for (const call of calls) expect(call.tools?.map(tool => tool.name)).toEqual(["load_skill", "read"]);
+      const errors = calls[1]?.prompt.flatMap(message => message.role === "tool" ? message.content : []);
+      expect(errors).toEqual([expect.objectContaining({
+        toolName: "load_skill",
+        output: {
+          type: "error-text",
+          value: "SnapshotSkillLookupError: This agent has no skills, so load_skill can't open anything. Answer without it.",
+        },
+      })]);
+      const attempts = f.events.filter(event => event.type === "harness.snapshot.tool_effect" &&
+        event.metadata?.tool === "load_skill" && event.metadata?.outcome === "attempted");
+      expect(attempts).toHaveLength(1);
+      expect(f.events.find(event => event.type === "harness.tool_call.failed")?.metadata?.error).toMatchObject({
+        message: "Unknown snapshot skill.",
+      });
+      expect(f.events.find(event => event.type === "harness.snapshot.catalog_presented")?.metadata).toMatchObject({
+        executionHash: stored.executionHash,
+        registryHash: stored.registryHash,
+        envelopeHash: stored.envelopeHash,
+        pins: stored.pins,
+        tools: ["load_skill", "read"],
+        files: [],
+      });
+    }));
+
+  it("keeps the empty format 2 lookup error generic", () =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, 2, { enabled: false, calls: { load_skill: { name: "guess" } } });
+      const run = await (api === "generate" ? generateHarness(f.turn) : streamHarness(f.turn).finished);
+      expect(run.status).toBe("completed");
+      const calls = api === "generate" ? f.model.doGenerateCalls : f.model.doStreamCalls;
+      const errors = calls[1]?.prompt.flatMap(message => message.role === "tool" ? message.content : []);
+      expect(errors).toEqual([expect.objectContaining({
+        toolName: "load_skill",
+        output: { type: "error-text", value: "HarnessInputError: The installed code snapshot tool was unavailable or unauthorized." },
+      })]);
+    }));
+
+  it.each([
+    { format: 1, denySkillDisclosure: false },
+    { format: 2, denySkillDisclosure: false },
+    { format: 2, denySkillDisclosure: true },
+  ] as const)("keeps the lookup failure within disclosure policy for %o", scenario =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, scenario.format, {
+        ...scenario,
+        enabled: false,
+        calls: { load_skill: { name: "private/guessed.md", file: "private/guessed.md" } },
+        files,
+      });
+      const run = await (api === "generate" ? generateHarness(f.turn) : streamHarness(f.turn).finished);
+      expect(run.status).toBe("completed");
+      const calls = api === "generate" ? f.model.doGenerateCalls : f.model.doStreamCalls;
+      expect(calls[0]?.prompt).toContainEqual(expect.objectContaining({
+        role: "system", content: expect.stringContaining('"name":"one"'),
+      }));
+      expect(calls[0]?.prompt).toContainEqual(expect.objectContaining({
+        role: "system", content: expect.stringContaining('"name":"two"'),
+      }));
+      const errors = calls[1]?.prompt.flatMap(message => message.role === "tool" ? message.content : []);
+      const generic = "The installed code snapshot tool was unavailable or unauthorized.";
+      const expected = scenario.denySkillDisclosure ? `HarnessInputError: ${generic}`
+        : "SnapshotSkillLookupError: Unknown snapshot skill. Available skills are one, two.";
+      expect(errors).toEqual([expect.objectContaining({
+        toolName: "load_skill", output: { type: "error-text", value: expected },
+      })]);
+      expect(f.events.filter(event => event.type === "harness.snapshot.file_opened")).toEqual([]);
+      expect(f.events.filter(event => event.type === "harness.snapshot.tool_effect" && event.metadata?.tool === "load_skill")
+        .map(event => event.metadata?.outcome)).toEqual(["attempted", "uncertain"]);
+      const failure = f.events.find(event => event.type === "harness.tool_call.failed");
+      expect(failure?.metadata?.error).toMatchObject({
+        message: scenario.denySkillDisclosure ? generic : "Unknown snapshot skill.",
+      });
     }));
 });
 

@@ -159,7 +159,7 @@ async function cleanGaps(
         .replace(/[\p{L}\p{N}_.+%-]+@[\p{L}\p{N}.-]+\.[\p{L}\p{N}-]+/gu, "[email]")
         .replace(/(["'])(?:[A-Za-z]:[\\/]|\\\\|~?\/)[^"']+\1/g, "[path]")
         .replace(/(^|[\s(["'=])(?:[A-Za-z]:[\\/]|\\\\|~?\/)[^\s<>"')]+/g, "$1[path]")
-        .replace(/\b(?:ldbm_|ldbak_|ldb_)[A-Za-z0-9_-]+/gi, "[redacted]")
+        .replace(/\b(?:ldbm_|ldbak_|ldbgk_|ldb_)[A-Za-z0-9_-]+/gi, "[redacted]")
         .replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b[0-9a-f]{32,}\b/gi, "[redacted]")
         .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "[link]");
       // Drop suspicious residual syntax rather than showing ambiguous references or code snippets.

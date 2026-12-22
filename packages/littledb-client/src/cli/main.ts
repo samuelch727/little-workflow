@@ -7,6 +7,7 @@ import { withEnvironmentProxy } from "./proxy.js";
 import { approvalUsage, isApprovalCommand, rolloutApprovalUsage, runApprovalCommand, runRolloutApprovalCommand } from "./approvals.js";
 import { administrationUsage, isAdministrationCommand, runAdministration, runWorkflowGraph } from "./administration.js";
 import { apiUsage, runApi } from "./api.js";
+import { gatewayKeysUsage, runGatewayKeys } from "./gateway-keys.js";
 import { applyChecks, checksProjectKey, checksUsage, runChecks } from "./checks.js";
 import { hasCheckFiles, readCheckFiles } from "./checks-files.js";
 import { codeEditingUsage, runCodeEditing } from "./code-editing.js";
@@ -75,6 +76,7 @@ import {
   parseWebhookCallbackHosts,
   type AgentEmailSettings,
   type AgentLimits,
+  type AgentLimitsPatch,
   type AgentRetention,
   type EndUserDeletion,
   type EndUserExport,
@@ -129,7 +131,7 @@ const chatUsage = "chat <agent|url> [--branch <b>] [--file <path> ...] [--params
 
 const help = (legacy: boolean) => `littledb: sign in, deploy agents and send runs to LittleDB${legacy ? "" : "\n  --version"}
   login [--url <LittleDB>] [--project <slug>] [--key <management-key>]
-  logout | whoami${legacy ? "" : `\n  ${apiUsage}\n  ${approvalUsage.join("\n  ")}\n  ${administrationUsage.join("\n  ")}\n  ${memoryUsage.join("\n  ")}\n  ${organizationMemoryUsage.join("\n  ")}\n  ${skillUsage.join("\n  ")}`}
+  logout | whoami${legacy ? "" : `\n  ${apiUsage}\n  ${approvalUsage.join("\n  ")}\n  ${administrationUsage.join("\n  ")}\n  ${gatewayKeysUsage.join("\n  ")}\n  ${memoryUsage.join("\n  ")}\n  ${organizationMemoryUsage.join("\n  ")}\n  ${skillUsage.join("\n  ")}`}
   deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key]${legacy ? "" : " [--checks]"}${legacy ? "" : `\n  ${checksUsage}`}
   pull <agent> [dir] [--force]${legacy ? "" : `\n  pull <workflow> [dir] --workflow [--types] [--force]\n  ${workflowsUsage.join("\n  ")}\n  ${shapesUsage}\n  ${shapeCheckUsage}`}
   build [folder] [--out <file>]${legacy ? "" : `\n  ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}`}
@@ -848,6 +850,10 @@ async function runMain(
   }
   if (!legacy && isAdministrationCommand(argv[0])) {
     return runAdministration(argv[0], argv.slice(1), line => { process.stdout.write(`${line}\n`); });
+  }
+  if (!legacy && argv[0] === "gateway-keys") {
+    // The command validates the create response before printing the one-time credential.
+    return runGatewayKeys(argv.slice(1), line => { process.stdout.write(`${line}\n`); });
   }
   if (!legacy && argv[0] === "workflows" && argv[1] === "graph") {
     return runWorkflowGraph(argv.slice(2), line => { process.stdout.write(`${line}\n`); });
@@ -2258,7 +2264,7 @@ async function runMain(
         "max-steps": "maxSteps",
         "compute-seconds-per-user-per-day": "computeSecondsPerUserPerDay",
       };
-      const values: Record<string, number> = {};
+      const values: Record<string, number | null> = {};
       for (const [flag, value] of Object.entries(flags)) {
         if (["url", "key", "project"].includes(flag)) continue;
         const field = fields[flag];
@@ -2266,9 +2272,9 @@ async function runMain(
           throw new CliError(
             `Unknown limits flag --${flag}. See littledb help.`,
           );
-        values[field] = Number(value);
+        values[field] = field === "maxSteps" && value === "none" ? null : Number(value);
       }
-      let patch: Partial<AgentLimits>;
+      let patch: AgentLimitsPatch;
       try {
         patch = parseAgentLimits(values);
       } catch (error) {

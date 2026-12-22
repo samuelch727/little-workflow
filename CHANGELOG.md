@@ -117,6 +117,40 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.12] - 2026-12-22
+
+### Breaking
+
+#### LittleDB CLI
+
+- `memory documents add` and `replace` require a saved terminal sign-in and
+  browser approval. They no longer accept `LITTLEDB_API_KEY` or
+  `LITTLEDB_SESSION_TOKEN`. They need a LittleDB service with document upload
+  approval, which hosted LittleDB gets in its next update.
+
+### LittleDB CLI
+
+- `gateway-keys create --label <name>`, `gateway-keys list` and
+  `gateway-keys revoke <id>` manage keys that can only call models on the
+  project's credits. `create` prints the gateway URL and the key once.
+- `limits <agent> --max-steps none` and
+  `settings set <agent> --limits '{"maxSteps":null}'` clear a hosted agent's
+  stored step limit.
+
+### Little Harness
+
+- A local tool that fails in a chat with an attached file reports its own
+  error. Before, it showed as "The attachment model request failed."
+- When an agent has no skills, `load_skill` tells the model to answer without
+  one. An unknown skill name lists the skills already offered, where the
+  installed disclosure policy allows it.
+
+### Examples
+
+- `recipes/openui-dashboards` shows an HR team asking an agent for a dashboard
+  and getting a live one drawn with OpenUI. It runs without keys on a stand-in
+  model, or on DeepSeek with a key.
+
 ## [0.2.0-alpha.11] - 2026-12-22
 
 ### Little Stack Create

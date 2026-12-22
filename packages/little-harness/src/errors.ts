@@ -67,6 +67,18 @@ export class HarnessInputError extends LittleHarnessError {
   }
 }
 
+export class SnapshotSkillLookupError extends HarnessInputError {
+  static readonly errorName = "SnapshotSkillLookupError";
+  static readonly genericMessage = "Unknown snapshot skill.";
+
+  constructor(names: readonly string[]) {
+    super(names.length
+      ? `${SnapshotSkillLookupError.genericMessage} Available skills are ${names.join(", ")}.`
+      : "This agent has no skills, so load_skill can't open anything. Answer without it.");
+    this.name = SnapshotSkillLookupError.errorName;
+  }
+}
+
 export class HarnessParamsRefreshUnavailableError extends LittleHarnessError {
   declare readonly code: "params_refresh_unavailable";
 

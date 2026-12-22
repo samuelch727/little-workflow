@@ -24,7 +24,7 @@ export function safeMessage(value: unknown, secrets: readonly string[] = []): st
       url.replace(/^([a-z][a-z\d+.-]*%3a%2f%2f).*(%40|@)/i, "$1***$2"),
     )
     .replace(
-      /(?<![A-Za-z0-9_-])(?:ldbm_|ldbak_|ldb_)[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+      /(?<![A-Za-z0-9_-])(?:ldbm_|ldbak_|ldbgk_|ldb_)[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
       "[redacted]",
     )
     .replace(/\blut[1345]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]");

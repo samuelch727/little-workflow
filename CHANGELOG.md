@@ -117,6 +117,19 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.11] - 2026-12-22
+
+### Little Stack Create
+
+- The `company-data` template sends the whole chat, so follow-up questions keep
+  their context. Before, only the newest question reached the model.
+- The `company-data` template answers with its gateway model when a connected
+  app can't reach LittleDB. Before, it answered with the stand-in model's canned
+  text.
+- The `document-intake` template signs in with plain
+  `littledb login --project`, with no address. The unfinished README sections
+  in `document-intake` and `company-data` are gone.
+
 ## [0.2.0-alpha.10] - 2026-12-22
 
 ### Breaking

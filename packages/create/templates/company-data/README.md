@@ -74,10 +74,9 @@ The worker returns `right_answer` and `stayed_in_bounds`. The watch-only judge c
 that figures say which period and scope they cover. The project's policy controls
 when a person must approve an experiment-backed change.
 
-## What you should see
+## After a new version is approved
 
-The review thread will fill in this section from a live test-project run. An
-approved prompt version reaches a new chat on the next resolve, subject to the
+An approved prompt version reaches a new chat on the next resolve, subject to the
 resolve cache. No deployment is needed.
 
 ## Next

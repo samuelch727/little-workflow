@@ -29,13 +29,15 @@ is running.
 Use a fresh project and keep every run, case and practice session fictional.
 Get the project slug, API URL and approved Agents gateway URL from LittleDB.
 
-1. Sign in with the project's owner account using the terminal sign-in. Set
-   `LITTLEDB_URL` and `LITTLEDB_PROJECT` in this shell to the selected origin
-   and project slug.
+1. Set `LITTLEDB_PROJECT` in this shell to the project slug, then sign in with
+   the project's owner account.
 
    ```sh
-   littledb login --url "$LITTLEDB_URL" --project "$LITTLEDB_PROJECT"
+   littledb login --project "$LITTLEDB_PROJECT"
    ```
+
+   This signs in at https://app.littledb.dev. If your LittleDB is at another
+   address, set `LITTLEDB_URL` first.
 
 2. Copy `.env.example` to `.env.local` and set the API URL and the project's
    **ingest + read** key there. Add its HTTPS Agents gateway URL ending in
@@ -96,8 +98,3 @@ write day first, so the example Velo Parts invoice dated `03/04/2026` is booked
 as 4 March when the supplier meant 3 April. The invoice letterhead carries the
 supplier's country. The worker grades the full record and booking status with
 code, including the date.
-
-## What you should see
-
-The review team will fill in this section after the staging proof records the
-proposal, experiment, decision and resulting version.

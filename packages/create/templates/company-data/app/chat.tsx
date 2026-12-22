@@ -18,7 +18,13 @@ import { Chart } from "./chart";
 import { chartTiles } from "./chart-tiles";
 import { Feedback } from "./feedback";
 
-const transport = new DefaultChatTransport({ api: "/api/chat" });
+const transport = new DefaultChatTransport({
+  api: "/api/chat",
+  prepareSendMessagesRequest: ({ id, messages }) => ({
+    body: { id, messages: messages.map(({ id, role, parts }) => ({ id, role,
+      parts: parts.filter(part => part.type === "text").map(({ type, text }) => ({ type, text })) })) },
+  }),
+});
 
 export function Chat({ chatId, name, suggestions, offline }: { chatId: string; name: string; suggestions: string[]; offline: boolean }) {
   // The page makes a new id on every render. Keep the first one for this chat.

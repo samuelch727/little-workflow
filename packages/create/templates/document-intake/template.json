@@ -17,7 +17,7 @@
   "firstRun": [
     "npm test",
     "npm run intake -- world/inbox/inv-0007.txt",
-    "littledb login --url \"$LITTLEDB_URL\" --project \"$LITTLEDB_PROJECT\"",
+    "littledb login --project \"$LITTLEDB_PROJECT\"",
     "npm run register",
     "LITTLEDB_API_KEY=\"$LITTLEDB_CHECKS_KEY\" littledb checks apply workflows/intake --project \"$LITTLEDB_PROJECT\"",
     "littledb api PATCH /v1/subjects/workflow:intake --project \"$LITTLEDB_PROJECT\" --data '{\"policy\":{\"gates\":{\"scores\":[\"correct\"]}}}'",

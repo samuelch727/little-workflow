@@ -18,8 +18,8 @@ export async function modelSet(offline: boolean): Promise<IntakeModels> {
   }
 
   const root = process.env.LITTLEDB_GATEWAY_URL;
-  const apiKey = process.env.LITTLEDB_GATEWAY_KEY ?? process.env.LITTLEDB_API_KEY;
-  if (!root || !apiKey) throw new Error("Set LITTLEDB_GATEWAY_URL and the project gateway key before running connected.");
+  const apiKey = process.env.LITTLEDB_GATEWAY_KEY;
+  if (!root || !apiKey) throw new Error("Set LITTLEDB_GATEWAY_URL and LITTLEDB_GATEWAY_KEY. `npx littledb gateway-keys create --label intake` prints both.");
   const url = new URL(root);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
       url.pathname.replace(/\/$/u, "") !== "/v1/gateway") {

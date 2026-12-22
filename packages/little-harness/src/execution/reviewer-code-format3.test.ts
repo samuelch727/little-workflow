@@ -60,6 +60,7 @@ const request = {
 type FixtureOptions = {
   subprocess?: boolean;
   tools?: boolean;
+  explicit?: { answerAt: number | undefined };
   revoke?: boolean;
   fixtureCode?: CodeModuleExport;
   wallMs?: number;
@@ -79,7 +80,9 @@ async function fixture(dir: string, options: FixtureOptions = {}) {
     ...(options.needsApproval ? { needsApproval: true } : {}),
   });
   let allowRead = true;
-  const turnLimits = { maxSteps: 20, ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }) };
+  const turnLimits = { ...(options.explicit ? {
+    accounting: "logical-turn" as const, maxCostUsd: 0.1, price: () => 0, subAgentMaxCostUsd: () => 0.01,
+  } : { maxSteps: 20 }), ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }) };
   const outside = tool({ inputSchema: z.null(), execute: async () => "outside" });
   const complete = vi.fn();
   const open = vi.fn<ReviewerCodeAgentAuthority["open"]>(async invocation => ({
@@ -107,14 +110,16 @@ async function fixture(dir: string, options: FixtureOptions = {}) {
   }));
   let live = true;
   const close = vi.fn();
+  let steps = 0;
   const model = new MockLanguageModelV3({
     modelId: "synthetic-format-3",
     doGenerate: async ({ prompt }) => {
-      const continued = prompt.some(message => message.role === "tool");
+      const step = ++steps;
+      const continued = options.explicit ? options.explicit.answerAt === step : prompt.some(message => message.role === "tool");
       if (!options.tools) throw new Error("A format 3 flow must replace the model loop.");
       return {
         content: continued ? [{ type: "text", text: "Done." }]
-          : [{ type: "tool-call", toolCallId: "inventory/1", toolName: "review_inventory", input: "{}" }],
+          : [{ type: "tool-call", toolCallId: `inventory/${step}`, toolName: "review_inventory", input: "{}" }],
         finishReason: { unified: continued ? "stop" : "tool-calls", raw: undefined },
         warnings: [], usage: inventoryUsage,
       };
@@ -124,6 +129,7 @@ async function fixture(dir: string, options: FixtureOptions = {}) {
   const project = vi.fn((_invocation, draft: Json) => draft);
   const registry = await createHarnessSnapshotRegistry({
     runtime: hash, turnLimits,
+    ...(options.explicit ? { stepPolicy: "explicit", accounting: hash } : {}),
     tools: {
       read_inventory: { tool: raw, implementationHash: hash, effect: "read" },
       outside: { tool: outside, implementationHash: hash, effect: "read" },
@@ -265,6 +271,28 @@ it("routes format 3 code tools through the same invocation authority", () =>
     }));
     expect(f.read).toHaveBeenCalledOnce();
     expect(f.close).toHaveBeenCalledOnce();
+  }));
+
+it.each([
+  { settings: 2, toolBudget: undefined, answerAt: undefined, expectedInvocations: 2 },
+  { settings: 2, toolBudget: undefined, answerAt: 2, expectedInvocations: 1 },
+  { settings: undefined, toolBudget: 1, answerAt: undefined, expectedInvocations: 1 },
+  { settings: undefined, toolBudget: 1, answerAt: 3, expectedInvocations: 1 },
+])("settles explicit Format 3 with Settings $settings, tool budget $toolBudget and natural answer at $answerAt", options =>
+  withTempDir(async dir => {
+    const read: CodeModuleExport = () => "Synthetic inventory.";
+    const f = await fixture(dir, { tools: true, explicit: { answerAt: options.answerAt }, fixtureCode: read,
+      ...(options.toolBudget === undefined ? {} : { budget: { maxToolCallsPerTurn: options.toolBudget } }) });
+    if (options.settings !== undefined) f.harness.config.host.snapshotSettingsStepLimit = options.settings;
+    const executionSnapshot = await admitEntry(f, read, true);
+    const result = await generateHarness({ harness: f.harness, executionSnapshot, prompt: "Read inventory." });
+    expect(result.status).toBe("completed");
+    expect(f.open).toHaveBeenCalledTimes(options.expectedInvocations);
+    if (options.answerAt !== undefined) expect(result).toMatchObject({ text: "Done." });
+    if (options.answerAt !== undefined || options.settings === undefined) expect(result).not.toHaveProperty("snapshotSettingsStepLimit");
+    else expect(result).toHaveProperty("snapshotSettingsStepLimit", options.settings);
+    if (options.answerAt !== undefined || options.toolBudget === undefined) expect(result).not.toHaveProperty("snapshotToolCallLimit");
+    else expect(result).toHaveProperty("snapshotToolCallLimit", options.toolBudget);
   }));
 
 it("withholds the draft after live authority revokes and closes the invocation", () =>

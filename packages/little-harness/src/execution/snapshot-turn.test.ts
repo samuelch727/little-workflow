@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { describe, expect, it, vi } from "vitest";
 import { tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
@@ -21,32 +22,44 @@ async function fixture(
   dir: string,
   hook?: { slot: "prepareStep" | "compaction" | "turnLimits" | "stopWhen"; output: unknown },
   ownerLimits = { maxSteps: 4 } as NonNullable<HarnessAgentOptions["turnLimits"]>,
+  script?: { explicit?: boolean; answerAt?: number; batch?: number; toolLimit?: number; workflowStepLimit?: number;
+    matchingError?: boolean; beforeDispatch?: () => Promise<unknown> },
 ) {
   const seen: unknown[] = [];
   const effects: unknown[] = [];
   let revoked = false;
+  const respond = () => {
+    const answer = script === undefined || seen.length === script.answerAt;
+    const content = answer ? [{ type: "text" as const, text: "ok" }] : Array.from({ length: script.batch ?? 1 }, (_, i) => ({
+      type: "tool-call" as const, toolCallId: `call_${seen.length}_${i}`, toolName: "read", input: '{"id":"fixture"}',
+    }));
+    return { content, finishReason: answer ? { unified: "stop" as const, raw: "stop" }
+      : { unified: "tool-calls" as const, raw: "tool-calls" } };
+  };
   const model = new MockLanguageModelV3({
     provider: "test",
     modelId: "snapshots",
     doGenerate: async (input) => {
       seen.push(input);
-      return {
-        content: [{ type: "text", text: "ok" }],
-        finishReason: { unified: "stop", raw: "stop" },
-        usage,
-        warnings: [],
-      };
+      return { ...respond(), usage, warnings: [] };
     },
     doStream: async (input) => {
+      await script?.beforeDispatch?.();
       seen.push(input);
+      const response = respond();
       return {
         stream: new ReadableStream({
           start(c) {
             c.enqueue({ type: "stream-start", warnings: [] });
-            c.enqueue({ type: "text-start", id: "t" });
-            c.enqueue({ type: "text-delta", id: "t", delta: "ok" });
-            c.enqueue({ type: "text-end", id: "t" });
-            c.enqueue({ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage });
+            for (const part of response.content) {
+              if (part.type === "tool-call") c.enqueue(part);
+              else {
+                c.enqueue({ type: "text-start", id: "t" });
+                c.enqueue({ type: "text-delta", id: "t", delta: part.text });
+                c.enqueue({ type: "text-end", id: "t" });
+              }
+            }
+            c.enqueue({ type: "finish", finishReason: response.finishReason, usage });
             c.close();
           },
         }),
@@ -58,6 +71,7 @@ async function fixture(
     inputSchema: z.object({ id: z.string() }).strict(),
     execute: async (input) => {
       effects.push(input);
+      if (script?.matchingError) throw new Error("The turn's tool-call budget is spent.");
       return { found: true };
     },
   });
@@ -65,6 +79,7 @@ async function fixture(
   const registry = await createHarnessSnapshotRegistry({
     runtime: hash,
     turnLimits: ownerLimits,
+    ...(script?.explicit ? { stepPolicy: "explicit", ...(script.workflowStepLimit === undefined ? {} : { workflowStepLimit: script.workflowStepLimit }) } : {}),
     ...(ownerLimits.price === undefined ? {} : { accounting: digest("fixture price") }),
     tools: { read: { tool: read, implementationHash: hash, effect: "read" } },
     ...(hook
@@ -120,7 +135,8 @@ async function fixture(
     tools,
     executionRegistry: registry,
     runtime: { bash: false },
-    turnLimits: ownerLimits,
+    ...(Object.keys(ownerLimits).length === 0 ? {} : { turnLimits: ownerLimits }),
+    ...(script?.toolLimit === undefined ? {} : { workflowBudgets: { maxToolCallsPerTurn: script.toolLimit } }),
     onEvent: (event) => {
       events.push(event);
     },
@@ -139,6 +155,112 @@ async function fixture(
   };
 }
 describe("snapshot execution boundary", () => {
+  it.each([false, true])("keeps the post-call dollar stop after step 20 with unknown pricing: %s", unknown =>
+    withTempDir(async dir => {
+      let priced = 0;
+      const f = await fixture(dir, undefined, {
+        accounting: "logical-turn", maxCostUsd: 20.5 / 1024,
+        price: () => ++priced === 21 && unknown ? NaN : 1 / 1024,
+      }, { explicit: true });
+      const sessionId = "post-call";
+      const runId = "fixture";
+      const result = streamHarness({
+        harness: f.harness, session: sessionId, runId, prompt: "Hi", executionSnapshot: await f.snapshot("priced"),
+      });
+      await expect(result.finished).rejects.toMatchObject({ name: unknown ? "BudgetStateUnavailable" : "CostLimitExceeded" });
+      expect(f.seen).toHaveLength(21);
+      const ledger = f.harness.config.host.durable!.turnBudgets!;
+      const state = await ledger.inspect({ version: "lh.turn-budget.v1", sessionId, originRunId: runId });
+      expect(state).toMatchObject({ steps: 21, caps: { maxSteps: null, maxCostUsd: 20.5 / 1024 }, costUsd: (unknown ? 20 : 21) / 1024 });
+      expect(state.receipts.at(-1)?.state).toBe(unknown ? "reserved" : "settled");
+    }));
+
+  it("keeps the credit hold before dispatch when the next call would cross the dollar cap", () =>
+    withTempDir(async dir => {
+      const scope = new AsyncLocalStorage<(upper: number) => Promise<string>>();
+      const f = await fixture(dir, undefined, { accounting: "logical-turn", maxCostUsd: 0.0205, price: () => 0.001 }, {
+        explicit: true, beforeDispatch: () => scope.getStore()!(1000),
+      });
+      f.harness.config.host.modelBilling = () => ({
+        run: (reserve, send) => scope.run(reserve, send), rejection: () => undefined, confirmedDebit: async () => 1000,
+      });
+      const sessionId = "bounded";
+      const runId = "fixture";
+      const result = streamHarness({
+        harness: f.harness, session: sessionId, runId, prompt: "Hi", executionSnapshot: await f.snapshot("credits"),
+      });
+      await expect(result.finished).rejects.toMatchObject({ name: "CostLimitExceeded" });
+      expect(f.seen).toHaveLength(20);
+      const state = await f.harness.config.host.durable!.turnBudgets!.inspect({ version: "lh.turn-budget.v1", sessionId, originRunId: runId });
+      expect(state).toMatchObject({ steps: 20, caps: { maxSteps: null, maxCostUsd: 0.0205 } });
+      expect(state.receipts).toEqual(Array.from({ length: 20 }, () => expect.objectContaining({ state: "settled", debitMicros: 1000 })));
+    }));
+
+  it("keeps legacy and standalone defaults and verifies a new installation separately", () =>
+    withTempDir(async dir => {
+      const legacy = await fixture(dir, undefined, {}, { answerAt: 23 });
+      const fresh = await fixture(dir, undefined, {}, { explicit: true, answerAt: 23 });
+      const a = await legacy.snapshot("policy");
+      const b = await fresh.snapshot("policy");
+      expect(legacy.registry.ownerLimits.maxSteps).toBe(20);
+      expect(fresh.registry.ownerLimits.maxSteps).toBeUndefined();
+      expect(a.pins.runtime).not.toBe(b.pins.runtime);
+      expect(a.executionHash).not.toBe(b.executionHash);
+      await expect(legacy.registry.verify(b, legacy.model)).rejects.toThrow(/pin/i);
+      await expect(fresh.registry.verify(a, fresh.model)).rejects.toThrow(/pin/i);
+      await expect(streamHarness({ harness: legacy.harness, session: "legacy", prompt: "Hi", executionSnapshot: a }).finished)
+        .rejects.toMatchObject({ name: "StepLimitExceeded" });
+      expect(legacy.seen).toHaveLength(20);
+      await expect(generateHarness({ harness: fresh.harness, session: "explicit", prompt: "Hi", executionSnapshot: b }))
+        .resolves.toMatchObject({ status: "completed", text: "ok" });
+      expect(fresh.seen).toHaveLength(23);
+      const standalone = await fixture(dir, undefined, {}, { answerAt: 23 });
+      await expect(streamHarness({ harness: standalone.harness, session: "standalone", prompt: "Hi" }).finished)
+        .resolves.toMatchObject({ status: "completed", stopReason: "step-limit" });
+      expect(standalone.seen).toHaveLength(20);
+    }));
+
+  it("preserves an explicit developer hard ceiling above the inherited default", () =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, undefined, { maxSteps: 24 }, { explicit: true });
+      await expect(streamHarness({ harness: f.harness, session: "hard", prompt: "Hi", executionSnapshot: await f.snapshot("policy") }).finished)
+        .rejects.toMatchObject({ name: "StepLimitExceeded", details: { maxSteps: 24 } });
+      expect(f.seen).toHaveLength(24);
+    }));
+
+  it("preserves an authored workflow step ceiling", () =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, undefined, {}, { explicit: true, workflowStepLimit: 3 });
+      await expect(streamHarness({ harness: f.harness, session: "workflow", prompt: "Hi", executionSnapshot: await f.snapshot("policy") }).finished)
+        .resolves.toMatchObject({ status: "completed", stopReason: "step-limit" });
+      expect(f.seen).toHaveLength(3);
+    }));
+
+  it.each([
+    { mode: "stream", toolLimit: undefined, expected: 100 },
+    { mode: "generate", toolLimit: 300, expected: 300 },
+  ] as const)("completes repeated tool requests with budget $expected in $mode", ({ mode, toolLimit, expected }) =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, undefined, {}, { explicit: true, batch: 10, ...(toolLimit === undefined ? {} : { toolLimit }) });
+      const run = { harness: f.harness, session: "budget", prompt: "Hi", executionSnapshot: await f.snapshot("policy") };
+      const outcome = mode === "stream" ? await streamHarness(run).finished : await generateHarness(run);
+      expect(outcome).toMatchObject({ status: "completed", stopReason: "stop-condition", snapshotToolCallLimit: expected });
+      expect(f.effects).toHaveLength(expected);
+      expect(f.seen).toHaveLength(expected / 10 + 2);
+      expect(f.events.filter(event => event.type === "harness.session.failed")).toEqual([]);
+    }));
+
+  it.each([false, true])("lets a model answer and ignores unbranded matching errors: %s", matchingError =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, undefined, {}, { explicit: true, toolLimit: matchingError ? 100 : 1, matchingError, answerAt: 3 });
+      const options = { harness: f.harness, session: "answer", prompt: "Hi", executionSnapshot: await f.snapshot("policy") };
+      const result = streamHarness(options);
+      expect(await result.text).toBe("ok");
+      expect(await result.finished).not.toHaveProperty("snapshotToolCallLimit");
+      expect(f.seen).toHaveLength(3);
+      expect(f.effects).toHaveLength(matchingError ? 2 : 1);
+    }));
+
   it("refuses chat attachments on execution snapshots before downloading or invoking the model", async () =>
     withTempDir(async dir => {
       const f = await fixture(dir);

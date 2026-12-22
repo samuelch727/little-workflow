@@ -33,55 +33,70 @@ February through April. The bootstrap instructions omit that convention, so the
 assistant can return a plausible answer for January through March. The role checks
 stay in code when a revised prompt reaches the server.
 
-## Connect a dedicated LittleDB test project
+## Connect LittleDB
 
-1. Copy `.env.example` to `.env.local`. Set `LITTLEDB_URL` and the test project's
-   server `LITTLEDB_API_KEY` with `ingest` and `read` access. Ingest also permits feedback. For a
-   credit-backed DeepSeek model, set `COMPANY_DATA_GATEWAY_URL` to the agents
-   service's base ending in `/v1/gateway` and `COMPANY_DATA_GATEWAY_KEY` to the
-   test project's agents key. Keep all of these on the server. Enable an available
-   reviewer model connection for that project. Restart the Next.js server and
-   ask one question to register `harness:data-assistant`.
-2. Sign the CLI in to that test project. Apply the files using a separate project
-   key with `read` and `write` in the shell. Confirm the imported expected answers
-   in the browser. The server key in `.env.local` stays scoped to serving the demo.
-3. Sign the terminal in as the project's owner (`littledb login`, approved by
-   the owner), then set the subject's worker score as the gate. Only an owner can
-   change which scores gate a subject: an admin sign-in or a management key gets
-   `owner_required`. This sets the policy override on this new subject. The
-   project policy supplies the other settings.
+Use a fresh project. Set `LITTLEDB_PROJECT` in this shell to its slug.
+
+1. Sign in, then make a key for the model. The second command prints a gateway
+   URL and the key, once.
 
    ```sh
-   npm exec -- littledb checks apply agents/data-assistant
-   npm exec -- littledb api PATCH /v1/subjects/harness:data-assistant --data '{"policy":{"gates":{"scores":["right_answer"]}}}'
+   npx littledb login --project "$LITTLEDB_PROJECT"
+   npx littledb gateway-keys create --label "Company data" --project "$LITTLEDB_PROJECT"
    ```
 
-   `littledb checks apply agents/data-assistant --dry-run` validates the files
-   and compares them with the test project using read-only requests. Add
-   `--guardrails` to an apply to request compiled drafts for review
-   and optional saving in the app.
-4. Run `npm run worker` in a second terminal from this folder. It reads the same
-   `.env.local` as Next.js and polls LittleDB outbound. Baseline and candidate runs
-   use the local tools and the fictional staff context from each case. Keep it
-   running while LittleDB tests the candidate. Stop it with Ctrl+C.
-5. Run `npm run practice` against the authorized test project. It generates
-   synthetic chats and feedback for the fixed scenarios. Negative feedback only
-   triggers a review on eligible traces, with an available reviewer model and
-   automatic work allowed by the project. The same command runs locally when
-   the service URL is unset. Practice records are kept under `.littledb-practice`.
+   Sign-in is at https://app.littledb.dev. If your LittleDB is at another address,
+   set `LITTLEDB_URL` first. Model calls spend your LittleDB credits, and a gateway
+   key has no limit of its own. `npx littledb credits` shows your caps, and
+   `npx littledb credits caps --project-month 5` stops each project at $5 a month.
 
-The worker returns `right_answer` and `stayed_in_bounds`. The watch-only judge checks
-that figures say which period and scope they cover. The project's policy controls
-when a person must approve an experiment-backed change.
+2. Copy `.env.example` to `.env.local`. Fill in the gateway URL and key, your
+   LittleDB address, and a project API key with **ingest + read** from Settings,
+   API keys. Start `npm run dev` again and ask one question, so LittleDB learns
+   about the assistant. All four stay on the server.
 
-## After a new version is approved
+3. Import the test questions and their expected answers. Set `LITTLEDB_CHECKS_KEY`
+   in your shell to a second API key with **read + write**, and keep it out of
+   `.env.local`.
 
-An approved prompt version reaches a new chat on the next resolve, subject to the
-resolve cache. No deployment is needed.
+   ```sh
+   LITTLEDB_API_KEY="$LITTLEDB_CHECKS_KEY" npx littledb checks apply agents/data-assistant --project "$LITTLEDB_PROJECT"
+   ```
+
+   Open the link it prints and approve the expected answers before you go on. Add
+   `--dry-run` to compare without changing anything, or `--guardrails` to also
+   draft the guardrails for review in the app.
+
+4. In a second terminal, run `npm run worker` and leave it running. LittleDB sends
+   it the test questions, and it answers them with the local tools as the staff
+   member named in each one. Stop it with Ctrl+C when the experiment is done.
+
+5. Run `npm run practice`. It plays 30 made-up chats and gives each a thumbs up or
+   down. Enough thumbs down start a review. Records are kept in
+   `.littledb-practice`.
+
+The worker returns `right_answer` and `stayed_in_bounds`, and a new version may not
+do worse on either. An AI judge also checks that figures say which period and scope
+they cover. Its score is only shown.
+
+## What you should see
+
+This is what happened on a fresh staging project on 22 December 2026, with DeepSeek Flash for the assistant, the reviewer and the judge.
+
+1. **Practice.** `npm run practice` played 30 chats in about six minutes: 17 thumbs up and 13 thumbs down. Twelve of the downs were quarters or fiscal years counted from January.
+2. **Issue.** The review started by itself after about ten thumbs down. Two minutes later it opened *Q1 and FY figures use calendar quarters, not Pebble Bikes' 1 February fiscal year*.
+3. **Proposal.** *Use Pebble Bikes' 1 February fiscal year for quarters and FY figures*. Version 2 adds the fiscal calendar to the instructions and leaves the rest alone.
+4. **Experiment.** LittleDB asked both versions 15 held-back questions through your worker, 30 runs in about seven minutes. `right_answer` went from 0.67 to 1.00: the five quarter and fiscal year questions went from wrong to right. `stayed_in_bounds` stayed at 1.00. Version 2 cost 1.09 times as much per run and took 1.04 times as long.
+5. **Decision.** A person read the change and approved it with `npx littledb proposals approve <proposal id>`. You can also approve it on the proposal's page.
+6. **Check.** Asked as Mina Rim to "Chart revenue by month for Q1 2026", version 1 drew January to March. Version 2 draws February to April, in the next new chat and with no change to the code.
+
+From the first practice chat to a tested version 2 took about 12 minutes. The whole loop cost about $0.11 in model calls: practice $0.04, reviewer $0.03, experiment $0.03 and judge $0.01.
+
+Your numbers will differ. A real model is not the same on every run, and the reviewer may word the issue and the fix in its own way.
 
 ## Next
 
-Use `littledb memory layers starter` to draft the Personal, Team and Company
+Use `npx littledb memory layers starter` to draft the Personal, Team and Company
 layers, then attach the intended layers to `data-assistant` in the project's Memory
 tab. The server already supplies person and team keys and looks up roles in the
 local staff table. The keyless demo works before any layer is attached.

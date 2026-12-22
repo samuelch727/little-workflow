@@ -1,9 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { StopCondition } from "ai";
 import type { HarnessWarning, HarnessWorkflowBudgets } from "../types.js";
+import { parkedThisStep } from "./park-resume.js";
 
 const TOOL_BUDGET = Symbol("Harness turn tool budget");
 type Frame = { gate: ToolBudget; children: Semaphore; signal: AbortSignal };
 const execution = new AsyncLocalStorage<Frame>();
+const modelRefusals = new WeakMap<Error, string>();
 
 class Semaphore {
   private active = 0;
@@ -46,10 +49,11 @@ class ToolBudget {
   constructor(private readonly budgets: HarnessWorkflowBudgets, private readonly warnings: HarnessWarning[]) {
     this.slots = new Semaphore(budgets.maxConcurrentToolCalls);
   }
-  async run<T>(name: string, signal: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  async run<T>(name: string, signal: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>, modelToolCallId?: string): Promise<T> {
     signal?.throwIfAborted();
     if (++this.calls > this.budgets.maxToolCallsPerTurn) {
       const error = new Error("The turn's tool-call budget is spent.");
+      if (modelToolCallId !== undefined) modelRefusals.set(error, modelToolCallId);
       this.warn(name, error.message, "maxToolCallsPerTurn");
       throw error;
     }
@@ -109,9 +113,28 @@ export function inheritTurnToolBudget(context: object) {
   return gate === undefined ? {} : { [TOOL_BUDGET]: gate };
 }
 
-export function executeWithToolBudget<T>(context: object, name: string, signal: AbortSignal | undefined, invoke: (signal: AbortSignal | undefined) => Promise<T>): Promise<T> {
+export function executeWithToolBudget<T>(context: object, name: string, signal: AbortSignal | undefined,
+  invoke: (signal: AbortSignal | undefined) => Promise<T>, modelToolCallId?: string): Promise<T> {
   const gate = (context as { [TOOL_BUDGET]?: ToolBudget })[TOOL_BUDGET];
-  return gate ? gate.run(name, signal, invoke) : invoke(signal);
+  return gate ? gate.run(name, signal, invoke, modelToolCallId) : invoke(signal);
+}
+
+/** A refused model step gets a follow-up. Only direct refusals from the budget count. */
+export function snapshotToolBudgetStop(maxToolCalls: number) {
+  let exhausted: number | undefined;
+  const stopWhen: StopCondition<any> = (event) => {
+    const { steps } = event;
+    const previous = steps.at(-2);
+    if (!steps.at(-1)?.toolCalls.length || !previous?.toolCalls.length || parkedThisStep(event)) return false;
+    const refused = new Set(previous.content.flatMap(part =>
+      part.type === "tool-error" && part.error instanceof Error && modelRefusals.get(part.error) === part.toolCallId
+        ? [part.toolCallId] : [],
+    ));
+    if (!previous.toolCalls.every(call => !call.providerExecuted && refused.has(call.toolCallId))) return false;
+    exhausted = maxToolCalls;
+    return true;
+  };
+  return { stopWhen, exhausted: () => exhausted };
 }
 
 /** Preserve the execution signal as well as the turn signal, even without a budget gate. */

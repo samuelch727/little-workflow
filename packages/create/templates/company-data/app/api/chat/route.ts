@@ -27,6 +27,12 @@ export async function POST(request: Request) {
   const turn = streamHarness({
     harness, messages,
     session: chatSession(person.alias, body.data.id), extraBody: contextFor(person), abortSignal: request.signal,
+    uiMessageStream: {
+      onError(error) {
+        console.error(error);
+        return "Something went wrong. The server log says what.";
+      },
+    },
   });
   return turn.toUIMessageStreamResponse({ headers: { "cache-control": "no-store" } });
 }

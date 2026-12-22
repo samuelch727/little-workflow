@@ -297,8 +297,21 @@ session/catch-up behavior and last/next result; queued is not completed.
 `npx @little-stack/littledb@alpha webhooks support` reports the production
 HTTP webhook URL, whether `WEBHOOK_SECRET` is configured, and callback hosts.
 Set that secret through stdin. `--callback-hosts <host,...>` replaces allowed
-callback hosts; `--no-callbacks` clears them. Callback permission and inbound
-webhook authentication are separate; do not include a secret in a URL.
+callback hosts. `--no-callbacks` clears them. Keep the signing secret out of URLs.
+
+- `202 {"queued":N}` with positive `N` confirms the turn was stored.
+- `202 {"queued":0,"duplicate":true}` confirms the same ID was already stored for that webhook user.
+- A non-2xx response means the request was not accepted. Fix a `400` invalid request or
+  a `413` oversized delivery. On `503`, retry the same delivery ID with a fresh signed timestamp.
+
+With an HTTPS `replyTo` on the exact allowlist, the signed callback body is one of these:
+
+- Completed `{ id, chatId, status: "completed", reply, version }`, with an empty string if the run produced no text.
+- Failed `{ id, chatId, status: "failed", version }`.
+- Waiting for a person or task `{ id, chatId, status: "waiting", version }`.
+
+Use `chatId` to inspect the run. The service rechecks the allowed host and secret for up to
+four attempts, skips redirects, and stops delivery when the user's data or the project is deleted.
 
 `npx @little-stack/littledb@alpha email support` reads email settings;
 `--enable|--disable` and `--allow <domain-or-address,...>` modify them.

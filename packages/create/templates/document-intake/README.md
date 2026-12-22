@@ -27,58 +27,44 @@ is running.
 ## Connect LittleDB
 
 Use a fresh project and keep every run, case and practice session fictional.
-Get the project slug, API URL and approved Agents gateway URL from LittleDB.
+Set `LITTLEDB_PROJECT` in this shell to the project's slug.
 
-1. Set `LITTLEDB_PROJECT` in this shell to the project slug, then sign in with
-   the project's owner account.
+1. Sign in.
 
    ```sh
-   littledb login --project "$LITTLEDB_PROJECT"
+   npx littledb login --project "$LITTLEDB_PROJECT"
    ```
 
    This signs in at https://app.littledb.dev. If your LittleDB is at another
    address, set `LITTLEDB_URL` first.
 
-2. Copy `.env.example` to `.env.local` and set the API URL and the project's
-   **ingest + read** key there. Add its HTTPS Agents gateway URL ending in
-   `/v1/gateway`. Use `LITTLEDB_GATEWAY_KEY` if that service issues a separate
-   project key. The extraction models use the project's LittleDB credits.
-   Confirm the project has credit and a reviewer model available. Register the
-   workflow with the ingest/read key before creating its dataset.
+2. Make a key for the models. It prints a gateway URL and the key, once.
+
+   ```sh
+   npx littledb gateway-keys create --label "Document intake" --project "$LITTLEDB_PROJECT"
+   ```
+
+   Model calls spend your LittleDB credits, and a gateway key has no limit of
+   its own. `npx littledb credits` shows your caps, and
+   `npx littledb credits caps --project-month 5` stops each project at $5 a month.
+
+3. Copy `.env.example` to `.env.local`. Fill in the gateway URL and key, your
+   LittleDB address, and a project API key with **ingest + read** from
+   Settings, API keys. Then register the workflow. This makes no model call.
 
    ```sh
    npm run register
    ```
 
-   Registration calls `managedWorkflow.prepare()` and publishes the bootstrap
-   content and schema for `workflow:intake`. This step makes no model call.
-
-3. Set `LITTLEDB_CHECKS_KEY` in your shell to a separate project key with
-   **read + write**. Keep that key out of `.env.local`. Pass it only to the
-   import command, after checking the saved sign-in selects the same origin
-   and project.
+4. Import the test invoices and their expected answers. Set
+   `LITTLEDB_CHECKS_KEY` in your shell to a second API key with **read + write**,
+   and keep it out of `.env.local`.
 
    ```sh
-   LITTLEDB_API_KEY="$LITTLEDB_CHECKS_KEY" littledb checks apply workflows/intake --project "$LITTLEDB_PROJECT"
+   LITTLEDB_API_KEY="$LITTLEDB_CHECKS_KEY" npx littledb checks apply workflows/intake --project "$LITTLEDB_PROJECT"
    ```
 
-   Review and approve the expected answers in the browser. Wait for that
-   confirmation before starting practice. With no matching saved sign-in,
-   apply leaves the answers unverified and prints the attestation command.
-
-4. With the same saved **project owner** sign-in, set the workflow's quality
-   gate to `correct`. This command sets the subject's policy override. Use it
-   on the fresh starter workflow, before adding any other overrides.
-
-   ```sh
-   littledb api PATCH /v1/subjects/workflow:intake --project "$LITTLEDB_PROJECT" \
-     --data '{"policy":{"gates":{"scores":["correct"]}}}'
-   ```
-
-   The route requires project write and admin permissions, and the server
-   treats changes to the quality-score list as owner-only. The saved owner
-   sign-in authorizes this subject-policy edit. Browser attestation is the
-   separate confirmation in the previous step.
+   Open the link it prints and approve the expected answers before you go on.
 
 5. In a second terminal in the project, run `npm run worker` and leave it
    running through the experiment. LittleDB sends claims to your machine
@@ -98,3 +84,18 @@ write day first, so the example Velo Parts invoice dated `03/04/2026` is booked
 as 4 March when the supplier meant 3 April. The invoice letterhead carries the
 supplier's country. The worker grades the full record and booking status with
 code, including the date.
+
+## What you should see
+
+This is what happened on a fresh staging project on 22 December 2026, with GPT-6.2 Sol reading the invoices and DeepSeek Flash as the reviewer.
+
+1. **Practice.** `npm run practice` played 40 invoices in about eight minutes: 28 thumbs up and 12 thumbs down. Every thumbs down was a day-first date booked with its day and month swapped.
+2. **Issue.** The review started by itself after the tenth thumbs down. It opened *Invoice dates stored day-month swapped for NL/FR suppliers*, and noted that the US suppliers really do write the month first.
+3. **Proposal.** *Read day-first dates for NL/FR/US-as-written suppliers, not always month first*. Version 2 changes one sentence of the extraction prompt, so the supplier's `Country:` line decides how to read the date.
+4. **Experiment.** LittleDB ran both versions on 15 held-back invoices through your worker, 30 runs in five minutes. `correct` went from 0.67 to 1.00, and no other field got worse. Version 2 cost 1.03 times as much per run and took 1.10 times as long.
+5. **Decision.** A person read the change and approved it with `npx littledb proposals approve <proposal id>`. You can also approve it on the proposal's page.
+6. **Check.** `npm run intake -- world/inbox/inv-0007.txt` booked `2026-03-04` before and `2026-04-03` after, with no change to the code. If you booked this invoice before, delete `.data/ledger.json` first, or it goes to review as a duplicate.
+
+From the first practice invoice to a tested version 2 took about 13 minutes. The whole loop cost about $0.18 in model calls: practice $0.09, experiment $0.07 and reviewer $0.02.
+
+Your numbers will differ. A real model is not the same on every run, and the reviewer may word the issue and the fix in its own way.

@@ -8,7 +8,8 @@ import { normalizeTriggerThen, normalizeTriggerWhen, TRIGGER_ID, triggerPreferen
 export const TRIGGER_TOOL_NAMES = ["set_trigger", "test_trigger", "list_triggers", "remove_trigger"] as const;
 
 const savedCaseHelp =
-  "Save cases beside the script (check.ts or check.py → check.cases.json) as a JSON array of {name, args?, state?, event?, tools, expect} with unique names. " +
+  "A cases file is optional. Save it beside the script (check.ts or check.py → check.cases.json) as a JSON array of {name, args?, state?, event?, tools, expect} with unique names. " +
+  "The `tools` array has one {tool, input?, output} per tool call, in call order. `expect` is {fire, data?, state?}. " +
   "Hosted LittleDB skips Python case files. " +
   "After a successful, authorized live test_trigger without `case`, save the returned `case` recording as one array entry.";
 

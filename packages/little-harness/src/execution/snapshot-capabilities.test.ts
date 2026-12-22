@@ -14,6 +14,7 @@ import type { SnapshotCapabilityUse, SnapshotMcpOperation } from "../snapshot-ca
 import { legacyCodeToolSnapshot } from "../test/legacy-code-tool-snapshot.js";
 import { withTempDir } from "../test/temp.js";
 import { resumeParked } from "./resume-parked.js";
+import { parkedTurnDecision } from "./parked-turns.js";
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
@@ -68,7 +69,8 @@ function modelFor(steps: readonly Step[], seen: ProviderInput[]) {
   });
 }
 
-async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, brokerCalls: readonly string[] = [], hookProfile = false) {
+async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, brokerCalls: readonly string[] = [], hookProfile = false,
+  ownerMaxSteps?: number) {
   const seen: ProviderInput[] = [];
   const model = modelFor(steps, seen);
   const calls: string[] = [];
@@ -179,8 +181,11 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     if (state.revokeAfterCall) state.authorized = false;
     return Response.json({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "fixture MCP result" }] } }, { headers: managed });
   };
-  const makeRegistry = () => createHarnessSnapshotRegistry({
+  const makeRegistry = (replacement = false, workflowStepLimit?: number) => createHarnessSnapshotRegistry({
     runtime: build,
+    ...(replacement ? { stepPolicy: "explicit" as const } : {}),
+    ...(workflowStepLimit === undefined ? {} : { workflowStepLimit }),
+    ...(ownerMaxSteps === undefined ? {} : { turnLimits: { maxSteps: ownerMaxSteps } }),
     ...(format === 2 ? { code } : {}),
     ...(hookProfile ? { assertCurrent: (snapshot) => { expect([2, 3]).toContain(snapshot.format); } } : {}),
     tools: {
@@ -192,7 +197,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
       defaultTools: ["ask_label", "ordinary", "lookup_reference", "lookup_archive", "list_files", "read_file", "search_files"],
     },
     capabilities: {
-      installation: digest("fixture installation"),
+      installation: digest(replacement ? "replacement fixture installation" : "fixture installation"),
       authorize: (context, use) => {
         expect(context.sessionId).toBe("fixture");
         expect(context.snapshot.format).toBe(hookProfile && context.snapshot.format === 3 ? 3 : format);
@@ -247,10 +252,11 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
   const snapshot = format === 2
     ? await legacyCodeToolSnapshot(registry, context, codeRequest)
     : await registry.snapshot(registry.admit({ ...request, harnessFormat: 1 }).content, context);
-  const harnessFor = (selectedModel = model, installedRegistry = registry, codeHooks?: HarnessCodeHooks) => createHarness({
+  const harnessFor = (selectedModel = model, installedRegistry = registry, codeHooks?: HarnessCodeHooks, toolBudget?: number) => createHarness({
     host: localHost({ dataDir: dir, sandbox: "in-process" }), model: selectedModel,
     tools: { ask_label: ask, ordinary }, executionRegistry: installedRegistry, humanInput, runtime: { bash: false },
     ...(codeHooks === undefined ? {} : { codeHooks }),
+    ...(toolBudget === undefined ? {} : { workflowBudgets: { maxToolCallsPerTurn: toolBudget } }),
   });
   const hookModules = { "review.ts": "export const shape = () => null; export const fill = () => null;" };
   const makeHooks = () => createHarnessCodeHooks(registry, {
@@ -287,6 +293,106 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
 function names(input: ProviderInput) {
   return (input.tools ?? []).flatMap(tool => tool.type === "function" ? [tool.name] : []);
 }
+
+it.each([false, true])("applies a lower host step limit to format 1 with a natural answer: %s", answer =>
+  withTempDir(async dir => {
+    const lookup = { toolName: "lookup_reference", input: { id: "sample" } };
+    const f = await fixture(dir, [lookup, answer ? { text: "Final answer" } : lookup], 1, [], false, 4);
+    const harness = f.harnessFor();
+    harness.config.host.snapshotSettingsStepLimit = 2;
+    const installed = structuredClone(f.snapshot);
+    const result = streamHarness({ harness, session: "fixture", prompt: "Read the fixture.", executionSnapshot: f.snapshot });
+    const outcome = await result.finished;
+    expect(outcome.status).toBe("completed");
+    if (answer) {
+      expect(await result.text).toBe("Final answer");
+      expect(outcome).not.toHaveProperty("snapshotSettingsStepLimit");
+    } else {
+      expect(outcome).toMatchObject({ stopReason: "stop-condition", snapshotSettingsStepLimit: 2 });
+    }
+    expect(f.seen).toHaveLength(2);
+    expect(f.calls).toHaveLength(answer ? 1 : 2);
+    expect(f.snapshot).toEqual(installed);
+    expect((await (await f.makeRegistry()).verify(installed, f.context.model)).snapshot).toEqual(installed);
+    expect(f.registry.ownerLimits.maxSteps).toBe(4);
+  }));
+
+it("keeps the hard step failure at equality", () =>
+  withTempDir(async dir => {
+    const lookup = { toolName: "lookup_reference", input: { id: "sample" } };
+    const f = await fixture(dir, [lookup, lookup, lookup, lookup], 1, [], false, 4);
+    const harness = f.harnessFor();
+    harness.config.host.snapshotSettingsStepLimit = 4;
+    const result = streamHarness({ harness, session: "fixture", prompt: "Read the fixture.", executionSnapshot: f.snapshot });
+    await expect(result.finished).rejects.toMatchObject({ name: "StepLimitExceeded" });
+    expect(f.seen).toHaveLength(4);
+  }));
+
+it("serves the same explicit installation through Format 1 and Format 2", () =>
+  withTempDir(async dir => {
+    const lookup = { toolName: "lookup_reference", input: { id: "sample" } };
+    const steps = [...Array.from({ length: 21 }, () => lookup), { text: "Finished" }];
+    const f = await fixture(dir, steps, 2);
+    const registry = await f.makeRegistry(true);
+    const firstSeen: ProviderInput[] = [];
+    const firstModel = modelFor([{ text: "Baseline" }], firstSeen);
+    const baseline = registry.admit({ harnessFormat: 1, system: "Use the fixture.", files: {}, tools: {
+      ordinary: { enabled: false }, lookup_archive: { enabled: false },
+    } }).content;
+    const first = await registry.snapshot(baseline, { model: firstModel, ...registry.capabilityPins! });
+    // The Format 2 fixture's capability authority is scoped to its format. Check the
+    // same installed registry and policy with the baseline content before code runs.
+    await expect(registry.verify(first, firstModel)).resolves.toMatchObject({ snapshot: { format: 1 } });
+    const code = await legacyCodeToolSnapshot(registry, { ...f.context, ...registry.capabilityPins! }, f.codeRequest);
+    expect(first.pins.runtime).toBe(code.pins.runtime);
+    expect(registry.ownerLimits.maxSteps).toBeUndefined();
+    const result = streamHarness({ harness: f.harnessFor(f.context.model, registry), session: "fixture",
+      prompt: "Read the fixture.", executionSnapshot: code });
+    expect(await result.text).toBe("Finished");
+    expect((await result.finished).status).toBe("completed");
+    expect(f.seen).toHaveLength(22);
+  }));
+
+it.each(["generate", "stream"] as const)("keeps the Format 2 authored ceiling in %s", mode =>
+  withTempDir(async dir => {
+    const lookup = { toolName: "lookup_reference", input: { id: "sample" } };
+    const f = await fixture(dir, [lookup, lookup, lookup, { text: "Finished" }], 2);
+    const registry = await f.makeRegistry(true, 3);
+    const code = await legacyCodeToolSnapshot(registry, { ...f.context, ...registry.capabilityPins! }, f.codeRequest);
+    const input = { harness: f.harnessFor(f.context.model, registry), session: "fixture",
+      prompt: "Read the fixture.", executionSnapshot: code };
+    const result = mode === "generate" ? generateHarness(input) : streamHarness(input).finished;
+    await expect(result).resolves.toMatchObject({ status: "completed", stopReason: "step-limit" });
+    expect(f.seen).toHaveLength(3);
+  }));
+
+describe.each(["generate", "stream"] as const)("explicit Format 2 limits in %s", mode => {
+  it.each([
+    { settings: 2, toolBudget: undefined, answer: false, expectedSteps: 2, expectedCalls: 2 },
+    { settings: 2, toolBudget: undefined, answer: true, expectedSteps: 2, expectedCalls: 1 },
+    { settings: undefined, toolBudget: 1, answer: false, expectedSteps: 3, expectedCalls: 1 },
+    { settings: undefined, toolBudget: 1, answer: true, expectedSteps: 3, expectedCalls: 1 },
+  ])("settles with Settings $settings, tool budget $toolBudget and final answer $answer", options =>
+    withTempDir(async dir => {
+      const lookup = { toolName: "lookup_reference", input: { id: "sample" } };
+      const steps = Array.from({ length: options.expectedSteps }, (_, i) =>
+        options.answer && i === options.expectedSteps - 1 ? { text: "Final answer" } : lookup);
+      const f = await fixture(dir, steps, 2);
+      const registry = await f.makeRegistry(true);
+      const snapshot = await legacyCodeToolSnapshot(registry, { ...f.context, ...registry.capabilityPins! }, f.codeRequest);
+      const harness = f.harnessFor(f.context.model, registry, undefined, options.toolBudget);
+      if (options.settings !== undefined) harness.config.host.snapshotSettingsStepLimit = options.settings;
+      const input = { harness, session: "fixture", prompt: "Read the fixture.", executionSnapshot: snapshot };
+      const output = mode === "generate" ? await generateHarness(input) : await streamHarness(input).finished;
+      expect(output).toMatchObject({ status: "completed" });
+      expect(f.seen).toHaveLength(options.expectedSteps);
+      expect(f.calls).toHaveLength(options.expectedCalls);
+      if (options.answer || options.settings === undefined) expect(output).not.toHaveProperty("snapshotSettingsStepLimit");
+      else expect(output).toHaveProperty("snapshotSettingsStepLimit", options.settings);
+      if (options.answer || options.toolBudget === undefined) expect(output).not.toHaveProperty("snapshotToolCallLimit");
+      else expect(output).toHaveProperty("snapshotToolCallLimit", options.toolBudget);
+    }));
+});
 
 const routes = [
   [1, "generate"], [1, "stream"], [2, "generate"], [2, "stream"],
@@ -366,7 +472,23 @@ describe.each(routes)("format %s snapshot capabilities with %s", (format, mode) 
     "checks the effective human-input catalog and %s across cold continuation", scenario =>
     withTempDir(async dir => {
       const f = await fixture(dir, [{ toolName: "ask_label", input: {} }], format);
-      expect((await run(f)).status).toBe("parked");
+      const harness = f.harnessFor();
+      if (format === 1 && mode === "stream") harness.config.host.snapshotSettingsStepLimit = 1;
+      const options = { harness, session: "fixture", prompt: "Read the fixture.", executionSnapshot: f.snapshot };
+      const parked = mode === "generate" ? await generateHarness(options) : await streamHarness(options).finished;
+      if (parked.status !== "parked") throw new Error("The fixture did not park at the step boundary.");
+      expect(parked).not.toHaveProperty("snapshotSettingsStepLimit");
+      const decision = { services: harness.config.host.durable, session: parked.session, continuationId: parked.continuationId };
+      const recorded = await parkedTurnDecision(decision);
+      expect(recorded.pin).toMatchObject({ harnessSnapshot: f.snapshot });
+      expect(recorded.snapshotReceipts).toBeDefined();
+      if (format === 1 && mode === "stream") {
+        const replacement = await f.makeRegistry(true);
+        const newSnapshot = await replacement.snapshot(f.snapshot.content, { model: f.context.model, ...replacement.capabilityPins! });
+        expect(newSnapshot.executionHash).not.toBe(f.snapshot.executionHash);
+        expect(newSnapshot.pins.runtime).not.toBe(f.snapshot.pins.runtime);
+        await expect(replacement.verify(f.snapshot, f.context.model)).rejects.toThrow(/pin/i);
+      }
       const request = (await listInputRequests({ harness: f.harnessFor() }))[0]!;
       expect(request.question).toBe("Which fixture label should we use?");
       expect(f.delivered).toEqual([request.question]);
@@ -382,11 +504,13 @@ describe.each(routes)("format %s snapshot capabilities with %s", (format, mode) 
           message: expect.stringMatching(scenario === "changed authority" ? /scope changed/ : /parked memory view/),
         });
         expect(seen).toEqual([]);
+        expect(await parkedTurnDecision(decision)).toEqual(recorded);
         return;
       }
       const continued = await resumeParked({ harness: cold, retryDelayMs: 0 });
       expect(continued.failed).toEqual([]);
       expect(continued.resumed[0]?.result).toMatchObject({ status: "completed", text: "Continued" });
+      expect(await parkedTurnDecision(decision)).toEqual(recorded);
       expect(JSON.stringify(seen)).toContain("Blue");
       expect(f.uses).toContainEqual(expect.objectContaining({ kind: "human-input", phase: "answer" }));
       expect(names(seen[0]!)).not.toContain("await_tasks");

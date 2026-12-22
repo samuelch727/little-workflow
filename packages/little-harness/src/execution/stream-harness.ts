@@ -9,8 +9,8 @@ import { contextInputRequest, recordContextInputUsage } from "../context-policy/
 import { contextOverflowRecovery } from "../context-policy/overflow.js";
 import { contextLanguageModel, contextPreparationRebuilder, contextPrepareStep, resolveContextRuntime } from "../context-policy/prepare.js";
 import { listTerminalArtifacts } from "./artifact-list-outcome.js";
-import { modelStepBudget } from "./model-step-budget.js";
-import { turnToolBudget } from "./tool-budget.js";
+import { appendStopCondition, modelStepBudget, snapshotSettingsStepStop } from "./model-step-budget.js";
+import { snapshotToolBudgetStop, turnToolBudget } from "./tool-budget.js";
 import { randomUUID } from "node:crypto";
 import {
   createUIMessageStreamResponse,
@@ -793,6 +793,14 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       }
       let streamWarnings: unknown[] | undefined;
       let softStopReason: "step-limit" | "stop-condition" | undefined;
+      const explicitSnapshot = snapshot?.registry.stepPolicy === "explicit";
+      const snapshotWorkflowSteps = explicitSnapshot ? snapshot.registry.workflowStepLimit : undefined;
+      const toolBudgetStop = explicitSnapshot ? snapshotToolBudgetStop(config.workflowBudgets.maxToolCallsPerTurn) : undefined;
+      const settingsStop = explicitSnapshot || snapshot?.snapshot.format === 1
+        ? snapshotSettingsStepStop(config.host.snapshotSettingsStepLimit, limits.maxSteps, snapshotWorkflowSteps) : undefined;
+      // Installed hooks keep precedence. The host stop only shortens the verified
+      // stream loop; the independent owner limiter and parking still settle it.
+      const stopWhen = appendStopCondition(appendStopCondition(options.stopWhen, settingsStop?.stopWhen), toolBudgetStop?.stopWhen);
       const result = callStreamText({
         promptCaching: config.promptCaching !== false,
         model: recoverContext && guardedModel ? recoverContext(guardedModel) : invocationGuard.wrapModel(config.model),
@@ -805,10 +813,10 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           maxOutputTokens: config.maxOutputTokens,
         abortSignal: options.abortSignal,
         stopWhen: stopWhenWithPark(
-          options.stopWhen,
+          stopWhen,
           limits.stopWhen,
           reason => { softStopReason = reason; },
-          limits.maxSteps ?? config.workflowBudgets.maxModelSteps,
+          explicitSnapshot ? snapshotWorkflowSteps : limits.maxSteps ?? config.workflowBudgets.maxModelSteps ?? 20,
           (event) => assembled.mcpConnectRequested() || mcpConnectThisStep(turnTools, event.steps),
         ),
         prepareStep: reasoning.prepareStep(turnPrepareStep),
@@ -1163,10 +1171,14 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       }
 
       const artifacts = protectedArtifacts ?? await listTerminalArtifacts(session, warnings);
+      const snapshotSettingsStepLimit = settingsStop?.reached();
+      const snapshotToolCallLimit = toolBudgetStop?.exhausted();
       return {
         status: "completed",
         ...(reply?.declaredOutput === undefined ? {} : { declaredOutput: reply.declaredOutput }),
         ...(softStopReason === undefined ? {} : { stopReason: softStopReason }),
+        ...(snapshotSettingsStepLimit === undefined ? {} : { snapshotSettingsStepLimit }),
+        ...(snapshotToolCallLimit === undefined ? {} : { snapshotToolCallLimit }),
         session,
         artifacts,
         trace: prepared.trace,
@@ -1626,7 +1638,7 @@ function stopWhenWithPark(
   maxModelSteps: number | undefined,
   connect: (event: { steps: readonly unknown[] }) => boolean,
 ): Parameters<typeof streamText>[0]["stopWhen"] {
-  return [modelStepBudget(maxModelSteps ?? 20, stopWhen, onSoftStop), ...(limit === undefined ? [] : [limit]), parkedThisStep, connect];
+  return [modelStepBudget(maxModelSteps, stopWhen, onSoftStop), ...(limit === undefined ? [] : [limit]), parkedThisStep, connect];
 }
 
 /** The model's id, for a `price` function. */

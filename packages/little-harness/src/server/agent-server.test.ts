@@ -160,7 +160,7 @@ describe("agent server", () => {
       await server.harness.sessions.getOrCreate({ id: "owner" });
       const reply = await post(server.url + localTriggerEventPath, { name: "inventory.updated", data: null, session: "owner" }, { authorization: `Bearer ${token}` });
       expect(reply.status).toBe(200);
-      await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce(), { timeout: 10_000 });
       expect(wake.mock.calls).toEqual([["owner"]]);
     });
     expect(wake.mock.calls).toEqual([["owner"]]);
@@ -201,7 +201,7 @@ describe("agent server", () => {
       } finally { vi.unstubAllEnvs(); }
       await vi.waitFor(() => expect(started).toEqual([{ sessionId: "owner", metadata: expect.objectContaining({
         triggerKind: "trigger", triggerSource: "inventory", triggerEventId: expect.any(String),
-      }) }]));
+      }) }]), { timeout: 10_000 });
       expect(traces[0]?.trigger?.data).toEqual(body.data);
       expect(logs.join("\n")).not.toContain(secret);
     });

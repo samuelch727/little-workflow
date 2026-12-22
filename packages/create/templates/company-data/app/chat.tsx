@@ -31,7 +31,7 @@ export function Chat({ chatId, name, suggestions, offline }: { chatId: string; n
   const [id] = useState(chatId);
   const { messages, sendMessage, status, error } = useChat({ id, transport });
   const [input, setInput] = useState("");
-  const waiting = status === "submitted" || (status === "streaming" && !textOf(messages.at(-1)));
+  const waiting = status === "submitted" || (status === "streaming" && messages.at(-1)?.parts.at(-1)?.type !== "text");
 
   function send(text: string) {
     if (!text.trim() || status === "submitted" || status === "streaming") return;

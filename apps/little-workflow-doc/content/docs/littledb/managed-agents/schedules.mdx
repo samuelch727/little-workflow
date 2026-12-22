@@ -97,7 +97,6 @@ Callback hosts: none
 ```
 
 Send JSON with `id`, `user`, and `text`; `chatId`, `context`, and `replyTo` are optional.
-Keep the same delivery ID when retrying.
 
 | Header | Value |
 | --- | --- |
@@ -105,20 +104,54 @@ Keep the same delivery ID when retrying.
 | `x-littledb-signature` | `sha256=` followed by the hexadecimal HMAC-SHA256 signature |
 
 Sign the timestamp, a dot, and the exact request body bytes with `WEBHOOK_SECRET`.
-A valid delivery returns HTTP 202 and a queued result. A repeated ID does not start another turn.
+
+| Response | Meaning |
+| --- | --- |
+| `202 {"queued":1}` (or a higher queue position) | LittleDB stored the turn. |
+| `202 {"queued":0,"duplicate":true}` | LittleDB already stored a turn with this delivery ID for the same user. |
+| `400` | The request or one of its identifiers is invalid. |
+| `413` | The delivery is too large to store. |
+| `503` | The queue cannot take the turn right now. |
+
+A non-2xx response means LittleDB did not accept that request. A 202 confirms queue admission
+or a duplicate, and the turn finishes asynchronously. Fix invalid requests before retrying.
+
+For a direct signed HTTP retry, keep the original `id` and `user`. Sign the retry with a
+fresh timestamp within five minutes of the service clock.
+
+GitHub leaves redelivery of failed webhooks to the operator. Within three days of the original
+attempt, open the webhook's **Recent deliveries**, select the original delivery, and click
+**Redeliver**. GitHub keeps the original `X-GitHub-Delivery` ID.
+[Redelivering webhooks](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks#redelivering-repository-webhooks),
+[GitHub delivery IDs](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks#use-the-x-github-delivery-header).
 
 ## 5. Choose callback destinations
 
-Replies remain in the chat unless you allow a callback destination.
-This example permits `hooks.example.com`; use your receiver's actual host:
+Replies stay in the chat. To also receive a callback, provide `replyTo` in the delivery
+and allow your receiver's exact host. This example permits `hooks.example.com`.
 
 ```bash
 npx @little-stack/littledb@alpha webhooks support --callback-hosts hooks.example.com
 ```
 
 `replyTo` must use HTTPS and match an allowed host exactly.
-Host rules have no scheme, path, or wildcard. Redirects are not followed.
-To remove all callback destinations instead:
+Host rules have no scheme, path, or wildcard. The service sends one of the following JSON
+bodies to an eligible `replyTo`. The `version` object identifies the deployment that ran
+or was selected for the turn.
+
+| Run status | Callback body |
+| --- | --- |
+| Completed | `{ id, chatId, status: "completed", reply, version }` |
+| Failed | `{ id, chatId, status: "failed", version }` |
+| Waiting for a person or task | `{ id, chatId, status: "waiting", version }` |
+
+A completed run without text sends `reply: ""`. Open the chat by `chatId` to investigate
+a failure. The callback uses the same timestamp and HMAC headers as an incoming webhook.
+LittleDB makes up to four attempts to send the outgoing callback, checking the current host
+list and secret each time. It schedules retries after 1, 5, and 30 seconds.
+It skips redirects and stops delivery when the user's data or the project is deleted.
+
+To remove all callback destinations:
 
 ```bash
 npx @little-stack/littledb@alpha webhooks support --no-callbacks
@@ -129,6 +162,7 @@ npx @little-stack/littledb@alpha webhooks support --no-callbacks
 - `schedules` rejects `--branch`; all schedule actions target production.
 - Webhook bodies are limited to 1 MiB; text is limited to 100,000 characters.
 - Webhook timestamps must be within five minutes of the service clock.
+- Up to 10,000 webhook turns may wait per webhook user or GitHub repository.
 - Webhook turns share user and connection limits with other turns.
 - Inbound email is not available yet.
 

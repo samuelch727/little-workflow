@@ -217,7 +217,11 @@ export async function prepareSnapshotTurn<T extends Turn>(
     state.triggerTestOnly = catalog.triggerTestOnly;
     state.runFlow = catalog.runFlow;
     checkCodeCurrent = catalog.checkCurrent;
-  } else state.tools = await registry.tools(snapshot, emit, config.tools, capabilities);
+  } else {
+    // Hook-only turns can assemble their native tools using a format 1 base.
+    // Only the original format 1 model route opts in to the empty-catalog hint.
+    state.tools = await registry.tools(snapshot, emit, config.tools, capabilities, undefined, undefined, false, true);
+  }
   const enabled = Object.keys(state.tools);
   // Own the list so host capabilities can join after prepareTurn without changing caller options.
   const active = state.activeTools;

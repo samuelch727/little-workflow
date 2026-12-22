@@ -289,10 +289,13 @@ Use `memory documents add <layer> <path>` to keep a local original in a writable
 shared copy. The default path matches the web app (`Rate sheet.pdf` becomes
 `rate-sheet.md`). Set `--memory-path` to choose a different path and
 `--summary` for a one-line description. `memory documents replace <file> <path>`
-preserves the memory path and text. The CLI reads the current revision, or takes
-the exact ID from `--revision`. Both commands accept `--content-type` and send the
-original bytes under the Registry's existing 25,000,000-byte limit. Check the
-selected copy or current revision before retrying an interrupted upload.
+preserves the memory path and text. LittleDB binds the current revision or the ID
+passed with `--revision`. Both commands require a saved terminal sign-in with
+project write access. Approve the exact file and destination in the browser.
+With `--no-wait`, a ready approval uploads immediately and a pending approval
+prints the browser link and exits. Repeat the command with the same sign-in and
+file to resume or recover a result that is still live. Both commands accept
+`--content-type` and use the existing 25,000,000-byte upload limit.
 
 Use `memory changes document <change> --path <path> [--suggestion <id>]
 [--out <path>]` to save a waiting Review original with a decision-maker's
@@ -390,6 +393,9 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha models rm <provider/model>` | Remove choice; cannot remove the final model. |
 | `npx @little-stack/littledb@alpha models use <provider/model-or-default> --agent <agent> [--harness <slug>] [--now\|--branch <branch>] [-m <reason>]` | Propose, switch immediately, or set branch override. |
 | `npx @little-stack/littledb@alpha credits` | Read account, caps and usage. |
+| `npx @little-stack/littledb@alpha gateway-keys create --label <name>` | Create a key for model calls on project credits. Requires a browser-approved terminal sign-in with current deploy access. Save the key shown once in a backend secret store. |
+| `npx @little-stack/littledb@alpha gateway-keys list` | List active gateway key metadata for the selected project. |
+| `npx @little-stack/littledb@alpha gateway-keys revoke <id>` | Revoke one gateway key. Calls started after success are refused. |
 | `npx @little-stack/littledb@alpha credits buy <usd>` | Create checkout link; payment is separate. |
 | `npx @little-stack/littledb@alpha credits caps [--user-day <usd\|off>] [--project-month <usd\|off>] [--agent-minute <n\|off>]` | Patch at least one cap. |
 | `npx @little-stack/littledb@alpha credits auto --below <usd> --amount <usd>` | Configure automatic top-up. |
@@ -602,7 +608,7 @@ delete that history or keep it out of Git.
 | `--new-users-per-address-per-hour` | Anonymous-user creation from an address |
 | `--turns-per-connection-per-minute` | Connection turn rate |
 | `--max-turn-seconds` | Turn duration |
-| `--max-steps` | Steps per turn |
+| `--max-steps` | Optional model steps per turn. Use `none` to clear the setting. |
 | `--compute-seconds-per-user-per-day` | Daily user compute time |
 
 Credit caps and agent limits differ: the first two credit cap flags accept

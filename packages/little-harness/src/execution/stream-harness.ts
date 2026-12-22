@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import {
   createUIMessageStreamResponse,
   type StopCondition,
+  type TextStreamPart,
   streamText,
   toUIMessageStream,
   type ModelMessage,
@@ -104,6 +105,8 @@ import { createTurnLimiter, HarnessTurnLimitError, turnLimitCause } from "./turn
 import { resolveTurnMemory } from "../memory/turn-memory.js";
 import { triggerMetadata } from "./turn-trigger.js";
 import { turnParams } from "./turn-params.js";
+
+class AttachmentTurnToolError extends Error {}
 
 export type StreamHarnessOptions<TInput = unknown, TExtraBody = unknown, TOutput = unknown> =
   HarnessAgentOptions & {
@@ -1026,13 +1029,30 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
 
       let uiMessageStreamError: unknown;
       const formatUiMessageStreamError = protectedCode ? undefined : options.uiMessageStream?.onError;
+      // The UI converter shares its error callback between failed tools and failed model calls.
+      // Mark only local tool failures on the UI copy, without exposing their original error.
+      const uiSource = downloadFile === undefined ? result.stream : result.stream.pipeThrough(
+        new TransformStream<TextStreamPart<ToolSet>, TextStreamPart<ToolSet>>({
+          transform(part, controller) {
+            if (attachmentRead && (part.type === "tool-error" || (part.type === "tool-call" && part.invalid)) &&
+                !part.providerExecuted && tools[part.toolName]?.type !== "provider" &&
+                typeof tools[part.toolName]?.execute === "function" &&
+                !(part.error instanceof HarnessTurnLimitError)) {
+              controller.enqueue({ ...part, error: new AttachmentTurnToolError(`The ${part.toolName} tool failed.`) });
+              return;
+            }
+            controller.enqueue(part);
+          },
+        }),
+      );
       const uiStream = toUIMessageStream({
-        stream: result.stream,
+        stream: uiSource,
         originalMessages: options.messages ?? [],
         sendReasoning: options.uiMessageStream?.sendReasoning,
         // Each reply gets an id, so an app can save and update it by id as it streams.
         generateMessageId: (protectedCode ? undefined : options.uiMessageStream?.generateMessageId) ?? (() => `msg_${randomUUID()}`),
         onError: (error: unknown) => {
+          if (error instanceof AttachmentTurnToolError) return formatUiMessageStreamError?.(error) ?? "An error occurred.";
           uiMessageStreamError = attachmentRead && !(error instanceof HarnessTurnLimitError)
             ? new Error("The attachment model request failed.")
             : error;

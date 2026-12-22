@@ -2,7 +2,7 @@ import { asSchema, jsonSchema, tool, zodSchema, type LanguageModel, type ToolSet
 import { z } from "zod";
 import * as contract from "./harness-contract-v1/harness.js";
 import { installSnapshotCapabilities, type SnapshotCapabilityContext, type SnapshotManagedCapabilities, type SnapshotTurnCapabilities } from "./snapshot-capabilities.js";
-import { HarnessInputError } from "./errors.js";
+import { HarnessInputError, SnapshotSkillLookupError } from "./errors.js";
 import type { HumanInputAsk, HumanInputOptions } from "./human-input/types.js";
 import { isParkedToolOutput } from "./execution/park-resume.js";
 import type { HarnessTurnLimits } from "./execution/turn-limits.js";
@@ -797,6 +797,7 @@ export async function createHarnessSnapshotRegistry(options: {
       rawGuard?: ReturnType<typeof codeToolAccess>["rawGuard"],
       delivery?: CodeHookToolDelivery,
       managedTools = false,
+      hintEmptySkillCatalog = false,
     ): Promise<ToolSet> {
       if (snapshot.format !== 1 && !rawGuard && !delivery)
         fail("Code snapshot raw tools require an installed guard.");
@@ -820,7 +821,9 @@ export async function createHarnessSnapshotRegistry(options: {
           selection.parameterDescriptions,
           canonical.parameterDescriptionPaths,
         );
-        const original = name === "load_skill" ? snapshotLoader(snapshot, emit) : installedTool(tools, name)!;
+        const original = name === "load_skill"
+          ? snapshotLoader(snapshot, emit, hintEmptySkillCatalog)
+          : installedTool(tools, name)!;
         const receipts = new Map<unknown, string>();
         const outputReceipts = new Map<unknown, { hash: string; count: number }>();
         const checkedInput = async (input: unknown) => {
@@ -985,6 +988,22 @@ export async function createHarnessSnapshotRegistry(options: {
                 },
               });
               if (delivery) throw delivery.safeToolError(error);
+              if (name === "load_skill" && error instanceof SnapshotSkillLookupError &&
+                  (!rawGuard || rawGuard.isModelCall(context))) {
+                try {
+                  if (rawGuard) {
+                    await rawGuard.disclose(name, input, error.message, context);
+                  } else {
+                    await api.current(snapshot);
+                    await turnCapabilities?.checkCurrent(context.abortSignal);
+                    context.abortSignal?.throwIfAborted();
+                  }
+                } catch {
+                  fail(rawGuard ? "The installed code snapshot tool was unavailable or unauthorized."
+                    : SnapshotSkillLookupError.genericMessage);
+                }
+                throw error;
+              }
               if (rawGuard && !(error instanceof InvalidCodeToolArguments))
                 fail("The installed code snapshot tool was unavailable or unauthorized.");
               throw error;
@@ -1018,6 +1037,7 @@ export type HarnessSnapshotRegistry = Awaited<ReturnType<typeof createHarnessSna
 function snapshotLoader(
   snapshot: InstalledSnapshot,
   emit: SnapshotEmitter,
+  hintEmptySkillCatalog: boolean,
 ): ToolSet[string] {
   const parsed = contract.parseHarnessFiles(snapshot.content.files);
   return tool({
@@ -1025,7 +1045,12 @@ function snapshotLoader(
     inputSchema: zodSchema(loadSchema),
     execute: async ({ name, file }) => {
       const skill = parsed.skills.find((s) => s.name === name);
-      if (!skill) fail("Unknown snapshot skill.");
+      if (!skill) {
+        // The snapshot prompt already presents these same admitted names.
+        if ((snapshot.format !== 3 && parsed.skills.length) || (snapshot.format === 1 && hintEmptySkillCatalog))
+          throw new SnapshotSkillLookupError(parsed.skills.map((entry) => entry.name));
+        fail(SnapshotSkillLookupError.genericMessage);
+      }
       let path = file ?? skill.path;
       if (!Object.hasOwn(parsed.files, path)) {
         const parts = skill.path.split("/").slice(0, -1);

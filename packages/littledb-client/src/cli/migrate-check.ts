@@ -290,7 +290,7 @@ export function diagnosticRedactor(
       return [...new Set(environment.filter((value): value is string => Boolean(value)))].sort((a, b) => b.length - a.length);
     })();
     return sanitize(value, await secrets)
-      .replace(/\b(?:ldbm_|ldbak_|ldb_)[A-Za-z0-9_-]+/g, "[redacted]");
+      .replace(/\b(?:ldbm_|ldbak_|ldbgk_|ldb_)[A-Za-z0-9_-]+/g, "[redacted]");
   };
 }
 

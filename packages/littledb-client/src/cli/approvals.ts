@@ -259,6 +259,7 @@ const receipt = z.strictObject({
 });
 const statusResponse = z.union([
   z.strictObject({ status: z.literal("pending") }),
+  z.strictObject({ status: z.literal("ready") }),
   z.strictObject({ status: z.enum(["approved", "denied", "expired", "failed"]),
     results: z.array(receipt).max(10), uncertain: z.literal(true).optional() }),
 ]);
@@ -272,6 +273,11 @@ async function status(connection: Connection, id: string, write: Write, requests
   if (result.status === "pending") {
     if (!requests) write(JSON.stringify(result));
     return false;
+  }
+  if (result.status === "ready") {
+    if (requests) throw invalid();
+    write(JSON.stringify(result));
+    return true;
   }
   if ((result.status === "approved" && !result.results.length) ||
       ((result.status === "denied" || result.status === "expired") && result.results.length)) throw invalid();
@@ -318,6 +324,47 @@ async function status(connection: Connection, id: string, write: Write, requests
 export const approvalRequestLimit = 10;
 export const approvalBodyLimit = 16_384;
 export const approvalEnvelopeLimit = 128_000;
+const approvalWindowMs = 600_000;
+
+function approvalEnvelope(connection: Connection, actions: Action[], reason?: string) {
+  const body = JSON.stringify({ requests: actions.map(({ method, path, body }) => {
+    // Keep the original key order. Hash the exact compact UTF-8 bytes sent inside the envelope.
+    const bodyJson = JSON.stringify(body);
+    if (bodyJson.length > approvalBodyLimit) throw new CliError("Approval body exceeds 16,384 characters.");
+    return { method, path, bodyJson, bodySha256: createHash("sha256").update(bodyJson, "utf8").digest("hex") };
+  }), reason });
+  if (body.length > approvalEnvelopeLimit || body.includes(connection.key)) throw new CliError("Approval input exceeds the limit or contains the sign-in key.");
+
+  return body;
+}
+
+/** The cell finds a pending approval or a saved receipt by the exact intent and saved sign-in. */
+export async function requestDocumentUploadApproval(connection: Connection, intent: object, noWait: boolean, notice: Write) {
+  const request = { method: "POST", path: "/v1/approvals/document-upload", body: intent };
+  const start = created.safeParse(await exchange(connection, "/v1/approvals", approvalEnvelope(connection, [request])));
+  if (!start.success) throw new CliError("Could not verify the document approval. Repeat the same command to resume it.");
+  const { id, url, expiresAt, interval } = start.data;
+  if (url !== `${connection.url}/approve/${id}`) throw new CliError("Could not verify the approval link against your signed-in LittleDB origin.");
+  const check = async () => {
+    const result = statusResponse.safeParse(await exchange(connection, `/v1/approvals/${id}`));
+    if (!result.success) throw new CliError("Could not verify the document approval status.");
+    const { status } = result.data;
+    if (status === "approved" || status === "ready") return true;
+    if (status !== "pending") throw new CliError(`Document approval ${status}. The file was not uploaded.`);
+    return false;
+  };
+  // A saved result is available during normal approval cleanup, even after the write deadline.
+  if (await check()) return id;
+  const deadline = Math.min(Date.parse(expiresAt), Date.now() + approvalWindowMs);
+  notice(`Approve this upload in your browser: ${url}\nApproval ID: ${id}`);
+  if (noWait) return;
+  openBrowser(url);
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(deadline - Date.now(), interval * 1000)));
+    if (await check()) return id;
+  }
+  throw new CliError("The document approval expired. Run the command again to request a new approval.");
+}
 
 export async function requestApproval(
   flags: Flags, requests: (Action | Automatic)[], reason?: string, verifiedConnection?: Connection,
@@ -359,14 +406,7 @@ export async function requestApproval(
     actions.push(request);
   }
 
-  const body = JSON.stringify({ requests: actions.map(({ method, path, body }) => {
-    // Keep the original key order. Hash the exact compact UTF-8 bytes sent inside the envelope.
-    const bodyJson = JSON.stringify(body);
-    if (bodyJson.length > approvalBodyLimit) throw new CliError("Approval body exceeds 16,384 characters.");
-    return { method, path, bodyJson, bodySha256: createHash("sha256").update(bodyJson, "utf8").digest("hex") };
-  }), reason });
-  if (body.length > approvalEnvelopeLimit || body.includes(connection.key)) throw new CliError("Approval input exceeds the limit or contains the sign-in key.");
-
+  const body = approvalEnvelope(connection, actions, reason);
   const start = created.safeParse(await exchange(connection, "/v1/approvals", body));
   if (!start.success) throw new CliError("Invalid approval response. Check the browser inbox before making another request.");
   const { id, url, expiresAt, interval } = start.data;
@@ -374,7 +414,7 @@ export async function requestApproval(
   if (url !== `${connection.url}/approve/${id}`) {
     throw new CliError(`Could not verify the approval link against your signed-in LittleDB origin. ${check}`);
   }
-  const deadline = Math.min(Date.parse(expiresAt), Date.now() + 600_000);
+  const deadline = Math.min(Date.parse(expiresAt), Date.now() + approvalWindowMs);
   if (deadline <= Date.now()) throw new CliError(`The approval window has expired. ${check}`);
   flags.write(`Approve this in your browser: ${url}\nApproval ID: ${id}`);
   if (flags.noWait) return;

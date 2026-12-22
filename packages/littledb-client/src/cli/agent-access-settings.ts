@@ -17,7 +17,7 @@ const limits = {
   newUsersPerAddressPerHour: positiveInteger.optional(),
   turnsPerConnectionPerMinute: positiveInteger.optional(),
   maxTurnSeconds: positiveInteger.max(900).optional(),
-  maxSteps: positiveInteger.max(100).optional(),
+  maxSteps: positiveInteger.optional(),
 };
 const readableSettings = z.object({
   users: users.optional(),
@@ -29,7 +29,7 @@ const writableOrigins = origins.refine(entries => entries.every(entry => {
   const url = URL.parse(entry);
   return url !== null && (url.protocol === "http:" || url.protocol === "https:") && url.origin === entry;
 }));
-const writableLimits = z.strictObject(limits).refine(value => Object.keys(value).length > 0);
+const writableLimits = z.strictObject({ ...limits, maxSteps: limits.maxSteps.nullable() }).refine(value => Object.keys(value).length > 0);
 type Patch = {
   users?: z.infer<typeof users>;
   allowedOrigins?: z.infer<typeof writableOrigins>;
@@ -60,7 +60,7 @@ export function agentAccessPatch(flags: Flags): Patch {
       "--allowed-origins needs a JSON array of up to 100 HTTP/HTTPS origins or '*'.");
   }
   if (flags.limits !== undefined) {
-    patch.limits = readJson(writableLimits, flags.limits, "--limits needs a JSON object with supported positive integer limits.");
+    patch.limits = readJson(writableLimits, flags.limits, "--limits needs a JSON object with supported positive integer limits or null to clear maxSteps.");
   }
   return patch;
 }
@@ -82,7 +82,7 @@ export function confirmAgentAccess(value: unknown, patch: Patch) {
   if ((patch.users !== undefined && settings.users !== patch.users) ||
       (patch.allowedOrigins !== undefined && !isDeepStrictEqual(settings.allowedOrigins, patch.allowedOrigins)) ||
       (patch.limits !== undefined && !Object.entries(patch.limits).every(([name, amount]) =>
-        settings.limits?.[name as keyof typeof patch.limits] === amount))) {
+        settings.limits?.[name as keyof typeof patch.limits] === (amount ?? undefined)))) {
     throw new CliError(unconfirmed);
   }
 }

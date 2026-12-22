@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "content": {
+    "harnessFormat": 1,
+    "files": {},
+    "tools": {
+      "load_skill": {
+        "enabled": true,
+        "description": "Open an available skill's SKILL.md or a listed reference from this turn's immutable bundle.",
+        "parameterDescriptions": {},
+        "implementationHash": "sha256:001cde8ad2a6e9f05a531e8ccbe27c31b4716489f02396c098d351ec5b5436ea",
+        "schemaHash": "sha256:d296b201c743cc2b998d2c168309c8d3e28eb950c81a40f6e4ba71618fc6deaa"
+      },
+      "read": {
+        "enabled": true,
+        "description": "",
+        "parameterDescriptions": {},
+        "implementationHash": "sha256:001cde8ad2a6e9f05a531e8ccbe27c31b4716489f02396c098d351ec5b5436ea",
+        "schemaHash": "sha256:ca70b7332029cabb5df74c3518518f35a331201be7ecc17c41d943db97e93fea"
+      }
+    },
+    "hooks": {}
+  },
+  "registryHash": "sha256:ad333515ddf6840a4ccae92df40de830f5bca7a9262662ceb65a927e015c3e09",
+  "envelopeHash": "sha256:20fdf302a3f6d8e9bc57f5a5ecbda57614896e6d87e5c85bdc3fb6a5ab8bc26a",
+  "pins": {
+    "runtime": "sha256:a0ba11f614f7d7413fda2166f5919d10fe5bdd2a29ae7735e14fc5cb379309ef",
+    "renderer": "sha256:4400d77e4ff89e225c27f3962e45d8fde39f941a296bc4c9c9c297f5e6b0da3b",
+    "accounting": "sha256:04a6cd75f4fcac2459ff61193c957f59244a77c9699440474634e79498017b0b",
+    "model": "sha256:babe10a17805c9ecf734af732d1fdb6012173fe7c112e5eced567acc6ce5f811",
+    "toolState": "sha256:10991626165effb7d4f9a7b485693d796f787b4c32131549ac231748f47f2b38",
+    "memorySnapshot": "sha256:c2cdac72b30f5ea320016481d71bab5d3eafefb7b2532ceb791fb158fc6c6bc9"
+  },
+  "executionHash": "sha256:1bd96049e88b54b705184dcecab3305156325543ad92ee0ba8ef27aaade6a0e1",
+  "modelDecision": null,
+  "warnings": []
+}

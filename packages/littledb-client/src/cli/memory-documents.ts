@@ -5,14 +5,15 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import { apiUrl, fetchApi } from "./api.js";
-import { CliError } from "./auth.js";
+import { CliError, savedApiConnection } from "./auth.js";
+import { requestDocumentUploadApproval } from "./approvals.js";
 
 export const memoryDocumentUsage = [
   "memory documents list <layer> [--key name=value ...] [--env <name>] [--project <slug>]",
   "memory documents show <file> [--env <name>] [--project <slug>]",
   "memory documents get <file> [--out <path>] [--env <name>] [--project <slug>]",
-  "memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--key name=value ...] [--content-type <type>] [--env <name>] [--project <slug>]",
-  "memory documents replace <file> <path> [--revision <id>] [--content-type <type>] [--env <name>] [--project <slug>]",
+  "memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--key name=value ...] [--content-type <type>] [--env <name>] [--project <slug>] [--no-wait]",
+  "memory documents replace <file> <path> [--revision <id>] [--content-type <type>] [--env <name>] [--project <slug>] [--no-wait]",
   "memory documents pull <layer> --out <folder> [--key name=value ...] [--env <name>] [--project <slug>]",
 ];
 export const reviewDocumentUsage = "memory changes document <change> --path <path> [--suggestion <id>] [--out <path>] [--env <name>] [--project <slug>]";
@@ -27,9 +28,9 @@ export type MemoryDocumentCommand =
   | MemoryDocumentUpload
   | { action: "pull"; path: string; env: string | undefined; out: string };
 
-type MemoryDocumentUpload = { localPath: string; contentType: string | undefined } & (
-  | { action: "add"; path: string; memoryPath: string | undefined }
-  | { action: "replace"; id: string; env: string | undefined; revision: string | undefined }
+type MemoryDocumentUpload = { id: string; env: string | undefined; localPath: string; contentType: string | undefined; noWait: boolean } & (
+  | { action: "add"; memoryPath: string | undefined; org: string | undefined; keys: Record<string, string> | undefined; summary: string | undefined }
+  | { action: "replace"; revision: string | undefined }
 );
 
 const documentSchema = z.object({
@@ -171,7 +172,7 @@ function documentUploadError(status: number, action: MemoryDocumentUpload["actio
   }
 }
 
-async function uploadDocument(connection: Connection, command: MemoryDocumentUpload) {
+export async function uploadDocument(connection: Awaited<ReturnType<typeof savedApiConnection>>, command: MemoryDocumentUpload, notice: (line: string) => void) {
   const filename = basename(command.localPath);
   if (!filename || filename.length > 200 || filename === "." || filename === ".." || /[\\/\x00-\x1f\x7f]/.test(filename)) {
     throw new CliError("Choose a document basename of up to 200 characters without path separators or control characters.");
@@ -183,31 +184,25 @@ async function uploadDocument(connection: Connection, command: MemoryDocumentUpl
     throw new CliError("Supply a valid media type with --content-type.");
   }
 
-  const target = apiUrl(connection.url, command.action === "add" ? command.path : documentPath(command.id, command.env));
-  let expectedPath: string | undefined;
-  if (command.action === "add") {
-    expectedPath = command.memoryPath ?? documentPathFor(filename);
-    if (!validMemoryDocumentPath(expectedPath)) throw new CliError("Supply a relative memory path with --memory-path.");
-    target.searchParams.set("path", expectedPath);
-  } else {
-    let revision = command.revision;
-    if (revision === undefined) {
-      const { document } = await currentDocument(connection, command.id, command.env);
-      expectedPath = document.path;
-      revision = document.revision;
-    }
-    if (!revision || revision.length > 200) throw new CliError("Supply the current document revision with --revision.");
-    target.searchParams.set("revision", revision);
+  const env = command.env ?? "production";
+  const expectedPath = command.action === "add" ? command.memoryPath ?? documentPathFor(filename) : undefined;
+  if (expectedPath !== undefined && !validMemoryDocumentPath(expectedPath)) {
+    throw new CliError("Supply a relative memory path with --memory-path.");
   }
-
+  if (command.action === "replace" && command.revision !== undefined && (!command.revision || command.revision.length > 200)) {
+    throw new CliError("Supply the current document revision with --revision.");
+  }
+  const target = command.action === "add"
+    ? { kind: "add", spaceId: command.id, path: expectedPath, org: command.org, keys: command.keys, env, summary: command.summary }
+    : { kind: "replace", fileId: command.id, revision: command.revision, env };
   const data = await readUploadFile(command.localPath);
   const sha256 = createHash("sha256").update(data).digest("hex");
-  target.searchParams.set("filename", filename);
-  target.searchParams.set("bytes", String(data.byteLength));
-  target.searchParams.set("sha256", sha256);
+  const id = await requestDocumentUploadApproval(connection, { target, filename, bytes: data.byteLength, sha256, mediaType }, command.noWait, notice);
+  if (!id) return;
 
-  const unconfirmed = () => new CliError(`LittleDB did not confirm the document upload. ${verifyBeforeRetry}`);
-  const response = await fetchApi(connection, command.action === "add" ? "POST" : "PUT", target, data, "application/json", contentType)
+  const unconfirmed = () => new CliError("LittleDB did not confirm the document upload. Repeat the same command with the same sign-in and file to recover it.");
+  const url = apiUrl(connection.url, `/v1/approvals/${id}/document-upload`);
+  const response = await fetchApi(connection, "PUT", url, data, "application/json", mediaType)
     .catch(() => { throw unconfirmed(); });
   if (response.status !== (command.action === "add" ? 201 : 200)) {
     await response.body?.cancel().catch(() => undefined);
@@ -350,10 +345,7 @@ async function pullOriginals(connection: Connection, documents: MemoryDocument[]
   }
 }
 
-export async function runMemoryDocuments(connection: Connection, command: MemoryDocumentCommand, write: (line: string) => void) {
-  if (command.action === "add" || command.action === "replace") {
-    return write(JSON.stringify(await uploadDocument(connection, command)));
-  }
+export async function runMemoryDocuments(connection: Connection, command: Exclude<MemoryDocumentCommand, MemoryDocumentUpload>, write: (line: string) => void) {
   if (command.action === "review") return write(JSON.stringify(await saveReviewDocument(connection, command)));
   if (command.action === "list" || command.action === "pull") {
     const result = await readDocumentJson(await documentRequest(connection, command.path), documentList);

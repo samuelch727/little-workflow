@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Experimental_DownloadFunction, UIMessage } from "ai";
+import { jsonSchema, tool, type Experimental_DownloadFunction, type UIMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createHarness } from "../create-harness.js";
 import { HarnessInputError } from "../errors.js";
@@ -169,6 +169,70 @@ describe("chat attachment downloads", () => {
     })).rejects.toThrow("The attachment model request failed.");
     expect(events.some(event => event.type === "harness.model.failed")).toBe(true);
     expect(JSON.stringify(events)).not.toContain(echo);
+  });
+
+  it("distinguishes local tool errors from a subsequent model failure in an attachment turn", async () => {
+    const { model, harness: base } = await harness();
+    const echo = Buffer.from(bytes).toString("base64");
+    const developerError = new Error(`Synthetic developer tool error: ${echo}`);
+    const execute = vi.fn(async (): Promise<string> => { throw developerError; });
+    const local = createHarness({
+      host: base.config.host,
+      model,
+      runtime: { bash: false },
+      memory: [{ harnessDir: "/persistent/fixture", backend: { load: () => ({ "note.md": "Synthetic note." }) } }],
+      tools: { developer_lookup: tool({ inputSchema: jsonSchema<Record<string, never>>({ type: "object" }), execute }) },
+    });
+    const calls = [
+      { id: "list-root", name: "list_files", input: { path: "/" } },
+      { id: "read-missing", name: "read_file", input: { path: "/persistent/fixture/missing.txt" } },
+      { id: "search-invalid", name: "search_files", input: { query: 42 } },
+      { id: "list-valid", name: "list_files", input: {} },
+      { id: "developer-failed", name: "developer_lookup", input: {} },
+    ];
+    const modelStream = vi.spyOn(model, "doStream")
+      .mockResolvedValueOnce({ stream: new ReadableStream({ start(controller) {
+        controller.enqueue({ type: "stream-start", warnings: [] });
+        for (const { id, name, input } of calls) {
+          controller.enqueue({ type: "tool-call", toolCallId: id, toolName: name, input: JSON.stringify(input) });
+        }
+        controller.enqueue({ type: "finish", finishReason: { unified: "tool-calls", raw: undefined }, usage });
+        controller.close();
+      } }) })
+      .mockRejectedValue(new Error(`Synthetic model echoed ${echo}`));
+    const result = streamHarness({
+      harness: local, messages,
+      downloadFile: async () => [{ data: bytes, mediaType: "application/pdf" }],
+      uiMessageStream: { onError: error => error instanceof Error ? error.message : String(error) },
+    });
+    const chunks: unknown[] = [];
+    for await (const chunk of result.toUIMessageStream()) chunks.push(chunk);
+    await expect(result.finished).rejects.toThrow("The attachment model request failed.");
+
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: "tool-output-error", toolCallId: "list-root", errorText: "The list_files tool failed.",
+    }));
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: "tool-output-error", toolCallId: "read-missing", errorText: "The read_file tool failed.",
+    }));
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: "tool-input-error", toolCallId: "search-invalid", errorText: "The search_files tool failed.",
+    }));
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: "tool-output-error", toolCallId: "search-invalid", errorText: "The search_files tool failed.",
+    }));
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: "tool-output-available", toolCallId: "list-valid",
+      output: { files: [expect.objectContaining({ path: "/persistent/fixture/note.md" })] },
+    }));
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: "tool-output-error", toolCallId: "developer-failed", errorText: "The developer_lookup tool failed.",
+    }));
+    expect(chunks).toContainEqual({ type: "error", errorText: "The attachment model request failed." });
+    expect(JSON.stringify(chunks)).not.toContain(echo);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(modelStream).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(modelStream.mock.calls[1]?.[0].prompt)).toContain(developerError.message);
   });
 
   it("rejects remote URLs in a chat attachment turn before calling the host reader", async () => {

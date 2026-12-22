@@ -665,11 +665,39 @@ test("production access flags reject branch selection, other settings and invali
     ["--users"], ["--users", "private"], ["--users=signed", "--users=anonymous"],
     ["--allowed-origins", '"*"'], ["--allowed-origins", '["https://fixture-user@example.com"]'],
     ["--allowed-origins", '["https://fixture.invalid/path"]'], ["--allowed-origins", '["ftp://fixture.invalid"]'],
-    ["--limits", '{"maxSteps":101}'], ["--limits", '{"maxTurnSeconds":901}'], ["--limits", '{"turnsPerUserPerDay":1.5}'],
+    ["--limits", '{"maxSteps":0}'], ["--limits", '{"maxTurnSeconds":901}'], ["--limits", '{"turnsPerUserPerDay":1.5}'],
     ["--limits", '{"computeSecondsPerUserPerDay":1}'], ["--limits", '{"maxSteps":1,"__proto__":{}}'], ["--limits", "{}"],
   ]) await expect(main(["settings", "set", "demo", ...flags])).rejects.toThrow();
   await expect(main(["settings", "show", "demo", "--users=signed"])).rejects.toThrow();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test("production settings accept a step limit above 100 and confirm that clearing omits it", async () => {
+  const url = "https://control.fixture.invalid";
+  vi.stubEnv("LITTLEDB_URL", url);
+  vi.stubEnv("LITTLEDB_API_KEY", "ldb_synthetic_project_write");
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"))
+    .mockResolvedValueOnce(Response.json({ settings: { limits: { maxSteps: 125 } } }))
+    .mockResolvedValueOnce(Response.json({ settings: { limits: { maxTurnSeconds: 300 } } }))
+    .mockResolvedValueOnce(Response.json({ settings: { limits: { maxSteps: 125 } } }));
+  output();
+  const set = ["settings", "set", "demo", "--limits"];
+  await main([...set, '{"maxSteps":125}']);
+  await main([...set, '{"maxSteps":null}']);
+  await expect(main([...set, '{"maxSteps":null}'])).rejects.toThrow("did not confirm");
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { limits: { maxSteps: 125 } }, { limits: { maxSteps: null } }, { limits: { maxSteps: null } },
+  ]);
+});
+
+test("limits sends null for --max-steps none and omits the cleared field from output", async () => {
+  const { requests } = await service(() => ({ body: { agent: { limits: { maxTurnSeconds: 300 } } } }));
+  const stdout = output();
+  await main(["limits", "demo", "--max-steps", "none"]);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ method: "PATCH", body: { limits: { maxSteps: null } } });
+  expect(stdout()).toContain("maxTurnSeconds");
+  expect(stdout()).not.toContain("maxSteps");
 });
 
 test("production access settings report denials and unconfirmed effects without diagnostics or fallback", async () => {
@@ -3271,7 +3299,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.11 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.12 status support",
   );
 });
 

@@ -171,7 +171,7 @@ export async function runApi(argv: string[], write: (line: string) => void) {
 }
 
 export async function fetchApi(
-  { key, project }: { key: string; project?: string | undefined },
+  { key, project, organization }: { key: string; project?: string | undefined; organization?: string | undefined },
   method: string,
   target: URL,
   body?: BodyInit,
@@ -185,6 +185,7 @@ export async function fetchApi(
       accept,
       authorization: `Bearer ${key}`,
       ...(project === undefined ? {} : { "x-littledb-project": project }),
+      ...(organization === undefined ? {} : { "x-littledb-org": organization }),
       ...(body === undefined ? {} : { "content-type": contentType }),
     },
     ...(body === undefined ? {} : { body }),

@@ -16,7 +16,7 @@ export type AgentLimits = {
   readonly newUsersPerAddressPerHour: number;
   readonly turnsPerConnectionPerMinute: number;
   readonly maxTurnSeconds: number;
-  readonly maxSteps: number;
+  readonly maxSteps?: number;
   /** Active container vCPU-seconds each UTC day; zero keeps the user on the folder tier. */
   readonly computeSecondsPerUserPerDay: number;
 };
@@ -27,20 +27,29 @@ export const DEFAULT_AGENT_LIMITS: AgentLimits = Object.freeze({
   newUsersPerAddressPerHour: 20,
   turnsPerConnectionPerMinute: 120,
   maxTurnSeconds: 300,
-  maxSteps: 25,
   computeSecondsPerUserPerDay: 1_800,
 });
 
-/** Old agents with no saved limits, and unspecified fields, use the service defaults. */
-export function effectiveAgentLimits(limits?: Partial<AgentLimits> | null): AgentLimits {
-  return { ...DEFAULT_AGENT_LIMITS, ...limits };
+export type AgentLimitsPatch = Partial<Omit<AgentLimits, "maxSteps">> & { readonly maxSteps?: number | null };
+
+/** An unset model-step limit is omitted. Other limits retain the service defaults. */
+export function effectiveAgentLimits(limits?: AgentLimitsPatch | null): AgentLimits {
+  const { maxSteps, ...otherLimits } = limits ?? {};
+  return { ...DEFAULT_AGENT_LIMITS, ...otherLimits, ...(maxSteps == null ? {} : { maxSteps }) };
 }
 
 /** A settings patch: reject misspellings and invalid counts or compute allowances. */
-export function parseAgentLimits(value: unknown): Partial<AgentLimits> {
+export function parseAgentLimits(value: unknown): AgentLimitsPatch {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("limits must be an object.");
-  const patch: Record<string, number> = {};
+  const patch: Record<string, number | null> = {};
   for (const [key, number] of Object.entries(value)) {
+    if (key === "maxSteps") {
+      if (number !== null && (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1)) {
+        throw new Error("limits.maxSteps must be null or a positive safe integer.");
+      }
+      patch[key] = number;
+      continue;
+    }
     if (!Object.hasOwn(DEFAULT_AGENT_LIMITS, key)) throw new Error(`Unknown limits field ${JSON.stringify(key)}.`);
     if (key === "computeSecondsPerUserPerDay") {
       if (typeof number !== "number" || !Number.isFinite(number) || number < 0 || number > Number.MAX_SAFE_INTEGER) {
@@ -49,7 +58,7 @@ export function parseAgentLimits(value: unknown): Partial<AgentLimits> {
       patch[key] = number;
       continue;
     }
-    const maximum = key === "maxTurnSeconds" ? 900 : key === "maxSteps" ? 100 : Number.MAX_SAFE_INTEGER;
+    const maximum = key === "maxTurnSeconds" ? 900 : Number.MAX_SAFE_INTEGER;
     if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || number > maximum) {
       throw new Error(`limits.${key} must be an integer from 1 to ${maximum}.`);
     }

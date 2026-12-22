@@ -189,7 +189,7 @@ numeric flags patches only those fields:
 | `--new-users-per-address-per-hour` | Anonymous-user creation by address |
 | `--turns-per-connection-per-minute` | Connection turn rate |
 | `--max-turn-seconds` | Turn duration |
-| `--max-steps` | Turn step count |
+| `--max-steps` | Optional model steps per turn. Use `none` to clear the setting. |
 | `--compute-seconds-per-user-per-day` | Daily compute seconds per user |
 
 These are independent of credit caps and tool authorization. Respect a refused

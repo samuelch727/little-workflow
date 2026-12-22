@@ -252,15 +252,20 @@ For example, `Rate sheet Dec 2026.pdf` becomes `rate-sheet-dec-2026.md`, and
 Use `--memory-path <path>` for a different relative path and `--summary <text>`
 for a one-line description. Select a keyed copy with `--key` as for `list`.
 `littledb memory documents replace <file> <path>` keeps the memory path and text
-and replaces its original. The CLI reads the current revision with the selected
-credential, or uses the exact ID passed through `--revision <id>`.
+and replaces its original. LittleDB binds the current revision when the request
+starts, or uses the exact ID passed through `--revision <id>`.
 
-Both writes use the Registry's existing 25,000,000-byte limit per upload. The CLI
-sends the original bytes with their byte count, SHA-256, and content type. It
-recognizes common filename extensions and defaults to `application/octet-stream`.
-Use `--content-type <type>` to supply the original media type explicitly.
-The commands require memory write access. A conflict ends the command. After an
-interrupted upload, check the current memory or selected copy before retrying.
+Both writes require a saved terminal sign-in with project write access. The browser
+shows the exact layer, copy, environment, path, filename, media type, byte count,
+SHA-256, and current revision or vacancy. One approval lets the requesting terminal
+upload that file once. With `--no-wait`, a ready approval uploads immediately and
+a pending approval prints the browser link and exits. Repeat the same command
+with the same sign-in and file to resume or retrieve a result that is still live.
+The normal approval lifetime applies.
+
+The existing upload limit is 25,000,000 bytes. The CLI recognizes common filename
+extensions and defaults to `application/octet-stream`. Use `--content-type <type>`
+to set the media type.
 
 To save a waiting Review original, use `littledb memory changes document <change>
 --path <path>` with `LITTLEDB_SESSION_TOKEN` from a person who can decide the change.
@@ -883,6 +888,18 @@ littledb model-connections presets --org
 Members are grouped by role. `keys list` shows organization key metadata only and requires a current owner or admin's browser-approved terminal sign-in. Admins can page through organization or project audit summaries with `--cursor <nextCursor>`. Daily project spend uses inclusive UTC dates and defaults to 30 days.
 
 With admin access, use `littledb projects create "Sandbox" --slug sandbox`, `littledb projects rename "Experiments" --project sandbox` or `littledb orgs rename "Example team"`. Renames preserve slugs. `littledb orgs create "Example lab" [--slug example-lab]` checks the terminal approver's current admin role, signup eligibility and ownership limits. It creates a default project and leaves the existing sign-in on the original organization.
+
+### Gateway keys
+
+Sign in with browser approval using `littledb login`. Your current role needs deploy access to the selected project.
+
+```sh
+littledb gateway-keys create --label "Backend app"
+littledb gateway-keys list
+littledb gateway-keys revoke <id>
+```
+
+Use `--project <slug>` to select a project. Create can set up the project on the agents service and prints the gateway base URL and credential once. Save the credential in your backend's secret store. It authorizes model calls on the project's LittleDB credits, subject to the project's caps. List shows active key IDs and metadata. Calls started after a successful revoke are refused.
 
 ### Make a REST request
 

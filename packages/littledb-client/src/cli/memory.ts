@@ -4,9 +4,9 @@ import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "../memory-e
 import type { MemoryPurgeStatus } from "../memory.js";
 import { apiUrl, requestApi } from "./api.js";
 import { memoryApprovalUsage } from "./approvals.js";
-import { CliError, memoryApiConnection } from "./auth.js";
+import { CliError, memoryApiConnection, savedApiConnection } from "./auth.js";
 import { accessEdits, layerAccess, waitingChanges, type LayerAccessCommand } from "./memory-access.js";
-import { memoryDocumentUsage, memoryFileId, reviewDocumentUsage, runMemoryDocuments, type MemoryDocumentCommand } from "./memory-documents.js";
+import { memoryDocumentUsage, memoryFileId, reviewDocumentUsage, runMemoryDocuments, uploadDocument, type MemoryDocumentCommand } from "./memory-documents.js";
 import { showTidy, showTidyRound, tidyClaimReceipt, tidyUndoReceipt } from "./memory-tidy.js";
 
 export const memoryUsage = [
@@ -145,7 +145,7 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
         role: { type: "string", multiple: true }, "remove-role": { type: "string", multiple: true },
         "signed-in": { type: "string" }, anyone: { type: "string" }, waiting: { type: "boolean" },
         out: { type: "string" }, summary: { type: "string" }, "memory-path": { type: "string" },
-        revision: { type: "string" }, "content-type": { type: "string" },
+        revision: { type: "string" }, "content-type": { type: "string" }, "no-wait": { type: "boolean" },
         path: { type: "string" }, suggestion: { type: "string" },
         help: { type: "boolean" }, verbose: { type: "boolean" },
       },
@@ -231,18 +231,15 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
   const verifyEnvironments = env !== undefined;
   if (command === "documents") {
     const [id, localPath] = operands;
-    const { out, summary, revision, "memory-path": memoryPath, "content-type": contentType } = values;
+    const { out, summary, revision, "memory-path": memoryPath, "content-type": contentType, "no-wait": noWait = false } = values;
     if (id && localPath && operands.length === 2) {
-      if (action === "add" && accepts(["memory-path", "summary", "key", "env", "content-type"])) {
+      if (action === "add" && accepts(["memory-path", "summary", "key", "env", "content-type", "no-wait"])) {
         const { org, keys } = copySelector(key ?? []);
-        const path = withQuery(`/v1/memory/spaces/${checkLayer(id)}/documents`, {
-          org, keys: keys === undefined ? undefined : JSON.stringify(keys), env, summary,
-        });
-        return { project, documents: { action, path, localPath, memoryPath, contentType } };
+        return { project, documents: { action, id: checkLayer(id), org, keys, env, summary, localPath, memoryPath, contentType, noWait } };
       }
-      if (action === "replace" && accepts(["revision", "env", "content-type"])) {
+      if (action === "replace" && accepts(["revision", "env", "content-type", "no-wait"])) {
         if (!memoryFileId.test(id)) throw new CliError("Supply a memory file ID from LittleDB.");
-        return { project, documents: { action, id, env, localPath, revision, contentType } };
+        return { project, documents: { action, id, env, localPath, revision, contentType, noWait } };
       }
     }
     if (!id || operands.length !== 1 || out === "") throw usage();
@@ -413,9 +410,10 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
       "List and show print metadata. Get and pull save originals to disk using short-lived tickets.",
       "Get uses the memory file ID and original extension by default. Pull needs a new folder and writes manifest.json.",
       "A denied request, expired ticket, or changed original stops the command. Rerun to read current metadata.",
-      "Add and replace require project write access. They send the original bytes under the server's upload limit.",
+      "Add and replace require a saved terminal sign-in, project write access and browser approval for each file.",
+      "Use --no-wait to upload immediately if approved, or print the approval link and exit if pending.",
       "Add uses the web app's default memory path. Rate sheet.pdf becomes rate-sheet.md. Use --memory-path to choose a different path.",
-      "Replace reads the current revision unless you supply --revision. After an interrupted upload, check the current revision before retrying.",
+      "Replace requests the current revision unless you supply --revision. Repeating an interrupted upload returns the earlier result if it was saved.",
     ].join("\n"));
     return write([
       ...memoryUsage.map(line => `littledb ${line}`),
@@ -454,9 +452,17 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
     return reportPendingPurge(json, "forget", notice);
   }
   const { project, verifyEnvironments } = parsed;
+  if ("documents" in parsed) {
+    const { documents } = parsed;
+    if (documents.action === "add" || documents.action === "replace") {
+      const saved = await uploadDocument(await savedApiConnection(project, { approval: true }), documents, notice);
+      if (saved) write(JSON.stringify(saved));
+      return;
+    }
+    return runMemoryDocuments(await memoryApiConnection(project), documents, write);
+  }
   const connection = await memoryApiConnection(project);
   if ("access" in parsed) return write(await layerAccess(connection, parsed.access, notice));
-  if ("documents" in parsed) return runMemoryDocuments(connection, parsed.documents, write);
   const { request } = parsed;
   const target = apiUrl(connection.url, request.path);
   if (verifyEnvironments) await requireMemoryEnvironments(connection);

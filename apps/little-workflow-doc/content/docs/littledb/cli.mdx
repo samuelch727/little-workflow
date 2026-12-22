@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.10` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.11` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -18,7 +18,7 @@ You’ll see the command list. Use `help` or `--help` to print it again.
 **2. Sign in and check your project.** Replace the example project slug with yours.
 
 ```bash
-npx @little-stack/littledb@alpha login --project my-project
+npx @little-stack/littledb@alpha login --url https://app.littledb.dev --project my-project
 npx @little-stack/littledb@alpha whoami
 ```
 

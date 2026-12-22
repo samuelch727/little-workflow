@@ -45,6 +45,7 @@ type StoreOptionsLike<TExtraBody> = LoadOptionsLike<TExtraBody> & {
   };
   readonly cursor?: unknown;
 };
+type StoreCheckOptions = StoreOptionsLike<unknown> & { readonly checkDocument?: true };
 
 /** One memory as a turn or run loaded it. */
 export type LoadedMemory = {
@@ -124,7 +125,7 @@ export type AttachedMemoryOption = {
       cursor: object;
       index?: readonly string[];
     }>;
-    readonly checkPins?: (options: StoreOptionsLike<unknown>) => Promise<string | undefined>;
+    readonly checkPins?: (options: StoreCheckOptions) => Promise<string | undefined>;
     readonly store: (options: StoreOptionsLike<unknown>) => Promise<void>;
   };
 };
@@ -378,11 +379,30 @@ const ATTACHED_HTTP_ERROR_CODES = new Set([
 ]);
 
 const PIN_CAPACITY_MESSAGE = "This layer keeps at most eight memories and 4,000 bytes always in view, and this would pass it. Unpin another memory first, or save this one without `pinned: true`.";
+const DOCUMENT_UNAVAILABLE = "The document could not be verified. Try saving again shortly.";
+const documentRefusals = [
+  [400, "invalid", "document_invalid", "Use one document line with a littledb-file reference in the memory's frontmatter."],
+  [409, "conflict", "document_not_in_chat", "That file is not in this chat. Keep a file the person sent here, or ask them to send it again."],
+  [409, "conflict", "document_changed", "The document or its memory changed. Load the memory again and retry the save."],
+  [503, "unavailable", "document_unavailable", DOCUMENT_UNAVAILABLE],
+] as const;
+const storeCheckAnswer = z.strictObject({ status: z.literal("unchanged"), revisions: z.tuple([]) });
 
 function isPinCapacityRefusal(failure: unknown): boolean {
   return failure instanceof LittleDBError && failure.status === 409 && failure.code === "conflict" &&
     Array.isArray(failure.details) && failure.details.some(detail =>
       detail?.path === "pinned" && detail?.message === "pin_capacity");
+}
+
+function documentRefusal(failure: unknown): string {
+  if (failure instanceof LittleDBError && Array.isArray(failure.details)) {
+    const details = failure.details;
+    const refusal = documentRefusals.find(([status, code, reason]) =>
+      failure.status === status && failure.code === code &&
+      details.some(detail => detail?.path === "document" && detail?.message === reason));
+    if (refusal) return refusal[3];
+  }
+  return DOCUMENT_UNAVAILABLE;
 }
 
 function attachedRequestError(message: string, failure: unknown): LittleDBError {
@@ -725,16 +745,18 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
               }
               return { files: { ...content }, cursor, ...(listing === undefined ? {} : { index: [...listing.order] }) };
             },
-            ...(canWrite && pins !== undefined ? {
-              async checkPins(context: StoreOptionsLike<unknown>) {
+            ...(canWrite ? {
+              async checkPins(context: StoreCheckOptions) {
+                if (!context.checkDocument && pins === undefined) return;
                 if (!belongsToTurn(context) || !loaded || context.cursor !== cursor || context.harnessDir !== folder) {
                   throw new Error("An attached memory check needs its own turn and cursor.");
                 }
                 try {
-                  await sendStore(spec, context, { lease, revisions }, [], undefined, true);
+                  await sendStore(spec, context, { lease, revisions }, [], undefined, context.checkDocument ? "document" : "pins");
                 } catch (failure) {
                   if (isPinCapacityRefusal(failure)) return PIN_CAPACITY_MESSAGE;
-                  // All other store failures take the existing end-of-turn path.
+                  if (context.checkDocument) return documentRefusal(failure);
+                  // Other pin-only failures take the existing end-of-turn path.
                 }
               },
             } : {}),
@@ -909,7 +931,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     cursor: Cursor,
     paths: readonly string[],
     linkSession: MemoryLinkSession | undefined,
-    checkPins?: true,
+    check?: "pins" | "document",
   ): Promise<StoreAnswer> {
     const created = Object.fromEntries(Object.entries(options.changes.created).map(([p, bytes]) => [p, decoder.decode(bytes)]));
     const updated = Object.fromEntries(Object.entries(options.changes.updated).map(([p, bytes]) => [p, decoder.decode(bytes)]));
@@ -923,9 +945,9 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     // The step (span) in this turn's trace that wrote each file, when the tracer saw it.
     const wrote = linkSession === undefined ? {} : deps.links.takeSteps(linkSession, spec.harnessDir);
     const steps = Object.fromEntries(paths.flatMap((path) => (wrote[path] === undefined ? [] : [[path, wrote[path]]])));
-    return await request<StoreAnswer>("POST", "/memory/store", {
+    const body = {
       lease: cursor.lease,
-      ...(checkPins ? { checkPins } : {}),
+      ...(check === undefined ? {} : { checkPins: true }),
       created,
       updated,
       deleted,
@@ -934,7 +956,15 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       ...(turn?.traceId === undefined ? {} : { traceId: turn.traceId }),
       ...(turn?.said === undefined ? {} : { said: clipText(turn.said, 4000) }),
       ...(Object.keys(steps).length === 0 ? {} : { steps }),
-    });
+    };
+    if (check === "document") {
+      return await deps.transport.request<StoreAnswer>("POST", "/memory/store", body, undefined, (status, answer) => {
+        if (status >= 200 && status < 300 && (status !== 200 || !storeCheckAnswer.safeParse(answer).success)) {
+          throw new Error(DOCUMENT_UNAVAILABLE);
+        }
+      });
+    }
+    return await request<StoreAnswer>("POST", "/memory/store", body);
   }
 
   function layers<TExtraBody>(options: LayersMemoryOptions<TExtraBody>): LayersMemory<TExtraBody> {

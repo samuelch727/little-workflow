@@ -1,6 +1,7 @@
 import { docs } from 'collections/server';
 import { loader } from 'fumadocs-core/source';
 import { lucideIconsPlugin } from 'fumadocs-core/source/lucide-icons';
+import { templatesMarkdown } from './templates';
 import { docsContentRoute, docsImageRoute, docsRoute } from './shared';
 
 // See https://fumadocs.dev/docs/headless/source-api for more info
@@ -33,5 +34,5 @@ export async function getLLMText(page: (typeof source)['$inferPage']) {
 
   return `# ${page.data.title} (${page.url})
 
-${processed}`;
+${processed.replace(/<TemplateGallery>([\s\S]*?)<\/TemplateGallery>/, (_, rest: string) => `${templatesMarkdown()}\n${rest.replace(/^ {2}/gm, '')}`)}`;
 }

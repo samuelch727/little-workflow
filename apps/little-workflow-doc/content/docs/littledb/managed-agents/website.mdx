@@ -163,6 +163,7 @@ export async function GET(request: Request) {
     user: session.user.id, // The agent reads it as extraBody.userId, "u:<this id>".
     connection,
     expiresInSeconds: 300,
+    params: { locale: "en", orderView: "recent" }, // Example values for your tools.
   });
   return Response.json({ token }, { headers: { "cache-control": "no-store" } });
 }
@@ -191,6 +192,11 @@ const agent = littleAgent(process.env.NEXT_PUBLIC_AGENT_URL!, {
 | A token lasts 5 minutes by default | `expiresInSeconds` accepts up to one hour. The client asks for a fresh one before each request. |
 | New agents require signed users | To allow anonymous visitors, explicitly choose `--users anonymous` and list the exact browser origins. |
 
+Use a function for `user` if your agent's tools refresh session parameters. When
+a tool asks while the chat stream is open, the SDK calls your existing loader
+again. The same token route supplies the new parameters, with no special code in
+your page. A fixed `user` string cannot refresh during a turn.
+
 [Users](/docs/littledb/managed-agents/users) covers the two modes, and how to
 list, export and delete a person's data. To give each person their own memory,
 add `keys` and `name` to the same `signUserToken` call: see
@@ -203,11 +209,13 @@ LittleDB checks the token, then runs your agent with one object, `extraBody`:
 | Field | Set by | Value |
 | --- | --- | --- |
 | `userId` | LittleDB, after it checks the token | `u:<the id your server signed>`, or `anon:<random id>` for a visitor |
+| `params` | Your backend, in the verified chat token | The JSON object for this turn, or `undefined` when the token carries none. |
 | Your page's `context` fields, such as `page` | The browser | Whatever the page sent. Not verified, so treat it like form input. |
 | `littledb` | LittleDB | The prompt version this chat runs, when [LittleDB manages the agent's content](/docs/littledb/managed-agents#5-let-littledb-manage-content) |
 
-LittleDB sets `userId` last, so a page that sends its own `userId` in `context`
-changes nothing.
+LittleDB gets `userId` and `params` from the verified identity. If a page sends
+its own `context.params`, LittleDB drops it. Move any server-controlled values
+previously sent by the page into the `signUserToken` call.
 
 Describe that object once in `agent.ts`:
 
@@ -217,6 +225,7 @@ import { createHarness, localHost } from "@little-stack/harness";
 // What every turn receives as `extraBody`.
 export type SupportContext = {
   userId?: string; // Set by LittleDB: "u:<your user id>" or "anon:<random id>".
+  params?: { locale?: string; orderView?: string }; // Set by the server that signs the token.
   page?: string; // Sent by the page as `context`. Not verified.
 };
 
@@ -241,7 +250,8 @@ export default tool({
     if (!userId?.startsWith("u:")) return { error: "Ask the customer to sign in first." };
 
     const customer = encodeURIComponent(userId.slice(2));
-    const response = await fetch(`https://api.example.com/orders?customer=${customer}`, {
+    const view = extraBody?.params?.orderView === "recent" ? "&view=recent" : "";
+    const response = await fetch(`https://api.example.com/orders?customer=${customer}${view}`, {
       headers: { authorization: `Bearer ${process.env.SHOP_API_TOKEN}` },
     });
     return response.ok ? await response.json() : { error: "The order service did not answer." };
@@ -254,6 +264,11 @@ person's orders. `SHOP_API_TOKEN` is an agent secret: set it as in
 [Secrets and settings](/docs/littledb/managed-agents/secrets). The same
 `extraBody` reaches `turnOptions` in `agent.ts`, as
 `turnOptions: ({ extraBody }) => ...`.
+
+If you run the agent on your own backend, pass `extraBody: { ...context, params }`
+to `streamHarness` or `generateHarness` after authenticating the request. The
+agent reads the same `extraBody.params` in both setups. Your backend can pass the
+object directly because it runs the turn itself.
 
 Upload the change:
 
@@ -276,8 +291,14 @@ exists.
 
 ## Files from the user
 
-Send PNG, JPEG, WebP, GIF, or PDF files with a message. The agent's model
-needs to support the attached format. The model's reply is still text.
+Send PNG, JPEG, WebP, GIF, PDF, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xlsm`,
+`.xls`), OpenDocument (`.odt`, `.ods`, `.odp`), PowerPoint (`.pptx`, `.ppt`),
+CSV, Markdown, or plain text files with a message.
+
+With the chat document converter off, the model can read UTF-8 CSV, Markdown,
+and plain text attachments as text. The service keeps Word (`.docx`, `.odt`,
+`.doc`), spreadsheets (`.xlsx`, `.xlsm`, `.xls`, `.ods`), and slide decks
+(`.pptx`, `.ppt`, `.odp`) as uploaded and sends the model an omission note.
 
 ```ts
 // Plain client, with files selected in a file picker.
@@ -297,17 +318,25 @@ itself when you have an external URL. If your page saves its own AI SDK message
 state, upload first and give `sendMessage` the resulting file parts so the page
 stores references too.
 
-By default, browsers with image decoding and canvas support shrink PNG,
-JPEG, and WebP images whose longest side exceeds 2,576 pixels. If the service
-reports a byte limit after refusing an upload, the browser tries to fit the
-image as a JPEG and retries once. Re-encoding drops embedded photo metadata
-such as location. The client remembers the reported limit for later uploads.
-For `chat.send`, it also uses that limit to fit all files in the message before
-uploading them. GIF and PDF uploads keep their original bytes.
+Before its first upload to a chat, the client asks the service for that chat's
+limits. The service can report separate upload limits for images, PDFs, word
+processing files, spreadsheets, slide decks, and text files. When the service
+offers a larger upload with a SHA-256, the client
+hashes the bytes it sends and includes `x-littledb-sha256` if the upload needs
+the higher limit. If the service first offers the higher limit in a refusal,
+the client can retry once with the hash.
+
+Browsers with image decoding and canvas support shrink PNG, JPEG, and WebP
+images to the edge the service reports for the chat or your own
+`resizeImages: { maxSide: 1600 }`, whichever is smaller when both are set.
+With neither edge, an image within the byte limits is sent as chosen.
+If an image exceeds the reported file limit, the browser tries to fit it as a JPEG before
+hashing it. Re-encoding drops embedded photo metadata such as location.
+For `chat.send`, the client also fits images to the combined limit for all
+files in the message. GIF, PDF, and other document uploads keep their original bytes.
 
 Set `resizeImages: false` in the `littleAgent` options or in an individual
-`uploadFile` call to send the original bytes and disable fitting. Use
-`resizeImages: { maxSide: 1600 }` to set the maximum image side in pixels.
+`uploadFile` call to send the original bytes and disable both kinds of fitting.
 
 For a stored image part, use the same chat ID and client to read the attachment
 with the user's credentials. Revoke the object URL when the preview is removed.
@@ -320,15 +349,22 @@ image.src = objectUrl;
 URL.revokeObjectURL(objectUrl);
 ```
 
-A failed upload stops the message before it is sent. A PDF over the service's
-limit is refused. Use `LittleAgentError.code` to identify the refusal and read
-`LittleAgentError.maxBytes` for the limit in bytes when the service reports it.
-With `chat.send`, read these fields on `chat.errorDetails`.
+A failed upload stops the message before it is sent. Use `LittleAgentError.code`
+to identify the refusal. With `chat.send`, read the error on `chat.errorDetails`.
+For a size refusal the service can report three limits in bytes.
+
+- `maxBytes` is the limit for the file as sent, or the limit exceeded by a turn.
+- `maxBytesWithSha256` is the larger file limit available with a hash.
+- `maxMessageBytes` is the combined limit for all files in one message.
+
+Older services report a single limit in `maxBytes`. Limits can change when
+the chat's model changes.
 
 | Code | Meaning |
 | --- | --- |
 | `unsupported_attachment_type` | The service rejected the file format. |
 | `attachment_too_large` | A file or the combined files in a message exceed the service's size limit. |
+| `attachment_hash_mismatch` | The received bytes did not match the declared hash or length. Try again. |
 | `invalid_attachment` | The file reference is invalid for this chat. |
 | `attachments_unavailable` | Attachment support is unavailable for the turn. |
 | `model_cannot_read_images` | The agent's model cannot read image attachments. |

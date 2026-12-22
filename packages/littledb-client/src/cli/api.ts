@@ -170,27 +170,37 @@ export async function runApi(argv: string[], write: (line: string) => void) {
   if (json !== undefined) write(json);
 }
 
-export async function requestApi(
+export async function fetchApi(
   { key, project }: { key: string; project?: string | undefined },
   method: string,
   target: URL,
-  body?: string,
-  { usingSavedLogin = false, showTidyConflict = false } = {},
+  body?: BodyInit,
+  accept = "application/json",
+  contentType = "application/json",
 ) {
-  const response = await fetch(target, {
+  return fetch(target, {
     method,
     redirect: "manual",
     headers: {
-      accept: "application/json",
+      accept,
       authorization: `Bearer ${key}`,
       ...(project === undefined ? {} : { "x-littledb-project": project }),
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...(body === undefined ? {} : { "content-type": contentType }),
     },
     ...(body === undefined ? {} : { body }),
   }).catch(() => {
     throw new CliError("Could not send the LittleDB API request.");
   });
+}
 
+export async function requestApi(
+  connection: Parameters<typeof fetchApi>[0],
+  method: string,
+  target: URL,
+  body?: string,
+  { usingSavedLogin = false, showTidyConflict = false } = {},
+) {
+  const response = await fetchApi(connection, method, target, body);
   if (!response.ok) {
     const status = `LittleDB API returned HTTP ${response.status}`;
     if (response.status >= 300 && response.status < 400) {

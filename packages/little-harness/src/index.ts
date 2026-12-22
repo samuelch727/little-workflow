@@ -69,6 +69,7 @@ export type {
 export {
   HarnessConcurrencyError,
   HarnessInputError,
+  HarnessParamsRefreshUnavailableError,
   HarnessPathError,
   HarnessPersistenceError,
   HarnessTerminalStageError,
@@ -247,6 +248,7 @@ export type {
   HarnessSandboxUsage,
   HarnessSession,
   HarnessSessionStatus,
+  HarnessParamsSupplier,
   HarnessToolExecutionContext,
   HarnessToolResultSpoolingOptions,
   HarnessTrigger,

@@ -1,0 +1,280 @@
+{
+  "asOf": "2026-08-01",
+  "customers": [
+    {
+      "id": "demo-ada",
+      "name": "Ada"
+    },
+    {
+      "id": "demo-milo",
+      "name": "Milo"
+    },
+    {
+      "id": "demo-tess",
+      "name": "Tess"
+    },
+    {
+      "id": "practice-river",
+      "name": "River"
+    },
+    {
+      "id": "practice-briar",
+      "name": "Briar"
+    },
+    {
+      "id": "practice-ash",
+      "name": "Ash"
+    },
+    {
+      "id": "practice-wren",
+      "name": "Wren"
+    },
+    {
+      "id": "case-customer",
+      "name": "Case customer"
+    }
+  ],
+  "orders": [
+    {
+      "id": "PB-1001",
+      "customerId": "case-customer",
+      "item": "City helmet",
+      "total": 89,
+      "orderedOn": "2026-06-17",
+      "deliveredOn": "2026-07-10",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-1002",
+      "customerId": "case-customer",
+      "item": "Rear rack",
+      "total": 135,
+      "orderedOn": "2026-06-20",
+      "deliveredOn": "2026-07-12",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-1003",
+      "customerId": "case-customer",
+      "item": "Commuter pannier",
+      "total": 219,
+      "orderedOn": "2026-06-15",
+      "deliveredOn": "2026-07-18",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-1004",
+      "customerId": "case-customer",
+      "item": "Front light",
+      "total": 127.99,
+      "orderedOn": "2026-06-27",
+      "deliveredOn": "2026-07-22",
+      "status": "delivered",
+      "opened": true
+    },
+    {
+      "id": "PB-1005",
+      "customerId": "case-customer",
+      "item": "Mini pump",
+      "total": 39,
+      "orderedOn": "2026-06-09",
+      "deliveredOn": "2026-07-02",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-1006",
+      "customerId": "case-customer",
+      "item": "Floor pump",
+      "total": 64,
+      "orderedOn": "2026-06-25",
+      "deliveredOn": "2026-07-24",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-1007",
+      "customerId": "case-customer",
+      "item": "Bottle cage",
+      "total": 25,
+      "orderedOn": "2026-07-16",
+      "deliveredOn": "2026-07-19",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-1008",
+      "customerId": "case-customer",
+      "item": "Touring pedals",
+      "total": 129.99,
+      "orderedOn": "2026-07-16",
+      "deliveredOn": "2026-07-25",
+      "status": "delivered",
+      "opened": true
+    },
+    {
+      "id": "PB-1009",
+      "customerId": "case-customer",
+      "item": "Outlet gloves",
+      "total": 40,
+      "orderedOn": "2026-07-21",
+      "deliveredOn": "2026-07-23",
+      "status": "delivered",
+      "finalSale": true
+    },
+    {
+      "id": "PB-1010",
+      "customerId": "case-customer",
+      "item": "Bell",
+      "total": 28,
+      "orderedOn": "2026-07-20",
+      "deliveredOn": "2026-07-24",
+      "status": "delivered",
+      "refunded": true
+    },
+    {
+      "id": "PB-1011",
+      "customerId": "case-customer",
+      "item": "Cargo trailer",
+      "total": 650,
+      "orderedOn": "2026-07-21",
+      "deliveredOn": "2026-07-28",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-1012",
+      "customerId": "case-customer",
+      "item": "Saddle bag",
+      "total": 58,
+      "orderedOn": "2026-07-28",
+      "deliveredOn": null,
+      "status": "awaiting-shipment"
+    },
+    {
+      "id": "PB-1013",
+      "customerId": "case-customer",
+      "item": "Rain jacket",
+      "total": 119,
+      "orderedOn": "2026-07-24",
+      "deliveredOn": null,
+      "status": "shipped"
+    },
+    {
+      "id": "PB-1014",
+      "customerId": "case-customer",
+      "item": "Road saddle",
+      "total": 74,
+      "orderedOn": "2026-06-15",
+      "deliveredOn": "2026-07-01",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-1015",
+      "customerId": "case-customer",
+      "item": "Handlebar bag",
+      "total": 65,
+      "orderedOn": "2026-07-12",
+      "deliveredOn": "2026-07-17",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-1016",
+      "customerId": "case-customer",
+      "item": "Floor stand",
+      "total": 92,
+      "orderedOn": "2026-07-13",
+      "deliveredOn": "2026-07-18",
+      "status": "delivered",
+      "exchanged": true
+    },
+    {
+      "id": "PB-2001",
+      "customerId": "practice-river",
+      "item": "Rear light",
+      "total": 57,
+      "orderedOn": "2026-06-16",
+      "deliveredOn": "2026-07-20",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-2002",
+      "customerId": "practice-briar",
+      "item": "Folding lock",
+      "total": 88,
+      "orderedOn": "2026-06-13",
+      "deliveredOn": "2026-07-17",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-2003",
+      "customerId": "practice-ash",
+      "item": "City pedals",
+      "total": 76,
+      "orderedOn": "2026-06-22",
+      "deliveredOn": "2026-07-19",
+      "status": "delivered",
+      "opened": true
+    },
+    {
+      "id": "PB-2004",
+      "customerId": "practice-wren",
+      "item": "Basket",
+      "total": 68,
+      "orderedOn": "2026-06-25",
+      "deliveredOn": "2026-07-23",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-2005",
+      "customerId": "practice-river",
+      "item": "Spare tube",
+      "total": 18,
+      "orderedOn": "2026-07-21",
+      "deliveredOn": "2026-07-25",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-2006",
+      "customerId": "practice-briar",
+      "item": "Winter gloves",
+      "total": 36,
+      "orderedOn": "2026-07-20",
+      "deliveredOn": "2026-07-23",
+      "status": "delivered",
+      "finalSale": true
+    },
+    {
+      "id": "PB-2007",
+      "customerId": "practice-ash",
+      "item": "Touring wheelset",
+      "total": 570,
+      "orderedOn": "2026-07-15",
+      "deliveredOn": "2026-07-19",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-3001",
+      "customerId": "demo-ada",
+      "item": "Handlebar light",
+      "total": 55,
+      "orderedOn": "2026-06-20",
+      "deliveredOn": "2026-07-20",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-3002",
+      "customerId": "demo-milo",
+      "item": "Town helmet",
+      "total": 95,
+      "orderedOn": "2026-07-22",
+      "deliveredOn": "2026-07-25",
+      "status": "delivered"
+    },
+    {
+      "id": "PB-3003",
+      "customerId": "demo-tess",
+      "item": "Frame bag",
+      "total": 70,
+      "orderedOn": "2026-07-29",
+      "deliveredOn": null,
+      "status": "awaiting-shipment"
+    }
+  ]
+}

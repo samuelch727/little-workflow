@@ -1,0 +1,7 @@
+{
+  "name": "No internal notes",
+  "kind": "code",
+  "role": "watch",
+  "sampleRate": 1,
+  "config": { "check": "not_contains", "value": "[staff]" }
+}

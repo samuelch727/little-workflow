@@ -16,6 +16,11 @@ const privateNames = new Set([
   ".git-credentials", "credentials.json", "id_rsa", "id_ed25519",
 ]);
 
+/** Subject directories reserved for checks and practice traffic. */
+export function checkDirectoryName(name: string): boolean {
+  return ["evals", "cases", "guardrails", "practice"].includes(name.toLowerCase());
+}
+
 export function privateSourceName(name: string): boolean {
   const lower = name.toLowerCase();
   return privateNames.has(lower) || lower.startsWith(".env") || lower.startsWith(".dev.vars")

@@ -66,3 +66,13 @@ export class HarnessInputError extends LittleHarnessError {
     this.name = "HarnessInputError";
   }
 }
+
+export class HarnessParamsRefreshUnavailableError extends LittleHarnessError {
+  declare readonly code: "params_refresh_unavailable";
+
+  constructor() {
+    super("The session parameters could not be refreshed. Ask the person to send a new message.",
+      "params_refresh_unavailable");
+    this.name = "HarnessParamsRefreshUnavailableError";
+  }
+}

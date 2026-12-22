@@ -117,6 +117,101 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.10] - 2026-12-22
+
+### Breaking
+
+#### LittleDB client
+
+- A managed chat ignores browser-supplied `context.params`. Move trusted
+  values into the optional JSON `params` passed to `signUserToken` on your
+  backend. Put untrusted UI state in a separate `context` field. Tools read
+  `harnessToolContext(options).params` and can call `refreshParams()` on that
+  tool context to request fresh values. To refresh from your backend, mount
+  `paramsRefreshRoute` and configure the route for the agent branch.
+- The browser no longer defaults to shrinking photos to 2,576 pixels on the
+  longest edge. Set `resizeImages: { maxSide: 2576 }` to retain that limit.
+  The client uses the smaller of your page's limit and the agent's `imageEdge`
+  when both are present. If an older service returns 404 for attachment limits,
+  images that meet the byte limits go as chosen unless the page sets a limit.
+
+### Little Stack Create
+
+- Discover bundled use-case projects with `--list-templates` or
+  `--list-templates --json`, and scaffold one by name with `--template`.
+  The release bundles `support-desk`, `company-data`, and `document-intake`.
+  Each uses the existing plan and recovery flow and supplies a keyless check.
+- The `support-desk` and `company-data` templates use shadcn/ui. Their
+  components are copied into the project under `components/ui`, and light and
+  dark mode follow the system setting.
+
+### Little Harness
+
+- Tools can read and refresh session parameters, including tools in sub-agents.
+  Hosts can supply `refreshParams` to `streamHarness` and `generateHarness`.
+  MCP HTTP and SSE connections can use parameter-backed credentials and
+  refresh once after an unauthorized response.
+- Writable attached-memory edits check document references before reporting
+  success to a tool. A refused or unavailable check rolls back the edit and
+  reports the reason during the turn.
+
+### LittleDB client
+
+- Before its first attachment upload to a chat, the client asks
+  `GET /chats/<id>/files` for per-kind limits. When the service has offered a
+  larger upload, the client sends the final bytes with `x-littledb-sha256` in
+  one request. If the service first makes the offer in a refusal, the client
+  retries once with the hash. The browser and CLI share the upload behavior.
+- Standalone connection recipes for Vercel AI SDK, OpenAI Agents SDK,
+  LangGraph.js and Claude Agent SDK demonstrate version resolution, traces,
+  feedback and a pinned evaluation with fictional cases.
+- `@little-stack/littledb/practice` runs scripted scenarios against a mock
+  harness or an authorized managed test agent, checks results, and reports
+  thumbs and session outcomes. Repeating a run ID skips finished scenarios.
+
+### LittleDB CLI
+
+#### Sign-in
+
+- `littledb login` signs in to hosted LittleDB at `https://app.littledb.dev`
+  when `--url`, `LITTLEDB_URL` and a saved sign-in name no other address. A
+  supplied key still needs its address: it is never sent to the default.
+- `littledb deploy --project <slug>` names the chosen project in its "Runs report
+  to" line, not the project of the saved sign-in.
+
+#### Agent settings and testing
+
+- Pass tester session parameters with `test-user --params` or named
+  `chat --params`. Use branch-scoped `settings set --params-refresh-url` to
+  configure the backend refresh route and branchless `settings set --test-params`
+  to set a fixture for experiments. Both settings have corresponding clear flags.
+- Control attachment handling with `settings set --documents-for-model`,
+  `--image-edge`, `--max-file-bytes` and `--earlier-files`. `settings show`
+  displays the selected options.
+
+#### Versions and rollout
+
+- `status` shows the live LittleDB prompt version and trial traffic.
+  `versions` lists versions LittleDB made separately from code deployments.
+  Its `--branch` filter applies to code deployments only.
+- `agents reviewer-code-rollout <agent> trial-format3 <version-id> --share <fraction>`
+  requests browser approval to trial a format 3 Reviewer Code version.
+
+#### Checks and triggers
+
+- `checks apply` imports evaluator and dataset files, supports dry-run
+  comparisons, requests browser approval for expected answers, and can draft
+  guardrails on demand. `deploy --checks` applies checks after deployment and
+  keeps check and practice files out of the deployed source.
+- `triggers` list, show and logs explain failed deliveries and incomplete
+  turns. JSON output keeps reason codes such as `turn_incomplete`.
+
+#### Memory
+
+- `memory documents` lists, inspects, downloads, adds and replaces shared
+  memory documents. Use `memory changes document` to download a document from
+  a waiting change you can review.
+
 ## [0.2.0-alpha.9] - 2026-12-17
 
 ### Breaking

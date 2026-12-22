@@ -110,6 +110,12 @@ When memory is on, the agent's skill list includes `memory`. It tells the agent 
 - never save secrets or one-off task details
 - when it may not change a folder, say so, and who can, instead of saving the change somewhere else
 
+The skill's **Keeping a file** section applies when a managed LittleDB chat supplies a
+file reference. The person decides whether to keep the file and who should see it in
+later chats. The agent writes one memory per file and describes a change waiting for
+review as a suggestion. See [Managed memory](/docs/littledb/memory#keeping-a-file)
+for the server and runtime requirements.
+
 A memory the agent writes looks like this:
 
 ```markdown

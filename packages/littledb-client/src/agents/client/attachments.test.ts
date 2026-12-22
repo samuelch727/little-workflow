@@ -20,7 +20,10 @@ function oversized(maxBytes?: unknown) {
 
 function fixture(handle: (request: Request) => Response | Promise<Response>, options: LittleAgentOptions = {}) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => handle(new Request(input, init)));
-  return { agent: littleAgent(base, { user, fetch, ...options }), fetch };
+  const legacyFetch: typeof globalThis.fetch = (input, init) => init?.method === "GET" && new URL(String(input)).pathname === filesPath
+    ? Promise.resolve(new Response(null, { status: 405 }))
+    : fetch(input, init);
+  return { agent: littleAgent(base, { user, fetch: legacyFetch, ...options }), fetch };
 }
 
 function sendParts(agent: ReturnType<typeof littleAgent>, parts: UIMessage["parts"]) {
@@ -158,7 +161,7 @@ describe("browser attachment resizing", () => {
       expect(await request.text()).toBe("resized");
       return uploaded(jpeg, 7);
     });
-    const part = await agent.uploadFile(chatId, new Blob(["original"], { type: jpeg.mediaType }));
+    const part = await agent.uploadFile(chatId, new Blob(["original"], { type: jpeg.mediaType }), { resizeImages: { maxSide: 2576 } });
     expect(part).toEqual(jpeg);
     expect(fake.createCanvas).toHaveBeenCalledWith(1932, 2576);
     expect(fake.drawImage).toHaveBeenCalledWith(expect.any(Object), 0, 0, 1932, 2576);
@@ -169,9 +172,9 @@ describe("browser attachment resizing", () => {
   it.each([
     ["image/gif", 4000, undefined, false, 0],
     ["application/pdf", 4000, undefined, false, 0],
-    ["image/png", 100, undefined, false, 1],
+    ["image/png", 100, { maxSide: 2576 }, false, 1],
     ["image/jpeg", 4000, false, false, 0],
-    ["image/jpeg", 4000, undefined, true, 1],
+    ["image/jpeg", 4000, { maxSide: 2576 }, true, 1],
   ] as const)("uploads the original %s (side %s, resize %s, canvas failure %s)", async (type, side, resizeImages, failure, decodes) => {
     const fake = canvas(side, side, failure);
     const { agent } = fixture(async request => {
@@ -303,7 +306,7 @@ describe("browser attachment resizing", () => {
 
   it.each([false, true])("keeps the service refusal after three unsuccessful encodes (known limit %s)", async known => {
     const fake = canvas(800, 400);
-    const { agent, fetch } = fixture(() => oversized(5));
+    const { agent, fetch } = fixture(() => oversized(5), { resizeImages: { maxSide: 2576 } });
     if (known) {
       await expect(agent.uploadFile(chatId, new Blob(["%PDF"], { type: "application/pdf" }))).rejects.toMatchObject({ maxBytes: 5 });
       fetch.mockClear();
@@ -353,7 +356,7 @@ describe("browser attachment resizing", () => {
       expect(url.searchParams.get("name")).toBe(secondPart.filename);
       expect(bytes).toBe(490_000);
       return uploaded(secondPart, bytes);
-    });
+    }, { resizeImages: { maxSide: 2576 } });
     const chat = agent.chat({ id: chatId });
     await chat.send("Learn the limit from a turn refusal.");
     expect(chat.errorDetails).toMatchObject({ maxBytes });

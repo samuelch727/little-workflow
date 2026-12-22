@@ -6,6 +6,7 @@ import { apiUrl, requestApi } from "./api.js";
 import { memoryApprovalUsage } from "./approvals.js";
 import { CliError, memoryApiConnection } from "./auth.js";
 import { accessEdits, layerAccess, waitingChanges, type LayerAccessCommand } from "./memory-access.js";
+import { memoryDocumentUsage, memoryFileId, reviewDocumentUsage, runMemoryDocuments, type MemoryDocumentCommand } from "./memory-documents.js";
 import { showTidy, showTidyRound, tidyClaimReceipt, tidyUndoReceipt } from "./memory-tidy.js";
 
 export const memoryUsage = [
@@ -14,11 +15,13 @@ export const memoryUsage = [
   "memory people forget <user> [--org <org>] [--env <name>] --yes",
   "memory people forget <user> --agent <slug> [--scope <scope>] [--org <org>] [--env <name>] --yes",
   "memory list <layer> [--key name=value ...] [--env <name>]",
+  ...memoryDocumentUsage,
   "memory pin <file> [--env <name>]",
   "memory unpin <file> [--env <name>]",
   "memory roles",
   "memory layers starter",
   "memory changes [--waiting] [--env <name>]",
+  reviewDocumentUsage,
   "memory layer access <layer>",
   "memory layer set <layer> [--role name=level ...] [--remove-role name ...] [--signed-in <level>] [--anyone <level>]",
   "memory layer set <layer> --learn off|daily|weekly",
@@ -50,6 +53,7 @@ type MemorySelection = { project?: string | undefined; verifyEnvironments?: bool
 type MemoryCommand = MemorySelection & (
   | { request: MemoryRequest }
   | { access: LayerAccessCommand }
+  | { documents: MemoryDocumentCommand }
   | { forget: ManagedForget; confirmed: boolean }
 );
 type MemoryConnection = Awaited<ReturnType<typeof memoryApiConnection>>;
@@ -123,7 +127,10 @@ function checkTidyId(id: string): string {
 }
 
 function parseMemory(argv: string[]): MemoryCommand | undefined {
-  const usage = () => new CliError("Use littledb memory --help for memory commands.");
+  const usage = () => new CliError(argv[0] === "documents"
+    ? "Use littledb memory documents --help for document commands."
+    : "Use littledb memory --help for memory commands.");
+  if (argv.length === 1 && argv[0] === "documents") return;
   let parsed;
   try {
     parsed = parseArgs({
@@ -137,6 +144,9 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
         key: { type: "string", multiple: true }, yes: { type: "boolean" },
         role: { type: "string", multiple: true }, "remove-role": { type: "string", multiple: true },
         "signed-in": { type: "string" }, anyone: { type: "string" }, waiting: { type: "boolean" },
+        out: { type: "string" }, summary: { type: "string" }, "memory-path": { type: "string" },
+        revision: { type: "string" }, "content-type": { type: "string" },
+        path: { type: "string" }, suggestion: { type: "string" },
         help: { type: "boolean" }, verbose: { type: "boolean" },
       },
     });
@@ -219,9 +229,54 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
 
   if (env !== undefined) checkEnvironment(env);
   const verifyEnvironments = env !== undefined;
+  if (command === "documents") {
+    const [id, localPath] = operands;
+    const { out, summary, revision, "memory-path": memoryPath, "content-type": contentType } = values;
+    if (id && localPath && operands.length === 2) {
+      if (action === "add" && accepts(["memory-path", "summary", "key", "env", "content-type"])) {
+        const { org, keys } = copySelector(key ?? []);
+        const path = withQuery(`/v1/memory/spaces/${checkLayer(id)}/documents`, {
+          org, keys: keys === undefined ? undefined : JSON.stringify(keys), env, summary,
+        });
+        return { project, documents: { action, path, localPath, memoryPath, contentType } };
+      }
+      if (action === "replace" && accepts(["revision", "env", "content-type"])) {
+        if (!memoryFileId.test(id)) throw new CliError("Supply a memory file ID from LittleDB.");
+        return { project, documents: { action, id, env, localPath, revision, contentType } };
+      }
+    }
+    if (!id || operands.length !== 1 || out === "") throw usage();
+    if (action === "list" || action === "pull") {
+      if (!accepts(action === "pull" ? ["key", "env", "out"] : ["key", "env"])) throw usage();
+      const { org, keys } = copySelector(key ?? []);
+      const path = withQuery(`/v1/memory/spaces/${checkLayer(id)}/documents`, {
+        org, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
+      });
+      if (action === "list") return { project, documents: { action, path } };
+      if (out === undefined) throw usage();
+      return { project, documents: { action, path, env, out } };
+    }
+    if ((action === "show" && accepts(["env"])) || (action === "get" && accepts(["env", "out"]))) {
+      if (!memoryFileId.test(id)) throw new CliError("Supply a memory file ID from LittleDB.");
+      return { project, documents: action === "show" ? { action, id, env } : { action, id, env, out } };
+    }
+    throw usage();
+  }
   if (command === "changes" && action === undefined && accepts(["waiting", "env"])) {
     const path = withQuery("/v1/memory/changes", { status: "waiting", env });
     return { project, request: { method: "GET", path, formatResult: waitingChanges } };
+  }
+  if (command === "changes" && action === "document") {
+    const [id] = operands;
+    const { path, suggestion, out } = values;
+    if (!id || operands.length !== 1 || !path || out === "" || !accepts(["path", "suggestion", "out", "env"])) {
+      throw new CliError(`Usage: littledb ${reviewDocumentUsage}`);
+    }
+    if (!/^mchg_[A-Za-z0-9_-]+(?![\s\S])/.test(id)) throw new CliError("Supply a memory change ID from LittleDB.");
+    if (suggestion !== undefined && (suggestion.length > 200 || !/^msug_[A-Za-z0-9_-]+(?![\s\S])/.test(suggestion))) {
+      throw new CliError("Supply a suggestion ID from the selected memory change.");
+    }
+    return { project, documents: { action: "review", id, path, suggestion, env, out } };
   }
   if (command === "tidy") {
     const [operand] = operands;
@@ -345,6 +400,23 @@ function reportPendingPurge(json: string, purge: keyof typeof purgeMessages, not
 export async function runMemory(argv: string[], write: (line: string) => void, notice: (line: string) => void) {
   const parsed = parseMemory(argv);
   if (!parsed) {
+    if (argv[0] === "changes" && argv[1] === "document") return write([
+      `littledb ${reviewDocumentUsage}`,
+      "Set LITTLEDB_SESSION_TOKEN to a signed-in person's session with permission to decide the waiting change.",
+      "The CLI checks the original's size. Waiting edit metadata has no SHA-256, so the hash is not checked.",
+    ].join("\n"));
+    if (argv[0] === "documents") return write([
+      ...memoryDocumentUsage.map(line => `littledb ${line}`),
+      "",
+      "Shared copies only. Use --key org=<org> for a specific memory organization. Production is the default.",
+      "Use a credential with project read access to the layer. Admins-only layer opens are audited.",
+      "List and show print metadata. Get and pull save originals to disk using short-lived tickets.",
+      "Get uses the memory file ID and original extension by default. Pull needs a new folder and writes manifest.json.",
+      "A denied request, expired ticket, or changed original stops the command. Rerun to read current metadata.",
+      "Add and replace require project write access. They send the original bytes under the server's upload limit.",
+      "Add uses the web app's default memory path. Rate sheet.pdf becomes rate-sheet.md. Use --memory-path to choose a different path.",
+      "Replace reads the current revision unless you supply --revision. After an interrupted upload, check the current revision before retrying.",
+    ].join("\n"));
     return write([
       ...memoryUsage.map(line => `littledb ${line}`),
       `littledb ${memoryApprovalUsage}`,
@@ -384,6 +456,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
   const { project, verifyEnvironments } = parsed;
   const connection = await memoryApiConnection(project);
   if ("access" in parsed) return write(await layerAccess(connection, parsed.access, notice));
+  if ("documents" in parsed) return runMemoryDocuments(connection, parsed.documents, write);
   const { request } = parsed;
   const target = apiUrl(connection.url, request.path);
   if (verifyEnvironments) await requireMemoryEnvironments(connection);

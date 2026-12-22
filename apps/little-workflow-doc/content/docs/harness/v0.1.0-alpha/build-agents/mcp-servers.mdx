@@ -43,12 +43,16 @@ The gateway's connect tool has a `write` effect.
 | Agent account via bearer header | `auth: { agent: { bearer: "CATALOG_TOKEN" } }` |
 | Agent account via custom header | `auth: { agent: { header: "x-api-key", secret: "CATALOG_KEY" } }` |
 | Each user's account | `auth: { user: "oauth", scopes: ["tasks.read"] }` |
+| Turn parameter via bearer header | `auth: { param: { bearer: "catalogAccess" } }` |
+| Turn parameter via custom header | `auth: { param: { header: "x-catalog-access", name: "catalogAccess" } }` |
 
 Agent auth values name secrets using uppercase letters, digits, and underscores, starting with a letter. A custom header must be a valid HTTP header name. `host`, `cookie`, `content-length`, and `content-type` are reserved. Sign-in declarations work with `http` and `sse`. Local `stdio` servers keep their existing configuration.
 
 ## Resolve sign-in for each turn
 
-Supply an `mcp.auth` resolver whenever a server declares `auth`. Little Harness calls it once per authenticated server for each turn, in server order. The request includes the configured server, session id, turn id, turn `extraBody`, and an optional abort signal.
+Supply an `mcp.auth` resolver for `agent` and `user` authentication. Little Harness calls it once per applicable server for each turn, in server order. The request includes the configured server, session id, turn id, turn `extraBody`, and an optional abort signal.
+
+With `auth.param`, Little Harness reads the named string from `extraBody.params` and sends it to the configured server. A missing or invalid value makes that server unavailable for the turn. If the server responds with HTTP 401 and the turn can refresh its parameters, Little Harness refreshes once and retries the request once with the new value. MCP answer scanning does not cover parameter values. Use a server you trust to keep those values out of its answers.
 
 In this self-hosted example, the app fills `extraBody.userId` from its verified sign-in and looks up the user's token in a server-side store.
 

@@ -73,10 +73,11 @@ warn about undeclared server tools, which guarded experiments treat like writes.
 
 ## Deploy and inspect
 
-With `LITTLEDB_URL` set to your LittleDB URL:
+Sign in once, then deploy. Add `--url <origin>` to `login` for a LittleDB other
+than the hosted one:
 
 ```sh
-npx @little-stack/littledb@alpha login --url "$LITTLEDB_URL" --project <slug>
+npx @little-stack/littledb@alpha login --project <slug>
 npx @little-stack/littledb@alpha deploy agents --all --branch dev -m "Synthetic review build"
 npx @little-stack/littledb@alpha agents
 npx @little-stack/littledb@alpha status support
@@ -236,20 +237,26 @@ AI SDK's `useChat` can pass a file picker's `FileList` directly to
 `sendMessage({ text, files })` when using `agent.transport()`. For a separate
 uploader or preview, use `agent.uploadFile(chatId, file)` or
 `agent.readFile(chatId, part)`. Supported formats are PNG, JPEG, WebP, GIF, and
-PDF. In browsers, PNG, JPEG, and WebP default to a maximum side of 2,576 pixels.
-On a size refusal with a byte limit, the browser tries to fit the image as a
-JPEG and retries once. This drops embedded metadata such as photo location. The
-client remembers the reported limit for later uploads and uses it to fit all the
-files in a `chat.send` message before upload. GIF and PDF uploads keep their
-original bytes, and an oversized PDF is refused. Set `resizeImages: false` on
-the client or upload to send the original bytes and disable fitting, or set
-`resizeImages: { maxSide }` to change the maximum side in pixels. The agent's
-reply is text.
+PDF. Before its first upload to a chat, the client asks the service for that
+chat's limits. When the service offers a larger upload with a SHA-256, the
+client hashes the bytes it sends if the upload needs the higher limit. It can
+retry once when the offer first arrives in a refusal.
+The browser shrinks PNG, JPEG, and WebP to the edge the service reports for
+the chat or to your own `resizeImages: { maxSide }`, whichever is smaller
+when both are set. With neither edge, images within the byte limits are sent
+as chosen. The browser tries to fit oversized images as JPEGs before hashing,
+which drops embedded metadata such as photo location. It fits files in a
+`chat.send` message together against the separate message limit. GIF and PDF
+uploads keep their original bytes. Set `resizeImages: false` on the client
+or upload to send the original bytes and disable both kinds of fitting. The
+agent's reply is text.
 
 After `await chat.send(text)`, inspect `chat.status`, `chat.error` and
 `chat.errorDetails`: send failures are retained on the chat. A
-`LittleAgentError` exposes status, code, `retryAfterSeconds`, and the reported
-attachment limit in `maxBytes`, when available. `littledb chat --file` uploads
+`LittleAgentError` exposes status, code, `retryAfterSeconds` and any reported
+byte limits. Read `maxBytes` for the limit as sent, `maxBytesWithSha256` for a
+larger file limit with a hash, and `maxMessageBytes` for all files together.
+Older services report only `maxBytes`. `littledb chat --file` uploads
 the original bytes and prints the limit on a size refusal when the service
 reports it. The client also offers `transport()` for AI SDK chat hooks and
 history/chat-list methods.

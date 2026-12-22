@@ -1,3 +1,5 @@
+import { relative, resolve, sep } from "node:path";
+import { checkDirectoryName } from "../source.js";
 import type { BuildOptions, BuildResult, Plugin } from "esbuild";
 import {
   sharedModules,
@@ -63,4 +65,15 @@ export function compileAgentBundle(
       ...plugins,
     ],
   });
+}
+
+
+/** Esbuild follows imports outside the discovered entry directories. Reject those check inputs. */
+export function assertNoCheckInputs(directory: string, inputs: string[]) {
+  for (const file of inputs) {
+    const [top, child] = relative(directory, resolve(directory, file)).split(sep);
+    if (top && child !== undefined && checkDirectoryName(top)) {
+      throw new Error(`The deployment imports files from ${top}/. Keep checks and practice files out of deployed code.`);
+    }
+  }
 }

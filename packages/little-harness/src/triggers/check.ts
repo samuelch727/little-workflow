@@ -7,6 +7,7 @@ import type { Json } from "../harness-contract-v1/harness.js";
 import { DEFAULT_CODE_WALL_MS } from "../reviewer-code-limits.js";
 import { toolEffect } from "../tool-effects.js";
 import type { HarnessToolExecutionContext } from "../types.js";
+import { paramsRefreshUnavailable } from "../connectors/tool-context.js";
 import { findTriggerCaseCall, matchesTriggerCaseResult } from "./cases.js";
 import type { TriggerCase, TriggerCheckContext, TriggerRunError, TriggerRunRecord } from "./contract.js";
 import type { CheckWorkerInput, CheckWorkerMessage } from "./check-worker.js";
@@ -21,7 +22,11 @@ class CheckToolFailure extends Error {
   constructor(readonly reason: "tool_refused" | "tool_failed", message: string) { super(message); }
 }
 
-export function readTriggerTools(tools: ToolSet, context: HarnessToolExecutionContext, unavailable?: string): CheckCall {
+export function readTriggerTools(
+  tools: ToolSet,
+  context: Omit<HarnessToolExecutionContext, "refreshParams" | "refreshedToolContext">,
+  unavailable?: string,
+): CheckCall {
   return async (name, input, signal) => {
     if (unavailable) throw new CheckToolFailure("tool_refused", `Trigger check cannot use tool '${name}'. ${unavailable}`);
     const tool = Object.hasOwn(tools, name) ? tools[name] : undefined;
@@ -35,7 +40,10 @@ export function readTriggerTools(tools: ToolSet, context: HarnessToolExecutionCo
     signal.throwIfAborted();
     context.abortSignal?.throwIfAborted();
     if (toolEffect(tools, name, parsed.value) !== "read") throw refused(name);
-    const result = await tool.execute(parsed.value, { ...context, abortSignal: signal, messages: [], context: {}, toolCallId: randomUUID() });
+    const toolOptions = {
+      ...context, refreshParams: paramsRefreshUnavailable, abortSignal: signal, messages: [], context: {}, toolCallId: randomUUID(),
+    };
+    const result = await tool.execute(parsed.value, toolOptions);
     signal.throwIfAborted();
     context.abortSignal?.throwIfAborted();
     await context.beforeInvocation?.();

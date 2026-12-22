@@ -81,14 +81,11 @@ export function withStepToolContext(
       execute: async (input: unknown, stepOptions: unknown) => {
         const callerToolContext = callerContext.getStore();
         const {
-          toolReplay: _modelCallReplay, turnToolGate, emitStepTool, ...caller
+          toolReplay: _modelCallReplay, turnToolGate, emitStepTool, refreshedToolContext, ...caller
         } = callerToolContext ?? {};
-        const executeOptions = {
-          ...caller,
-          ...(isObject(stepOptions) ? stepOptions : {}),
-        };
+        const stepContext: Record<string, unknown> = isObject(stepOptions) ? stepOptions : {};
         const executionSignal = combineToolSignals(
-          executeOptions.abortSignal as AbortSignal | undefined,
+          stepContext.abortSignal as AbortSignal | undefined,
           "abortSignal" in caller ? caller.abortSignal : undefined,
         );
         const dispatch = () => {
@@ -98,7 +95,7 @@ export function withStepToolContext(
               await callerToolContext?.beforeInvocation?.();
               abortSignal?.throwIfAborted();
             }
-            return execute(input, { ...executeOptions, idempotencyKey, abortSignal });
+            return execute(input, { ...caller, ...refreshedToolContext?.(), ...stepContext, idempotencyKey, abortSignal });
           });
           if (policy === undefined) return run();
           const path = options.fs === undefined

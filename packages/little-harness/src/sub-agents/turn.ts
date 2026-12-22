@@ -135,6 +135,8 @@ export function createAgentTurn<T>(options: AgentTurnOptions<T>) {
         files: input.context.files,
         artifacts: input.context.artifacts,
         extraBody: input.context.extraBody,
+        refreshParams: input.context.refreshParams,
+        refreshedToolContext: input.context.refreshedToolContext,
         connector: input.context.connector,
         abortSignal: signal,
         beforeInvocation: assertCurrent,

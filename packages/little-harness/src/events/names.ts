@@ -20,6 +20,7 @@ export const HARNESS_EVENT_TYPES = [
   "harness.tool_call.started",
   "harness.tool_call.succeeded",
   "harness.tool_call.failed",
+  "harness.params.refresh",
   "harness.mcp.connect_requested",
   "harness.mcp.server_unavailable",
   "harness.runtime.command.started",

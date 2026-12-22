@@ -75,7 +75,10 @@ jobs:
           create_version="$(node -p "require('./packages/create/package.json').version")"
           workflow_version="$(node -p "require('./packages/little-workflow/package.json').version")"
           harness_version="$(node -p "require('./packages/little-harness/package.json').version")"
+          ready_templates="$(node packages/create/dist/cli.js --list-templates --json |
+            node -e 'const items = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(items.filter(item => item.status === "ready").map(item => item.name).join(","))')"
           node scripts/verify-little-setup.mjs \
+            --templates "node,next${ready_templates:+,${ready_templates}}" \
             --tarball "${pack_dir}/little-stack-create-${create_version}.tgz" \
             --workflow-tarball "${pack_dir}/little-stack-workflow-${workflow_version}.tgz" \
             --harness-tarball "${pack_dir}/little-stack-harness-${harness_version}.tgz" \

@@ -569,6 +569,11 @@ function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
       return toolSucceededMetadataSchema;
     case "harness.tool_call.failed":
       return toolFailedMetadataSchema;
+    case "harness.params.refresh":
+      return z.discriminatedUnion("outcome", [
+        z.object({ outcome: z.literal("refreshed"), source: z.enum(["page", "route"]) }).strict(),
+        z.object({ outcome: z.literal("unavailable") }).strict(),
+      ]);
     case "harness.mcp.connect_requested":
       return z.object({ server: z.string().min(1), title: z.string().min(1), host: z.string().min(1) }).strict();
     case "harness.mcp.server_unavailable":

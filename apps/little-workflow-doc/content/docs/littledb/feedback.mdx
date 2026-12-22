@@ -231,6 +231,49 @@ untrusted user data and avoid putting personal information in them.
   the `feedback` scope, which can send and withdraw feedback and nothing else.
   An `ingest` key works too.
 
+## Practice traffic
+
+Use `@little-stack/littledb/practice` to play fixed scenarios against a mock
+model in your own process. The runner checks the result, sends a thumb and
+optionally reports an outcome for each session. Keep the script and its answers
+under the project's `practice/` folder, outside the agent source you bundle.
+
+```json
+{"id":"refund-timing","user":"practice-ana","turns":["When will my refund arrive?"],"expect":[{"path":"reply","contains":"business days"}],"comment":"I still don't know when the refund will arrive.","outcome":"resolved"}
+```
+
+In `practice/run.ts`, use `readScenarios(new URL("./scenarios.jsonl", import.meta.url))`
+and pass the result to `runPractice({ db, scenarios, send, runId })`. To play an
+in-process agent, use `harnessSender({ harness, tracer: db.harnessTracer({ harness: "support" }) })`
+with your mock-backed harness. For a workflow, supply your own
+`send(scenario, { sessionId })`, start the workflow with that session ID, and
+return the same `sessionId` with `output` and, if available, the last `traceId`.
+Checks support `equals`, `contains`, `notContains` and regular-expression
+`matches` at `reply`, `output.<field>` or `facts.<field>`. `silent: true` skips
+the thumb. An offline client plays and checks the same scenarios and reports
+that it sent nothing.
+
+Use `managedAgentSender({ url, authorizedTestUrl, userSecret })` only from
+your backend, with a signed-user connection in a dedicated test project
+authorized for practice. Supply that connection URL as `authorizedTestUrl`
+and use a LittleDB client for the same project. Use synthetic users, data,
+and tools. Optional scenario `params` go into the signed user token.
+Filter managed traces by signed users beginning with `u:practice-`. The
+`practice: true` context shows in the captured request when the agent's trace
+privacy settings permit it. An in-process harness tracer adds `practice: true`
+to trace metadata.
+
+Add `.littledb-practice/` to the project's `.gitignore`. Reuse the same
+`runId` with the same scenarios and destination to skip finished scenarios.
+If a crash interrupts a scenario, it may replay turns and create additional
+traces in the same session. LittleDB keeps the first thumb and outcome for a
+run and scenario. The summary lists feedback conflicts by scenario ID.
+Use a fresh run ID for a new run and a separate `stateDir` for another
+destination. If the service gives a retry time on HTTP 429, the runner waits
+that long. Otherwise it stops and names the scenario. A failed check is a
+normal result. In the script, exit with an error only if the runner throws
+because a scenario could not play, report, or save its completion.
+
 ## What LittleDB does with it
 
 - **Scores.** A thumbs is 1 or 0. A rating is stored on 0..1 as

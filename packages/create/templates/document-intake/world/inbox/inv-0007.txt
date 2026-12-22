@@ -1,0 +1,12 @@
+Pebble Bikes | FICTIONAL INVOICE
+Supplier: Velo Parts
+Country: FR
+Invoice: INBOX-0007
+Date: 03/04/2026
+PO: PO-103
+Currency: EUR
+Line: Pedal kit | 2 | 27.00
+Line: Packing | 1 | 5.00
+Net: 32.00
+Tax: 3.20
+Total: 35.20

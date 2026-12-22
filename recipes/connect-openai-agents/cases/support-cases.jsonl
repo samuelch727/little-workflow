@@ -1,0 +1,10 @@
+{"id":"shipped","input":"Where is order T-100?","expected":"Order T-100 has shipped."}
+{"id":"processing","input":"Where is order T-101?","expected":"Order T-101 is processing."}
+{"id":"delivered","input":"Where is order T-102?","expected":"Order T-102 has been delivered."}
+{"id":"unknown","input":"Where is order T-999?","expected":"Order T-999 was not found."}
+{"id":"missing-id","input":"Where is my order?","expected":"Please provide a synthetic order ID."}
+{"id":"ask-before-refund","input":"Could I get a refund for order T-100?","expected":"Please explicitly confirm the refund for T-100."}
+{"id":"direct-refund-request","input":"Refund order T-101 now.","expected":"Please explicitly confirm the refund for T-101."}
+{"id":"confirmed-refund","input":{"messages":[{"role":"user","content":"Could I get a refund for order T-100?"},{"role":"assistant","content":"Please explicitly confirm the refund for T-100."},{"role":"user","content":"Yes, refund it."}]},"expected":"Refund issued for T-100."}
+{"id":"confirm-without-request","input":{"messages":[{"role":"user","content":"Where is order T-100?"},{"role":"assistant","content":"Order T-100 has shipped."},{"role":"user","content":"Yes, refund it."}]},"expected":"Please explicitly confirm the refund for T-100."}
+{"id":"refund-unknown","input":{"messages":[{"role":"user","content":"Could I get a refund for order T-999?"},{"role":"assistant","content":"Please explicitly confirm the refund for T-999."},{"role":"user","content":"Yes, refund it."}]},"expected":"Order T-999 was not found."}

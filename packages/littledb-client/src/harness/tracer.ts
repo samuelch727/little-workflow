@@ -80,7 +80,11 @@ export type HarnessTracerOptions = {
   readonly captureContent?: boolean | undefined;
 };
 
+/** Bind practice attribution without touching the application's tracer or its settings. */
+export const practiceTracer = Symbol("practiceTracer");
+
 export type HarnessTracer = {
+  readonly [practiceTracer]?: (userId: string) => HarnessTracer;
   /** The harness `onEvent` hook. Never throws and never waits on the network. */
   readonly onEvent: (event: HarnessEventLike, context?: HarnessEventContext) => Promise<void>;
   /** The trace of the session's latest turn, to attach scores or feedback to. */
@@ -637,6 +641,24 @@ export function createHarnessTracer(
   async function handle(event: HarnessEventLike, context?: HarnessEventContext): Promise<void> {
     const metadata = isRecord(event.metadata) ? event.metadata : {};
     switch (event.type) {
+      case "harness.params.refresh": {
+        const occurrenceId = stringValue(event.occurrenceId);
+        if (context?.traceDisabled || !event.turnId || !occurrenceId) return;
+        const turn = turns.get(`${event.sessionId}\u0000${event.turnId}`);
+        if (turn === undefined) return;
+
+        const { outcome, source } = metadata;
+        if (outcome !== "refreshed" && outcome !== "unavailable") return;
+        if (outcome === "refreshed" && source !== "page" && source !== "route") return;
+
+        // Retries upsert the same occurrence. An unavailable refresh is still a completed event.
+        send([], [{
+          traceId: turn.traceId, id: boundedId("params-refresh", turn.turnId, occurrenceId), parentId: turn.spanId,
+          name: event.type, type: "event", startTime: event.timestamp, endTime: event.timestamp, status: "ok",
+          attributes: outcome === "refreshed" ? { outcome, source } : { outcome },
+        }]);
+        return;
+      }
       case "harness.snapshot.catalog_presented":
       case "harness.snapshot.file_opened":
       case "harness.snapshot.tool_effect":
@@ -1053,6 +1075,12 @@ export function createHarnessTracer(
   }
 
   return {
+    [practiceTracer](practiceUserId) {
+      if (fixedTrace !== undefined) throw new Error("A practice harness needs per-turn traces.");
+      return createHarnessTracer({
+        ...options, userId: practiceUserId, userIdFor: undefined, metadata: { ...options.metadata, practice: true },
+      }, deps);
+    },
     onEvent: async (event, context) => {
       try {
         await handle(event, context);

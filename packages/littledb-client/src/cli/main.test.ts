@@ -54,6 +54,13 @@ import { main } from "./main.js";
 import { commandHint } from "./messages.js";
 import { MAX_SOURCE_FILE_BYTES, MAX_SOURCE_FILES } from "../agents/source.js";
 
+const defaultAttachmentLabels = {
+  "Documents for the model": "Auto",
+  "Images for the model": "Up to 2,048 pixels",
+  "Largest upload": "As large as the model takes",
+  "Earlier files": "Sent again each turn",
+};
+
 let home: string;
 const cleanups: Array<() => Promise<void>> = [];
 beforeEach(async () => {
@@ -195,16 +202,17 @@ test("settings and test-user commands select the production or branch connection
     : { memoryKeys } }));
   const stdout = output();
   await main(["settings", "show", "patient"]);
-  expect(JSON.parse(stdout())).toEqual({ memoryKeys, memoryRoles: null });
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys, memoryRoles: null, ...defaultAttachmentLabels });
   await main(["settings", "set", "patient", "--branch", "preview", `--memory-keys=${JSON.stringify(memoryKeys)}`]);
-  await main(["test-user", "patient", "--branch", "preview", "--keys", '{"team":"fixture"}', "--name", "Fixture Tester"]);
+  const params = { tenant: "demo", nested: { modes: ["careful", null] } };
+  await main(["test-user", "patient", "--branch", "preview", "--keys", '{"team":"fixture"}', "--name", "Fixture Tester", "--params", JSON.stringify(params)]);
   expect(stdout()).toContain(token.token);
   await main(["test-user", "patient"]);
   expect(requests).toEqual([
     { method: "GET", path: "/v1/agents/patient/settings", body: undefined },
     { method: "PATCH", path: "/v1/agents/patient/settings?branch=preview", body: { memoryKeys } },
     { method: "GET", path: "/v1/agents/patient", body: undefined },
-    { method: "POST", path: "/v1/agents/patient/test-user", body: { connection: token.connection, keys: { team: "fixture" }, name: "Fixture Tester" } },
+    { method: "POST", path: "/v1/agents/patient/test-user", body: { connection: token.connection, keys: { team: "fixture" }, name: "Fixture Tester", params } },
     { method: "POST", path: "/v1/agents/patient/test-user", body: {} },
   ]);
 });
@@ -229,6 +237,7 @@ test.each(["terminal", "management"])("named chat renews on its selected connect
     vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", "ldbm_management_fixture");
   }
   const scope = signIn === "terminal" ? "lc_preview" : "lc_stable";
+  const params = signIn === "terminal" ? { tenant: "demo", test: [true, null] } : undefined;
   const tokens = [fixtureChatToken("A"), fixtureChatToken("B")];
   const mints: { at: number; connection: string }[] = [];
   const turns: { path: string; user: string | null; chatId: string }[] = [];
@@ -246,7 +255,7 @@ test.each(["terminal", "management"])("named chat renews on its selected connect
         expect(path).toBe("/v1/agents/support/test-user");
         expect(init?.redirect).toBe("error");
         const body = JSON.parse(String(init?.body));
-        expect(body).toEqual({ connection: scope });
+        expect(body).toEqual({ connection: scope, ...(params === undefined ? {} : { params }) });
         mints.push({ at: Date.now() - startedAt, connection: body.connection });
         return Response.json({ connection: scope, user: "u:littledb-test:cli", token: tokens[mints.length - 1],
           expiresAt: new Date(Date.now() + 600_000).toISOString() });
@@ -256,7 +265,10 @@ test.each(["terminal", "management"])("named chat renews on its selected connect
       if (path === `/c/${scope}`) return Response.json({ agent: "support", branch: "preview", users: "signed" });
       const user = headers.get("x-little-user");
       if (user !== tokens[mints.length - 1]) return Response.json({ error: "signed credential refused" }, { status: 401 });
-      turns.push({ path, user, chatId: JSON.parse(String(init?.body)).chatId });
+      const message = JSON.parse(String(init?.body));
+      expect(message).not.toHaveProperty("params");
+      expect(message.context?.params).toBeUndefined();
+      turns.push({ path, user, chatId: message.chatId });
       return finishedChat();
     });
     terminalInput(async function* () {
@@ -264,7 +276,8 @@ test.each(["terminal", "management"])("named chat renews on its selected connect
       await vi.advanceTimersByTimeAsync(601_000);
       yield "Continue the same chat";
     });
-    await main(["chat", "support", "--chat", "existing-chat", ...(signIn === "terminal" ? ["--branch", "preview"] : [])]);
+    await main(["chat", "support", "--chat", "existing-chat",
+      ...(params === undefined ? [] : ["--branch", "preview", `--params=${JSON.stringify(params)}`])]);
     expect(mints).toEqual([{ at: 0, connection: scope }, { at: 540_000, connection: scope }]);
     expect(turns).toEqual(tokens.map((user) => ({ path: `/c/${scope}/chat`, user, chatId: "existing-chat" })));
     expect(printed().match(/fixture reply/g)).toHaveLength(2);
@@ -287,11 +300,22 @@ test("raw URL chat sends only an anonymous identity and gives local guidance on 
   });
   terminalInput(async function* () { yield "Hello"; });
   const printed = output();
+  await expect(main(["chat", url, "--params", "{}"])).rejects.toThrow("Name the agent with littledb chat <agent> to use --params.");
+  expect(transport).not.toHaveBeenCalled();
   await main(["chat", url]);
   expect(printed()).toContain("fixture reply");
   signed = true;
   await expect(main(["chat", url])).rejects.toThrow("use littledb chat <agent>");
   expect(transport.mock.calls.map(([input]) => input)).toEqual([url, `${url}/chat`, url, `${url}/chat`]);
+});
+
+test.each(["test-user", "chat"])("%s rejects malformed params before making requests", async (command) => {
+  const transport = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected fetch"));
+  for (const value of [undefined, "[1]", "null", '"string"', "{unquoted:1}", '{"nested":[1e999]}']) {
+    await expect(main([command, "support", "--params", ...(value === undefined ? [] : [value])]))
+      .rejects.toThrow("--params needs a JSON object");
+  }
+  expect(transport).not.toHaveBeenCalled();
 });
 
 test.each(["denied", "wrong connection", "wrong destination", "changed identity"])("named chat stops safely on %s", async (failure) => {
@@ -338,17 +362,148 @@ test.each([
   const { requests } = await service(() => ({ body: { agent: { name: "demo" }, memoryKeys, memoryRoles, extra: "private" } }));
   const stdout = output();
   await main(["settings", "show", "demo", ...(branch ? ["--branch", branch] : [])]);
-  expect(JSON.parse(stdout())).toEqual({ memoryKeys, memoryRoles });
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys, memoryRoles, ...defaultAttachmentLabels });
   expect(requests).toEqual([{
     method: "GET", path: "/v1/agents/demo/settings" + (branch ? "?branch=preview" : ""), body: undefined,
   }]);
 });
 
-test("legacy settings show retains the keys-only JSON shape", async () => {
+test("legacy settings show prints the defaults alongside memory keys when attachment values are unset", async () => {
   await service(() => ({ body: { memoryKeys: {}, memoryRoles: ["reader"] } }));
   const stdout = output();
   await main(["settings", "show", "demo"], true);
-  expect(JSON.parse(stdout())).toEqual({ memoryKeys: {} });
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys: {}, ...defaultAttachmentLabels });
+});
+
+test.each([true, false])("attachment settings use the exact route and preserve other fields (legacy=%s)", async legacy => {
+  const state: { documentsForModel: string; imageEdge: 2048 | null } = { documentsForModel: "auto", imageEdge: 2048 };
+  const { requests } = await service((_path, body, method) => {
+    if (method === "PATCH") Object.assign(state, body.attachments);
+    return { body: method === "PATCH" && !legacy
+      ? { settings: { attachments: state } }
+      : { agent: { name: "demo", attachments: state }, memoryKeys: {} } };
+  });
+  const stdout = output();
+  await main(["settings", "set", "demo", "--documents-for-model", "pages"], legacy);
+  expect(JSON.parse(stdout())).toEqual({ documentsForModel: "pages", imageEdge: 2048 });
+  const afterPages = stdout().length;
+  await main(["settings", "set", "demo", "--image-edge", "originals"], legacy);
+  expect(JSON.parse(stdout().slice(afterPages))).toEqual({ documentsForModel: "pages", imageEdge: null });
+  const afterOriginals = stdout().length;
+  await main(["settings", "show", "demo"], legacy);
+  expect(JSON.parse(stdout().slice(afterOriginals))).toMatchObject({
+    "Documents for the model": "Page images", "Images for the model": "Originals",
+  });
+  const afterShow = stdout().length;
+  await main(["settings", "set", "demo", "--documents-for-model", "text", "--image-edge", "2048"], legacy);
+  expect(JSON.parse(stdout().slice(afterShow))).toEqual({ documentsForModel: "text", imageEdge: 2048 });
+  const afterBoth = stdout().length;
+  await main(["settings", "show", "demo"], legacy);
+  expect(JSON.parse(stdout().slice(afterBoth))).toMatchObject({
+    "Documents for the model": "Text only", "Images for the model": "Up to 2,048 pixels",
+  });
+  const path = "/v1/agents/demo/settings";
+  expect(requests).toEqual([
+    { method: "PATCH", path, body: { attachments: { documentsForModel: "pages" } } },
+    { method: "PATCH", path, body: { attachments: { imageEdge: null } } },
+    { method: "GET", path, body: undefined },
+    { method: "PATCH", path, body: { attachments: { documentsForModel: "text", imageEdge: 2048 } } },
+    { method: "GET", path, body: undefined },
+  ]);
+});
+
+test("attachment settings reject invalid flags before requesting and require write confirmation", async () => {
+  const { requests } = await service(() => ({ body: { agent: { attachments: { imageEdge: 2048 } } } }));
+  await expect(main(["settings", "set", "demo", "--documents-for-model", "pdf"], true)).rejects.toThrow("Use --documents-for-model");
+  await expect(main(["settings", "set", "demo", "--image-edge", "100"], true)).rejects.toThrow("Use --image-edge");
+  await expect(main(["settings", "set", "demo", "--image-edge", "originals", "--branch", "preview"], true)).rejects.toThrow("Usage:");
+  expect(requests).toEqual([]);
+  await expect(main(["settings", "set", "demo", "--image-edge", "originals"], true)).rejects.toThrow("did not confirm");
+  expect(requests).toHaveLength(1);
+});
+
+test.each(["agent", "settings"])("compiled CLI sets, shows and resets chat file settings in the %s response", async shape => {
+  const attachments = {
+    documentsForModel: "pages", imageEdge: null, maxFileBytes: 100 as number | null, earlierFiles: "omit",
+  };
+  const access = { users: "signed", allowedOrigins: [], limits: { maxSteps: 20 } };
+  const memory = { memoryKeys: { team: "demo" }, memoryRoles: [] };
+  const { url, requests } = await service((_path, body, method) => {
+    if (method === "PATCH") Object.assign(attachments, body.attachments);
+    return { body: shape === "agent"
+      ? { agent: { name: "demo", ...access, attachments }, ...memory }
+      : { settings: { ...access, ...memory, attachments } } };
+  });
+  const run = contextCli(url, {
+    LITTLEDB_AGENTS_URL: url, LITTLEDB_MANAGEMENT_KEY: "ldbm_synthetic_test", LITTLEDB_PROJECT: "fixture",
+  });
+  const set = async (...flags: string[]) => JSON.parse((await run("settings", "set", "demo", ...flags)).stdout);
+  const show = async () => JSON.parse((await run("settings", "show", "demo")).stdout);
+  const unchanged = { documentsForModel: "pages", imageEdge: null };
+  const labels = { ...defaultAttachmentLabels, "Documents for the model": "Page images", "Images for the model": "Originals" };
+
+  expect(await set("--max-file-bytes", "100000000000000000000")).toEqual({ ...unchanged, maxFileBytes: 1e20, earlierFiles: "omit" });
+  expect(await set("--earlier-files=send")).toEqual({ ...unchanged, maxFileBytes: 1e20, earlierFiles: "send" });
+  expect(await set("--max-file-bytes=1", "--earlier-files", "omit")).toEqual({ ...unchanged, maxFileBytes: 1, earlierFiles: "omit" });
+  expect(await show()).toEqual({ ...memory, ...access, ...labels, "Largest upload": "1 bytes", "Earlier files": "Left out" });
+  expect(await set("--max-file-bytes", "model", "--earlier-files", "send")).toEqual({ ...unchanged, maxFileBytes: null, earlierFiles: "send" });
+  expect(await show()).toEqual({ ...memory, ...access, ...labels });
+
+  const path = "/v1/agents/demo/settings";
+  expect(requests).toEqual([
+    { method: "PATCH", path, body: { attachments: { maxFileBytes: 1e20 } } },
+    { method: "PATCH", path, body: { attachments: { earlierFiles: "send" } } },
+    { method: "PATCH", path, body: { attachments: { maxFileBytes: 1, earlierFiles: "omit" } } },
+    { method: "GET", path, body: undefined },
+    { method: "PATCH", path, body: { attachments: { maxFileBytes: null, earlierFiles: "send" } } },
+    { method: "GET", path, body: undefined },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("settings show defaults missing file settings without replacing older attachment values", async () => {
+  await service(() => ({ body: { settings: { attachments: { documentsForModel: "text", imageEdge: null } } } }));
+  const stdout = output();
+  await main(["settings", "show", "demo"]);
+  expect(JSON.parse(stdout())).toMatchObject({
+    ...defaultAttachmentLabels, memoryKeys: {}, "Documents for the model": "Text only", "Images for the model": "Originals",
+  });
+});
+
+test.each(["agent", "settings"])("file settings reject missing, mismatched or invalid confirmations in the %s response", async shape => {
+  const responses = [
+    { imageEdge: 2048, earlierFiles: "send" },
+    { imageEdge: 2048, maxFileBytes: null },
+    { maxFileBytes: 101, earlierFiles: "omit" },
+    { maxFileBytes: 100, earlierFiles: "send" },
+    { maxFileBytes: "100", earlierFiles: "omit" },
+  ];
+  const { requests } = await service(() => ({ body: { [shape]: { attachments: responses.shift() } } }));
+  const stdout = output();
+  const set = ["settings", "set", "demo"];
+  for (const flags of [
+    ["--max-file-bytes=model", "--earlier-files=send"],
+    ["--max-file-bytes=model", "--earlier-files=send"],
+    ["--max-file-bytes=100", "--earlier-files=omit"],
+    ["--max-file-bytes=100", "--earlier-files=omit"],
+    ["--max-file-bytes=100", "--earlier-files=omit"],
+  ]) {
+    await expect(main([...set, ...flags], shape === "agent")).rejects.toThrow(/^LittleDB did not confirm the attachment settings\.$/);
+  }
+  expect(requests.map(({ method }) => method)).toEqual(Array(5).fill("PATCH"));
+  expect(stdout()).toBe("");
+});
+
+test("file settings reject malformed flags before making any request", async () => {
+  const { requests } = await service(() => ({ body: {} }));
+  const set = ["settings", "set", "demo"];
+  for (const value of ["0", "-1", "1.5", "1e3", "0x10", "Infinity", "9007199254740993", "9".repeat(400)]) {
+    await expect(main([...set, `--max-file-bytes=${value}`])).rejects.toThrow(/^Use --max-file-bytes with an exactly representable positive integer or model\.$/);
+  }
+  await expect(main([...set, "--earlier-files", "keep"])).rejects.toThrow(/^Use --earlier-files send or omit\.$/);
+  for (const flags of [["--max-file-bytes"], ["--earlier-files="], ["--earlier-files=send", "--earlier-files=omit"], ["--max-file-bytes=1", "--branch=preview"]]) {
+    await expect(main([...set, ...flags])).rejects.toThrow(/^Usage: littledb settings set <agent>[^\n]*$/);
+  }
+  expect(requests).toEqual([]);
 });
 
 test("settings show rejects malformed roles without printing the response", async () => {
@@ -359,12 +514,146 @@ test("settings show rejects malformed roles without printing the response", asyn
   expect(requests).toHaveLength(1);
 });
 
+test("settings set, show and clear a branch refresh URL", async () => {
+  const paramsRefreshUrl = "https://developer.fixture.invalid/refresh";
+  const { requests } = await service((_path, body, method) => ({
+    body: { agent: { name: "demo" }, memoryKeys: {}, paramsRefreshUrl: method === "PATCH" ? body.paramsRefreshUrl : paramsRefreshUrl },
+  }));
+  const stdout = output();
+  await main(["settings", "show", "demo", "--branch", "preview"]);
+  expect(JSON.parse(stdout()).paramsRefreshUrl).toBe(paramsRefreshUrl);
+  await main(["settings", "set", "demo", "--branch", "preview", "--params-refresh-url", paramsRefreshUrl]);
+  await main(["settings", "set", "demo", "--branch", "preview", "--clear-params-refresh-url"]);
+  expect(stdout()).toContain("Connection parameter refresh URL saved.");
+  expect(stdout()).toContain("Connection parameter refresh URL cleared.");
+  const path = "/v1/agents/demo/settings?branch=preview";
+  expect(requests).toEqual([
+    { method: "GET", path, body: undefined },
+    { method: "PATCH", path, body: { paramsRefreshUrl } },
+    { method: "PATCH", path, body: { paramsRefreshUrl: null } },
+  ]);
+});
+
+test("refresh URL settings reject malformed addresses and flags before a request", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const url = "https://developer.fixture.invalid/refresh";
+  for (const flags of [
+    ["--params-refresh-url"],
+    ["--params-refresh-url", "http://developer.fixture.invalid/refresh"],
+    ["--params-refresh-url", "https://user@developer.fixture.example/refresh"],
+    ["--params-refresh-url", url + "#anchor"],
+    ["--params-refresh-url", url, "--clear-params-refresh-url"],
+    ["--params-refresh-url", url, "--params-refresh-url", url],
+    ["--clear-params-refresh-url=true"],
+    ["--clear-params-refresh-url", "--memory-keys", "{}"],
+  ]) await expect(main(["settings", "set", "demo", ...flags])).rejects.toThrow();
+  await expect(main(["settings", "show", "demo", "--clear-params-refresh-url"])).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("agent test parameters replace, show and clear through settings", async () => {
+  const initial = { previous: true };
+  const replacement = { filters: ["recent", null], locale: "en" };
+  let fixture: Record<string, unknown> | undefined = initial;
+  const { requests } = await service((_path, body, method) => {
+    if (method === "PATCH") {
+      fixture = body.testParams ?? undefined;
+      return { body: { settings: fixture === undefined ? {} : { testParams: fixture } } };
+    }
+    return { body: { agent: { name: "demo" }, memoryKeys: {}, testParams: fixture } };
+  });
+  const stdout = output();
+  const show = ["settings", "show", "demo"];
+  const set = ["settings", "set", "demo"];
+  await main(show);
+  await main([...set, "--test-params", JSON.stringify(replacement)]);
+  await main(show);
+  await main([...set, "--test-params={}"]);
+  await main(show);
+  await main([...set, "--clear-test-params"]);
+  await main([...set, "--clear-test-params"]);
+  await main(show);
+  // Settings show also lists the agent's attachment settings, here at their defaults.
+  const attachments = defaultAttachmentLabels;
+  expect(stdout()).toBe([
+    JSON.stringify({ memoryKeys: {}, memoryRoles: null, ...attachments, testParams: initial }, null, 2),
+    "Agent test parameters saved.",
+    JSON.stringify({ memoryKeys: {}, memoryRoles: null, ...attachments, testParams: replacement }, null, 2),
+    "Agent test parameters saved.",
+    JSON.stringify({ memoryKeys: {}, memoryRoles: null, ...attachments, testParams: {} }, null, 2),
+    "Agent test parameters cleared.",
+    "Agent test parameters cleared.",
+    JSON.stringify({ memoryKeys: {}, memoryRoles: null, ...attachments }, null, 2),
+    "",
+  ].join("\n"));
+  const path = "/v1/agents/demo/settings";
+  expect(requests).toEqual([
+    { method: "GET", path, body: undefined },
+    { method: "PATCH", path, body: { testParams: replacement } },
+    { method: "GET", path, body: undefined },
+    { method: "PATCH", path, body: { testParams: {} } },
+    { method: "GET", path, body: undefined },
+    { method: "PATCH", path, body: { testParams: null } },
+    { method: "PATCH", path, body: { testParams: null } },
+    { method: "GET", path, body: undefined },
+  ]);
+});
+
+test("branch settings show omits agent test parameters", async () => {
+  const { requests } = await service(() => ({ body: { memoryKeys: {}, testParams: { locale: "en" } } }));
+  const stdout = output();
+  await main(["settings", "show", "demo", "--branch", "preview"]);
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys: {}, memoryRoles: null, ...defaultAttachmentLabels });
+  expect(requests).toEqual([{ method: "GET", path: "/v1/agents/demo/settings?branch=preview", body: undefined }]);
+});
+
+test("agent test parameter flags reject conflicting or invalid inputs without a request", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const set = ["settings", "set", "demo"];
+  for (const value of ["{", "null", "true", '"fixture"', "[]", '{"nested":[1e999]}']) {
+    await expect(main([...set, "--test-params", value])).rejects.toThrow("--test-params needs a JSON object");
+  }
+  for (const flags of [
+    ["--test-params"], ["--test-params={}", "--clear-test-params"], ["--test-params={}", "--test-params={}"],
+    ["--clear-test-params=true"], ["--clear-test-params", "true"], ["--clear-test-params", "--clear-test-params"],
+    ["--clear-test-params", "--memory-keys", "{}"], ["--test-params={}", "--users", "signed"],
+  ]) await expect(main([...set, ...flags])).rejects.toThrow();
+  for (const flag of ["--test-params={}", "--clear-test-params"]) {
+    await expect(main([...set, flag, "--branch=preview"])).rejects.toThrow("Test parameters belong to the agent");
+    await expect(main([...set, flag], true)).rejects.toThrow();
+    await expect(main(["settings", "show", "demo", flag])).rejects.toThrow();
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("agent test parameter writes report denied or unconfirmed results without a fallback request", async () => {
+  const url = "https://control.fixture.invalid";
+  vi.stubEnv("LITTLEDB_URL", url);
+  vi.stubEnv("LITTLEDB_AGENTS_URL", "https://agents.fixture.invalid");
+  vi.stubEnv("LITTLEDB_API_KEY", "ldb_synthetic_project_write");
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"))
+    .mockResolvedValueOnce(Response.json({ error: "fixture diagnostic" }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ settings: { testParams: { before: true } } }))
+    .mockResolvedValueOnce(Response.json({}));
+  const stdout = output();
+  const set = ["settings", "set", "demo"];
+  await expect(main([...set, "--test-params={}"])).rejects.toThrow("LittleDB returned HTTP 403. Check that your credential has project write permission.");
+  await expect(main([...set, "--test-params={}"])).rejects.toThrow("LittleDB did not confirm the agent test parameters.");
+  await expect(main([...set, "--clear-test-params"])).rejects.toThrow("LittleDB did not confirm the agent test parameters.");
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenLastCalledWith(`${url}/v1/agents/demo/settings`, {
+    method: "PATCH", body: '{"testParams":null}', redirect: "error",
+    headers: { authorization: "Bearer ldb_synthetic_project_write", "content-type": "application/json" },
+  });
+  expect(stdout()).toBe("");
+});
+
 test("settings show displays reported agent access and selected connection memory only", async () => {
   const agent = { name: "demo", users: "signed", allowedOrigins: [], limits: { maxSteps: 25, internal: "private" }, secret: "private" };
   const { requests } = await service(() => ({ body: { agent, memoryKeys: {}, memoryRoles: [], secrets: ["private"] } }));
   const stdout = output();
   await main(["settings", "show", "demo", "--branch", "preview"]);
-  expect(JSON.parse(stdout())).toEqual({ memoryKeys: {}, memoryRoles: [], users: "signed", allowedOrigins: [], limits: { maxSteps: 25 } });
+  expect(JSON.parse(stdout())).toEqual({ memoryKeys: {}, memoryRoles: [], users: "signed", allowedOrigins: [], limits: { maxSteps: 25 }, ...defaultAttachmentLabels });
   expect(requests).toEqual([{ method: "GET", path: "/v1/agents/demo/settings?branch=preview", body: undefined }]);
 });
 
@@ -2550,6 +2839,179 @@ test("empty agents hints use the versioned npx command", async () => {
   expect(printed()).toContain(commandHint("deploy <folder>"));
 });
 
+const versionControlOrigin = "https://control.fixture.invalid";
+const versionAgentUrl = `${fixtureAgents}/v1/agents/support`;
+const versionSubjectUrl = `${versionControlOrigin}/v1/subjects/harness%3Asupport`;
+const versionCreatedAt = "2026-12-18T13:20:00.000Z";
+const mainCode = {
+  id: "dep_main_fixture", number: 7, branch: "main", createdAt: versionCreatedAt,
+  message: "Production deploy", git: { commit: "abcdef012345", dirty: true }, manifest: { schedules: [] },
+};
+const devCode = { ...mainCode, id: "dep_dev_fixture", number: 9, branch: "dev", message: "Preview deploy" };
+const versionAgent = {
+  agent: {
+    name: "support", productionBranch: "main", production: mainCode, productionUrl: `${fixtureAgents}/c/lc_example`,
+    users: "signed", allowedOrigins: [], deployments: [devCode, mainCode], branches: [
+      { name: "main", deployment: mainCode, production: true, url: `${fixtureAgents}/c/lc_example` },
+      { name: "dev", deployment: devCode, production: false, url: `${fixtureAgents}/c/lc_preview` },
+    ],
+  },
+};
+const reviewVersion = {
+  id: "ver_review_fixture", number: 2, status: "approved", origin: "reviewer", createdAt: versionCreatedAt,
+  summary: "\x1b[31mClarify delivery\x1b[0m\n\u009b32mwindows.\u009b0m\u2028For every order.\u202e",
+  decisionNote: "A different note", createdBy: "private-actor-fixture",
+};
+const trialVersion = {
+  id: "ver_trial_fixture", number: 3, status: "trial", origin: "human", createdAt: versionCreatedAt,
+  summary: " \n\x1b[31m \x1b[0m", decisionNote: "Trial note\r\nfor the team.",
+};
+const productionPrompt = {
+  channel: "production", liveVersionId: reviewVersion.id, updatedAt: "2026-12-19T14:00:23.000Z",
+  trialVersionId: trialVersion.id, trialWeight: 0.125,
+};
+const subjectVersionFixture = {
+  versions: [reviewVersion, { ...reviewVersion, id: "ver_sdk_fixture", number: 1, origin: "sdk", status: "retired", summary: "Code seed" }, trialVersion],
+  releases: [{ ...productionPrompt, channel: "dev", liveVersionId: trialVersion.id, trialVersionId: null, trialWeight: 0 }, productionPrompt],
+  events: [{ reason: "private-event-fixture" }],
+};
+
+function mockVersionReads() {
+  return vi.spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("Unexpected request in the code and prompt versions fixture"))
+    .mockResolvedValueOnce(Response.json(versionAgent));
+}
+
+test("status keeps the production code line and shows the LittleDB production version and trial below it", async () => {
+  await saveParityLogin(versionControlOrigin);
+  const fetch = mockVersionReads().mockResolvedValueOnce(Response.json(subjectVersionFixture));
+  const stdout = output();
+  await main(["status", "support", "--project", "fixture"]);
+
+  expect(stdout().split("\n").slice(0, 5)).toEqual([
+    "support",
+    `  production: main v7  ${fixtureAgents}/c/lc_example`,
+    "  prompt: LittleDB v2, made by LittleDB, live since 2026-12-19 14:00 UTC — Clarify delivery windows. For every order.",
+    "  trial: LittleDB v3, 12.5% of traffic",
+    "  users: signed   origins: ",
+  ]);
+  expect(stdout()).toContain("  schedules: none on production\n  branches:\n");
+  expect(fetch.mock.calls).toEqual([
+    [versionAgentUrl, { method: "GET", headers: { authorization: "Bearer ldbm_terminal_fixture", "x-littledb-project": "fixture" } }],
+    [versionSubjectUrl, { method: "GET", redirect: "error", headers: { authorization: "Bearer ldbm_terminal_fixture", "x-littledb-project": "fixture" } }],
+  ]);
+});
+
+test("versions filters code by branch and lists LittleDB versions newest first with safe notes", async () => {
+  await saveParityLogin(versionControlOrigin);
+  const otherVersions = [
+    { ...reviewVersion, id: "ver_agent_fixture", number: 4, origin: "agent", status: "draft", summary: null,
+      decisionNote: `Saved ${reviewVersion.id} for prp_${"0".repeat(26)} with ldbm_terminal_fixture and ldbm_${"x".repeat(24)}.` },
+    { ...reviewVersion, id: "ver_system_fixture", number: 5, origin: "system", status: "rejected", summary: "a".repeat(200) },
+  ];
+  const fetch = mockVersionReads().mockResolvedValueOnce(Response.json({
+    ...subjectVersionFixture, versions: [...subjectVersionFixture.versions, ...otherVersions],
+  }));
+  const stdout = output();
+  await main(["versions", "support", "--branch", "main"]);
+
+  expect(stdout()).toBe([
+    "Code deployments",
+    "v7    main                 2026-12-18 13:20  abcdef0+ Production deploy  [serving: main*]",
+    "LittleDB versions",
+    `  v5  rejected  made by LittleDB  2026-12-18 13:20 UTC — ${"a".repeat(159)}…`,
+    "  v4  draft  made by an agent  2026-12-18 13:20 UTC — Saved [redacted] for [redacted] with [redacted] and [redacted].",
+    "  v3  trial  made by a person  2026-12-18 13:20 UTC [trial 12.5%] — Trial note for the team.",
+    "  v2  approved  made by LittleDB  2026-12-18 13:20 UTC [live] — Clarify delivery windows. For every order.",
+    "  v1  retired  from code  2026-12-18 13:20 UTC — Code seed",
+    "",
+  ].join("\n"));
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([versionAgentUrl, versionSubjectUrl]);
+});
+
+test("status can look up a live version older than the subject's recent history", async () => {
+  await saveParityLogin(versionControlOrigin);
+  const fetch = mockVersionReads()
+    .mockResolvedValueOnce(Response.json({ ...subjectVersionFixture, versions: [trialVersion] }))
+    .mockResolvedValueOnce(Response.json({ version: { ...reviewVersion, content: "private prompt fixture" } }));
+  const stdout = output();
+  await main(["status", "support"]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([versionAgentUrl, versionSubjectUrl, `${versionSubjectUrl}/versions/${reviewVersion.id}`]);
+  expect(stdout()).toContain("prompt: LittleDB v2, made by LittleDB, live since");
+  expect(stdout()).not.toContain("private prompt fixture");
+});
+
+test.each(["status", "versions"])("%s reports none yet for a missing subject and an empty history", async (command) => {
+  await saveParityLogin(versionControlOrigin);
+  const fetch = mockVersionReads().mockResolvedValueOnce(Response.json({
+    error: { code: "not_found", message: "Harness or workflow not found" },
+  }, { status: 404 })).mockResolvedValueOnce(Response.json(versionAgent))
+    .mockResolvedValueOnce(Response.json({ versions: [], releases: [] }));
+  const stdout = output();
+  await main([command, "support"]);
+  await main([command, "support"]);
+  expect(stdout().match(/none yet/g)).toHaveLength(2);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([versionAgentUrl, versionSubjectUrl, versionAgentUrl, versionSubjectUrl]);
+});
+
+test.each([false, true])("an agents-only key skips the LittleDB read locally (legacy=%s)", async (legacy) => {
+  vi.stubEnv("LITTLEDB_AGENTS_URL", fixtureAgents);
+  const fetch = mockVersionReads().mockResolvedValueOnce(Response.json(versionAgent));
+  const stdout = output();
+  const flags = ["--key", "ldbak_synthetic_agents_only"];
+  await main(["status", "support", ...flags], legacy);
+  await main(["versions", "support", ...flags], legacy);
+  expect(stdout().match(/LittleDB versions: unavailable with an agents-only key/g)).toHaveLength(2);
+  expect(stdout()).toContain("production: main v7");
+  expect(stdout()).toContain("Preview deploy  [serving: dev]");
+  expect(stdout()).not.toContain("ldbak_");
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([versionAgentUrl, versionAgentUrl]);
+});
+
+test.each([
+  [401, "Sign in or send an API key."], [403, "This needs the read permission."],
+  [404, "Project not found"], [503, "Read unavailable."],
+])("keeps a LittleDB subject read failure visible (HTTP %s)", async (status, message) => {
+  await saveParityLogin(versionControlOrigin);
+  mockVersionReads().mockResolvedValueOnce(Response.json({ error: { message } }, { status }));
+  const stdout = output();
+  await expect(main(["versions", "support"])).rejects.toThrow(`LittleDB ${status}: ${message}`);
+  expect(stdout()).toContain("Code deployments");
+  expect(stdout()).not.toContain("none yet");
+});
+
+test.each([null, { ...subjectVersionFixture, versions: [{ ...reviewVersion, origin: "\x1b[31m" }] },
+  { ...subjectVersionFixture, releases: [{ ...productionPrompt, trialWeight: 125 }] },
+])("rejects malformed LittleDB subject versions without printing their fields", async (body) => {
+  await saveParityLogin(versionControlOrigin);
+  mockVersionReads().mockResolvedValueOnce(Response.json(body));
+  const stdout = output();
+  await expect(main(["versions", "support"])).rejects.toThrow("LittleDB returned invalid subject versions.");
+  expect(stdout()).not.toMatch(/none yet|\x1b|ver_review_fixture/);
+});
+
+test("an offline LittleDB origin remains a read failure", async () => {
+  await saveParityLogin(versionControlOrigin);
+  mockVersionReads().mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }));
+  const stdout = output();
+  await expect(main(["status", "support"])).rejects.toThrow(`Request to ${versionControlOrigin} failed`);
+  expect(stdout()).toContain("  branches:");
+  expect(stdout()).toContain("Production deploy");
+  expect(stdout()).not.toContain("none yet");
+});
+
+test("version reads keep the saved LittleDB origin and do not discover an unknown one", async () => {
+  await saveParityLogin(versionControlOrigin);
+  const fetch = mockVersionReads().mockResolvedValueOnce(Response.json(versionAgent));
+  output();
+  await expect(main(["status", "support", "--littledb-url", "https://other.fixture.invalid"])).rejects.toThrow("You are signed in to");
+  await rm(join(home, ".config/littledb/config.json"));
+  vi.stubEnv("LITTLEDB_AGENTS_URL", fixtureAgents);
+  await expect(main(["versions", "support", "--key", "ldbm_synthetic_test", "--project", "fixture"]))
+    .rejects.toThrow("Where is LittleDB?");
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([versionAgentUrl, versionAgentUrl]);
+});
+
 const missingAgent = "support.v2_test";
 const deployMissingAgent = `deploy <folder> --name ${missingAgent}`;
 const missingAgentReason = `No agent named ${missingAgent}. Deploy it first: `;
@@ -2809,7 +3271,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.9 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.10 status support",
   );
 });
 
@@ -2870,6 +3332,50 @@ test("trigger detail and logs retain the cap reason and epoch milliseconds in bo
   const start = stdout().length;
   await main(["triggers", "logs", ...address, "--json"]);
   expect(JSON.parse(stdout().slice(start))).toEqual(logs);
+});
+
+test.each([
+  { reason: "turn_incomplete", log: { status: "turn_incomplete" },
+    why: "The turn failed or was interrupted. It won't retry.", logWords: "Turn failed or interrupted" },
+  { reason: "receiver_unavailable", log: { status: "refused", reason: "receiver_unavailable" },
+    why: "The service couldn't deliver the trigger.", logWords: "The service couldn't deliver the trigger." },
+])("trigger commands describe $reason in plain language and retain the wire values with --json", async ({ reason, log, why, logWords }) => {
+  const agent = "synthetic-agent";
+  const id = "synthetic-trigger";
+  const owner = "u:synthetic-owner";
+  const detail = { kind: "trigger", id, owner, scope: "production", status: "failed", reason };
+  const page = { approval: "auto", items: [detail], nextCursor: null };
+  const logs = { items: [{ at: "2031-04-05T12:00:00.000Z", wakeId: "synthetic-wake", ...log }], nextCursor: null };
+  await service(path => ({ body: path.endsWith("/logs") ? logs : path.endsWith("/triggers") ? page : detail }));
+  const stdout = output();
+  const address = [agent, id, "--owner", owner];
+
+  for (const [args, words, json] of [
+    [[agent], why, page], [["show", ...address], why, detail], [["logs", ...address], logWords, logs],
+  ] as const) {
+    const start = stdout().length;
+    await main(["triggers", ...args]);
+    expect(stdout().slice(start)).toContain(words);
+    expect(stdout().slice(start)).not.toContain(reason);
+    const jsonStart = stdout().length;
+    await main(["triggers", ...args, "--json"]);
+    expect(JSON.parse(stdout().slice(jsonStart))).toEqual(json);
+  }
+});
+
+test("human trigger failure output omits unknown reasons and diagnostic text", async () => {
+  const diagnostic = "synthetic private diagnostic";
+  const detail = { id: "synthetic-trigger", status: "failed", reason: diagnostic, message: diagnostic };
+  const page = { approval: "auto", items: [{ kind: "trigger", ...detail }], nextCursor: null };
+  const logs = { items: [{ status: "refused", reason: diagnostic, message: diagnostic }], nextCursor: null };
+  await service(path => ({ body: path.endsWith("/logs") ? logs : path.endsWith("/triggers") ? page : detail }));
+  const stdout = output();
+  const address = ["synthetic-agent", "synthetic-trigger", "--owner", "u:synthetic-owner"];
+
+  await main(["triggers", "synthetic-agent"]);
+  await main(["triggers", "show", ...address]);
+  await main(["triggers", "logs", ...address]);
+  expect(stdout()).not.toContain(diagnostic);
 });
 
 test("trigger force requires an owner and sends one request when project write is denied", async () => {

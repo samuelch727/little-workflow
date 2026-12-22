@@ -1,4 +1,4 @@
-import { hkdfSync, createHmac, timingSafeEqual } from "node:crypto";
+import { createDecipheriv, createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, expect, test, vi } from "vitest";
 import { createLittleDB, littleDBFromEnv, scoreId, type LittleDB, type LittleDBOptions } from "./client.js";
@@ -327,6 +327,7 @@ test("names both sources of a project API key", () => {
 
 type TokenVector = {
   name: string;
+  kind?: never;
   options: SignUserTokenOptions;
   issuedAtSeconds: number;
   verifyAtSeconds: number;
@@ -334,11 +335,21 @@ type TokenVector = {
   expect: "accept" | "expired" | "invalid_signature";
   changedPayload?: { sub: string } | { roles: string[] };
 };
+type SealedTokenVector = {
+  name: string;
+  kind: "sealed";
+  issuedAtSeconds: number;
+  verifyAtSeconds: number;
+  connection: string;
+  use: "chat" | "delete";
+  testMemory?: true;
+  token: string;
+} & ({ expect: "accept"; expectedParams: Record<string, unknown> } | { expect: "invalid_sealed" });
 const vectors = readJSON<{
   scoreId: Array<{ traceId: string; spanId: string | null; name: string; source: contract.ScoreSource; id: string }>;
   feedbackId: Array<{ userId: string; messageId: string; selection?: contract.FeedbackSelection; id: string }>;
   outcomeId: Array<{ sessionKey: string; name: string; id: string }>;
-  signUserToken: { publicTestKey: string; cases: TokenVector[] };
+  signUserToken: { publicTestKey: string; cases: (TokenVector | SealedTokenVector)[] };
 }>("vectors.json", wire);
 
 test.each(vectors.scoreId)("scoreId for $traceId / $spanId / $name / $source is $id", (vector) => {
@@ -353,7 +364,7 @@ test.each(vectors.outcomeId)("outcomeId for $sessionKey / $name is $id", (vector
   expect(outcomeId(vector.sessionKey, vector.name)).toBe(vector.id);
 });
 
-test.each(vectors.signUserToken.cases)("lut4 $name reproduces its token and verification outcome", async (vector) => {
+test.each(vectors.signUserToken.cases.filter((vector) => vector.kind !== "sealed"))("lut4 $name reproduces its token and verification outcome", async (vector) => {
   const { publicTestKey } = vectors.signUserToken;
   const signed = await signUserToken(publicTestKey, vector.options, vector.issuedAtSeconds);
   const [signedPrefix, signedPayload, signedMac] = signed.split(".");
@@ -381,4 +392,115 @@ test.each(vectors.signUserToken.cases)("lut4 $name reproduces its token and veri
     ? claims.exp <= vector.verifyAtSeconds ? "expired" : "accept"
     : "invalid_signature";
   expect(verified).toBe(vector.expect);
+});
+
+type SealedClaims = {
+  sub: string;
+  aud: string | string[];
+  iat: number;
+  exp: number;
+  use?: "chat" | "delete";
+  sealed: string;
+};
+
+// This reference opens only the envelope. Tests check the outer signature and claims separately.
+function openSealed(prefix: string, claims: SealedClaims, testMemory = false): Record<string, unknown> {
+  if (prefix !== "lut4" || (claims.use ?? "chat") !== "chat") throw new Error("Unexpected sealed claim");
+  const { sealed, sub, aud, iat, exp } = claims;
+  const bytes = Buffer.from(sealed, "base64url");
+  if (bytes.length < 44 || sealed !== bytes.toString("base64url")) throw new Error("Invalid sealed encoding");
+  const salt = bytes.subarray(0, 16);
+  const iv = bytes.subarray(16, 28);
+  const tag = bytes.subarray(-16);
+  const info = testMemory ? "littledb/test-memory/lut4/sealed/v1" : "littledb/user-token/lut4/sealed/v1";
+  const key = Buffer.from(hkdfSync("sha384", vectors.signUserToken.publicTestKey, salt, info, 32));
+  const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
+  decipher.setAAD(Buffer.from(JSON.stringify([info, sub, aud, iat, exp])));
+  decipher.setAuthTag(tag);
+  const plaintext = Buffer.concat([decipher.update(bytes.subarray(28, -16)), decipher.final()]);
+  const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintext));
+  if (!isJsonObject(value) || !isJsonObject(value.params)) throw new Error("Invalid sealed plaintext");
+  return value.params;
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+test.each(vectors.signUserToken.cases.filter((vector) => vector.kind === "sealed"))("user token $name has the expected envelope outcome", (vector) => {
+  const [prefix, payload, mac] = vector.token.split(".") as [string, string, string];
+  const hash = prefix === "lut3" ? "sha256" : "sha384";
+  const signer = vector.testMemory ? "test-memory" : "user-token";
+  const info = `littledb/${signer}/${prefix}/v1`;
+  const key = Buffer.from(hkdfSync(hash, vectors.signUserToken.publicTestKey, "", info, prefix === "lut3" ? 32 : 48));
+  expect(mac).toBe(createHmac(hash, key).update(`${prefix}.${payload}`).digest("base64url"));
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as SealedClaims;
+  const audience = typeof claims.aud === "string" ? [claims.aud] : claims.aud;
+  expect(audience).toContain(vector.connection);
+  expect(claims.iat).toBe(vector.issuedAtSeconds);
+  expect(claims.iat).toBeLessThanOrEqual(vector.verifyAtSeconds);
+  expect(claims.exp).toBeGreaterThan(vector.verifyAtSeconds);
+  expect(claims.use ?? "chat").toBe(vector.use);
+  if (vector.expect === "accept") {
+    expect(openSealed(prefix, claims, vector.testMemory)).toStrictEqual(vector.expectedParams);
+  } else {
+    expect(() => openSealed(prefix, claims, vector.testMemory)).toThrow();
+  }
+});
+
+test("opens the SDK's randomized chat tokens independently and preserves params", async () => {
+  const shared = { "": ["雪", true, null, -0] };
+  const params = Object.assign(Object.create(null), { a: shared, b: shared, toJSON: "literal" },
+    JSON.parse('{"__proto__":{"example":true}}')) as NonNullable<SignUserTokenOptions["params"]>;
+  const options = { user: "fixture", connection: "connection_test_1", params };
+  const tokens = await Promise.all([1, 2].map(() => signUserToken(vectors.signUserToken.publicTestKey, options, 1767323045)));
+  const envelopes = tokens.map(token => {
+    const [prefix, payload] = token.split(".") as [string, string];
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as SealedClaims;
+    expect(claims).not.toHaveProperty("params");
+    expect(openSealed(prefix, claims)).toStrictEqual({ ...params });
+    return Buffer.from(claims.sealed, "base64url");
+  });
+  expect(envelopes[0]!.subarray(0, 16)).not.toEqual(envelopes[1]!.subarray(0, 16));
+  expect(envelopes[0]!.subarray(16, 28)).not.toEqual(envelopes[1]!.subarray(16, 28));
+});
+
+test("omits undefined properties at every object depth in params", async () => {
+  const params = {
+    first: undefined,
+    tenant: "fixture",
+    middle: undefined,
+    nested: { empty: { value: undefined }, entries: [{ optional: undefined, id: 1 }] },
+    last: undefined,
+  };
+  const token = await signUserToken(vectors.signUserToken.publicTestKey, {
+    user: "fixture", connection: "connection_test_1", params,
+  }, 1767323045);
+  const [prefix, payload] = token.split(".") as [string, string];
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as SealedClaims;
+  expect(openSealed(prefix, claims)).toStrictEqual({ tenant: "fixture", nested: { empty: {}, entries: [{ id: 1 }] } });
+});
+
+test("seals empty and deeply nested JSON objects within the same wire limit", async () => {
+  let nested: NonNullable<SignUserTokenOptions["params"]>[string] = null;
+  for (let i = 0; i < 6_500; i++) nested = [nested];
+  for (const params of [{}, { nested }]) {
+    const token = await signUserToken(vectors.signUserToken.publicTestKey, {
+      user: "fixture", connection: "connection_test_1", params,
+    }, 1767323045);
+    expect(token.length).toBeLessThanOrEqual(24_000);
+    const [prefix, payload] = token.split(".") as [string, string];
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as SealedClaims;
+    const opened = openSealed(prefix, claims);
+    if (!Object.hasOwn(params, "nested")) {
+      expect(opened).toStrictEqual({});
+      continue;
+    }
+    let value = opened.nested;
+    for (let i = 0; i < 6_500; i++) {
+      if (!Array.isArray(value) || value.length !== 1) throw new Error("Expected a one-item array");
+      value = value[0];
+    }
+    expect(value).toBeNull();
+  }
 });

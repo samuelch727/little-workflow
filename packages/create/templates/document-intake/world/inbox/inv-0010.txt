@@ -1,0 +1,12 @@
+Pebble Bikes | FICTIONAL INVOICE
+Supplier: Sprocket Forge
+Country: US
+Invoice: DUP-INBOX
+Date: 01/04/2026
+PO: PO-100
+Currency: USD
+Line: Chainring set | 2 | 30.00
+Line: Packing | 1 | 5.00
+Net: 35.00
+Tax: 3.50
+Total: 38.50

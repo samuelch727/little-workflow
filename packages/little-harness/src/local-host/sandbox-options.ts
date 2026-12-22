@@ -1,3 +1,4 @@
+import { paramsRefreshUnavailable } from "../connectors/tool-context.js";
 import type {
   CreateSandboxOptions,
   HarnessSession,
@@ -30,6 +31,7 @@ export function turnSandboxOptions<TExtraBody>(
       session,
       files: session.files,
       artifacts: session.artifacts,
+      refreshParams: paramsRefreshUnavailable,
       ...(request.extraBody === undefined ? {} : { extraBody: request.extraBody }),
       ...(request.abortSignal === undefined ? {} : { abortSignal: request.abortSignal }),
     };

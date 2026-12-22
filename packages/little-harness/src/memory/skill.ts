@@ -92,6 +92,26 @@ in private.
 The \`description\` is the line you see every turn, so make it state the memory itself, not a
 title. Keep it to a sentence or two. Put detail, examples and where it came from in the body.
 
+## Keeping a file
+
+When a managed chat shows a file with a \`littledb-file:\` reference, keep it only when the
+person asks you to keep or share it. The choice belongs to the person because keeping a file
+can make it available after this chat and to other people. If the audience is unclear, ask.
+Use the narrowest folder that covers that audience and that this turn may change.
+
+Write one memory per file. In the frontmatter, add one \`document: littledb-file:<sha256>\`
+line using the reference shown beside the file in this chat. In the \`description\`, say what
+the document is and who sent it, using the name the audience knows. Write what matters from
+the file in the body so later chats have the useful details even if there is no text copy.
+
+Tell the person which file you are keeping and who can see it. If the change waits in
+Review, say you suggested keeping it and who would see it after approval. A successful
+write check only verifies the proposed edit. Say a file was kept only once the save is confirmed.
+
+When \`/documents\` is available, read the document's text first. Use the layer's folder name
+and the memory's path within it under \`/documents\`. If the question needs a chart, table or
+layout, open the page images or the PDF when those paths are available there.
+
 ## Always in view
 
 Add \`pinned: true\` to the frontmatter for a short rule or fact that every later conversation

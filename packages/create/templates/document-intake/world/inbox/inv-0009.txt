@@ -1,0 +1,12 @@
+Pebble Bikes | FICTIONAL INVOICE
+Supplier: Sprocket Forge
+Country: US
+Invoice: INBOX-0009
+Date: 10/02/2026
+PO: PO-CLOSED
+Currency: USD
+Line: Cassette set | 2 | 29.00
+Line: Packing | 1 | 5.00
+Net: 34.00
+Tax: 3.40
+Total: 37.40

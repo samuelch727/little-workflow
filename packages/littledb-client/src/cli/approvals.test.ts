@@ -80,11 +80,13 @@ const automatic = ["agents", "code-editing", "support", "--mode", "automatic"];
 const rolloutVersion = "ver_" + "1".repeat(26);
 const rolloutId = "rollout_" + "2".repeat(26);
 const rolloutCommand = ["agents", "reviewer-code-rollout", "support"];
+const format3Trial = ["trial-format3", rolloutVersion, "--share", "0.25"];
 const rolloutRequests = [
   { args: ["shadow", rolloutVersion, "--deployment-bundle-hash", deploymentBundleHash],
     operation: { action: "shadow", versionId: rolloutVersion, deploymentBundleHash } },
   { args: ["trial", rolloutId, rolloutVersion, "--share", "0.25"],
     operation: { action: "trial", rolloutId, versionId: rolloutVersion, share: 0.25 } },
+  { args: format3Trial, operation: { action: "trial-format3", versionId: rolloutVersion, share: 0.25 } },
   { args: ["stop", rolloutId], operation: { action: "stop", rolloutId } },
 ];
 const approve = ["proposals", "approve", proposal];
@@ -245,7 +247,11 @@ test("rollout rejects credentials, other operations and ambiguous targets before
   for (const args of [
     ["stop", rolloutId, "--password", "synthetic"], ["stop", rolloutId, "--share", "0.2"],
     ["stop", rolloutId, "--approval", "synthetic"], ["trial", rolloutId, rolloutVersion, "--share", "1"],
-    ["trial-format3", rolloutVersion, "--share", "0.2"], ["shadow", rolloutVersion], ["stop", "latest"],
+    ["trial-format3", rolloutVersion], ["trial-format3", "latest", "--share", "0.25"],
+    ["trial-format3", rolloutId, rolloutVersion, "--share", "0.25"],
+    ["trial-format3", rolloutVersion, "--share", "0.009"], ["trial-format3", rolloutVersion, "--share", "0.901"],
+    [...format3Trial, "--deployment-bundle-hash", deploymentBundleHash],
+    [...format3Trial, "--password", "synthetic"], ["shadow", rolloutVersion], ["stop", "latest"],
   ]) await expect(main([...rolloutCommand, ...args])).rejects.toThrow();
   const forged = { operation: { action: "stop", rolloutId }, scope: "synthetic" };
   await expect(main(["api", "--approve", "PUT", rollout, JSON.stringify(forged)])).rejects.toThrow();
@@ -282,6 +288,18 @@ test("rollout polling checks the receipt target and an uncertain write never res
   await vi.advanceTimersByTimeAsync(5000);
   expect(await second.done).toContain("Unexpected approval result");
   expect(calls().slice(3)).toEqual([["POST", create], ["GET", poll]]);
+});
+
+test.each(["trial", "shadow"])("format 3 polling checks its %s receipt", async phase => {
+  const result = { status: "approved", results: [{ index: 0, status: 200, json: { phase, id: rolloutId } }] };
+  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json(result));
+  const { done } = await waiting([...rolloutCommand, ...format3Trial]);
+  await vi.advanceTimersByTimeAsync(5000);
+  if (phase === "trial") {
+    expect(await done).toBe("ok");
+    expect(JSON.parse(output.trim().split("\n").at(-1)!)).toEqual(result);
+  } else expect(await done).toContain("Unexpected approval result");
+  expect(calls()).toEqual([["POST", create], ["GET", poll]]);
 });
 
 test("Automatic pins the selected sibling project, saved organization, signer and origin across all requests", async () => {

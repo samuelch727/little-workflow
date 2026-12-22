@@ -13,6 +13,7 @@ import type {
   HarnessToolExecutionContext,
 } from "../types.js";
 import { createRuntimeToolBridge } from "./tool-bridge.js";
+import { paramsRefreshUnavailable } from "../connectors/tool-context.js";
 
 const RUNTIME_TOOL_NO_ARGS = { type: "harness.runtime_tool.no_args" };
 
@@ -707,6 +708,7 @@ async function setupBridge(
     session,
     files: session.files,
     artifacts: session.artifacts,
+    refreshParams: paramsRefreshUnavailable,
   };
   const bridge = createRuntimeToolBridge({
     tools: options.tools,

@@ -8,10 +8,10 @@ selects versioned content; the app still owns execution, tools and data access.
 ```sh
 npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify
 cd my-app
-npx @little-stack/littledb@alpha login --url "$LITTLEDB_URL" --project <slug>
+npx @little-stack/littledb@alpha login --project <slug>
 ```
 
-Here `LITTLEDB_URL` is your LittleDB URL. Setup adds the client and a managed
+Login goes to hosted LittleDB; add `--url <origin>` for another one. Setup adds the client and a managed
 starter whose `agent.ts` names no model. The verification smoke injects a
 keyless demo model; passing it proves local wiring, not service/model access.
 A Node starter uses `agents/support`; a Next project with `src/app` can use

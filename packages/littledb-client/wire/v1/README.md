@@ -37,4 +37,14 @@ A worker claim can include `tools` (`"safe"` or `"live"`, default `"live"` when 
 
 The `lut4` vectors contain public test data. The SDK encodes compact UTF-8 JSON as unpadded base64url. Claims appear in the order `sub`, `aud`, `iat`, `exp`, `jti`, `use`, `op`, `keys`, `name`, `roles`. Omit absent optional claims and omit the default chat `use`. Derive a 48-byte key with HKDF-SHA384, an empty salt, and the UTF-8 info string `littledb/user-token/lut4/v1`. Append the unpadded base64url HMAC-SHA384 of `lut4.<payload>` as the third segment. Verification checks the received bytes and claims for the intended connection, time and purpose. The signed token is expired at `exp`, and changing the payload invalidates the signature.
 
+For a `lut4` chat token with parameters, append the `sealed` claim after the other claims before encoding and signing the payload. Its string value is the canonical unpadded base64url encoding of the following bytes in order.
+
+1. A fresh random 16-byte salt.
+2. A fresh random 12-byte IV.
+3. The AES-256-GCM ciphertext followed by its 16-byte authentication tag.
+
+Derive the 32-byte AES key with HKDF-SHA384 from the UTF-8 user secret, the salt above, and the UTF-8 info string `littledb/user-token/lut4/sealed/v1`. The plaintext is the compact UTF-8 JSON of `{"params": <object>}`. The additional authenticated data is the UTF-8 output of `JSON.stringify([info, sub, aud, iat, exp])`. Use the original `aud` claim, including its order and shape if it is an array. The test-memory signer uses `littledb/test-memory/lut4/sealed/v1` as its info string in both places.
+
+Verification rejects the whole token if `sealed` cannot be decoded or authenticated, or if its plaintext fails to decode to a JSON object with an object-valued `params` property. `lut3` and delete tokens reject `sealed`. Both `lut3` and `lut4` reject the reserved `chat` claim.
+
 Optional `roles` is an array of backend-verified names matching `[a-z0-9][a-z0-9._-]{0,62}`. Preserve order and duplicates, including an explicitly empty array. Omitting the claim preserves earlier token bytes. The complete token must fit in 24,000 characters. Only use roles from a successfully verified token. The changed-roles vector modifies the list while retaining the original signature and must fail verification.

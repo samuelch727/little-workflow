@@ -1,0 +1,22 @@
+{
+  "name": "document-intake",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "intake": "node --env-file-if-exists=.env.local src/intake.ts",
+    "register": "node --env-file-if-exists=.env.local src/intake.ts --register",
+    "worker": "node --env-file-if-exists=.env.local src/worker.ts",
+    "practice": "node --env-file-if-exists=.env.local practice/run.ts",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "^4.0.83",
+    "@little-stack/harness": "__LITTLE_STACK_VERSION__",
+    "@little-stack/littledb": "__LITTLE_STACK_VERSION__",
+    "@little-stack/workflow": "__LITTLE_STACK_VERSION__",
+    "ai": "^7.0.126",
+    "just-bash": "^3.0.3",
+    "zod": "^4.4.3"
+  }
+}

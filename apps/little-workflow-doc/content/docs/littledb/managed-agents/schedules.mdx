@@ -68,6 +68,15 @@ Manual runs leave the next scheduled time unchanged.
 Resume selects the next time from now, without catching up paused runs.
 Open **Managed agents → support → Schedules** to inspect timing and run results in the app.
 
+### Supply parameters at turn start
+
+When a scheduled or incoming event turn has no user token, LittleDB calls the connection's
+[parameter refresh route](/docs/littledb/managed-agents/users#refresh-parameters-during-a-turn) once
+before the turn starts. The call uses `reason: "turn-start"` and the user ID shown in the trace,
+such as `schedule:daily`. Use that identity when deciding what parameters to return. The turn
+runs without parameters if the URL is unset, the request fails, or the backend answers signed out.
+A webhook turn with parameters in a verified user token uses those parameters.
+
 ## 4. Configure an HTTP webhook
 
 Your other system signs messages with a secret shared only with the agent.

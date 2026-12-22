@@ -10,6 +10,7 @@ export const apiApprovalUsage = `api --approve <METHOD> <path> [json] ${options}
 export const rolloutApprovalUsage = [
   `agents reviewer-code-rollout <agent> shadow <version-id> --deployment-bundle-hash <hash> ${options}`,
   `agents reviewer-code-rollout <agent> trial <rollout-id> <version-id> --share <fraction> ${options}`,
+  `agents reviewer-code-rollout <agent> trial-format3 <version-id> --share <fraction> ${options}`,
   `agents reviewer-code-rollout <agent> stop <rollout-id> ${options}`,
 ];
 const judgmentCommands = {
@@ -124,9 +125,11 @@ const reviewedChanges = z.enum(["guardrailEdit", "guardrailRemove", "outcomeDefi
 
 const versionId = z.string().regex(/^ver_[0-9a-hjkmnp-tv-z]{26}$/);
 const rolloutId = z.string().regex(/^rollout_[0-9a-hjkmnp-tv-z]{26}$/);
+const trialShare = z.number().min(0.01).max(0.9);
 const rollout = z.strictObject({ operation: z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("shadow"), deploymentBundleHash: hash, versionId }),
-  z.strictObject({ action: z.literal("trial"), rolloutId, versionId, share: z.number().min(0.01).max(0.9) }),
+  z.strictObject({ action: z.literal("trial"), rolloutId, versionId, share: trialShare }),
+  z.strictObject({ action: z.literal("trial-format3"), versionId, share: trialShare }),
   z.strictObject({ action: z.literal("stop"), rolloutId }),
 ]) });
 const rolloutPath = /^\/v1\/subjects\/harness%3A([a-z0-9][a-z0-9_-]{0,127})\/reviewer-code-rollout$/;
@@ -290,9 +293,10 @@ async function status(connection: Connection, id: string, write: Write, requests
       if (json.phase === "automatic") {
         if (kind !== "automatic") throw invalid();
       } else {
-        const operation = rollout.safeParse(target.body);
-        if (kind !== "reviewerCodeRollout" || operation.data?.operation.action !== json.phase ||
-            (operation.data.operation.action === "trial" && (!("id" in json) || json.id !== operation.data.operation.rolloutId))) throw invalid();
+        const operation = rollout.safeParse(target.body).data?.operation;
+        const phase = operation?.action === "trial-format3" ? "trial" : operation?.action;
+        if (kind !== "reviewerCodeRollout" || phase !== json.phase ||
+            (operation?.action === "trial" && (!("id" in json) || json.id !== operation.rolloutId))) throw invalid();
       }
     }
     if ("applied" in json && target && kind !== "datasetAttestation" && kind !== "evaluatorAttestation" &&
@@ -311,10 +315,20 @@ async function status(connection: Connection, id: string, write: Write, requests
   return true;
 }
 
-export async function requestApproval(flags: Flags, requests: (Action | Automatic)[], reason?: string) {
+export const approvalRequestLimit = 10;
+export const approvalBodyLimit = 16_384;
+export const approvalEnvelopeLimit = 128_000;
+
+export async function requestApproval(
+  flags: Flags, requests: (Action | Automatic)[], reason?: string, verifiedConnection?: Connection,
+) {
   if (!plain(1000).optional().safeParse(reason).success) throw new CliError("Use a plain-text reason of at most 1,000 characters.");
-  if (requests.length < 1 || requests.length > 10) throw new CliError("Request 1–10 approval actions.");
+  if (requests.length < 1 || requests.length > approvalRequestLimit) throw new CliError("Request 1–10 approval actions.");
   const connection = await savedApiConnection(flags.project, { approval: true });
+  if (verifiedConnection && (connection.url !== verifiedConnection.url || connection.key !== verifiedConnection.key ||
+      connection.project !== verifiedConnection.project || connection.organization !== verifiedConnection.organization)) {
+    throw new CliError("The saved sign-in changed. Verify the project before requesting approval again.");
+  }
   const targets = new Set<string>();
   const actions: Action[] = [];
   let firstKind: (typeof routes)[number]["kind"] | undefined;
@@ -348,10 +362,10 @@ export async function requestApproval(flags: Flags, requests: (Action | Automati
   const body = JSON.stringify({ requests: actions.map(({ method, path, body }) => {
     // Keep the original key order. Hash the exact compact UTF-8 bytes sent inside the envelope.
     const bodyJson = JSON.stringify(body);
-    if (bodyJson.length > 16_384) throw new CliError("Approval body exceeds 16,384 characters.");
+    if (bodyJson.length > approvalBodyLimit) throw new CliError("Approval body exceeds 16,384 characters.");
     return { method, path, bodyJson, bodySha256: createHash("sha256").update(bodyJson, "utf8").digest("hex") };
   }), reason });
-  if (body.length > 128_000 || body.includes(connection.key)) throw new CliError("Approval input exceeds the limit or contains the sign-in key.");
+  if (body.length > approvalEnvelopeLimit || body.includes(connection.key)) throw new CliError("Approval input exceeds the limit or contains the sign-in key.");
 
   const start = created.safeParse(await exchange(connection, "/v1/approvals", body));
   if (!start.success) throw new CliError("Invalid approval response. Check the browser inbox before making another request.");
@@ -506,6 +520,8 @@ export async function runRolloutApprovalCommand(argv: string[], write: Write) {
     operation = { action, versionId: target, deploymentBundleHash };
   } else if (action === "trial" && candidate && deploymentBundleHash === undefined && share && /^\d*\.?\d+$/.test(share)) {
     operation = { action, rolloutId: target, versionId: candidate, share: Number(share) };
+  } else if (action === "trial-format3" && !candidate && deploymentBundleHash === undefined && share && /^\d*\.?\d+$/.test(share)) {
+    operation = { action, versionId: target, share: Number(share) };
   } else if (action === "stop" && !candidate && share === undefined && deploymentBundleHash === undefined) {
     operation = { action, rolloutId: target };
   } else throw invalid();

@@ -23,6 +23,15 @@ writing a trusted score source or expert role into an untrusted request.
 A trace preview, missing content or a judge's guess cannot establish what
 omitted text said. Keep unapproved corrections as feedback or draft examples.
 
+## Checks from files
+
+Use `littledb checks apply <folder>` for additive evaluator and dataset imports.
+A case has a stable file ID in `metadata["littledb.caseId"]` and may specify a
+`dev` or `holdout` split. File cases cannot set session parameters. Imported
+expected answers stay unverified until a person attests the stored input and
+expected-answer pair in the browser. Guardrail compilation produces a draft
+for a person to review and save.
+
 ## Datasets
 
 A dataset belongs to a subject (`harness:<slug>` or `workflow:<slug>`). Items
@@ -260,3 +269,19 @@ issue, approval or explanation endpoints from app route names. Use the app
 when the project API contract is undocumented. Read the live
 [guardrails](https://little-stack.dev/docs/littledb/guardrails) and
 [feedback](https://little-stack.dev/docs/littledb/feedback) guides for context.
+
+## Practice traffic
+
+Use `@little-stack/littledb/practice` to read fixed JSONL scenarios with
+`readScenarios` and play them with `runPractice({ db, scenarios, send, runId })`.
+Keep scenarios, checks and comments at the project root under `practice/`,
+outside the deployed agent folder. Use `practice-` user IDs, synthetic fixtures
+and a mock-backed `harnessSender` for local tests. The managed sender requires
+an explicitly authorized test connection and a signed-user secret held on
+the backend. A workflow sender returns the exact session ID traced for it.
+
+Ignore `.littledb-practice/`. Reuse a run ID to skip finished scenarios.
+An interrupted scenario may add turns and traces to the same session when
+replayed. The first thumb and outcome remain in LittleDB and feedback
+conflicts appear in the summary. A failed check is a result, while a failed
+send or report stops the run.

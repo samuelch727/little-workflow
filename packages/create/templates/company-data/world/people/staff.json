@@ -1,0 +1,10 @@
+[
+  {"id":"staff-1001","alias":"ada","name":"Ada Spoke","email":"ada.spoke@pebble-bikes.example","role":"hr","team":"office","region":"north"},
+  {"id":"staff-1002","alias":"ivo","name":"Ivo Pedal","email":"ivo.pedal@pebble-bikes.example","role":"manager","team":"field","region":"north"},
+  {"id":"staff-1003","alias":"mina","name":"Mina Rim","email":"mina.rim@pebble-bikes.example","role":"sales","team":"field","region":"south"},
+  {"id":"staff-1004","alias":"tao","name":"Tao Bell","email":"tao.bell@pebble-bikes.example","role":"staff","team":"office","region":"south"},
+  {"id":"staff-1005","alias":"practice-nia","name":"Nia Cog","email":"nia.cog@pebble-bikes.example","role":"hr","team":"office","region":"south"},
+  {"id":"staff-1006","alias":"practice-cal","name":"Cal Stem","email":"cal.stem@pebble-bikes.example","role":"manager","team":"field","region":"south"},
+  {"id":"staff-1007","alias":"practice-una","name":"Una Hub","email":"una.hub@pebble-bikes.example","role":"sales","team":"field","region":"north"},
+  {"id":"staff-1008","alias":"practice-rio","name":"Rio Chain","email":"rio.chain@pebble-bikes.example","role":"staff","team":"office","region":"north"}
+]

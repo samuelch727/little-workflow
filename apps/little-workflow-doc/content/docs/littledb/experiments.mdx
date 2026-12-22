@@ -63,6 +63,33 @@ await db.request("POST", "/proposals", {
 You can also start an experiment yourself with `POST /v1/experiments`
 (`subject`, `datasetId`, `candidateVersionId`, `baselineVersionId`, `split`).
 
+## From files
+
+Add `cases/<dataset>.jsonl` next to an agent or workflow and run
+[`littledb checks apply`](/docs/littledb/cli#checks-from-files). Each line
+contains a stable `id`, `input` and optional `expected`, `split` and
+`metadata`. A signed-in person can attest imported answers in the browser.
+This path for API-created cases does not support per-case session parameters.
+
+## Session parameters in managed experiments
+
+Tools in a managed agent experiment read `extraBody.params` from the first
+available source.
+
+1. The parameters recorded on the dataset item, when present.
+2. The agent's [test parameter fixture](/docs/littledb/managed-agents/users#test-parameters-for-experiments), when set.
+3. `undefined` when neither is available.
+
+In an experiment, `refreshParams()` uses only the agent's test fixture. Later
+tool calls receive that fixture in `extraBody.params`. If the fixture is unset,
+refresh rejects with `params_refresh_unavailable`.
+
+With live tools, replaying a recorded turn can call your API as that person for
+as long as your API still accepts the recorded values.
+
+The fixture is excluded from all hashes, so changing it leaves earlier baseline
+runs eligible for reuse on items without recorded parameters.
+
 ## Run experiments with the eval worker
 
 ```ts

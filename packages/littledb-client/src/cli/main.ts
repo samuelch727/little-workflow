@@ -7,6 +7,8 @@ import { withEnvironmentProxy } from "./proxy.js";
 import { approvalUsage, isApprovalCommand, rolloutApprovalUsage, runApprovalCommand, runRolloutApprovalCommand } from "./approvals.js";
 import { administrationUsage, isAdministrationCommand, runAdministration, runWorkflowGraph } from "./administration.js";
 import { apiUsage, runApi } from "./api.js";
+import { applyChecks, checksProjectKey, checksUsage, runChecks } from "./checks.js";
+import { hasCheckFiles, readCheckFiles } from "./checks-files.js";
 import { codeEditingUsage, runCodeEditing } from "./code-editing.js";
 import { memoryUsage, runMemory } from "./memory.js";
 import { confirmMemoryRoles, connectionMemoryRoles, readRoleList } from "./memory-access.js";
@@ -27,10 +29,12 @@ import {
 import { modelUpkeepHelp, modelUpkeepUsage, runModelUpkeep } from "./model-upkeep.js";
 import { outcomesHelp, outcomesUsage, runOutcomes } from "./outcomes.js";
 import { dollars } from "./format.js";
+import { showSubjectVersions } from "./subject-versions.js";
 import { runWorkflows, workflowsHelp, workflowsUsage } from "./workflows.js";
 import { runShapes, shapesUsage } from "./shapes.js";
 import { improvementCommand, improvementUsage, runImprovement } from "./improvement.js";
 import { agentAccessFlags, agentAccessPatch, agentAccessUsage, agentAccessView, agentSettingsRequest, confirmAgentAccess } from "./agent-access-settings.js";
+import { agentAttachmentFlags, agentAttachmentPatch, agentAttachmentUsage, confirmAgentAttachments, showAgentAttachments } from "./agent-attachment-settings.js";
 import { personalUsage, runPersonal } from "./personal.js";
 import { reviewUsage, runReview } from "./review.js";
 import { policyUsage, runPolicy } from "./policy.js";
@@ -52,6 +56,7 @@ import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { git, GitProvenance } from "./git.js";
 import { bundleAgent, type BundleResult } from "../agents/bundle/index.js";
 import { bundleWorkflowFolder, workflowBranchGraphUrl, workflowFolderEntry } from "./workflow-folder-deploy.js";
@@ -117,12 +122,15 @@ const reviewerSchedules = ["off", "runs", "daily", "weekly"];
 const reviewerScheduleUsage = `settings set reviewer-schedule ${reviewerSchedules.join("|")} [--project <slug>]`;
 const subAgentCodeUsage = "settings set sub-agent-code on|off [--project <slug>]";
 const connectionRolesUsage = "settings set <agent> --memory-roles <a,b> [--branch <b>]\n  settings set <agent> --clear-memory-roles [--branch <b>]";
-const testUserUsage = (legacy: boolean) => `test-user <agent> [--branch <b>] [--keys <json>]${legacy ? "" : " [--roles <a,b>]"} [--name <name>]`;
+const paramsRefreshUrlUsage = "settings set <agent> --params-refresh-url <url> [--branch <b>]\n  settings set <agent> --clear-params-refresh-url [--branch <b>]";
+const testParamsUsage = "settings set <agent> --test-params <json>\n  settings set <agent> --clear-test-params";
+const testUserUsage = (legacy: boolean) => `test-user <agent> [--branch <b>] [--keys <json>]${legacy ? "" : " [--roles <a,b>]"} [--name <name>] [--params <json>]`;
+const chatUsage = "chat <agent|url> [--branch <b>] [--file <path> ...] [--params <json> (named agent only)]";
 
 const help = (legacy: boolean) => `littledb: sign in, deploy agents and send runs to LittleDB${legacy ? "" : "\n  --version"}
-  login --url <LittleDB> [--project <slug>] [--key <management-key>]
+  login [--url <LittleDB>] [--project <slug>] [--key <management-key>]
   logout | whoami${legacy ? "" : `\n  ${apiUsage}\n  ${approvalUsage.join("\n  ")}\n  ${administrationUsage.join("\n  ")}\n  ${memoryUsage.join("\n  ")}\n  ${organizationMemoryUsage.join("\n  ")}\n  ${skillUsage.join("\n  ")}`}
-  deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key]
+  deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key]${legacy ? "" : " [--checks]"}${legacy ? "" : `\n  ${checksUsage}`}
   pull <agent> [dir] [--force]${legacy ? "" : `\n  pull <workflow> [dir] --workflow [--types] [--force]\n  ${workflowsUsage.join("\n  ")}\n  ${shapesUsage}\n  ${shapeCheckUsage}`}
   build [folder] [--out <file>]${legacy ? "" : `\n  ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}`}
   agents | status <agent> | versions <agent> | history <agent>${legacy ? "" : `\n  ${codeEditingUsage}\n  ${rolloutApprovalUsage.join("\n  ")}\n  ${inspectionUsages.join("\n  ")}`}
@@ -134,10 +142,11 @@ const help = (legacy: boolean) => `littledb: sign in, deploy agents and send run
   ${modelUpkeepUsage.join("\n  ")}
   ${contextUsage}
   ${contextSetUsage}
-  ${legacy ? "" : `${outcomesUsage.join("\n  ")}\n  `}settings show <agent> [--branch <b>]${legacy ? "" : "  (JSON: connection memory and agent access settings)"}
-  settings set <agent> --memory-keys <json> [--branch <b>]${legacy ? "" : `\n  ${connectionRolesUsage}\n  ${agentAccessUsage}  (production only)\n  ${subAgentCodeUsage}\n  ${reviewerScheduleUsage}\n  ${policyUsage.join("\n  ")}\n  ${reviewUsage.join("\n  ")}\n  ${improvementUsage.join("\n  ")}`}
+  ${legacy ? "" : `${outcomesUsage.join("\n  ")}\n  `}settings show <agent> [--branch <b>]${legacy ? "" : "  (JSON: connection and agent settings)"}
+  settings set <agent> --memory-keys <json> [--branch <b>]
+  ${agentAttachmentUsage}  (production only)${legacy ? "" : `\n  ${connectionRolesUsage}\n  ${paramsRefreshUrlUsage}\n  ${testParamsUsage}\n  ${agentAccessUsage}  (production only)\n  ${subAgentCodeUsage}\n  ${reviewerScheduleUsage}\n  ${policyUsage.join("\n  ")}\n  ${reviewUsage.join("\n  ")}\n  ${improvementUsage.join("\n  ")}`}
   ${testUserUsage(legacy)}
-  chat <agent|url> [--branch <b>] [--file <path> ...]${legacy ? "" : `\n  ${personalUsage.join("\n  ")}`}
+  ${chatUsage}${legacy ? "" : `\n  ${personalUsage.join("\n  ")}`}
   schedules <agent> | schedules run|pause|resume <agent> <id>
   triggers <agent> [--scope <scope>] [--status <status>] [--owner <owner>] [--cursor <cursor>] [--json]
   triggers show|run|pause|resume|approve|decline|remove|logs <agent> <id> --owner <owner> [--scope <scope>] [--json]
@@ -152,8 +161,11 @@ type Flags = Record<string, string>;
 const BOOLEAN_FLAGS = new Set([
   "all",
   "clear-memory-roles",
+  "clear-params-refresh-url",
+  "clear-test-params",
   "fail-on-breaking",
   "dry-run",
+  "checks",
   "no-source",
   "force",
   "types",
@@ -220,6 +232,7 @@ import {
   savedConfig,
   login,
   logout,
+  origin,
   whoami,
   safeMessage,
   type ServiceConfig as Config,
@@ -308,15 +321,15 @@ async function littledbApi<T = any>(
   return data as T;
 }
 
-async function littledbConnection(flags: Flags): Promise<Config> {
+async function littledbConnection(flags: Flags, { discover = true } = {}): Promise<Config> {
   const legacy = legacyMode.getStore() === true;
   const saved = await savedConfig(legacy);
   let url =
     flags["littledb-url"] ||
     (legacy ? undefined : flags.url) ||
     process.env.LITTLEDB_URL ||
-    (legacy ? undefined : (await savedLogin())?.url);
-  if (url === undefined)
+    (legacy && discover ? undefined : (await savedLogin())?.url);
+  if (url === undefined && discover)
     url = await api<{ littledbUrl?: string }>(flags, "GET", "/me").then(
       (me) => me.littledbUrl,
       () => undefined,
@@ -337,6 +350,18 @@ async function littledbConnection(flags: Flags): Promise<Config> {
       "A LittleDB management key needs the project: --project <slug>, or LITTLEDB_PROJECT.",
     );
   return { url, key, project };
+}
+
+async function showAgentSubjectVersions(command: "status" | "versions", name: string, flags: Flags, agents: Config) {
+  if (agents.key.startsWith("ldbak_")) {
+    return out("  LittleDB versions: unavailable with an agents-only key");
+  }
+  const control = await littledbConnection(flags, { discover: false });
+  const scopedConnection = { ...control, url: origin(control.url) };
+  const read = (path: string) => littledbApi<unknown>(flags, "GET", path, undefined, { scopedConnection });
+  return showSubjectVersions(command, name, read, [control.key, agents.key], (line) => {
+    process.stdout.write(`${line}\n`);
+  });
 }
 
 async function directProjectConnection(
@@ -522,6 +547,17 @@ function writeJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
+function triggerReasonWords(reason: unknown): string | undefined {
+  switch (reason) {
+    case "turn_incomplete": return "The turn failed or was interrupted. It won't retry.";
+    case "receiver_unavailable": return "The service couldn't deliver the trigger.";
+    case "signing_generation_rotated": return "The signing key changed. It starts again on its user's next signed turn.";
+    case "owner_unavailable": return "The trigger's user was unavailable.";
+    case "admission_refused": return "The service declined to start a turn.";
+    default: return undefined;
+  }
+}
+
 type SubAgentResponse = Record<string, unknown>;
 type SubAgentOverview = SubAgentResponse & { inline: unknown[]; nextCursor: string | null };
 
@@ -693,6 +729,16 @@ function connectionBranch(flags: Flags, command: string, options: string[]): str
   return flags.branch;
 }
 
+function checkedParamsRefreshUrl(value: unknown, error: string): string {
+  if (typeof value === "string" && /^https:\/\//i.test(value) && !/^https:\/\/[^/?#]*@/i.test(value) && !value.includes("#")) {
+    try {
+      const url = new URL(value);
+      if (url.protocol === "https:" && !url.username && !url.password) return url.href;
+    } catch { /* Report the same error for all invalid addresses. */ }
+  }
+  throw new CliError(error);
+}
+
 function memoryKeyObject(value: unknown, error: string): Record<string, string> {
   if (value === null || typeof value !== "object" || Array.isArray(value) || Object.values(value).some((entry) => typeof entry !== "string"))
     throw new CliError(error);
@@ -705,6 +751,28 @@ function readMemoryKeyFlag(value: string | undefined, flag: string): Record<stri
   try { parsed = JSON.parse(value ?? ""); }
   catch { throw new CliError(error); }
   return memoryKeyObject(parsed, error);
+}
+
+function testParamsObject(value: unknown, error: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new CliError(error);
+  const pending = Object.values(value) as unknown[];
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (typeof item === "number" && !Number.isFinite(item)) throw new CliError(error);
+    if (item !== null && typeof item === "object") {
+      for (const child of Object.values(item)) pending.push(child);
+    }
+  }
+  return value as Record<string, unknown>;
+}
+
+function readTestParams(value: string | undefined, flag = "params"): Record<string, unknown> | undefined {
+  if (value === undefined) return undefined;
+  const error = `--${flag} needs a JSON object with finite numbers.`;
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); }
+  catch { throw new CliError(error); }
+  return testParamsObject(parsed, error);
 }
 
 async function setReviewerSchedule(schedule: string, project: string | undefined) {
@@ -783,6 +851,9 @@ async function runMain(
   }
   if (!legacy && argv[0] === "workflows" && argv[1] === "graph") {
     return runWorkflowGraph(argv.slice(2), line => { process.stdout.write(`${line}\n`); });
+  }
+  if (!legacy && argv[0] === "checks") {
+    return runChecks(argv.slice(1), out, line => { process.stderr.write(`${line}\n`); });
   }
   if (!legacy && argv[0] === "api") {
     return runApi(argv.slice(1), (line) => {
@@ -871,9 +942,34 @@ async function runMain(
     }
     return out(help(legacy));
   }
+  const clearTestParams = flags["clear-test-params"] !== undefined;
+  const testParamsInput = flags["test-params"];
+  const setsTestParams = clearTestParams || testParamsInput !== undefined;
+  if (setsTestParams) {
+    if (legacy || command !== "settings" || args[0] !== "set") {
+      throw new CliError(`Usage: littledb ${testParamsUsage}`);
+    }
+    if (flags.branch !== undefined) throw new CliError("Test parameters belong to the agent. Omit --branch.");
+    const options = argv.filter(arg => arg.startsWith("--")).map(arg => arg.split("=", 1)[0]);
+    if (missingValues.size || new Set(options).size !== options.length ||
+        (clearTestParams && (testParamsInput !== undefined || argv.some(arg => arg.startsWith("--clear-test-params="))))) {
+      throw new CliError("Choose --test-params with a JSON object or --clear-test-params without a value. Supply each option once.");
+    }
+  }
   const clearRoles = flags["clear-memory-roles"] !== undefined;
   const roleList = flags["memory-roles"];
   const setsConnectionRoles = clearRoles || roleList !== undefined;
+  const clearParamsRefreshUrl = flags["clear-params-refresh-url"] !== undefined;
+  const refreshUrl = flags["params-refresh-url"];
+  const setsParamsRefreshUrl = clearParamsRefreshUrl || refreshUrl !== undefined;
+  if (setsParamsRefreshUrl) {
+    const options = argv.filter(arg => arg.startsWith("--")).map(arg => arg.split("=", 1)[0]);
+    if (legacy || command !== "settings" || args[0] !== "set" || missingValues.size ||
+        Object.values(flags).includes("") || new Set(options).size !== options.length ||
+        (clearParamsRefreshUrl && (refreshUrl !== undefined || argv.some(arg => arg.startsWith("--clear-params-refresh-url="))))) {
+      throw new CliError("For settings set, choose --params-refresh-url with an address or --clear-params-refresh-url without a value. Supply each option once.");
+    }
+  }
   if (flags.roles !== undefined || setsConnectionRoles) {
     if (clearRoles && (roleList !== undefined || argv.some(arg => arg.startsWith("--clear-memory-roles=")))) {
       throw new CliError("Use --clear-memory-roles without a value and separately from --memory-roles.");
@@ -991,10 +1087,20 @@ async function runMain(
         "no-source",
         "rotate-tracing-key",
       ]);
+      if (!legacy) allowed.add("checks");
       for (const flag of Object.keys(flags))
         if (!allowed.has(flag))
           throw new CliError(`Unknown deployment flag --${flag}.`);
       const all = flags.all === "true";
+      const withChecks = flags.checks === "true";
+      if (flags.checks !== undefined && (!withChecks || argv.filter(arg => arg === "--checks").length !== 1 ||
+          argv.some(arg => arg.startsWith("--checks=")))) throw new CliError("--checks takes no value and can be used once.");
+      const checksWarning = (line: string) => { process.stderr.write(`${line}\n`); };
+      const showChecksHint = async (folder: string) => {
+        if (!legacy && !withChecks && await hasCheckFiles(folder).catch(() => false)) {
+          out("Apply the checks in this folder with littledb checks apply <folder>.");
+        }
+      };
       if (flags.all !== undefined && !all)
         throw new CliError("--all takes no value.");
       if (flags["dry-run"] !== undefined && flags["dry-run"] !== "true")
@@ -1033,7 +1139,10 @@ async function runMain(
         for (const flag of ["message", "no-source", "rotate-tracing-key"]) {
           if (flags[flag] !== undefined) throw new CliError(`--${flag} is unavailable for workflow folders.`);
         }
+        const files = withChecks ? await readCheckFiles(folder) : [];
+        if (files.length && flags["dry-run"] !== "true") checksProjectKey();
         const bundle = await bundleWorkflowFolder(folder, workflowEntry);
+        await showChecksHint(folder);
         out(`Deployment preview: workflow ${name} to branch ${branch} (${(Buffer.byteLength(bundle) / 1024).toFixed(1)} KiB).`);
         if (flags["dry-run"] === "true") return;
         const connection = await directProjectConnection(flags);
@@ -1046,19 +1155,28 @@ async function runMain(
           : `Plan available for ${name} on ${branch} (${deployed.versionId}).`);
         const graphUrl = workflowBranchGraphUrl(connection.url, deployed.graphPath, name, branch, deployed.versionId);
         if (graphUrl) out(`Open the branch graph at ${graphUrl}`);
+        if (withChecks) await applyChecks(folder, `workflow:${name}`, files, {
+          project: connection.project,
+        }, out, checksWarning, connection);
         return;
       }
-      const login =
-        flags["dry-run"] === "true" ? undefined : await config(flags);
+      const normalLogin = flags["dry-run"] !== "true" && !withChecks ? await config(flags) : undefined;
       const results = all
         ? await bundleWorkspace(folder)
         : [{ ...(await bundleAgent(folder, { name: flags.name })), folder }];
+      const checks = new Map<string, Awaited<ReturnType<typeof readCheckFiles>>>();
+      if (withChecks) {
+        for (const result of results) checks.set(result.folder, await readCheckFiles(result.folder));
+        if (flags["dry-run"] !== "true" && [...checks.values()].some(files => files.length)) checksProjectKey();
+      }
+      const login = flags["dry-run"] === "true" ? undefined : normalLogin ?? await config(flags);
       out(
         `Deployment preview: ${results.length} agent(s) to branch ${branch}.`,
       );
       const toolEffectsWarning = undeclaredToolEffectsWarning(results);
       if (toolEffectsWarning !== undefined) out(`warning: ${toolEffectsWarning}`);
       for (const result of results) {
+        await showChecksHint(result.folder);
         out(
           `  ${result.name}: ${(Buffer.byteLength(result.bundle) / 1024).toFixed(1)} KiB`,
         );
@@ -1157,6 +1275,13 @@ async function runMain(
           }
           if (!deployed.branch.production)
             out(`  To ship it: littledb promote ${result.name} ${branch}`);
+          if (withChecks) {
+            const files = checks.get(result.folder)!;
+            const control = files.length ? await littledbConnection({ ...flags, key: login.key }) : undefined;
+            await applyChecks(result.folder, `harness:${result.name}`, files, {
+              project: control?.project,
+            }, out, checksWarning, control);
+          }
         } catch (error) {
           if (!all) throw error;
           failures.push(result.name);
@@ -1226,13 +1351,17 @@ async function runMain(
     }
 
     case "status": {
+      const name = need(args[0], "status <agent>");
+      const connection = await config(flags);
       const agent = (
-        await api(flags, "GET", `/agents/${need(args[0], "status <agent>")}`)
+        await configuredApi(connection, "GET", `/agents/${name}`)
       ).agent;
       out(`${agent.name}`);
       out(
         `  production: ${agent.productionBranch}${agent.production ? ` v${agent.production.number}` : " (empty)"}  ${agent.productionUrl}`,
       );
+      const promptFailure = await showAgentSubjectVersions("status", name, flags, connection)
+        .catch((error: unknown) => ({ error }));
       out(
         `  users: ${agent.users}   origins: ${agent.allowedOrigins.join(", ")}`,
       );
@@ -1277,13 +1406,17 @@ async function runMain(
         out(
           `      v${String(d.number).padEnd(4)} ${d.branch.padEnd(20)} ${d.createdAt.slice(0, 16).replace("T", " ")}  ${d.message ?? ""}`,
         );
+      if (promptFailure) throw promptFailure.error;
       return;
     }
 
     case "versions": {
+      const name = need(args[0], "versions <agent>");
+      const connection = await config(flags);
       const agent = (
-        await api(flags, "GET", `/agents/${need(args[0], "versions <agent>")}`)
+        await configuredApi(connection, "GET", `/agents/${name}`)
       ).agent;
+      out("Code deployments");
       for (const d of agent.deployments.filter(
         (d: any) => flags.branch === undefined || d.branch === flags.branch,
       )) {
@@ -1294,7 +1427,7 @@ async function runMain(
           `v${String(d.number).padEnd(4)} ${d.branch.padEnd(20)} ${d.createdAt.slice(0, 16).replace("T", " ")}  ${d.git?.commit?.slice(0, 7) ?? "       "}${d.git?.dirty ? "+" : " "} ${d.message ?? ""}${serving.length ? `  [serving: ${serving.join(", ")}]` : ""}`,
         );
       }
-      return;
+      return showAgentSubjectVersions("versions", name, flags, connection);
     }
 
     case "history": {
@@ -1482,10 +1615,6 @@ async function runMain(
         }
         return directProjectConnection(options);
       });
-      const page = (result: { items: unknown[]; nextCursor: string | null }) => {
-        for (const item of result.items) out(JSON.stringify(item));
-        if (result.nextCursor !== null) out(`Next cursor ${result.nextCursor}`);
-      };
       const query = new URLSearchParams();
       if (flags.cursor !== undefined) query.set("cursor", flags.cursor);
       if (argv.filter(arg => arg === "--scope" || arg.startsWith("--scope=")).length > 1) {
@@ -1500,6 +1629,7 @@ async function runMain(
         if (flags.owner !== undefined) query.set("owner", flags.owner);
         const result = await send<{ approval: string; items: {
           kind: string; scope: string; owner: string | null; id: string; status: string;
+          reason?: unknown;
           capBlock?: { reason: "project_cap" | "user_cap"; resetsAt: number };
         }[]; nextCursor: string | null }>(
           flags, "GET", `${base}${query.size ? `?${query}` : ""}`);
@@ -1508,7 +1638,8 @@ async function runMain(
         for (const item of result.items) {
           const scope = item.kind === "trigger" ? `  owner ${JSON.stringify(item.owner)}  scope ${item.scope}` : "";
           const cap = item.capBlock ? `  ${item.capBlock.reason.replace("_", " ")} resets at ${new Date(item.capBlock.resetsAt).toISOString()}` : "";
-          out(`${item.kind} ${item.id}  ${item.status}${scope}${cap}`);
+          const reason = triggerReasonWords(item.reason);
+          out(`${item.kind} ${item.id}  ${item.status}${scope}${cap}${reason ? `  ${reason}` : ""}`);
         }
         if (result.nextCursor !== null) out(`Next cursor ${result.nextCursor}`);
         return;
@@ -1527,8 +1658,26 @@ async function runMain(
       const suffix = action === "show" ? (flags.source ? "/snapshot" : "") : action === "remove" ? "" : `/${action}`;
       const path = `${target}${suffix}${query.size ? `?${query}` : ""}`;
       if (action === "logs") {
-        const result = await send<{ items: unknown[]; nextCursor: string | null }>(flags, "GET", path);
-        return flags.json ? writeJson(result) : page(result);
+        const result = await send<{ items: {
+          at: string; wakeId?: string; traceId?: string; status: string; reason?: unknown;
+        }[]; nextCursor: string | null }>(flags, "GET", path);
+        if (flags.json) return writeJson(result);
+        for (const item of result.items) {
+          const { at, status, wakeId, traceId } = item;
+          if (status === "turn_incomplete") {
+            out(JSON.stringify({ at, status: "Turn failed or interrupted", wakeId, traceId }));
+          } else if (status === "refused") {
+            out(JSON.stringify({ at, status, wakeId, traceId, reason: triggerReasonWords(item.reason) }));
+          } else {
+            out(JSON.stringify(item));
+          }
+        }
+        if (result.nextCursor !== null) out(`Next cursor ${result.nextCursor}`);
+        return;
+      }
+      if (action === "show" && !flags.source && !flags.json) {
+        const result = await send<{ reason?: unknown }>(flags, "GET", path);
+        return writeJson({ ...result, reason: triggerReasonWords(result.reason), message: undefined });
       }
       const result = await send(flags, action === "show" ? "GET" : action === "remove" ? "DELETE" : "POST", path,
         action === "run" && flags.fire ? { fire: true } : undefined);
@@ -1607,7 +1756,43 @@ async function runMain(
     }
 
     case "settings": {
+      type AgentDetails = { attachments?: unknown };
+      type AttachmentReply = { agent?: AgentDetails; settings?: AgentDetails };
       const [action, agent, value] = args;
+      if (agentAttachmentFlags.some(flag => flags[flag] !== undefined)) {
+        const allowed = ["url", "key", "project", ...agentAttachmentFlags];
+        const options = argv.filter(arg => arg.startsWith("--")).map(arg => arg.split("=", 1)[0]);
+        if (action !== "set" || args.length !== 2 || !agent || !NAME_PATTERN.test(agent) || missingValues.size ||
+            Object.keys(flags).some(flag => !allowed.includes(flag)) || new Set(options).size !== options.length ||
+            Object.values(flags).some(value => !value.trim())) {
+          throw new CliError(`Usage: littledb ${agentAttachmentUsage}`);
+        }
+        const attachments = agentAttachmentPatch(flags);
+        const path = `/agents/${encodeURIComponent(agent)}/settings`;
+        const request = scopedLittleDbApi(flags => directProjectConnection(flags, { projectKeyAcceptsSelector: false }));
+        const reply = await agentSettingsRequest(() => legacy
+          ? api<AttachmentReply>(flags, "PATCH", path, { attachments })
+          : request<AttachmentReply>(flags, "PATCH", path, { attachments }), true);
+        return writeJson(confirmAgentAttachments((reply?.settings ?? reply?.agent)?.attachments, attachments));
+      }
+      if (setsTestParams) {
+        const allowed = ["url", "key", "project", "test-params", "clear-test-params"];
+        if (args.length !== 2 || !agent || !NAME_PATTERN.test(agent) ||
+            Object.keys(flags).some(flag => !allowed.includes(flag)) || Object.values(flags).includes("")) {
+          throw new CliError(`Usage: littledb ${testParamsUsage}`);
+        }
+        const testParams = readTestParams(testParamsInput, "test-params") ?? null;
+        const request = scopedLittleDbApi(flags => directProjectConnection(flags, { projectKeyAcceptsSelector: false }));
+        const reply = await agentSettingsRequest(() => request<{ settings?: { testParams?: unknown } }>(
+          flags, "PATCH", `/agents/${encodeURIComponent(agent)}/settings`, { testParams }), true);
+        // Compare the serialized JSON values so numeric zero and object key order round-trip.
+        const expected = testParams === null ? undefined : JSON.parse(JSON.stringify(testParams));
+        if (reply?.settings == null || typeof reply.settings !== "object" || Array.isArray(reply.settings) ||
+            !isDeepStrictEqual(reply.settings.testParams, expected)) {
+          throw new CliError("LittleDB did not confirm the agent test parameters. Check the current settings before retrying.");
+        }
+        return out(testParams === null ? "Agent test parameters cleared." : "Agent test parameters saved.");
+      }
       if (!legacy && agentAccessFlags.some(flag => flags[flag] !== undefined)) {
         if (flags.branch !== undefined) throw new CliError("Agent access settings apply to production only. Omit --branch.");
         const allowed = ["url", "key", "project", ...agentAccessFlags];
@@ -1625,7 +1810,7 @@ async function runMain(
         return out("Production agent settings saved.");
       }
       if (!legacy && action === "set" && (agent === "sub-agent-code" || agent === "reviewer-schedule") &&
-        (args.length !== 2 || (flags["memory-keys"] === undefined && !setsConnectionRoles))) {
+        (args.length !== 2 || (flags["memory-keys"] === undefined && !setsConnectionRoles && !setsParamsRefreshUrl))) {
         const projectFlags = argv.filter((arg) => arg === "--project" || arg.startsWith("--project="));
         const usage = agent === "reviewer-schedule" ? reviewerScheduleUsage : subAgentCodeUsage;
         if (args.length !== 3 || !value || projectFlags.length > 1 || missingValues.has("project") ||
@@ -1640,8 +1825,9 @@ async function runMain(
         return setSubAgentCode(value, flags.project);
       }
       if (args.length !== 2 || !agent || (action !== "show" && action !== "set"))
-        throw new CliError(`Usage: littledb settings show <agent> [--branch <b>] | settings set <agent> --memory-keys <json> [--branch <b>]${legacy ? "" : " | " + connectionRolesUsage}`);
-      const setting = clearRoles ? "clear-memory-roles" : roleList === undefined ? "memory-keys" : "memory-roles";
+        throw new CliError(`Usage: littledb settings show <agent> [--branch <b>] | settings set <agent> --memory-keys <json> [--branch <b>]${legacy ? "" : ` | ${connectionRolesUsage} | ${paramsRefreshUrlUsage} | ${testParamsUsage}`}`);
+      const setting = setsParamsRefreshUrl ? (clearParamsRefreshUrl ? "clear-params-refresh-url" : "params-refresh-url")
+        : setsConnectionRoles ? (clearRoles ? "clear-memory-roles" : "memory-roles") : "memory-keys";
       const branch = connectionBranch(flags, "settings", action === "set" ? [setting] : []);
       const path = `/agents/${encodeURIComponent(agent)}/settings${branch === undefined ? "" : `?${new URLSearchParams({ branch })}`}`;
       if (action === "show") {
@@ -1649,11 +1835,33 @@ async function runMain(
         if (missingValues.has("branch") || argv.filter(arg => arg === "--branch" || arg.startsWith("--branch=")).length > 1) {
           throw new CliError("Supply --branch once with a branch name.");
         }
-        const read = () => api<{ agent?: unknown; memoryKeys?: unknown; memoryRoles?: unknown }>(flags, "GET", path);
+        type ConnectionSettings = { memoryKeys?: unknown; memoryRoles?: unknown; paramsRefreshUrl?: unknown; testParams?: unknown };
+        const read = () => api<ConnectionSettings & { agent?: AgentDetails; settings?: ConnectionSettings & AgentDetails }>(flags, "GET", path);
         const reply = legacy ? await read() : await agentSettingsRequest(read);
-        const memoryKeys = memoryKeyObject(reply?.memoryKeys, "The service returned invalid connection memory keys.");
-        if (legacy) return writeJson({ memoryKeys });
-        return writeJson({ memoryKeys, memoryRoles: connectionMemoryRoles(reply.memoryRoles), ...agentAccessView(agent, reply.agent) });
+        const connection = reply?.settings ?? reply;
+        const details = reply?.settings ?? reply?.agent;
+        const savedKeys = reply?.settings && reply.settings.memoryKeys === undefined ? {} : connection?.memoryKeys;
+        const memoryKeys = memoryKeyObject(savedKeys, "The service returned invalid connection memory keys.");
+        const attachments = showAgentAttachments(details?.attachments);
+        if (legacy) return writeJson({ memoryKeys, ...attachments });
+        const address = connection.paramsRefreshUrl;
+        const paramsRefreshUrl = address == null ? address
+          : checkedParamsRefreshUrl(address, "The service returned an invalid connection parameter refresh URL.");
+        const testParams = branch !== undefined || connection.testParams === undefined ? undefined
+          : testParamsObject(connection.testParams, "The service returned invalid agent test parameters.");
+        const access = agentAccessView(details, reply.settings === undefined ? agent : undefined);
+        return writeJson({ memoryKeys, memoryRoles: connectionMemoryRoles(connection.memoryRoles), paramsRefreshUrl, ...access, ...attachments, testParams });
+      }
+      if (setsParamsRefreshUrl) {
+        if (!NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
+        const paramsRefreshUrl = clearParamsRefreshUrl ? null
+          : checkedParamsRefreshUrl(refreshUrl, "--params-refresh-url needs an HTTPS address without userinfo or a fragment.");
+        const reply = await agentSettingsRequest(() =>
+          api<{ agent?: { name?: string }; paramsRefreshUrl?: unknown }>(flags, "PATCH", path, { paramsRefreshUrl }));
+        const confirmed = reply?.paramsRefreshUrl === paramsRefreshUrl ||
+          (paramsRefreshUrl === null && reply?.agent?.name === agent && reply.paramsRefreshUrl === undefined);
+        if (!confirmed) throw new CliError("The service did not confirm the connection parameter refresh URL.");
+        return out(paramsRefreshUrl === null ? "Connection parameter refresh URL cleared." : "Connection parameter refresh URL saved.");
       }
       if (setsConnectionRoles) {
         if (!NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
@@ -1680,8 +1888,9 @@ async function runMain(
       const usage = testUserUsage(legacy);
       const agent = need(args[0], usage);
       if (args.length !== 1) throw new CliError(`Usage: littledb ${usage}`);
-      const branch = connectionBranch(flags, "test-user", ["keys", "name", "roles"]);
-      if (flags.roles !== undefined && !NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
+      const branch = connectionBranch(flags, "test-user", ["keys", "name", "roles", "params"]);
+      const params = readTestParams(flags.params);
+      if ((flags.roles !== undefined || params !== undefined) && !NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
       const roles = flags.roles === undefined ? undefined : readRoleList(flags.roles);
       const keys = flags.keys === undefined ? undefined : readMemoryKeyFlag(flags.keys, "keys");
       if (argv.some((arg, index) => arg === "--name" && (argv[index + 1] ?? "--").startsWith("--")))
@@ -1698,8 +1907,9 @@ async function runMain(
         ...(keys === undefined ? {} : { keys }),
         ...(roles === undefined ? {} : { roles }),
         ...(flags.name === undefined ? {} : { name: flags.name }),
+        ...(params === undefined ? {} : { params }),
       });
-      if (roles && (typeof reply?.token !== "string" || !reply.token || (connection && reply.connection !== connection))) {
+      if ((roles || params) && (typeof reply?.token !== "string" || !reply.token || (connection && reply.connection !== connection))) {
         throw new CliError("The service did not return a tester token for the selected connection.");
       }
       return writeJson(reply);
@@ -2138,10 +2348,12 @@ async function runMain(
 }
 
 async function chat(target: string | undefined, flags: Flags, paths: readonly string[]): Promise<void> {
-  const name = need(target, "chat <agent|url> [--branch <b>] [--file <path> ...]");
+  const name = need(target, chatUsage);
+  const rawUrl = /^https?:\/\//.test(name);
+  if (rawUrl && flags.params !== undefined) throw new CliError("Name the agent with littledb chat <agent> to use --params.");
+  const params = readTestParams(flags.params);
   const files: AgentUploadFile[] = [];
   for (const path of paths) files.push(await readChatFile(path));
-  const rawUrl = /^https?:\/\//.test(name);
   let url = name;
   let credential: ReturnType<typeof chatCredential> | undefined;
   if (!rawUrl) {
@@ -2160,7 +2372,7 @@ async function chat(target: string | undefined, flags: Flags, paths: readonly st
       throw new CliError("The service did not return a valid chat URL for the selected connection.");
     }
     url = selected.url;
-    credential = chatCredential(service, path, selected.connection);
+    credential = chatCredential(service, path, selected.connection, params);
   }
   const agent = littleAgent(url, {
     user: credential?.get ?? `anon:terminal-${process.env.USER ?? "user"}-cli`,

@@ -362,6 +362,12 @@ export function memoryPinnedBody(content: Uint8Array): string | undefined {
     ? body : undefined;
 }
 
+/** Detect the top-level marker, including malformed lines the store must refuse. */
+export function memoryHasDocumentLine(content: Uint8Array): boolean {
+  const { frontmatter } = splitFrontmatter(new TextDecoder().decode(content));
+  return frontmatter !== undefined && /^document:/m.test(frontmatter);
+}
+
 /**
  * One line for a memory file: its frontmatter `description` when it has one, else the start of
  * its text. It keeps the memory's own words, collapsing only whitespace, because later turns

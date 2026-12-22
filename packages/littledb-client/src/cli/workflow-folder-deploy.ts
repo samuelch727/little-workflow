@@ -1,8 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import * as esbuild from "esbuild";
 import { sharedModules, workerdBuildOptions, workerdBuiltins, workerdStubs, workerdWorkflowStorage } from "../agents/bundle/plugins.js";
 import { AGENT_ENTRY_FILES } from "../agents/bundle/index.js";
+import { assertNoCheckInputs } from "../agents/bundle/compiler.js";
 import { CliError } from "./auth.js";
 
 export function workflowFolderEntry(folder: string) {
@@ -53,8 +54,9 @@ export async function bundleWorkflowFolder(folder: string, file: string) {
   `;
   const result = await esbuild.build({
     ...workerdBuildOptions(),
+    absWorkingDir: realpathSync(folder),
     stdin: { contents: entry, resolveDir: folder, loader: "js", sourcefile: "workflow-folder.js" },
-    write: false, minify: true, keepNames: true,
+    write: false, metafile: true, minify: true, keepNames: true,
     plugins: [sharedModules(), workerdBuiltins(), workerdStubs(), workerdWorkflowStorage(), {
       name: "workflow-folder-shell",
       setup(build) {
@@ -62,6 +64,7 @@ export async function bundleWorkflowFolder(folder: string, file: string) {
       },
     }],
   });
+  assertNoCheckInputs(realpathSync(folder), Object.keys(result.metafile.inputs));
   const bundle = result.outputFiles[0]!.text;
   if (Buffer.byteLength(bundle) > 4 * 1024 * 1024) throw new CliError("The workflow bundle exceeds 4 MiB.");
   return bundle;

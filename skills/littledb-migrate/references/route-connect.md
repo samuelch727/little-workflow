@@ -8,6 +8,9 @@ supports the needed methods before offering to add it. If the project's
 existing telemetry pipeline can export OTLP, document that as a trace-only
 option for the developer to evaluate.
 
+For all four integration points and keyless examples, see
+[Connect an agent you already have](https://little-stack.dev/docs/littledb/connect-existing-agent).
+
 Add trace, resolve, and score calls where they belong in the app:
 
 1. Capture turns and relevant spans at existing lifecycle hooks. Limit

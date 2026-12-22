@@ -17,6 +17,8 @@ import {
   whoami,
   safeMessage,
   boundControlKey,
+  agentPullConnection,
+  savedLogin,
 } from "./auth.js";
 let home: string, server: Server, url: string;
 let poll: Record<string, unknown>[];
@@ -252,12 +254,84 @@ test("saved keys cannot follow an agents service override", async () => {
   expect(seen).toHaveLength(0);
 });
 
-test("missing-address messages distinguish absent configuration from no agents service", async () => {
+test("a key with no address is never sent to hosted LittleDB", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
   vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", "ldbm_explicit");
-  await expect(config({})).rejects.toThrow("No LittleDB address is known");
-  await expect(login({}, () => {}, opts)).rejects.toThrow(
-    "Usage: littledb login --url",
-  );
+  await expect(config({})).rejects.toThrow("No LittleDB address is known for this key");
+  await expect(login({ key: "ldbm_explicit", project: "project" }, () => {}, opts))
+    .rejects.toThrow("Name the LittleDB this key belongs to: --url <LittleDB> or LITTLEDB_URL. Hosted LittleDB is https://app.littledb.dev.");
+  expect(fetch).not.toHaveBeenCalled();
+  fetch.mockRestore();
+});
+
+/** Hosted LittleDB, answered by the local fixture. Returns the origins that were called. */
+function hostedFixture() {
+  const real = globalThis.fetch;
+  const origins = new Set<string>();
+  const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const target = new URL(input instanceof Request ? input.url : input);
+    origins.add(target.origin);
+    return real(target.origin === "https://app.littledb.dev" ? url + target.pathname + target.search : target, init);
+  });
+  return { origins, restore: () => spy.mockRestore() };
+}
+
+test("login with no address signs in to hosted LittleDB", async () => {
+  poll = [approved];
+  const hosted = hostedFixture();
+  try {
+    await login({ project: "project" }, () => {}, opts);
+  } finally {
+    hosted.restore();
+  }
+  expect([...hosted.origins]).toEqual(["https://app.littledb.dev"]);
+  expect(JSON.parse(await readFile(join(home, ".config/littledb/config.json"), "utf8"))).toMatchObject({
+    url: "https://app.littledb.dev", key: approved.key,
+  });
+});
+
+test("--url, LITTLEDB_URL and a saved sign-in all come before hosted LittleDB", async () => {
+  const hosted = hostedFixture();
+  try {
+    poll = [approved, approved, approved];
+    await login({ url }, () => {}, opts);
+    // The saved sign-in now names the address.
+    await login({}, () => {}, opts);
+    await logout(() => {});
+    vi.stubEnv("LITTLEDB_URL", url);
+    await login({}, () => {}, opts);
+  } finally {
+    hosted.restore();
+  }
+  expect([...hosted.origins]).toEqual([url]);
+});
+
+test("sign-in hints name the address only when it isn't hosted LittleDB", async () => {
+  for (const attempt of [config({}), config({ url: "https://app.littledb.dev" }), whoami(() => {})]) {
+    const error = await attempt.catch((error) => error);
+    expect(error.message).toContain("Not signed in. Run littledb login.");
+  }
+  await expect(config({ url })).rejects.toThrow(`Run littledb login --url ${url}.`);
+  await expect(agentPullConnection({ project: "project", interactive: false, report: () => {} }))
+    .rejects.toThrow("Run littledb login --project project to sign in to LittleDB, then retry.");
+});
+
+test("a saved sign-in elsewhere keeps the address in the hint, because login would follow it", async () => {
+  await storeLogin();
+  await expect(agentPullConnection({ url: "https://app.littledb.dev", interactive: false, report: () => {} }))
+    .rejects.toThrow('Run littledb login --url "https://app.littledb.dev" to sign in to LittleDB, then retry.');
+});
+
+test("the saved names are used only for the saved key and its own project", async () => {
+  await storeLogin();
+  const saved = await savedLogin();
+  expect(await config({})).toMatchObject({ organizationName: saved!.organization!.name, projectName: saved!.project!.name });
+  const other = await config({ project: "another-project" });
+  expect(other).toMatchObject({ project: "another-project", organizationName: saved!.organization!.name });
+  expect(other.projectName).toBeUndefined();
+  const explicit = await config({ key: "ldbm_explicit" });
+  expect(explicit.organizationName).toBeUndefined();
+  expect(explicit.projectName).toBeUndefined();
 });
 
 test("npx sign-in hints use this package version", async () => {

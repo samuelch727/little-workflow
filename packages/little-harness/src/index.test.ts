@@ -15,6 +15,7 @@ describe("public exports", () => {
       "HarnessCodeHookError",
       "HarnessConcurrencyError",
       "HarnessInputError",
+      "HarnessParamsRefreshUnavailableError",
       "HarnessPathError",
       "HarnessPersistenceError",
       "HarnessTerminalStageError",

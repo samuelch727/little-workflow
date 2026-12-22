@@ -20,6 +20,8 @@ it("inspects MCP configuration in an agent folder without resolving auth or usin
             { id: "tasks", description: "Task tools", transport: { type: "http", url: "https://tasks.example.test/mcp", headers: { authorization: "Bearer synthetic-header-value" }, fetch }, auth: { agent: { bearer: "FIXTURE_TASKS_TOKEN" } } },
             { id: "reports", description: "Report tools", transport: { type: "http", url: "https://reports.example.test/mcp", fetch }, auth: { agent: { header: "X-API-Key", secret: "FIXTURE_REPORTS_KEY" } } },
             { id: "profile", description: "Profile tools", transport: { type: "sse", url: "https://profile.example.test/sse", fetch }, auth: { user: "oauth", scopes: ["profile.read"] } },
+            { id: "orders", description: "Order tools", transport: { type: "http", url: "https://orders.example.test/mcp", fetch }, auth: { param: { bearer: "orderAccess" } } },
+            { id: "inventory", description: "Inventory tools", transport: { type: "sse", url: "https://inventory.example.test/sse", fetch }, auth: { param: { header: "X-Tenant", name: "tenant" } } },
             { id: "stdio", description: "Local tools", transport: { type: "stdio", command: "fixture-must-not-start" } },
           ],
         },
@@ -31,6 +33,8 @@ it("inspects MCP configuration in an agent folder without resolving auth or usin
       { id: "tasks", description: "Task tools", transport: "http", url: "https://tasks.example.test/mcp", auth: { mode: "agent", header: "authorization", scheme: "bearer", secret: "FIXTURE_TASKS_TOKEN" } },
       { id: "reports", description: "Report tools", transport: "http", url: "https://reports.example.test/mcp", auth: { mode: "agent", header: "x-api-key", secret: "FIXTURE_REPORTS_KEY" } },
       { id: "profile", description: "Profile tools", transport: "sse", url: "https://profile.example.test/sse", auth: { mode: "user", scopes: ["profile.read"] } },
+      { id: "orders", description: "Order tools", transport: "http", url: "https://orders.example.test/mcp", auth: { mode: "param", header: "authorization", scheme: "bearer", name: "orderAccess" } },
+      { id: "inventory", description: "Inventory tools", transport: "sse", url: "https://inventory.example.test/sse", auth: { mode: "param", header: "x-tenant", name: "tenant" } },
     ]);
     expect(parseManifestMcp(manifest.mcp)).toEqual(manifest.mcp);
     expect(warnings).toContain("stdio MCP servers do not run in a managed agent.");

@@ -33,7 +33,7 @@ reads their provenance, so both are runtime dependencies of the bundling command
 
 ```sh
 npx @little-stack/littledb@alpha --help
-npx @little-stack/littledb@alpha login --url https://littledb.example.com --project my-project
+npx @little-stack/littledb@alpha login --project my-project
 npx @little-stack/littledb@alpha deploy agents --all --branch dev --dry-run
 ```
 
@@ -222,6 +222,51 @@ The explicit `environment` overrides `LITTLEDB_MEMORY_ENV` read by
 `[a-z0-9][a-z0-9._-]{0,62}`. Invalid values fail when the client starts or
 when the layers are declared, respectively. The trace environment tag and
 hosted agent branch assignments remain independent.
+
+## Work with memory documents from the CLI
+
+On a server with memory document routes, use `littledb memory documents list <layer>`
+to find document IDs and `littledb memory documents show <file>` for the current
+metadata. `<file>` is the memory file ID (`mfile_…`). For a keyed copy, repeat
+`--key name=value` on `list` or `pull` and use `--key org=<org>` to choose the
+memory organization. The document commands accept `--env <name>` and `--project <slug>`.
+The default environment is production.
+
+`littledb memory documents get <file> --out <path>` saves one verified original.
+Omit `--out` to save it in the current directory using the memory ID and the original's
+extension, when available. `littledb memory documents pull <layer> --out <folder>`
+saves the selected shared copy's originals in a new folder. Its `manifest.json` records
+each original name, memory path and ID, listed revision, SHA-256, and local filename.
+
+The read commands use the selected credential throughout. They require project read
+access and honor the layer's opening restrictions. LittleDB audits admins-only opens. The cell
+binds each ticket to the current revision when it issues the ticket and rechecks access
+and that revision during download. The CLI validates the size and SHA-256 against the
+metadata it read. A denied request, expired ticket, or mismatched original fails the
+command. Run it again to read current metadata.
+
+Use `littledb memory documents add <layer> <path>` to keep a local original in a
+shared copy. The default memory path matches the web app's naming rule.
+For example, `Rate sheet Dec 2026.pdf` becomes `rate-sheet-dec-2026.md`, and
+`價目表 2026.xlsx` becomes `價目表-2026.md`. An empty normalized stem becomes `document.md`.
+Use `--memory-path <path>` for a different relative path and `--summary <text>`
+for a one-line description. Select a keyed copy with `--key` as for `list`.
+`littledb memory documents replace <file> <path>` keeps the memory path and text
+and replaces its original. The CLI reads the current revision with the selected
+credential, or uses the exact ID passed through `--revision <id>`.
+
+Both writes use the Registry's existing 25,000,000-byte limit per upload. The CLI
+sends the original bytes with their byte count, SHA-256, and content type. It
+recognizes common filename extensions and defaults to `application/octet-stream`.
+Use `--content-type <type>` to supply the original media type explicitly.
+The commands require memory write access. A conflict ends the command. After an
+interrupted upload, check the current memory or selected copy before retrying.
+
+To save a waiting Review original, use `littledb memory changes document <change>
+--path <path>` with `LITTLEDB_SESSION_TOKEN` from a person who can decide the change.
+Use `--suggestion <id>` to select a specific current suggestion and `--out <path>`
+to choose a new local file. The CLI checks the reported byte count. Waiting edit
+metadata has no SHA-256, so the receipt returns `sha256Verified: false`.
 
 ## Send memory roles from your backend
 
@@ -706,18 +751,20 @@ The scoped package name must be typed in full with `npx`; the unscoped name belo
 ```sh
 npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify
 cd my-app
-npx @little-stack/littledb@alpha login --url https://<your-littledb> --project <slug>
+npx @little-stack/littledb@alpha login --project <slug>
 npx @little-stack/littledb@alpha deploy agents --all --branch dev
 echo "Say hello in one sentence." | npx @little-stack/littledb@alpha chat support --branch dev
 ```
 
-`login` opens browser approval and saves the terminal key with mode 0600. Interrupted polling resumes with the same command. `login --key <management-key> --project <slug>` supports scripts; prefer `LITTLEDB_MANAGEMENT_KEY` for CI so secrets do not enter shell history. `logout` removes `config.json` and `login-pending.json` in `~/.config/littledb`, and names those deletions in its output. It does not revoke keys; revoke them in LittleDB Settings. `whoami` shows the address, organization, project and scopes, never the key.
+`login` opens browser approval and saves the terminal key with mode 0600. It signs in to hosted LittleDB at `https://app.littledb.dev`; name another LittleDB with `--url <origin>` or `LITTLEDB_URL`. A saved sign-in keeps its own address. Interrupted polling resumes with the same command. `login --key <management-key> --url <origin> --project <slug>` supports scripts, and a key is never sent to an address you didn't name; prefer `LITTLEDB_MANAGEMENT_KEY` for CI so secrets do not enter shell history. `logout` removes `config.json` and `login-pending.json` in `~/.config/littledb`, and names those deletions in its output. It does not revoke keys; revoke them in LittleDB Settings. `whoami` shows the address, organization, project and scopes, never the key.
 
 Commands retain the agent tool's arguments:
 
 - `build [folder] [--out file]`, `deploy [folder] [--all --branch name] [--dry-run] [--no-source]`.
 - `pull <agent> [dir] [--force]` writes the production deployment's retained source to the named directory, which defaults to the agent name. With a LittleDB management key with read and deploy scopes, pull also writes the published version’s instructions and original knowledge files. Agents created with the New agent form include an `agent.ts` that keeps using the managed instructions, model, and knowledge when you add a tool and redeploy to the same agent.
-- `agents`, `status <agent>`, `versions <agent> [--branch name]`, `history <agent>`.
+- `agents`, `history <agent>`.
+- `status <agent>` shows the production code deployment, the LittleDB prompt version live on production, any running trial, and the agent's branches and schedules.
+- `versions <agent> [--branch name]` lists code deployments and recent LittleDB versions in separate sections. `--branch` filters code deployments only. The LittleDB list marks the production live and trial versions. Both commands use LittleDB read access for prompt versions and show `none yet` for an unregistered subject or empty history. An agents-only key shows code deployments and a short availability message.
 - `agents code-editing <agent> [--project <slug>]` reads reviewer code-editing settings for the agent and prints JSON. It uses a LittleDB control API key with project read access.
 - `agents code-editing <agent> --mode off|propose [--surface <id>]... [--tool <name>]... [--all-callable-tools] [--project <slug>]` sets Code changes for the current deployment and prints configured and effective JSON. Use an owner's terminal sign-in to enable Propose or add options. Admins can narrow or turn it off. Automatic requires password confirmation in the browser.
   For example, `littledb agents code-editing support --mode propose --surface tool --tool lookup` replaces both lists. Repeat a flag to select multiple items. Omitted lists keep their configured values in Propose. Use `--all-callable-tools` in place of `--tool` to select every callable tool. Off clears both lists and takes no list flags. Promotion resets the setting to Off. If the deployment changes during a write, review it and run the command again.
@@ -737,6 +784,20 @@ New agents require signed users and start with an empty allowed-origin list. To 
 Deploy retains source by default. It skips environment files, common credential files, generated directories, `.little-harness/` and `.little-workflow/` at any depth, symbolic links and the top-level `knowledge/` directory. Use `--no-source` to skip retaining the folder. Pull uses a deploy-capable key and includes live instructions for a managed agent when signed in with a LittleDB management key. Review the listed changes before using `--force` to overwrite edited files. Pull leaves unrelated local files in place. If pull reports `.little-workflow` state from an older deployment, redeploy the production branch from the original agent folder with the updated CLI and retry pull.
 
 The browser client and protocol are available as `@little-stack/littledb/agents/client` and `/agents/protocol`; Node bundling is `/agents/bundle`. The package root does not load esbuild or TypeScript. Operator commands `dev`, `admin`, `init` and `link` remain in the private `littledb-agents` executable.
+
+## Practice traffic
+
+The Node subpath `@little-stack/littledb/practice` exports `readScenarios`,
+`runPractice`, `harnessSender` and `managedAgentSender`. Play fixed JSONL
+scenarios, check the result and leave thumbs and session outcomes in a
+dedicated LittleDB test project. Start with a mock-backed harness and
+`littleDBFromEnv()` offline. Use a managed sender only with an explicitly
+authorized test connection. Keep scenario files outside bundled agent source.
+
+Ignore `.littledb-practice/` in the project. Reuse a run ID to skip completed
+scenarios and resume an interrupted run. An interrupted scenario may replay
+turns in the same session. LittleDB retains the first report for that run and
+scenario. See the [practice traffic documentation](https://little-stack.dev/docs/littledb/feedback#practice-traffic).
 
 The extra subpaths `/agents/cli`, `/agents/cli/git`, `/agents/bundle/compiler`, `/agents/bundle/plugins`,
 `/agents/bundle/provenance` and `/agents/bundle/workspace` are internal integration
@@ -847,6 +908,7 @@ littledb labels add --batch '[{"evaluatorId":"<id>","traceId":"trace-1","verdict
 littledb agents code-editing support --mode automatic --tool lookup
 littledb agents reviewer-code-rollout <agent> shadow <version-id> --deployment-bundle-hash <hash>
 littledb agents reviewer-code-rollout <agent> trial <rollout-id> <version-id> --share <fraction>
+littledb agents reviewer-code-rollout <agent> trial-format3 <version-id> --share <fraction>
 littledb agents reviewer-code-rollout <agent> stop <rollout-id>
 littledb guardrails request-edit <id> '{"status":"watch"}'
 littledb guardrails request-remove <id>
@@ -878,7 +940,8 @@ where the browser's policy validation allows it. Automatic checks the current de
 hash and 1–128 callable tools. Omit tool flags to keep the configured list,
 repeat `--tool` to replace it or use `--all-callable-tools` to select all.
 The rollout commands pin a version or rollout ID. Use the current deployment
-bundle hash for `shadow` and a share from 0.01 through 0.9 for `trial`.
+bundle hash for `shadow` and a share from 0.01 through 0.9 for `trial` or `trial-format3`.
+`trial-format3` requests a browser approval for an exact approved format 3 version on a supporting server.
 The person who can perform the selected action confirms their password in the browser.
 
 Management key revocation requests take one ordinary organization key ID.

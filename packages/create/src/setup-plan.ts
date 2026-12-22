@@ -7,12 +7,13 @@ import { parse, type ParseError } from "jsonc-parser";
 import semver from "semver";
 import { providerDependency, resolveModelChoice, resolveProvider, scaffoldAgent, scaffoldDependencyVersions } from "@little-stack/harness/scaffold";
 import { agentSource, demoModelSource, liveModelSource, localAgentSource, nextFiles, PULLED_MODELS_DIR, smokeSource, starterWorkflowSource, STARTER_WORKFLOW } from "./setup-templates.js";
+import { isFrameworkTemplate, readTemplateFiles, selectTemplate, VERSION_SENTINEL, type BundledTemplate, type FrameworkTemplateName } from "./bundled-templates.js";
 import { digest, readContent, readText, STATE, type SetupPlan } from "./setup-transaction.js";
 
 /** What `planSetup` takes. Every field is optional; the defaults match the create CLI. */
 export type SetupOptions = {
-  /** New Node/Next project or additive existing Node/Next setup. */
-  template?: "node" | "next" | "existing-next" | "existing-node";
+  /** Framework template or bundled use-case template name. */
+  template?: string;
   /** A Harness provider catalog id for the live model. Default `openai`. */
   provider?: string;
   /** The live model id. Default: the provider's catalog choice. */
@@ -29,7 +30,11 @@ export type SetupOptions = {
   page?: string;
 };
 /** The options a plan was made with, defaults filled in. */
-export type ResolvedSetupOptions = Required<SetupOptions> & { agent?: string };
+type FrameworkSetupOptions = Omit<SetupOptions, "template"> & { template?: FrameworkTemplateName };
+type ResolvedFrameworkOptions = Required<FrameworkSetupOptions> & { agent?: string };
+type ResolvedUseCaseOptions = { template: string; packageManager: PackageManager };
+export type ResolvedSetupOptions = ResolvedFrameworkOptions | ResolvedUseCaseOptions;
+type ProjectPlan<Options = ResolvedSetupOptions> = SetupPlan & { options: Options };
 export const SETUP_DEFAULTS = {
   template: "node",
   provider: "openai",
@@ -39,7 +44,8 @@ export const SETUP_DEFAULTS = {
   page: "little",
 } as const satisfies SetupOptions;
 type Json = Record<string, any>;
-type SetupState = { schema: 1; options: Omit<ResolvedSetupOptions, "littledb"> & { littledb?: boolean }; hashes: Record<string, string> };
+type SetupState<Options> = { schema: 1; options: Options; hashes: Record<string, string> };
+type FrameworkStateOptions = Omit<ResolvedFrameworkOptions, "littledb"> & { littledb?: boolean };
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 const ownVersion = () => (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 const LOCKS = { npm: "package-lock.json", pnpm: "pnpm-lock.yaml", yarn: "yarn.lock" } as const;
@@ -83,15 +89,109 @@ async function detectPackageManager(root: string, pkg: Json, fallback: PackageMa
 
 type PullInput = { name: string; load: () => Promise<ReadonlyMap<string, Uint8Array>> };
 
-export async function planSetup(root: string, options: SetupOptions = {}): Promise<SetupPlan & { options: ResolvedSetupOptions }> {
-  return planSetupProject(root, options);
+export function planSetup(root: string, options?: FrameworkSetupOptions): Promise<ProjectPlan<ResolvedFrameworkOptions>>;
+export function planSetup(root: string, options: SetupOptions): Promise<ProjectPlan>;
+export async function planSetup(root: string, options: SetupOptions = {}): Promise<ProjectPlan> {
+  const bundled = await selectTemplate(options.template ?? SETUP_DEFAULTS.template);
+  return planSetupProject(root, options, undefined, bundled);
+}
+
+export function useCaseOptions(template: BundledTemplate, requested: SetupOptions, extra: string[] = []): void {
+  const frameworkOptions = ["workflow", "route", "page", "provider", "model", "littledb"] as const;
+  const invalid = [...frameworkOptions.filter(key => requested[key] !== undefined).map(key => `--${key}`), ...extra];
+  if (invalid.length) throw new Error(`Template ${template.metadata.name} does not support ${invalid.join(", ")}.`);
+}
+
+async function readSetupState<Options>(root: string): Promise<SetupState<Options> | undefined> {
+  const state = await readObject(root, STATE) as SetupState<Options> | undefined;
+  if (state && (state.schema !== 1 || !state.options || !state.hashes)) throw new Error(`Invalid ${STATE}.`);
+  if (await readText(root, ".little/setup-transaction.json") !== null) throw new Error(`Interrupted setup detected. Inspect ${root}/.little/setup-transaction.json, then run npm create @little-stack@alpha '${root.replaceAll("'", "'\\''")}' -- --rollback.`);
+  return state;
+}
+
+async function assertEmptyTarget(root: string, message: string) {
+  let entries: string[] = [];
+  try { entries = await readdir(root); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  // A process can exit after creating the recovery directory but before the first journal write.
+  if (entries.length === 1 && entries[0] === ".little" && (await readdir(join(root, ".little"))).length === 0) return;
+  if (entries.length) throw new Error(message);
+}
+
+const projectName = (root: string) => basename(root).toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+
+async function planUseCase(root: string, requested: SetupOptions, template: BundledTemplate): Promise<ProjectPlan<ResolvedUseCaseOptions>> {
+  useCaseOptions(template, requested);
+  const oldState = await readSetupState<ResolvedUseCaseOptions>(root);
+  if (!oldState) await assertEmptyTarget(root, "New-project target must be empty. Choose an empty directory for a use-case template.");
+  const files = await readTemplateFiles(template);
+  const source = files.get("package.json");
+  if (!source) throw new Error(`${template.metadata.name}: template is missing package.json.`);
+  let pkg: unknown;
+  try { pkg = JSON.parse(source.toString("utf8")); } catch { throw new Error("Invalid template package.json."); }
+  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw new Error("Expected a template package.json object.");
+  const manifest = pkg as Json;
+  if (manifest.workspaces || files.has("pnpm-workspace.yaml")) throw new Error("Use-case templates must be standalone projects without a workspace.");
+  const version = ownVersion();
+  for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+    const entries: unknown = manifest[section];
+    if (entries === undefined) continue;
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) throw new Error(`Template package.json ${section} must be an object.`);
+    for (const [name, range] of Object.entries(entries)) {
+      if (typeof range !== "string" || /^(?:workspace|catalog|link|file):/.test(range)) {
+        throw new Error(`Template dependency ${name} must use a standalone dependency spec.`);
+      }
+      if (name.startsWith("@little-stack/")) {
+        if (range !== VERSION_SENTINEL) throw new Error(`Template dependency ${name} must use ${VERSION_SENTINEL}.`);
+        manifest[section][name] = version;
+      }
+    }
+  }
+  const savedManager = oldState?.options.packageManager;
+  const fallback = savedManager && Object.hasOwn(LOCKS, savedManager) ? savedManager : invokingPackageManager();
+  const packageManager = await detectPackageManager(root, manifest, fallback, requested.packageManager);
+  const options = { template: template.metadata.name, packageManager };
+  if (oldState && JSON.stringify(oldState.options) !== JSON.stringify(options)) {
+    throw new Error("Setup options differ from the previous run. Keep its template and package manager; generated files are never replaced implicitly.");
+  }
+  manifest.name = projectName(root);
+  const packageAfter = json(manifest);
+  if (packageAfter.includes(VERSION_SENTINEL)) throw new Error(`Unresolved ${VERSION_SENTINEL} in template package.json.`);
+  const plan: ProjectPlan<ResolvedUseCaseOptions> = { root, options, files: [], conflicts: [], warnings: [] };
+  const native = template.metadata.nativeBuild?.join(", ");
+  plan.warnings.push("All installs disable lifecycle scripts. Verification uses the template's keyless command.");
+  if (native) plan.warnings.push(`Installing this template requires --allow-native-build for ${native}.`);
+
+  const hashes: Record<string, string> = Object.create(null);
+  for (const [path, bytes] of files) {
+    if (path === STATE || path === ".little/setup-transaction.json") throw new Error(`Template uses a reserved setup path: ${path}.`);
+    if (path === "package.json") {
+      const before = await readText(root, path);
+      hashes[path] = digest(packageAfter);
+      if (before === null) plan.files.push({ path, before, after: packageAfter });
+      else if (before !== packageAfter) plan.conflicts.push(`${path}: generated file was edited or its template changed.`);
+    } else {
+      const before = await readContent(root, path, "base64");
+      const after = bytes.toString("base64");
+      hashes[path] = digest(bytes);
+      if (before === null) plan.files.push({ path, before, after, encoding: "base64" });
+      else if (before !== after) plan.conflicts.push(`${path}: generated file was edited or its template changed.`);
+    }
+  }
+  const stateAfter = json({ schema: 1, options, hashes });
+  const stateBefore = await readText(root, STATE);
+  if (stateBefore !== stateAfter) plan.files.push({ path: STATE, before: stateBefore, after: stateAfter });
+  return plan;
 }
 
 /** Internal CLI planning with a verified pull, kept out of the public scaffold entry point. */
-export async function planSetupProject(rootInput: string, requested: SetupOptions, pull?: PullInput): Promise<SetupPlan & { options: ResolvedSetupOptions }> {
+export async function planSetupProject(rootInput: string, requested: SetupOptions, pull?: PullInput, bundled?: BundledTemplate): Promise<ProjectPlan> {
   const root = resolve(rootInput);
+  if (Number(process.versions.node.split(".")[0]) < 22) throw new Error("@little-stack/create requires Node.js >=22.");
+  if (bundled) return planUseCase(root, requested, bundled);
+  const template = requested.template ?? SETUP_DEFAULTS.template;
+  if (!isFrameworkTemplate(template)) throw new Error(`Bundled template was not loaded: ${template}.`);
   const input = {
-    template: requested.template ?? SETUP_DEFAULTS.template,
+    template,
     provider: requested.provider ?? SETUP_DEFAULTS.provider,
     workflow: requested.workflow ?? SETUP_DEFAULTS.workflow,
     littledb: pull !== undefined || (requested.littledb ?? false),
@@ -100,33 +200,22 @@ export async function planSetupProject(rootInput: string, requested: SetupOption
     ...(requested.model === undefined ? {} : { model: requested.model }),
     ...(requested.packageManager === undefined ? {} : { packageManager: requested.packageManager }),
   };
-  if (!["node", "next", "existing-next", "existing-node"].includes(input.template)) throw new Error("Template must be node, next, existing-next, or existing-node.");
-  if (Number(process.versions.node.split(".")[0]) < 22) throw new Error("@little-stack/create requires Node.js >=22.");
   if (!/^(api\/)[a-zA-Z0-9_/-]+$/.test(input.route) || input.route.split("/").some(x => !x || x === "." || x === "..")) throw new Error("--route must be a plain App Router path such as api/little/chat.");
   if (!/^[a-zA-Z0-9_/-]+$/.test(input.page) || input.page.split("/").some(x => !x || x === "." || x === "..")) throw new Error("--page must be a plain App Router path such as little.");
-  const oldState = await readObject(root, STATE) as SetupState | undefined;
-  if (oldState && (oldState.schema !== 1 || !oldState.options || !oldState.hashes)) throw new Error(`Invalid ${STATE}.`);
-  if (await readText(root, ".little/setup-transaction.json") !== null) throw new Error(`Interrupted setup detected. Inspect ${root}/.little/setup-transaction.json, then run npm create @little-stack@alpha '${root.replaceAll("'", "'\\''")}' -- --rollback.`);
+  const oldState = await readSetupState<FrameworkStateOptions>(root);
   let pkg = await readObject(root, "package.json");
   const existing = input.template.startsWith("existing-");
   const isNext = input.template === "next" || input.template === "existing-next";
   if (existing && !pkg) throw new Error("Existing-project mode needs package.json at the project root.");
-  if (!existing && !oldState) {
-    let entries: string[] = [];
-    try { entries = await readdir(root); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    // A process can exit after creating the recovery directory but before the
-    // first journal write. Keep that empty directory intact and allow retry.
-    if (entries.length === 1 && entries[0] === ".little" && (await readdir(join(root, ".little"))).length === 0) entries = [];
-    if (entries.length) throw new Error("New-project target must be empty. Use --template existing-node for a Node.js app or --template existing-next for a Next.js app.");
-  }
-  pkg ??= { name: basename(root).toLowerCase().replace(/[^a-z0-9._-]/g, "-"), private: true, type: "module", engines: { node: ">=22" } };
+  if (!existing && !oldState) await assertEmptyTarget(root, "New-project target must be empty. Use --template existing-node for a Node.js app or --template existing-next for a Next.js app.");
+  pkg ??= { name: projectName(root), private: true, type: "module", engines: { node: ">=22" } };
   for (const field of ["scripts", "dependencies", "devDependencies", "peerDependencies", "engines"]) {
     if (pkg[field] !== undefined && (!pkg[field] || typeof pkg[field] !== "object" || Array.isArray(pkg[field]))) throw new Error(`package.json ${field} must be an object.`);
   }
   const packageManager = await detectPackageManager(root, pkg, existing ? "npm" : invokingPackageManager(), input.packageManager);
-  const options: ResolvedSetupOptions = { template: input.template, provider: input.provider, model: resolveModelChoice(input.provider, input.model), workflow: input.workflow, littledb: input.littledb, packageManager, route: input.route, page: input.page, ...(pull && { agent: pull.name }) };
+  const options: ResolvedFrameworkOptions = { template: input.template, provider: input.provider, model: resolveModelChoice(input.provider, input.model), workflow: input.workflow, littledb: input.littledb, packageManager, route: input.route, page: input.page, ...(pull && { agent: pull.name }) };
   // Pre-LittleDB setup states omit this flag. Preserve that representation for local mode.
-  const savedOptions = (value: SetupState["options"]) => {
+  const savedOptions = (value: FrameworkStateOptions) => {
     const { littledb, ...rest } = value;
     return littledb ? { ...rest, littledb: true } : rest;
   };
@@ -138,7 +227,7 @@ export async function planSetupProject(rootInput: string, requested: SetupOption
     }
     throw new Error("Setup options differ from the previous run. Keep its template/provider/workflow/paths or integrate changes manually; generated files are never replaced implicitly.");
   }
-  const plan: SetupPlan & { options: ResolvedSetupOptions } = { root, files: [], conflicts: [], warnings: [], options };
+  const plan: ProjectPlan<ResolvedFrameworkOptions> = { root, files: [], conflicts: [], warnings: [], options };
   const desired: Record<string, string> = {};
   const versions = scaffoldDependencyVersions();
   const provider = resolveProvider(options.provider);

@@ -3,6 +3,7 @@ import type { MDXComponents } from 'mdx/types';
 import { ApiField, ApiParameters, ApiTypeBlock } from '@/components/api-reference';
 import { BoundaryCallout } from '@/components/boundary-callout';
 import { Mermaid } from '@/components/mermaid';
+import { TemplateGallery } from '@/components/template-gallery';
 
 export function getMDXComponents(components?: MDXComponents) {
   return {
@@ -12,6 +13,7 @@ export function getMDXComponents(components?: MDXComponents) {
     ApiTypeBlock,
     BoundaryCallout,
     Mermaid,
+    TemplateGallery,
     ...components,
   } satisfies MDXComponents;
 }

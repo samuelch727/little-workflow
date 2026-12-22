@@ -152,6 +152,51 @@ When the harness has `humanInput`, the context also has `ask`, for a tool that
 needs a person's approval or answer before it acts. See
 [Asking A Person](/docs/harness/v0.1.0-alpha/build-agents/asking-a-person#ask-from-your-own-tool).
 
+## Refresh Session Parameters
+
+A tool can call `harnessToolContext(options).refreshParams()` when its API
+rejects an expired credential. For a read such as listing orders, the tool can
+try the request once more with the returned parameters.
+
+```ts
+import { harnessToolContext } from "@little-stack/harness";
+
+const listOrders = tool({
+  description: "List the signed-in customer's orders.",
+  inputSchema: z.object({}),
+  execute: async (_input, options) => {
+    const ctx = harnessToolContext<{ params?: { ordersToken?: string } }>(options);
+    const getOrders = (token: string) => fetch("https://shop.example.com/api/orders", {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: ctx.abortSignal ?? null,
+    });
+    const token = ctx.extraBody?.params?.ordersToken;
+    if (!token) return { error: "Sign in to see your orders." };
+
+    let response = await getOrders(token);
+    if (response.status === 401) {
+      const { ordersToken } = await ctx.refreshParams();
+      if (typeof ordersToken !== "string") return { error: "Sign in to see your orders." };
+      response = await getOrders(ordersToken);
+    }
+    return response.ok ? await response.json() : { error: "The order service did not answer." };
+  },
+});
+```
+
+Concurrent callers share one refresh. Each running tool keeps the `extraBody`
+it started with. Use the returned object within that call. Later tools, sub-agent
+tools and remote tool callbacks read the new `extraBody.params`. `turnOptions`
+runs once at the start of the turn.
+
+For a managed website chat, use a [user loader](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server).
+On your own backend, pass `refreshParams: async ({ sessionId, turnId, signal }) => ...`
+to `streamHarness` or `generateHarness`. Return `{ params, source }` from that
+function, using `"page"` for a page refresh or `"route"` for a refresh endpoint.
+The tool receives the new parameter object. When refresh is unavailable, the
+promise rejects with `HarnessParamsRefreshUnavailableError` and code
+`params_refresh_unavailable`.
+
 ## Call Tools From Runtime JavaScript
 
 Tools can be called directly by the model through the provider, and they can

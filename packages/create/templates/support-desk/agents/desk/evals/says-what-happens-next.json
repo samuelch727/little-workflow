@@ -1,0 +1,10 @@
+{
+  "name": "Says what happens next",
+  "kind": "judge",
+  "role": "watch",
+  "sampleRate": 0.25,
+  "config": {
+    "scale": "binary",
+    "rubric": "Pass if the reply states the outcome and gives the customer a concrete next step, when one is needed. Fail if the customer cannot tell what happens next."
+  }
+}

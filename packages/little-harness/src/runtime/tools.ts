@@ -40,7 +40,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
   } | undefined,
 ): TTools {
   const wrapped: Record<string, unknown> = {};
-  const { turnToolGate, emitStepTool: _emitStepTool, ...toolOptions } = ctx;
+  const { turnToolGate, emitStepTool: _emitStepTool, refreshedToolContext, ...toolOptions } = ctx;
 
   for (const [name, harnessTool] of Object.entries(tools)) {
     if (turnToolGate !== undefined && harnessTool.type === "provider" && toolEffect(tools, name) !== "read") {
@@ -126,12 +126,13 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                 }
               }
               const result = await executeWithToolBudget(ctx, name, executionSignal, (abortSignal) => {
-                const callContext = { ...ctx, abortSignal };
                 const run = async () => {
                   if (turnToolGate !== undefined) {
                     await (beforePrepare ?? ctx.beforeInvocation)?.();
                     abortSignal?.throwIfAborted();
                   }
+                  const refreshedContext = refreshedToolContext?.();
+                  const callContext = { ...ctx, ...refreshedContext, abortSignal };
                   const child = agentInvocation?.({
                     name,
                     replaying: replayState?.replay.kind === "inflight",
@@ -144,7 +145,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                   let success = false;
                   try {
                     const output = await runWithCallerToolContext(callContext, () => execute(input, {
-                      ...executeOptions, abortSignal, ...(child === undefined ? {} : { agents: child.agents }),
+                      ...executeOptions, ...refreshedContext, abortSignal, ...(child === undefined ? {} : { agents: child.agents }),
                     }));
                     success = true;
                     return output;

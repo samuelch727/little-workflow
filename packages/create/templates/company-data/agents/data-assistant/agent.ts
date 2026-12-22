@@ -26,7 +26,7 @@ export function createAssistant(client: LittleDB & { readonly offline?: boolean 
     keys: {},
     credits: gateway,
   });
-  const slot = gateway ? "deepseek/deepseek-v4-flash" : "sample";
+  const slot = gateway ? "deepseek/deepseek-flash" : "sample";
   // Without this, a turn that can't reach LittleDB would get the stand-in model's canned answer.
   const model = gateway ? resolveModel({ id: slot, paidBy: "credits", source: "agent" }) : sample;
   const managed = client.managedHarness({

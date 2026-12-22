@@ -105,6 +105,9 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
     ...(turn.length === 0 ? {} : { turnMemory: turn }),
     trace: resolveTraceOptions(options.trace, undefined),
     workflowBudgets: resolveWorkflowBudgets(options.workflowBudgets),
+    ...(options.workflowBudgets?.maxModelSteps === undefined ? {} : {
+      authoredWorkflowStepLimit: options.workflowBudgets.maxModelSteps,
+    }),
     ...(dynamicWorkflows ? { dynamicWorkflows } : {}),
     ...(rawAgentGroups === undefined ? {} : { agentGroups: resolveAgentGroupsOptions(rawAgentGroups) }),
     ...(rawCheckpoints === undefined

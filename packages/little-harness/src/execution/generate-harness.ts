@@ -14,8 +14,8 @@ import type { ContextPolicy, ContextPreparationResult, ContextSourceGeneration, 
 import { contextOverflowRecovery } from "../context-policy/overflow.js";
 import { contextLanguageModel, contextPreparationRebuilder, contextPrepareStep, firstContextStep, resolveContextRuntime } from "../context-policy/prepare.js";
 import { listTerminalArtifacts } from "./artifact-list-outcome.js";
-import { modelStepBudget } from "./model-step-budget.js";
-import { turnToolBudget } from "./tool-budget.js";
+import { appendStopCondition, modelStepBudget, snapshotSettingsStepStop } from "./model-step-budget.js";
+import { snapshotToolBudgetStop, turnToolBudget } from "./tool-budget.js";
 import {
   generateText,
   type StopCondition,
@@ -875,6 +875,12 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         };
       }
       let softStopReason: "step-limit" | "stop-condition" | undefined;
+      const explicitSnapshot = snapshot?.registry.stepPolicy === "explicit";
+      const snapshotWorkflowSteps = explicitSnapshot ? snapshot.registry.workflowStepLimit : undefined;
+      const toolBudgetStop = explicitSnapshot ? snapshotToolBudgetStop(config.workflowBudgets.maxToolCallsPerTurn) : undefined;
+      const settingsStop = explicitSnapshot
+        ? snapshotSettingsStepStop(config.host.snapshotSettingsStepLimit, limits.maxSteps, snapshotWorkflowSteps) : undefined;
+      const stopWhen = appendStopCondition(appendStopCondition(options.stopWhen, settingsStop?.stopWhen), toolBudgetStop?.stopWhen);
       let result: Awaited<ReturnType<typeof callGenerateText>>;
       try {
         result = await callGenerateText({
@@ -889,10 +895,10 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           maxOutputTokens: config.maxOutputTokens,
           abortSignal: modelAbortSignal,
           stopWhen: stopWhenWithPark(
-            options.stopWhen,
+            stopWhen,
             limits.stopWhen,
             reason => { softStopReason = reason; },
-            limits.maxSteps ?? config.workflowBudgets.maxModelSteps,
+            explicitSnapshot ? snapshotWorkflowSteps : limits.maxSteps ?? config.workflowBudgets.maxModelSteps ?? 20,
             (event) => assembled.mcpConnectRequested() || mcpConnectThisStep(turnTools, event.steps),
           ),
           prepareStep: reasoning.prepareStep(turnPrepareStep),
@@ -1152,9 +1158,13 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       const text = reply?.text ?? result.text;
       const output = parsedResult !== undefined ? parsedResult.output
         : outputSpec === undefined ? (text as TOutput) : (result.output as TOutput);
+      const snapshotSettingsStepLimit = settingsStop?.reached();
+      const snapshotToolCallLimit = toolBudgetStop?.exhausted();
       return {
         status: "completed",
         ...(softStopReason === undefined ? {} : { stopReason: softStopReason }),
+        ...(snapshotSettingsStepLimit === undefined ? {} : { snapshotSettingsStepLimit }),
+        ...(snapshotToolCallLimit === undefined ? {} : { snapshotToolCallLimit }),
         text,
         output,
         ...(reply?.declaredOutput === undefined ? {} : { declaredOutput: reply.declaredOutput }),
@@ -1511,7 +1521,7 @@ function stopWhenWithPark(
   maxModelSteps: number | undefined,
   connect: (event: { steps: readonly unknown[] }) => boolean,
 ): Parameters<typeof generateText>[0]["stopWhen"] {
-  return [modelStepBudget(maxModelSteps ?? 20, stopWhen, onSoftStop), ...(limit === undefined ? [] : [limit]), parkedThisStep, connect];
+  return [modelStepBudget(maxModelSteps, stopWhen, onSoftStop), ...(limit === undefined ? [] : [limit]), parkedThisStep, connect];
 }
 
 /** The model's id, for a `price` function. */

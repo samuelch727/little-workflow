@@ -753,6 +753,8 @@ export type ResolvedHarnessConfig<TTools extends ToolSet = ToolSet, TExtraBody =
       turnMemory?: readonly HarnessTurnMemory<TExtraBody>[];
       trace: ResolvedHarnessTraceOptions;
       workflowBudgets: HarnessWorkflowBudgets;
+      /** An authored workflow ceiling, before the standalone default is filled in. */
+      authoredWorkflowStepLimit?: number;
       triggers?: Readonly<{ approval: "auto" | "ask" }>;
       dynamicWorkflows?: import("./dynamic-workflows/config.js").ResolvedDynamicWorkflows;
       agentGroups?: ResolvedHarnessAgentGroups;
@@ -795,6 +797,8 @@ export type HarnessOrchestrationServices = {
 export type HarnessHost<TExtraBody = unknown> = {
   /** Adapter identifier ("local", "in-memory", "remote", …) — informational, never branched on. */
   kind: string;
+  /** Trusted per-run soft step limit for verified explicit snapshots and legacy Format 1 streams. */
+  snapshotSettingsStepLimit?: number;
   contextCompaction?: import("./context-policy/types.js").ContextCompactionHost;
   sessions: HarnessSessionManager<TExtraBody>;
   durable?: HarnessOrchestrationServices;

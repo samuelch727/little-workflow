@@ -156,7 +156,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                 return checkMemoryTool && (name === "bash" || name === "write_file" || name === "delete_file")
                   ? checkMemoryTool(run)
                   : run();
-              });
+              }, modelToolPosition === undefined ? undefined : toolCallId);
               await beforeDisclosure?.(name);
               return spoolToolResultIfNeeded(name, result, executeOptions, ctx);
             }

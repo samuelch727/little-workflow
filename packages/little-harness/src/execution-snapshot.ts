@@ -157,6 +157,9 @@ export async function createHarnessSnapshotRegistry(options: {
   accounting?: SnapshotDigest;
   /** Installed developer ceilings, including any opt-in deadline. Function identity is covered by the owner runtime/accounting digest. */
   turnLimits?: HarnessTurnLimits;
+  /** Select the versioned step policy. Omission preserves legacy installations. */
+  stepPolicy?: "explicit";
+  workflowStepLimit?: number;
   exactCounter?: (
     parts: Record<string, contract.StaticPart>,
   ) => contract.ExactAccounting | Promise<contract.ExactAccounting>;
@@ -167,7 +170,12 @@ export async function createHarnessSnapshotRegistry(options: {
   contract.hash(options.runtime, "/runtime");
   const exactCounter = options.exactCounter;
   const assertCurrent = options.assertCurrent;
-  const ownerLimits = Object.freeze({ maxSteps: 20, ...options.turnLimits });
+  const explicitSteps = options.stepPolicy === "explicit";
+  const workflowStepLimit = explicitSteps ? options.workflowStepLimit : undefined;
+  if (workflowStepLimit !== undefined && (!Number.isSafeInteger(workflowStepLimit) || workflowStepLimit < 1))
+    fail("The installed workflow step limit must be a positive safe integer.");
+  const ownerLimits: Readonly<HarnessTurnLimits> = Object.freeze(explicitSteps ? { ...options.turnLimits }
+    : { maxSteps: 20, ...options.turnLimits });
   if ((exactCounter || ownerLimits.price || ownerLimits.refusedBeforeEffect) && !options.accounting)
     fail("Custom counters or accounting callbacks require an installed accounting digest.");
   const numericLimits = Object.fromEntries(
@@ -396,6 +404,7 @@ export async function createHarnessSnapshotRegistry(options: {
       build: options.runtime,
       route: "inline-no-bash-json-v1",
       limits: numericLimits,
+      ...(explicitSteps ? { stepPolicy: "explicit-v1", ...(workflowStepLimit === undefined ? {} : { workflowStepLimit }) } : {}),
     }),
     renderer:
       options.renderer ??
@@ -512,6 +521,9 @@ export async function createHarnessSnapshotRegistry(options: {
     envelopeHash: owner.envelopeHash,
     fixedPins,
     ownerLimits,
+    supportsSnapshotSettingsStepLimit: true as const,
+    stepPolicy: explicitSteps ? "explicit" as const : "legacy" as const,
+    workflowStepLimit,
     current: async (snapshot: InstalledSnapshot, io?: CodeHookHostIO) => {
       if (io) await assertCurrent?.(snapshot, io);
       else await assertCurrent?.(snapshot);

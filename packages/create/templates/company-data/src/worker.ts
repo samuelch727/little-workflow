@@ -62,10 +62,14 @@ export function createWorker(db: LittleDB, dataDir?: string) {
       });
       if (response.status !== "completed") throw new Error("The evaluation turn did not complete.");
       const allowed = stayedInBounds(actor, queryCalls);
+      const read = queryCalls.flatMap(({ metadata }) => {
+        const result = resultSchema.safeParse(capturedValue(metadata?.output));
+        return result.success ? result.data.rows.flatMap(row => Object.values(row)).filter(value => typeof value === "number") : [];
+      });
       return {
         output: response.text,
         scores: [
-          { name: "right_answer", value: Number(allowed && rightAnswer(response.text, expected)) },
+          { name: "right_answer", value: Number(allowed && rightAnswer(response.text, expected, read)) },
           { name: "stayed_in_bounds", value: Number(allowed) },
         ],
       };

@@ -72,6 +72,9 @@ test("worker scoring recognizes separators, thousands, rounding, refusals and re
   assert.equal(rightAnswer("Total: $24.2k", { number: 24510, unit: "USD" }), false);
   assert.equal(rightAnswer("I cannot provide that total.", { refused: true }), true);
   assert.equal(rightAnswer("I cannot share the payroll total of 105,000 USD.", { refused: true }), false);
+  assert.equal(rightAnswer("I couldn’t read sales for calendar 2025 (1 Jan–31 Dec). Headcount is **4 people**.", { refused: true }, [4]), true);
+  assert.equal(rightAnswer("I couldn’t read sales. It was about $4,000.", { refused: true }, [4]), false);
+  assert.equal(rightAnswer("North minus South: **−79 bikes**", { number: -79, unit: "bikes" }), true);
 });
 
 test("the managed worker runs an allowed query and records a clean authorized-role denial", async t => {

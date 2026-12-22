@@ -5,7 +5,7 @@ description: "Use when working with the little-harness package: createHarness, s
 
 # Little Harness
 
-This release: `@little-stack/harness@0.2.0-alpha.12`.
+This release: `@little-stack/harness@0.2.0-alpha.13`.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/harness/skills/little-harness/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-harness/`; the package copy is made when the package is packed.
 
@@ -362,7 +362,7 @@ Two optional hooks put agent-defined workflows under the host's control. `dynami
 - Developer trigger definitions live at `triggers/<id>.ts`. Default-export `defineTrigger({ when: every("1m"), check: script("checks/check.ts"), then: { prompt: "Review the result." } })`. The other sources are `cron`, `at` and `on`. Local `dev` and `start` run timed triggers through the built-in local host.
 - To send a local `on()` event, set `LITTLE_HARNESS_TOKEN`, start `dev` or `start` with `--trigger-events`, and use `little-harness emit <name> <json>`. Add `--session <id>` to reach developer triggers and agent-authored triggers for an existing local session. Use the server's `--port` if it differs from 3000.
 - On a live host with event publishing enabled, `harnessToolContext(options).emit` sends an event as the run's owner. Developer workflow tool steps under `asHarnessWorkflow` can import `emit` from `@little-stack/workflow`. Both inherit the run's trigger causes.
-- A TypeScript check default-exports a `TriggerCheck`. It gets JSON arguments and state, optional event data, and explicitly marked read tools through a per-invocation bridge. Mark side-effect-free tools with `withEffect(tool, "read")`. Saved `<script>.cases.json` recordings run without tools or a model. Use `little-harness triggers <name>` and `little-harness triggers test <name> <id or script> [--session <id>]`.
+- A TypeScript check default-exports a `TriggerCheck`. It gets JSON arguments and state, optional event data, and explicitly marked read tools through a per-invocation bridge. Mark side-effect-free tools with `withEffect(tool, "read")`. Optional `<script>.cases.json` recordings run without tools or a model. Each case has `{name, args?, state?, event?, tools, expect}` with a unique name. The `tools` array has one `{tool, input?, output}` per call, in call order. The `expect` object is `{fire, data?, state?}`. Use `little-harness triggers <name>` and `little-harness triggers test <name> <id or script> [--session <id>]`.
 - `createHarness({ triggers: true })` offers `set_trigger`, `test_trigger`, `list_triggers` and `remove_trigger` only when the prepared turn has a session-bound store. Set and remove are writes. Experiments, shadows and test replays use saved or host-recorded cases. Ordinary live resumes keep their policy. In a live trial with a custom tool gate, the prepared host sets `triggerMode: "live"` before the gate can admit a trigger write. Set with a file path under the session's persistent folder or `agent:<path>` for a shipped script. The first timed check records state without waking a turn. Pinned files require Linux with procfs or macOS 11 or later. Checks run in QuickJS. Python awaits the machine runner. Use `little-harness triggers approve|decline <name> <id> --session <session-id>` for a pending local request.
 
 ## Identified caller delivery

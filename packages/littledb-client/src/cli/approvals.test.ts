@@ -523,12 +523,138 @@ test.each([403, 404])("the server's HTTP %i for an inaccessible project never le
     const diagnostic = formatCliError(error, { verbose: true });
     expect(diagnostic).toContain(`HTTP ${status}`);
     expect(diagnostic).not.toContain(key);
+    expect(diagnostic).not.toContain("Check the requesting terminal sign-in");
   }
   expect(calls()).toEqual([["POST", create], ["GET", poll]]);
   for (const [, init] of fetchMock.mock.calls) {
     expect(init?.headers).toMatchObject({ authorization: `Bearer ${key}`, "x-littledb-org": organization, "x-littledb-project": "other" });
   }
   expect(output).toBe("");
+  expect(openBrowser).not.toHaveBeenCalled();
+});
+
+test.each([
+  [403, "forbidden", 'This version is format 2 code. Start it with "shadow" instead.'],
+  [403, "forbidden", 'This version is format 3 code. Start it with "trial-format3" instead.'],
+  [403, "forbidden", "The live version changed since this code was reviewed. Run the review again."],
+  [403, "forbidden", "The agent was deployed again since this code was reviewed. Run the review again."],
+  [403, "forbidden", "A trial is already running. Finish or stop it before starting another rollout."],
+  [409, "conflict", "A trial is already running. Finish or stop it before starting another rollout."],
+  [403, "forbidden", "This agent has a holdout running. Turn it off before starting a rollout."],
+  [409, "conflict", "This agent has a holdout running. Turn it off before starting a rollout."],
+  [403, "forbidden", "Reviewer code requires an eligible managed installation."],
+  [403, "forbidden", "Reviewer code rollout is unavailable under the current project controls."],
+  [403, "forbidden", "The current improvement policy caps code editing below Automatic."],
+  [409, "conflict", "There is no current baseline release for this rollout."],
+  [403, "forbidden", "A recording this code was checked against was deleted. Run the review again."],
+  [403, "forbidden", "The person who approved this code is no longer an owner. Ask a current owner to review it."],
+  [403, "forbidden", "The approved reviewer code could not be verified for this rollout."],
+  [409, "conflict", "This exact shadow needs fresh passing evidence before a trial."],
+  [404, "not_found", "Version not found"],
+  [403, "forbidden", "This needs an admin."],
+  [403, "forbidden", "Reviewer code format 3 is disabled for this cell."],
+  [403, "forbidden", "A signed-in organization owner must approve this revocation."],
+  [403, "forbidden", "Revoke terminal sign-ins directly in the browser."],
+  [409, "conflict", "This proposal needs a direct decision."],
+  [409, "conflict", "Use the direct decision for this proposal."],
+  [409, "conflict", "Use the direct decision for this stored attestation."],
+  [409, "conflict", "This reply cannot be added as an example."],
+  [409, "conflict", "Too many recent approval requests."],
+  [409, "conflict", "The approval changed or was already used."],
+  [400, "bad_request", "Review this large change directly."],
+  [400, "bad_request", "Only judges have examples."],
+  [400, "bad_request", "Review a smaller set of dataset items."],
+  [400, "bad_request", "Only a deterministic check with an explicit spec can be attested."],
+  [400, "bad_request", "This approval is for loosening an existing guardrail."],
+  [400, "bad_request", "Review this stored setting in the project."],
+  [400, "bad_request", "This operation is not available for browser approval."],
+  [400, "bad_request", "The action body is not allowed."],
+  [400, "bad_request", "Request one action or up to ten distinct targets of the same batchable kind."],
+  [400, "bad_request", "Duplicate approval target."],
+] as const)("HTTP %i %s displays the fixed LittleDB message %s", async (status, code, message) => {
+  const noisy = message.slice(0, 4) + "\n\x1b\x9b\u202e\u2066\u2028" + message.slice(4);
+  fetchMock.mockResolvedValueOnce(Response.json({ error: { code, message: noisy } }, { status }));
+  const error = await main([...rolloutCommand, ...format3Trial]).catch(error => error);
+  expect(formatCliError(error, { verbose: true })).toBe(`error: Error: LittleDB approval request returned HTTP ${status}. ${message}`);
+  expect(calls()).toEqual([["POST", create]]);
+  expect(output).toBe("");
+  expect(openBrowser).not.toHaveBeenCalled();
+});
+
+test("approval sign-in hints apply only to HTTP 401 and the known sign-in refusal", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "forbidden", message: "Use the requesting terminal sign-in." } }, { status: 403 }));
+  fetchMock.mockResolvedValueOnce(new Response(key, { status: 401 }));
+  for (const args of [approve, check]) {
+    const error = await main(args).catch(error => error);
+    expect(formatCliError(error, { verbose: true })).toContain("Check the requesting terminal sign-in");
+    expect(formatCliError(error, { verbose: true })).not.toContain(key);
+  }
+  fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "invalid_api_key",
+    message: "Management key is invalid, expired or revoked." } }, { status: 401 }));
+  const error = await main(check).catch(error => error);
+  expect(formatCliError(error, { verbose: true })).toContain("Management key is invalid, expired or revoked. Check the requesting terminal sign-in");
+});
+
+const unknownApprovalRefusal = "LittleDB refused it for a reason this CLI version can't show. Update the CLI, or check the item in LittleDB.";
+
+test.each([
+  [400, "bad_request"],
+  [401, "invalid_api_key"],
+  [401, "unauthenticated"],
+  [403, "forbidden"],
+  [404, "not_found"],
+  [409, "conflict"],
+] as const)("HTTP %i %s uses fixed guidance for an unknown LittleDB refusal", async (status, code) => {
+  const message = `Synthetic private note \u202e\u0007${key}`;
+  fetchMock.mockResolvedValueOnce(Response.json({ error: { code, message, details: { private: key } } }, { status }));
+  const error = await main(approve).catch(error => error);
+  const hint = status === 401 ? " Check the requesting terminal sign-in and selected project. Ordinary keys cannot request approvals." : "";
+  expect(formatCliError(error, { verbose: true })).toBe(`error: Error: LittleDB approval request returned HTTP ${status}. ${unknownApprovalRefusal}${hint}`);
+  expect(calls()).toEqual([["POST", create]]);
+  expect(output).toBe("");
+  expect(openBrowser).not.toHaveBeenCalled();
+});
+
+test("approval diagnostics display a known message without reflecting its details", async () => {
+  const message = "The action body is not allowed.";
+  fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "bad_request", message,
+    details: [{ path: "synthetic-provider-secret", message: key }],
+  } }, { status: 400 }));
+  const error = await main(approve).catch(error => error);
+  expect(formatCliError(error, { verbose: true })).toBe(`error: Error: LittleDB approval request returned HTTP 400. ${message}`);
+});
+
+test("approval diagnostics distinguish unknown messages from malformed, mismatched, or oversized errors", async () => {
+  const message = "The approved reviewer code could not be verified for this rollout.";
+  const protectedValue = "synthetic-provider-secret " + key;
+  const json = { error: { code: "forbidden", message } };
+  for (const unknown of ["The selected agent cannot start until it has a new review.", key, protectedValue, `${message} ${protectedValue}`]) {
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "forbidden", message: unknown } }, { status: 403 }));
+    const error = await main(approve).catch(error => error);
+    expect(formatCliError(error, { verbose: true })).toBe(`error: Error: LittleDB approval request returned HTTP 403. ${unknownApprovalRefusal}`);
+  }
+  const statusOnly = [
+    Response.json({ error: { code: "bad_request", message: "The action body is not allowed." } }, { status: 403 }),
+    Response.json(json, { status: 400 }),
+    Response.json({ error: { code: "provider", message } }, { status: 403 }),
+    Response.json(json, { status: 404 }),
+    Response.json(json, { status: 503 }),
+    Response.json({ error: { code: "bad_request", message: "The action body is not allowed." } }, { status: 502 }),
+    Response.json({ error: { ...json.error, unexpected: protectedValue } }, { status: 403 }),
+    Response.json({ ...json, details: protectedValue }, { status: 403 }),
+    Response.json({ error: { code: "forbidden", message: { private: protectedValue } } }, { status: 403 }),
+    Response.json({ error: { message } }, { status: 403 }),
+    new Response(JSON.stringify(json), { status: 403, headers: { "content-type": "text/plain" } }),
+    new Response(`{"error":${protectedValue}`, { status: 403, headers: { "content-type": "application/json" } }),
+    Response.json({ error: { ...json.error, message: message + "\n".repeat(300) } }, { status: 403 }),
+    Response.json({ error: { code: "bad_request", message: "The action body is not allowed.", details: protectedValue.repeat(100) } }, { status: 400 }),
+    new Response(" ".repeat(2048) + JSON.stringify(json), { status: 403, headers: { "content-type": "application/json" } }),
+  ];
+  for (const sample of statusOnly) {
+    fetchMock.mockResolvedValueOnce(sample);
+    const error = await main(approve).catch(error => error);
+    expect(formatCliError(error, { verbose: true })).toBe(`error: Error: LittleDB approval request returned HTTP ${sample.status}.`);
+  }
   expect(openBrowser).not.toHaveBeenCalled();
 });
 

@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/harness",
-  "version": "0.2.0-alpha.12",
+  "version": "0.2.0-alpha.13",
   "description": "Local-first agent runtime primitives for AI SDK sessions, tools, files, traces, persistence, and Little Workflow harness integration.",
   "license": "Apache-2.0",
   "repository": {
@@ -121,6 +121,7 @@
     "@types/json-schema": "7.0.15",
     "ajv": "8.20.0",
     "jiti": "^2.7.0",
+    "jsonc-parser": "3.3.1",
     "just-bash": "^3.0.3",
     "quickjs-emscripten-core": "0.32.0",
     "zod": "^4.4.3"

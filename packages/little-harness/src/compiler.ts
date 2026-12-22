@@ -108,4 +108,4 @@ function ${id}() {
 }` };
 }
 
-export { compilePinnedTriggerSource, discoverTriggers, type DeveloperTrigger } from "./triggers/source.js";
+export { compilePinnedTriggerSource, discoverTriggers, TriggerSourceError, type DeveloperTrigger, type TriggerCaseIssue } from "./triggers/source.js";

@@ -59,7 +59,7 @@ export default check;
 
 A developer definition can also supply an inline function as `check`. Its relative imports are pinned with the definition. Local checks run in QuickJS with JSON inputs and outputs and no access to Node, the network, or the host filesystem. Mark only side-effect-free tools with `withEffect(tool, "read")`. If the actual call is a write or has an unknown effect, the check fails.
 
-Save cases in `checks/stock.cases.json` beside the script. Cases use only the recordings in the file. They can assert a subset of the returned data or effective state.
+The cases file is optional. Save it as `checks/stock.cases.json` beside the script. Use a JSON array of `{name, args?, state?, event?, tools, expect}` with unique names. The `tools` array has one `{tool, input?, output}` per tool call, in call order. The `expect` object is `{fire, data?, state?}`. Cases use only the recordings in the file. They can assert a subset of the returned data or effective state.
 
 ```json
 [

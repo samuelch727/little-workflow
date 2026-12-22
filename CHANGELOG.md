@@ -117,6 +117,44 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.13] - 2026-12-22
+
+### Little Stack Create
+
+- The `company-data` template answers once it is connected to a new project.
+  It named `deepseek/deepseek-v4-flash`, which isn't on a new project's model
+  list. It now names `deepseek/deepseek-flash`, and its chat route logs errors
+  on the server.
+- The `document-intake` and `company-data` README files set up with
+  `littledb login` and `littledb gateway-keys create`, and say how to cap
+  spending. The step that needed the project's owner is gone, and
+  `document-intake` no longer falls back to the API key.
+- The working hint stays on screen between tool calls on the Company data and
+  Support desk pages.
+
+### LittleDB CLI
+
+- When LittleDB refuses an approval with a known status and error code, the CLI
+  shows LittleDB's own message. 20 more refusals are covered, including HTTP 400
+  `bad_request`. Other refusals get fixed guidance or the status only.
+
+### Little Harness
+
+- Trigger tool help explains the optional cases file, the ordered `tools`
+  entries `{tool, input?, output}`, and `expect` fields
+  `{fire, data?, state?}`. Invalid files expose structured issues on
+  `TriggerSourceError.caseIssues`.
+
+### Managed Harness snapshots
+
+- A trusted hosted Settings limit can stop a verified Format 1 snapshot stream
+  early without changing its installed ceiling, identity, or parked receipts.
+- A versioned Format 1 install policy omits inherited model steps and ends a
+  repeated tool request after budget refusal with a normal completion notice.
+- Installations that select the versioned step policy can run reviewed Format 2
+  and Format 3 code. An authored step ceiling still applies, and standalone
+  Harness keeps its 20-step default.
+
 ## [0.2.0-alpha.12] - 2026-12-22
 
 ### Breaking
@@ -126,7 +164,7 @@ Little Compute remains unpublished, with its first release candidate under Unrel
 - `memory documents add` and `replace` require a saved terminal sign-in and
   browser approval. They no longer accept `LITTLEDB_API_KEY` or
   `LITTLEDB_SESSION_TOKEN`. They need a LittleDB service with document upload
-  approval, which hosted LittleDB gets in its next update.
+  approval, which hosted LittleDB has had since 22 December 2026.
 
 ### LittleDB CLI
 

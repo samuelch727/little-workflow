@@ -115,7 +115,15 @@ export async function prepareSnapshotTurn<T extends Turn>(
     fail(
       "Snapshot ceilings must match the installed registry. Tighten them through a registered hook.",
     );
-  if (registry.ownerLimits.maxSteps > (config.workflowBudgets?.maxModelSteps ?? 20))
+  if (registry.stepPolicy === "explicit" && snapshot.format === 3) {
+    const { accounting, maxCostUsd, price, subAgentMaxCostUsd } = registry.ownerLimits;
+    if (accounting !== "logical-turn" || maxCostUsd === undefined || !Number.isFinite(maxCostUsd) || maxCostUsd <= 0 ||
+        typeof price !== "function" || typeof subAgentMaxCostUsd !== "function")
+      fail("Format 3 requires verified installed logical-turn spend limits.");
+  }
+  const installedStepLimit = registry.ownerLimits.maxSteps;
+  if (registry.stepPolicy === "legacy" && installedStepLimit !== undefined &&
+      installedStepLimit > (config.workflowBudgets?.maxModelSteps ?? 20))
     fail("The installed snapshot step ceiling exceeds the host's model-step ceiling.");
   if (
     turn.prepareStep ||
@@ -312,7 +320,7 @@ export async function prepareSnapshotTurn<T extends Turn>(
       return result as Awaited<ReturnType<NonNullable<HarnessAgentOptions["prepareStep"]>>>;
     },
     stopWhen: [
-      isStepCount(registry.ownerLimits.maxSteps),
+      ...(installedStepLimit === undefined ? [] : [isStepCount(installedStepLimit)]),
       async (event: { steps: unknown[] }) =>
         (await registry.hook(
           snapshot,

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { CliError, openBrowser, savedApiConnection } from "./auth.js";
+import { CliError, openBrowser, safeMessage, savedApiConnection } from "./auth.js";
 import { commandHint } from "./messages.js";
 
 const options = "[--reason <text>] [--no-wait] [--project <slug>]";
@@ -164,8 +164,106 @@ export function approvalRoute(method: string, path: string, body?: unknown) {
     (body === undefined || route.body.safeParse(body).success));
 }
 
+const terminalSignInRefusal = "Use the requesting terminal sign-in.";
+const unknownApprovalRefusal = "LittleDB refused it for a reason this CLI version can't show. Update the CLI, or check the item in LittleDB.";
+const approvalErrorEnvelope = z.strictObject({
+  error: z.strictObject({ code: z.string(), message: z.string(), details: z.unknown().optional() }),
+});
+const rolloutConflictMessages = [
+  "The live version changed since this code was reviewed. Run the review again.",
+  "The agent was deployed again since this code was reviewed. Run the review again.",
+  "A trial is already running. Finish or stop it before starting another rollout.",
+  "This agent has a holdout running. Turn it off before starting a rollout.",
+  "A recording this code was checked against was deleted. Run the review again.",
+  "The approved reviewer code could not be verified for this rollout.",
+];
+const approvalErrorMessages = new Map([
+  ["400:bad_request", new Set([
+    "Review this large change directly.",
+    "Only judges have examples.",
+    "Review a smaller set of dataset items.",
+    "Only a deterministic check with an explicit spec can be attested.",
+    "This approval is for loosening an existing guardrail.",
+    "Review this stored setting in the project.",
+    "This operation is not available for browser approval.",
+    "The action body is not allowed.",
+    "Request one action or up to ten distinct targets of the same batchable kind.",
+    "Duplicate approval target.",
+  ])],
+  ["401:invalid_api_key", new Set(["Management key is invalid, expired or revoked.", "API key is invalid or revoked."])],
+  ["401:unauthenticated", new Set(["Sign in or send an API key."])],
+  ["403:forbidden", new Set([
+    terminalSignInRefusal,
+    "This needs project write permission.",
+    "This needs permission to manage the reviewer code rollout.",
+    "This needs an admin.",
+    "Reviewer code format 3 is disabled for this cell.",
+    "A signed-in organization owner must approve this revocation.",
+    "Revoke terminal sign-ins directly in the browser.",
+    "Reviewer code requires an eligible managed installation.",
+    "Reviewer code rollout is unavailable under the current project controls.",
+    "The current improvement policy caps code editing below Automatic.",
+    "This exact approved version is unavailable for a format 3 trial.",
+    "This exact approved version is unavailable for a pinned read-only shadow.",
+    'This version is format 2 code. Start it with "shadow" instead.',
+    'This version is format 3 code. Start it with "trial-format3" instead.',
+    "The person who approved this code is no longer an owner. Ask a current owner to review it.",
+    ...rolloutConflictMessages,
+  ])],
+  ["404:not_found", new Set(["Approval not found", "Project not found", "Version not found",
+    "Reviewer code lifecycle not found"])],
+  ["409:conflict", new Set([
+    "A format 3 trial requires the current baseline and an empty rollout.",
+    "Stop the current rollout before starting a shadow.",
+    "There is no current baseline release for this rollout.",
+    "This action requires the current shadow rollout.",
+    "This exact shadow needs fresh passing evidence before a trial.",
+    "This proposal needs a direct decision.",
+    "Use the direct decision for this proposal.",
+    "Use the direct decision for this stored attestation.",
+    "This reply cannot be added as an example.",
+    "Too many recent approval requests.",
+    "The approval changed or was already used.",
+    ...rolloutConflictMessages,
+  ])],
+]);
+
+async function safeApprovalError(response: Response, key: string): Promise<string | undefined> {
+  const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (contentType !== "application/json" || ![400, 401, 403, 404, 409].includes(response.status)) {
+    await response.body?.cancel().catch(() => undefined);
+    return;
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const bytes = new Uint8Array(2048);
+  let length = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (length + value.length > bytes.length) return;
+      bytes.set(value, length);
+      length += value.length;
+    }
+    const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
+    const parsed = approvalErrorEnvelope.safeParse(body);
+    if (!parsed.success || parsed.data.error.message.length > 240) return;
+    const { code, message } = parsed.data.error;
+    const allowlist = approvalErrorMessages.get(`${response.status}:${code}`);
+    if (!allowlist) return;
+    const clean = message.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim();
+    // The error envelope does not mark which messages are safe to display in the terminal.
+    return allowlist.has(clean) ? safeMessage(clean, [key]) : unknownApprovalRefusal;
+  } catch {
+    return;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 // Use the same saved sign-in for the deployment read, creation and every poll.
-// Never surface arbitrary response bodies or transport errors, even in verbose mode.
+// Only show fixed LittleDB error messages, even in verbose mode.
 async function exchange(connection: Connection, path: string, body?: string): Promise<unknown> {
   const { key, project, url, organization } = connection;
   const response = await fetch(url + path, {
@@ -179,10 +277,10 @@ async function exchange(connection: Connection, path: string, body?: string): Pr
     ...(body === undefined ? {} : { body }),
   }).catch(() => { throw new CliError("Could not confirm the LittleDB approval response. Do not resubmit automatically."); });
   if (response.status !== (body === undefined ? 200 : 201)) {
-    await response.body?.cancel().catch(() => undefined);
-    const hint = [401, 403, 404].includes(response.status)
+    const message = await safeApprovalError(response, key);
+    const hint = response.status === 401 || message === terminalSignInRefusal
       ? " Check the requesting terminal sign-in and selected project. Ordinary keys cannot request approvals." : "";
-    throw new CliError(`LittleDB approval request returned HTTP ${response.status}.${hint}`);
+    throw new CliError(`LittleDB approval request returned HTTP ${response.status}.${message ? ` ${message}` : ""}${hint}`);
   }
   return response.json().catch(() => { throw new CliError("Invalid approval response. Do not resubmit automatically."); });
 }

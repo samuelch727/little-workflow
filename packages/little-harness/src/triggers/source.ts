@@ -1,6 +1,7 @@
 import { lstat, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, posix, resolve } from "node:path";
+import { visit } from "jsonc-parser";
 import type ts from "typescript";
 import { z } from "zod";
 import { checkContext, runTriggerCheck } from "./check.js";
@@ -19,6 +20,13 @@ const caseSchema = z.strictObject({
   tools: z.array(z.strictObject({ tool: z.string(), input: z.json().optional(), output: z.json() })),
   expect: z.strictObject({ fire: z.boolean(), data: z.json().optional(), state: z.json().optional() }),
 });
+const casesSchema = z.array(caseSchema);
+
+export type TriggerCaseIssue =
+  | { code: "invalid_json"; path: readonly []; line?: number }
+  | { code: "duplicate_name" | "missing_value"; path: readonly (string | number)[] }
+  | { code: z.core.$ZodIssue["code"]; path: readonly (string | number)[]; expected?: string };
+
 export type TriggerProgram = {
   entry: string;
   hash: string;
@@ -29,7 +37,8 @@ export type TriggerProgram = {
 export type TriggerSource = { program: TriggerProgram; cases: readonly TriggerCase[] };
 
 export class TriggerSourceError extends Error {
-  constructor(message: string, readonly diagnostics?: readonly TriggerTypeDiagnostic[], readonly invalid = false) { super(message); }
+  constructor(message: string, readonly diagnostics?: readonly TriggerTypeDiagnostic[], readonly invalid = false,
+    readonly caseIssues?: readonly TriggerCaseIssue[]) { super(message); }
 
   format(): string {
     const details = this.diagnostics?.map(item => {
@@ -38,6 +47,24 @@ export class TriggerSourceError extends Error {
     }) ?? [];
     return [this.message, ...details].join("\n");
   }
+}
+
+function invalidCasesJson(text: string): TriggerCaseIssue {
+  let line: number | undefined;
+  try {
+    visit(text, { onError: (_error, _offset, _length, startLine) => { line ??= startLine + 1; } }, { disallowComments: true });
+  } catch { /* The JSON error code still applies if a location is unavailable. */ }
+  return { code: "invalid_json", path: [], ...(line === undefined ? {} : { line }) };
+}
+
+function caseSchemaIssue(value: unknown, issue: z.core.$ZodIssue): TriggerCaseIssue {
+  // Retain the schema location and type, without parser excerpts, unknown key names or values.
+  const path = issue.path.filter(part => typeof part === "number" || typeof part === "string");
+  for (const part of path) {
+    value = value !== null && typeof value === "object" && Object.hasOwn(value, part) ? Reflect.get(value, part) : undefined;
+  }
+  if (value === undefined) return { code: "missing_value", path };
+  return issue.code === "invalid_type" ? { code: issue.code, path, expected: issue.expected } : { code: issue.code, path };
 }
 
 export function triggerSourcePath(value: string, agentDir: string, workspace?: { dataDir: string; persistent: string }) {
@@ -174,14 +201,34 @@ async function compileTrigger(compiler: typeof ts, sourceFile: string, read: Tri
 
 async function readCases(entry: string, read: TriggerSourceReader): Promise<readonly TriggerCase[]> {
   const path = entry.replace(/\.[^.]+$/u, ".cases.json");
+  const invalid = (issues?: readonly TriggerCaseIssue[]) =>
+    new TriggerSourceError(`Could not read unique, valid saved cases in '${path}'.`, undefined, true, issues);
+  let text: string;
   try {
-    const cases = z.array(caseSchema).parse(JSON.parse(await read(path))) as TriggerCase[];
-    if (new Set(cases.map(item => item.name)).size !== cases.length) throw new Error();
-    return cases;
+    text = await read(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw new TriggerSourceError(`Could not read unique, valid saved cases in '${path}'.`, undefined, true);
+    throw invalid();
   }
+
+  let data: unknown;
+  try { data = JSON.parse(text); }
+  catch { throw invalid([invalidCasesJson(text)]); }
+
+  let checked: ReturnType<typeof casesSchema.safeParse>;
+  try { checked = casesSchema.safeParse(data); }
+  catch { throw invalid(); }
+  if (!checked.success) throw invalid(checked.error.issues.map(issue => caseSchemaIssue(data, issue)));
+
+  const names = new Set<string>();
+  const duplicates: TriggerCaseIssue[] = [];
+  for (const [index, { name }] of checked.data.entries()) {
+    if (names.has(name)) duplicates.push({ code: "duplicate_name", path: [index, "name"] });
+    names.add(name);
+  }
+  if (duplicates.length) throw invalid(duplicates);
+  // JSON.parse cannot produce explicit undefined values in the optional fields.
+  return checked.data as TriggerCase[];
 }
 
 export async function loadTriggerSource(agentDir: string, entry: string, read: TriggerSourceReader): Promise<TriggerSource> {

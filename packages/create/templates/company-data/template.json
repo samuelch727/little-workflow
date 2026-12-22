@@ -19,12 +19,13 @@
   "firstRun": [
     "npm test",
     "npm run dev",
-    "npm exec -- littledb checks apply agents/data-assistant",
-    "npm exec -- littledb api PATCH /v1/subjects/harness:data-assistant --data '{\"policy\":{\"gates\":{\"scores\":[\"right_answer\"]}}}'",
+    "npx littledb login --project \"$LITTLEDB_PROJECT\"",
+    "npx littledb gateway-keys create --label \"Company data\" --project \"$LITTLEDB_PROJECT\"",
+    "LITTLEDB_API_KEY=\"$LITTLEDB_CHECKS_KEY\" npx littledb checks apply agents/data-assistant --project \"$LITTLEDB_PROJECT\"",
     "npm run worker",
     "npm run practice"
   ],
   "verify": "npm test",
-  "practiceCost": null,
+  "practiceCost": { "usd": 0.11, "model": "DeepSeek Flash", "date": "2026-12-22" },
   "status": "ready"
 }

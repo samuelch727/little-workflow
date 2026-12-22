@@ -1,7 +1,9 @@
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { compilePinnedTriggerSource } from "../compiler.js";
+import { compilePinnedTriggerSource, TriggerSourceError } from "../compiler.js";
+import type { HarnessTriggerStore } from "./contract.js";
 import { hashTriggerSnapshot } from "./snapshot.js";
+import { createTriggerTools } from "./tools.js";
 
 const entry = "checks/stock.ts";
 const casesFile = "checks/stock.cases.json";
@@ -44,5 +46,41 @@ describe("offline retained trigger compilation", () => {
     expect(read).toHaveBeenCalledExactlyOnceWith(entry);
     const snapshot = hashTriggerSnapshot(entry, [{ path: entry, source }]);
     await expect(compilePinnedTriggerSource(ts, entry, snapshot, read)).rejects.toThrow("Could not read unique, valid saved cases");
+  });
+
+  const valid = { name: "sample", tools: [{ tool: "count", output: 2 }], expect: { fire: true, data: 2 } };
+  const source = "export default () => ({ fire: true });";
+  const snapshot = hashTriggerSnapshot(entry, [{ path: entry, source }]);
+  const compileCases = (text: string) => compilePinnedTriggerSource(ts, entry, snapshot,
+    async path => path === entry ? source : path === casesFile ? text : undefined);
+
+  it("retains structured schema issues without unknown keys, names or values", async () => {
+    const error = await compileCases(JSON.stringify([{ ...valid, name: "SYNTHETIC_NAME", tools: [{ tool: "count" }],
+      expect: { fire: "SYNTHETIC_SECRET", "/private/SYNTHETIC_PATH": "SYNTHETIC_VALUE" },
+    }])).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(TriggerSourceError);
+    expect(error).toMatchObject({ invalid: true, caseIssues: [
+      { code: "missing_value", path: [0, "tools", 0, "output"] },
+      { code: "invalid_type", path: [0, "expect", "fire"], expected: "boolean" },
+      { code: "unrecognized_keys", path: [0, "expect"] },
+    ] });
+    expect(JSON.stringify(error)).not.toContain("SYNTHETIC_");
+  });
+
+  it("retains a JSON line and duplicate locations and still accepts valid recordings", async () => {
+    await expect(compileCases('[\n  {"name":"SYNTHETIC_SECRET"},\n  }\n]'))
+      .rejects.toMatchObject({ caseIssues: [{ code: "invalid_json", line: 3, path: [] }] });
+    await expect(compileCases(JSON.stringify([valid, valid])))
+      .rejects.toMatchObject({ caseIssues: [{ code: "duplicate_name", path: [1, "name"] }] });
+    await expect(compileCases(JSON.stringify([valid]))).resolves.toMatchObject({ cases: [valid] });
+  });
+
+  it("explains the same optional case file and recording shape in both trigger tools", () => {
+    const tools = createTriggerTools({} as HarnessTriggerStore, false);
+    for (const { description } of [tools.set_trigger, tools.test_trigger]) {
+      expect(description).toContain("A cases file is optional.");
+      expect(description).toContain("one {tool, input?, output} per tool call, in call order");
+      expect(description).toContain("`expect` is {fire, data?, state?}");
+    }
   });
 });

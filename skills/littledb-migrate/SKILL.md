@@ -2,12 +2,12 @@
 name: littledb-migrate
 description: Use when moving an existing agent built on another framework or host onto LittleDB, or connecting it while keeping its current runtime.
 metadata:
-  version: "0.2.0-alpha.13"
+  version: "0.2.0-alpha.14"
 ---
 
 # Migrate an agent to LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.13`.
+This release: `@little-stack/littledb@0.2.0-alpha.14`.
 
 You are helping a person move an agent they already have onto LittleDB. Go one stage at a time. Each stage ends with a stop for the person or a check you run. Don't start the next stage until that stop or check is done.
 

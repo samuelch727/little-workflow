@@ -1,28 +1,47 @@
 ---
 title: Releases
-description: Package versions, release notes and migrations for alpha.13.
+description: Package versions, release notes and migrations for alpha.14.
 ---
 
-The `0.2.0-alpha.13` release covers Little Harness, Little Workflow, the LittleDB
+The `0.2.0-alpha.14` release covers Little Harness, Little Workflow, the LittleDB
 client and Little Stack Create. These packages use the npm `alpha` tag. The
 LittleDB client needs a LittleDB account. The LittleDB server is not open source.
 Little Compute remains unpublished.
 
 | Product | Package | Status | Command |
 | --- | --- | --- | --- |
-| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.13` on `alpha` | `little-harness` |
-| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.13` on `alpha` | `little` |
-| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.13` on `alpha` | `littledb` |
-| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.13` on `alpha` | `npm create @little-stack@alpha` |
+| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.14` on `alpha` | `little-harness` |
+| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.14` on `alpha` | `little` |
+| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.14` on `alpha` | `littledb` |
+| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.14` on `alpha` | `npm create @little-stack@alpha` |
 | Managed workspaces | Part of the LittleDB service | LittleDB account required | No standalone npm package |
 | [Little Compute](/docs/compute) | `@little-stack/compute` | Unpublished | No public install path |
 
 The SDKs require Node.js 22+ and AI SDK 7.
 
+## Alpha.14 changes and migrations
+
+Alpha.14 has no breaking changes. It fixes one Harness startup problem.
+
+- **Little Harness:** an app that bundles `@little-stack/harness/server` or
+  `@little-stack/harness/compiler` with esbuild starts again. Alpha.13 stopped
+  at startup with "Cannot find module './impl/format'". If you added
+  `mainFields` or kept `jsonc-parser` external to work around it, you can remove
+  that.
+
+The [alpha.14 changelog](https://github.com/samuelch727/little-workflow/blob/main/CHANGELOG.md#020-alpha14---2026-12-23)
+lists the changes.
+
 ## Alpha.13 changes and migrations
 
 Alpha.13 has no breaking changes.
 
+- **Known issue:** an app that bundles `@little-stack/harness/server` or
+  `@little-stack/harness/compiler` with esbuild's Node defaults stops at startup
+  with "Cannot find module './impl/format'". Set
+  `mainFields: ["module", "main"]` in esbuild, or keep `jsonc-parser` external.
+  The main `@little-stack/harness` entry and unbundled installs work. Fixed in
+  alpha.14.
 - **Little Stack Create:** the `company-data` template answers on a new project.
   It named a model that isn't on a new project's list. The `document-intake`
   and `company-data` templates set up with `littledb gateway-keys create`.
@@ -294,4 +313,4 @@ the client; installing the client does not install the LittleDB server.
 ## The `v0.1.0-alpha` URL segment
 
 The Harness and Workflow documentation keeps this historical URL segment so
-existing links work. The npm package version is `0.2.0-alpha.13`.
+existing links work. The npm package version is `0.2.0-alpha.14`.

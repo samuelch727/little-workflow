@@ -117,7 +117,26 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.14] - 2026-12-23
+
+### Little Harness
+
+- An app that bundles `@little-stack/harness/server` or
+  `@little-stack/harness/compiler` with esbuild starts again. Alpha.13 stopped
+  at startup with "Cannot find module './impl/format'". Harness now loads
+  `jsonc-parser` only when a trigger cases file has invalid JSON.
+
 ## [0.2.0-alpha.13] - 2026-12-22
+
+### Known issue
+
+- An app that bundles `@little-stack/harness/server` or
+  `@little-stack/harness/compiler` with esbuild's Node defaults stops at startup
+  with "Cannot find module './impl/format'". esbuild picks the UMD build of the
+  new `jsonc-parser` dependency. Set `mainFields: ["module", "main"]` or keep
+  `jsonc-parser` external. The main `@little-stack/harness` entry, and all
+  entries loaded from `node_modules` without bundling, are not affected.
+  Fixed in alpha.14.
 
 ### Little Stack Create
 

@@ -75,6 +75,21 @@ describe("offline retained trigger compilation", () => {
     await expect(compileCases(JSON.stringify([valid]))).resolves.toMatchObject({ cases: [valid] });
   });
 
+  it("still loads and reports invalid JSON when a bundle can't load the JSON parser", async () => {
+    vi.resetModules();
+    vi.doMock("jsonc-parser", () => { throw new Error("Cannot find module './impl/format'"); });
+    try {
+      const { compilePinnedTriggerSource: compile } = await import("../compiler.js");
+      const read = (cases: string) => async (path: string) => path === entry ? source : path === casesFile ? cases : undefined;
+      await expect(compile(ts, entry, snapshot, read(JSON.stringify([valid])))).resolves.toMatchObject({ cases: [valid] });
+      await expect(compile(ts, entry, snapshot, read("[")))
+        .rejects.toMatchObject({ invalid: true, caseIssues: [{ code: "invalid_json", path: [] }] });
+    } finally {
+      vi.doUnmock("jsonc-parser");
+      vi.resetModules();
+    }
+  });
+
   it("explains the same optional case file and recording shape in both trigger tools", () => {
     const tools = createTriggerTools({} as HarnessTriggerStore, false);
     for (const { description } of [tools.set_trigger, tools.test_trigger]) {

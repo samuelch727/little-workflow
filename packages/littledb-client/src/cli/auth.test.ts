@@ -307,8 +307,9 @@ test("--url, LITTLEDB_URL and a saved sign-in all come before hosted LittleDB", 
 });
 
 test("sign-in hints name the address only when it isn't hosted LittleDB", async () => {
-  for (const attempt of [config({}), config({ url: "https://app.littledb.dev" }), whoami(() => {})]) {
-    const error = await attempt.catch((error) => error);
+  const attempts = [() => config({}), () => config({ url: "https://app.littledb.dev" }), () => whoami(() => {})];
+  for (const attempt of attempts) {
+    const error = await attempt().catch((error) => error);
     expect(error.message).toContain("Not signed in. Run littledb login.");
   }
   await expect(config({ url })).rejects.toThrow(`Run littledb login --url ${url}.`);

@@ -1,7 +1,6 @@
 import { lstat, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, posix, resolve } from "node:path";
-import { visit } from "jsonc-parser";
 import type ts from "typescript";
 import { z } from "zod";
 import { checkContext, runTriggerCheck } from "./check.js";
@@ -49,9 +48,12 @@ export class TriggerSourceError extends Error {
   }
 }
 
-function invalidCasesJson(text: string): TriggerCaseIssue {
+async function invalidCasesJson(text: string): Promise<TriggerCaseIssue> {
   let line: number | undefined;
   try {
+    // Loaded only when needed: a bundler that picks the parser's UMD file leaves requires in it that fail
+    // when it loads, which would otherwise stop every import of this module.
+    const { visit } = await import("jsonc-parser");
     visit(text, { onError: (_error, _offset, _length, startLine) => { line ??= startLine + 1; } }, { disallowComments: true });
   } catch { /* The JSON error code still applies if a location is unavailable. */ }
   return { code: "invalid_json", path: [], ...(line === undefined ? {} : { line }) };
@@ -213,7 +215,7 @@ async function readCases(entry: string, read: TriggerSourceReader): Promise<read
 
   let data: unknown;
   try { data = JSON.parse(text); }
-  catch { throw invalid([invalidCasesJson(text)]); }
+  catch { throw invalid([await invalidCasesJson(text)]); }
 
   let checked: ReturnType<typeof casesSchema.safeParse>;
   try { checked = casesSchema.safeParse(data); }

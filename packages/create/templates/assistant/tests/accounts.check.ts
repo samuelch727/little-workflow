@@ -173,7 +173,7 @@ test("what the assistant watches for a person is paused while they are blocked",
   const block = (blocked: boolean) => call("PATCH", `/api/people/${lea.id}`, { cookie: admin, body: { blocked } });
 
   assert.equal((await block(true)).status, 200);
-  assert.deepEqual(seen.splice(0), ["GET ", "GET ?cursor=over", "POST /stock/pause", "POST /dealers/pause", "POST /gone/pause"]);
+  assert.deepEqual(seen.splice(0).sort(), ["GET ", "GET ?cursor=over", "POST /dealers/pause", "POST /gone/pause", "POST /stock/pause"]);
   assert.equal((await block(false)).status, 200);
   assert.deepEqual(seen.splice(0).sort(), ["POST /dealers/resume", "POST /gone/resume", "POST /stock/resume"], "the person's own pause stays");
 

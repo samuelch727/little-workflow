@@ -30,7 +30,7 @@ export function Row({ entry, chat, newest, onAsk }: { entry: Entry; chat: string
       const watch = from && state.watches.find(({ id }) => id === from.id);
       return <Message><MessageContent>
         {from && <MessageHeader className="gap-2 px-0 font-normal">
-          <EyeIcon className="size-4 shrink-0" /><span className="truncate">{watch?.description ?? "Something you asked for"}</span>
+          <EyeIcon className="size-4 shrink-0" /><span className="truncate">{watch?.description ?? from.title ?? "Something you asked for"}</span>
           {from.at && <time dateTime={from.at} className="shrink-0">{timeWords(from.at)}</time>}
         </MessageHeader>}
         <Markdown>{text}</Markdown>

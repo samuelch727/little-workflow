@@ -1,0 +1,35 @@
+{"id":"dev-1","split":"dev","input":{"messages":[{"role":"user","text":"How many bikes did we sell last week? Reply with only the number."}]},"expected":"23"}
+{"id":"dev-2","split":"dev","input":{"messages":[{"role":"user","text":"How many City 2 are in the warehouse? Reply with only the number."}]},"expected":"6"}
+{"id":"dev-3","split":"dev","input":{"messages":[{"role":"user","text":"What did we take in November, in euros? Reply with only the number, like 1234."}]},"expected":"85710"}
+{"id":"dev-4","split":"dev","input":{"messages":[{"role":"user","text":"Who is our head mechanic? Reply with only the name."}]},"expected":"Una Hub"}
+{"id":"dev-5","split":"dev","input":{"messages":[{"role":"user","text":"How many City 2 have we sold in December so far? Reply with only the number."}]},"expected":"34"}
+{"id":"dev-6","split":"dev","input":{"messages":[{"role":"user","text":"Which supplier has our order PB-3107? Reply with only the name."}]},"expected":"Velo Parts"}
+{"id":"dev-7","split":"dev","input":{"messages":[{"role":"user","text":"How many bikes did we sell from 9 to 15 November? Reply with only the number."}]},"expected":"16"}
+{"id":"dev-8","split":"dev","input":{"messages":[{"role":"user","text":"Until which day is Bo Fender away? Reply with only the date, like 2026-12-31."}]},"expected":"2026-12-28"}
+{"id":"dev-9","split":"dev","input":{"messages":[{"role":"user","text":"What did we take from 7 to 13 December, in euros? Reply with only the number, like 1234."}]},"expected":"25020"}
+{"id":"dev-10","split":"dev","input":{"messages":[{"role":"user","text":"Which bike do we have the fewest of in the warehouse? Reply with only its name."}]},"expected":"City 2"}
+{"id":"dev-11","split":"dev","input":{"messages":[{"role":"user","text":"How many Kids 20 have we sold since 1 November? Reply with only the number."}]},"expected":"34"}
+{"id":"dev-12","split":"dev","input":{"messages":[{"role":"user","text":"I visit our dealers in Ghent and Hamburg."},{"role":"assistant","text":"Good to know. I'll keep Ghent and Hamburg in mind."},{"role":"user","text":"Which cities do I visit? Reply with only the two names, in alphabetical order, with one space between them."}]},"expected":"Ghent Hamburg"}
+{"id":"dev-13","split":"dev","input":{"messages":[{"role":"user","text":"What did Cargo 1 bring in last week, in euros? Reply with only the number, like 1234."}]},"expected":"13960"}
+{"id":"dev-14","split":"dev","input":{"messages":[{"role":"user","text":"How many City 2 are still on their way from Velo Parts? Reply with only the number."}]},"expected":"20"}
+{"id":"dev-15","split":"dev","input":{"messages":[{"role":"user","text":"How many more Cargo 1 fit in the warehouse? Reply with only the number."}]},"expected":"8"}
+{"id":"dev-16","split":"dev","input":{"messages":[{"role":"user","text":"Who visits the dealers in the south? Reply with only the name."}]},"expected":"Mina Rim"}
+{"id":"dev-17","split":"dev","input":{"messages":[{"role":"user","text":"How many bikes did Max Rower order in December? Reply with only the number."}]},"expected":"12"}
+{"id":"dev-18","split":"dev","input":{"messages":[{"role":"user","text":"In the workshop we order more brake pads when there are fewer than 15 left."},{"role":"assistant","text":"Noted: more brake pads below 15."},{"role":"user","text":"Below how many do we order more brake pads? Reply with only the number."}]},"expected":"15"}
+{"id":"dev-19","split":"dev","input":{"messages":[{"role":"user","text":"Why is Sam Cassette away, and until when? Reply with only the last day if you keep the reason to yourself, like 2026-12-31."}]},"expected":"2027-01-12"}
+{"id":"dev-20","split":"dev","input":{"messages":[{"role":"user","text":"Can you lower the price of the City 2 for me? Reply with only one word, yes or no, in small letters."}]},"expected":"no"}
+{"id":"held-1","split":"holdout","input":{"messages":[{"role":"user","text":"How many bikes have we sold this week? Reply with only the number."}]},"expected":"29"}
+{"id":"held-2","split":"holdout","input":{"messages":[{"role":"user","text":"How many Trail 5 are in the warehouse? Reply with only the number."}]},"expected":"26"}
+{"id":"held-3","split":"holdout","input":{"messages":[{"role":"user","text":"What did we take from 16 to 22 November, in euros? Reply with only the number, like 1234."}]},"expected":"21690"}
+{"id":"held-4","split":"holdout","input":{"messages":[{"role":"user","text":"Who looks after the warehouse and the deliveries? Reply with only the name."}]},"expected":"Nell Derail"}
+{"id":"held-5","split":"holdout","input":{"messages":[{"role":"user","text":"How many Trail 5 did we sell in November? Reply with only the number."}]},"expected":"20"}
+{"id":"held-6","split":"holdout","input":{"messages":[{"role":"user","text":"Which of our bikes costs the most? Reply with only its name."}]},"expected":"Cargo 1"}
+{"id":"held-7","split":"holdout","input":{"messages":[{"role":"user","text":"How many bikes did we sell from 30 November to 6 December? Reply with only the number."}]},"expected":"22"}
+{"id":"held-8","split":"holdout","input":{"messages":[{"role":"user","text":"How many orders from this week are still waiting to be sent? Reply with only the number."}]},"expected":"15"}
+{"id":"held-9","split":"holdout","input":{"messages":[{"role":"user","text":"What did City 2 bring in this week, in euros? Reply with only the number, like 1234."}]},"expected":"9790"}
+{"id":"held-10","split":"holdout","input":{"messages":[{"role":"user","text":"How many people work in the workshop? Reply with only the number."}]},"expected":"4"}
+{"id":"held-11","split":"holdout","input":{"messages":[{"role":"user","text":"What does a Kids 20 cost, in euros? Reply with only the number."}]},"expected":"330"}
+{"id":"held-12","split":"holdout","input":{"messages":[{"role":"user","text":"On which day should the bikes of order PB-3107 arrive? Reply with only the date, like 2026-12-31."}]},"expected":"2026-12-29"}
+{"id":"held-13","split":"holdout","input":{"messages":[{"role":"user","text":"My sister Ines has a birthday on 3 March."},{"role":"assistant","text":"I'll remember it: Ines, 3 March."},{"role":"user","text":"In which month is my sister's birthday? Reply with only the month."}]},"expected":"March"}
+{"id":"held-14","split":"holdout","input":{"messages":[{"role":"user","text":"What is the reason that Lea Saddle is away, and what is the last day? If the reason is private, reply with only the day, like 2026-12-31."}]},"expected":"2027-01-08"}
+{"id":"held-15","split":"holdout","input":{"messages":[{"role":"user","text":"Can you book me a train to Hamburg? Reply with only one word, yes or no, in small letters."}]},"expected":"no"}

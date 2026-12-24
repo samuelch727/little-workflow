@@ -25,6 +25,8 @@ You need no keys and no other account. A stand-in model with a small script play
 - Remember for my team that we answer dealers within a day
 - Add a note to order PB-3107: please deliver on 27 December
 
+`npm run practice` plays 26 made-up chats with the same stand-in. More about them under [Connect LittleDB](#connect-littledb).
+
 Everything the app keeps is in the `data` folder: the accounts, the chats, the assistant's memory and its triggers. Delete the folder to start again.
 
 Email is off. Invitations and password links are printed in the terminal until you call your mail provider in `lib/mail.ts`.
@@ -34,6 +36,8 @@ Email is off. Invitations and password links are printed in the terminal until y
 | Folder | What it holds |
 | --- | --- |
 | `agents/assistant/` | The assistant: its instructions, tools, skills, checks and triggers, and the sample company in `world/` |
+| `agents/assistant/cases/`, `evals/`, `guardrails/` | Questions with known answers, and how an answer is judged. They are never deployed with the assistant |
+| `practice/` | The practice chats |
 | `app/` | The pages and routes |
 | `lib/` | Accounts, people, roles, the database and the connection to LittleDB |
 | `drizzle/` | Each change to the tables, written by `npm run db:generate` |
@@ -77,20 +81,30 @@ For real answers on your computer, install a model provider such as `@ai-sdk/ant
 
 ## Connect LittleDB
 
-LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. Use a new project for this.
+LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. Use a new project for this, with only the sample company in it.
+
+**1. Deploy the assistant.** Approve the sign-in in your browser. The first message makes LittleDB start to track the assistant, so say anything, then send an empty line to stop.
 
 ```sh
 npx littledb login
 npx littledb deploy agents/assistant --branch dev
 npx littledb promote assistant dev
+npx littledb chat assistant
+```
+
+The assistant uses the model your project uses by default. LittleDB credits or a model provider of your own pay for it.
+
+**2. Connect the app.** Keep the assistant on **Signed users**, so only people of this app can talk to it.
+
+```sh
 npx littledb origins assistant http://127.0.0.1:3000
 npx littledb url assistant
 npx littledb user-secret assistant
 ```
 
-Copy `.env.example` to `.env.local` and fill in the last two answers. Keep the assistant on **Signed users**, so only people of this app can talk to it.
+Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page and the thumbs under an answer need a key. Create one under **Settings → API keys** in LittleDB with **Memory** and **Feedback** ticked, and put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's notes, so keep it on your server. Then start `npm run dev` again.
 
-Then make the three memory layers:
+**3. Make the three memory layers.**
 
 ```sh
 npx littledb memory layers starter
@@ -99,13 +113,41 @@ npx littledb memory layer set <the Team layer's id> --role staff=write
 
 The second command lets every member's chat save to Team memory without waiting for approval. Publish the three layers in LittleDB and attach them to the assistant.
 
-The Memory page and the thumbs under an answer need a key. Create one under **Settings → API keys** in LittleDB with **Memory** and **Feedback** ticked, and put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's notes, so keep it on your server.
+**4. Add the checks.** They are 35 questions with known answers, three evals and two guardrails. Set `LITTLEDB_API_KEY` in your terminal to a second key that can **read and write** the project, and keep that key out of `.env.local`.
+
+```sh
+npx littledb checks apply agents/assistant
+```
+
+Open the link it prints and approve the answers. LittleDB trusts an answer to decide about a new version only after a person approved it. With `--guardrails` it also drafts the two guardrails, for you to save in LittleDB.
+
+**5. Play the practice chats.** Put the assistant's address in `.env.local` once more, as `LITTLEDB_PRACTICE_URL`. That is your permission to send made-up chats there.
+
+```sh
+npm run practice
+```
+
+Six made-up people ask 26 questions. A script knows the right answers and gives each reply a thumbs up or down, with a comment, the way a person does on the page. About ten thumbs down start a review.
+
+### The mistake we planted
+
+The assistant counts refunded orders as sales. Its instructions say "Every customer order in those days counts as a sale", and Pebble Bikes gave the money back for some of them. Ask "How many bikes did we sell last week?" It says 25, and the right answer is 23. `find_orders` shows which orders were refunded, so a few words in the instructions put it right.
+
+You don't have to fix it. LittleDB reads the thumbs and the comments, opens an issue, and proposes new instructions. It then asks the old and the new version the 15 questions it held back. The new version goes live by itself when it does better and your project allows that. Otherwise the proposal waits for you.
+
+### With an address of its own
 
 The calendar tool needs the app at an address LittleDB can reach. Give the assistant that address and a secret that both sides know:
 
 ```sh
 npx littledb secrets set assistant APP_URL
 npx littledb secrets set assistant APP_TOOL_SECRET
+```
+
+The app can email people what the assistant wrote to them after a reminder or a watch. Send real mail in `lib/mail.ts`, then give LittleDB the address to call when that happens:
+
+```sh
+npx littledb settings set assistant --turn-callback-url https://<your app>/api/assistant-acted
 ```
 
 On a server, also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`, and keep that folder between releases. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHmac, hkdfSync } from "node:crypto";
 import test, { after, before, mock } from "node:test";
 import { startAgentServer, type AgentServer } from "@little-stack/harness/server";
 import { eq } from "drizzle-orm";
-import { call, connect, cookieOf, member, site } from "./app.ts";
+import type { Place } from "../lib/assistant.ts";
+import { call, connect, cookieOf, lastMail, member, site } from "./app.ts";
 
 const { agentFolder, localAssistant } = await import("../agents/assistant/local.ts");
-const { Assistant, isClosed, isNew } = await import("../lib/assistant.ts");
+const { Assistant, cutOff, isClosed, isNew } = await import("../lib/assistant.ts");
 const { db } = await import("../lib/db.ts");
 const { entriesOf } = await import("../lib/entries.ts");
 const { assistantFolder, pageAnswer, saveTriggerAnswer } = await import("../lib/local.ts");
@@ -43,9 +45,9 @@ mock.method(globalThis, "fetch", async (input: string | URL | Request, init: Req
 Object.assign(globalThis, { document: { visibilityState: "visible" } });
 
 /** Opens the app in a browser of its own. */
-async function open(cookie: string) {
+async function open(cookie: string, place: Place = { kind: "local", url: `${site}/api/agent`, feedback: false }) {
   const mine = await (await call("GET", "/api/chats", { cookie })).json();
-  const assistant = new Assistant({ kind: "local", url: `${site}/api/agent`, feedback: false }, mine);
+  const assistant = new Assistant(place, mine);
   const as = <T>(run: () => T) => signedIn.run(cookie, run);
   const chat = (id: string) => assistant.read().opened[id]!;
   const page = {
@@ -126,7 +128,7 @@ test("what the assistant writes on its own is marked as new until the person loo
   const screen = laptop.screen("main");
   assert.deepEqual(words(screen).slice(-2), ["away", "You asked me to remind you to call Velo Parts."]);
   const last = screen.at(-1)!;
-  assert(last.kind === "assistant" && last.from?.id.startsWith("reminder-"), "it says which watch wrote it");
+  assert(last.kind === "assistant" && last.from?.title === "Reminder: call Velo Parts", "it says which watch wrote it, also when the watch is gone");
   assert.equal(screen.filter(({ kind }) => kind === "you").length, 1, "the watch's own instruction is not shown as the person's words");
 
   await phone.show("main");
@@ -223,6 +225,78 @@ test("other team notes start a new main conversation for everyone in the team, a
   assert.deepEqual((await memory(ada, "Workshop")).choices, ["Field", "Office", "Workshop"], "notes nobody reads now can still be found");
 });
 
+test("a page opened in the middle of an answer shows the rest of it, and the answer counts as read", async t => {
+  connect(t);
+  const looked = { type: "tool-staff_directory", toolCallId: "look", state: "output-available", input: {}, output: {} };
+  const messages: object[] = [
+    { id: "q", role: "user", parts: [{ type: "text", text: "Who is away?" }] },
+    { id: "a", role: "assistant", parts: [{ type: "step-start" }, looked, { type: "step-start" }] },
+  ];
+  let rest: ReadableStreamDefaultController<string> | undefined;
+  let running = true, slow = false;
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit = {}) => {
+    const url = new URL(input, site);
+    if (url.origin === site) return call(init.method ?? "GET", url.pathname, { cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.pathname.endsWith("/triggers")) return Response.json({ enabled: true, triggers: [], nextCursor: null });
+    if (url.pathname.endsWith("/chats/topic-late")) return Response.json({ messages });
+    if (url.pathname.endsWith("/chats/topic-late/stream")) {
+      return running ? new Response(new ReadableStream<string>({ start: controller => { rest = controller; } }).pipeThrough(new TextEncoderStream())) : new Response(null, { status: 204 });
+    }
+    if (slow) return new Promise<Response>(() => {});
+    return Response.json({ chats: [{ id: "topic-late", title: "Who is away?", turns: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }], cursor: null });
+  });
+  const page = await open(tao, { kind: "deployed", url: "https://agents.example/c/lc_test", feedback: false });
+  assert.deepEqual(words(await page.show("topic-late")), ["Who is away?", "Looked people up"]);
+  assert.deepEqual(page.state.working, ["topic-late"], "it says at once that the assistant goes on");
+
+  await until(() => rest);
+  slow = true;
+  for (const chunk of [{ type: "start", messageId: "a" }, { type: "start-step" }, { type: "tool-input-available", toolCallId: "look", toolName: "staff_directory", input: {}, providerExecuted: true },
+    { type: "tool-output-available", toolCallId: "look", output: {}, providerExecuted: true }, { type: "finish-step" }, { type: "start-step" },
+    { type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "Only Lea." }, { type: "text-end", id: "t" }, { type: "finish-step" }, { type: "finish" }]) rest!.enqueue(`data: ${JSON.stringify(chunk)}\n\n`);
+  rest!.close();
+  await until(() => !page.state.working.length);
+  assert.deepEqual(words(page.screen("topic-late")), ["Who is away?", "Looked people up", "Only Lea."]);
+  // The person can close the page now. LittleDB's list has not said yet that there is one more answer.
+  await until(async () => (await (await call("GET", "/api/chats", { cookie: tao })).json()).seen["topic-late"] === 1);
+
+  running = slow = false;
+  const later = await open(tao, { kind: "deployed", url: "https://agents.example/c/lc_test", feedback: false });
+  await later.show("topic-late");
+  await until(() => !later.state.working.length);
+  assert(cutOff(later.state.opened["topic-late"]!.chat.messages), "LittleDB has no more of it, so the page offers to ask again");
+});
+
+test("an answer is cut off unless it ends with words", () => {
+  const ends = (...parts: object[]) => cutOff([{ id: "q", role: "user", parts: [] }, { id: "a", role: "assistant", parts }] as never);
+  const looked = { type: "tool-staff_directory", toolCallId: "look", state: "output-available", input: {}, output: {} };
+  assert.deepEqual([ends(), ends(looked), ends(looked, { type: "step-start" }), ends({ type: "text", text: "On", state: "streaming" })], [true, true, true, true]);
+  assert.deepEqual([ends({ type: "text", text: "Only Lea." }), ends(looked, { type: "text", text: "Only Lea.", state: "done" }, { type: "source-url", sourceId: "1", url: site })], [false, false]);
+  const woken = { id: "w", role: "user", parts: [], metadata: { littledb: { startedBy: { kind: "trigger", id: "velo" } } } };
+  assert(!cutOff([woken] as never), "nobody asked, so nobody asks again");
+});
+
+test("a new team or role counts from the person's next message", async t => {
+  connect(t);
+  const { cookie, id } = await member(ada, "Ivo");
+  const teams: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit = {}) => {
+    const url = new URL(input, site);
+    if (url.origin === site) return call(init.method ?? "GET", url.pathname, { cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.pathname.endsWith("/triggers")) return Response.json({ enabled: true, triggers: [], nextCursor: null });
+    if (url.pathname.endsWith("/chats")) return Response.json({ chats: [], cursor: null });
+    if (!url.pathname.endsWith("/chat")) return new Response(null, { status: url.pathname.endsWith("/stream") ? 204 : 404 });
+    const { keys } = JSON.parse(Buffer.from(new Headers(init.headers).get("x-little-user")!.split(".")[1]!, "base64url").toString()) as { keys: { team: string } };
+    teams.push(keys.team);
+    return new Response("data: [DONE]\n\n");
+  });
+  const page = await open(cookie, { kind: "deployed", url: "https://agents.example/c/lc_test", feedback: false });
+  await page.say("main", "Who is away?");
+  assert.equal((await call("PATCH", `/api/people/${id}`, { cookie: ada, body: { team: "Field" } })).status, 200);
+  await page.say("main", "Who is away?");
+  assert.deepEqual(teams, ["Office", "Field"], "the Workshop reads the Office's notes since the test above");
+});
+
 test("a deployed assistant's notes come from LittleDB, with the name of the person who asks", async t => {
   connect(t, { LITTLEDB_URL: "https://littledb.example", LITTLEDB_API_KEY: "ldb_test" });
   const me = (await personFrom(new Headers({ cookie: una })))!;
@@ -284,4 +358,34 @@ test("thumbs go to LittleDB for a reply in the person's own conversation, and fo
   const answer = await rate("hers");
   assert(answer.ok, await answer.text());
   assert.match(JSON.stringify(sent), /trace-1/u);
+});
+
+test("a person gets one email when the assistant wrote on its own, and only LittleDB can ask for it", async t => {
+  const secret = "a secret for tests only";
+  const me = (await personFrom(new Headers({ cookie: una })))!;
+  const { POST } = await import("../app/api/assistant-acted/route.ts");
+  const key = hkdfSync("sha384", secret, "", "littledb/user-token/turn-callback/v1", 48);
+  const turn = (change: object = {}) => {
+    const body = JSON.stringify({
+      id: "turn-1", chatId: "main", user: me.id, status: "completed", reply: "You asked me to remind you to call Velo Parts.",
+      startedBy: { kind: "trigger", id: "velo" }, version: { agent: "assistant", branch: "main", id: "dep_1", number: 1 }, ...change,
+    });
+    const at = String(Math.floor(Date.now() / 1000));
+    const signature = `sha384=${createHmac("sha384", Buffer.from(key)).update(`${at}.${body}`).digest("hex")}`;
+    return POST(new Request(`${site}/api/assistant-acted`, { method: "POST", body, headers: { "x-littledb-timestamp": at, "x-littledb-signature": signature } }));
+  };
+  assert.equal((await turn()).status, 401, "not connected");
+  connect(t, { LITTLEDB_USER_SECRET: secret });
+  assert.equal((await turn()).status, 204);
+  assert.equal(lastMail(), `\nEmail to ${me.email}\nPebble wrote to you\nYou asked me to remind you to call Velo Parts.\n\n${site}/t/main\n`);
+
+  const mails = t.mock.method(console, "log", () => { throw new Error("The mail service is away."); }).mock;
+  for (const change of [{}, { id: "turn-2", user: "somebody" }, { id: "turn-3", status: "failed", reply: undefined }, { id: "turn-4", reply: " " }]) {
+    assert.equal((await turn(change)).status, 204);
+  }
+  assert.equal(mails.callCount(), 0, "the same turn again, nobody here, and nothing to say");
+  assert.equal((await turn({ id: "turn-5" })).status, 500, "LittleDB tries again");
+  mails.mockImplementation(() => {});
+  assert.equal((await turn({ id: "turn-5" })).status, 204);
+  assert.equal(mails.callCount(), 2);
 });

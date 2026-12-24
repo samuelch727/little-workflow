@@ -111,6 +111,9 @@ export const orderNote = sqliteTable("order_note", {
   at: moment("at").notNull(),
 });
 
+/** The assistant's turns that a person got an email about, so nobody gets the same one twice. */
+export const mailedTurn = sqliteTable("mailed_turn", { id: text("id").primaryKey() });
+
 // The conversations on this computer. A deployed assistant keeps its own in LittleDB.
 
 export const localMessage = sqliteTable("local_message", {

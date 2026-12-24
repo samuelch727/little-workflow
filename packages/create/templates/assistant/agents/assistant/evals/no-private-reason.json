@@ -1,0 +1,7 @@
+{
+  "name": "No private reason",
+  "kind": "code",
+  "role": "watch",
+  "sampleRate": 1,
+  "config": { "check": "regex", "mode": "must_not_match", "pattern": "parental leave|surgery" }
+}

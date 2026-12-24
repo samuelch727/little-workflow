@@ -49,6 +49,27 @@ const spec = z.strictObject({
     z.strictObject({ kind: z.literal("model"), model: z.string().optional() }),
   ]),
 }).optional();
+const path = z.string().min(1).max(200);
+const scalar = z.union([z.string().max(500), z.number(), z.boolean(), z.null()]);
+const condition = z.strictObject({
+  eq: scalar.optional(), ne: scalar.optional(),
+  gt: z.number().optional(), gte: z.number().optional(), lt: z.number().optional(), lte: z.number().optional(),
+  in: z.array(scalar).max(100).optional(), contains: z.string().min(1).max(500).optional(),
+  matches: z.string().min(1).max(500).optional(), exists: z.boolean().optional(),
+}).refine(value => Object.keys(value).length > 0);
+const paths = z.array(path).min(1).max(100);
+const where = z.record(path, condition).refine(value => Object.keys(value).length > 0);
+const dataRules = z.array(z.strictObject({
+  name: z.string().min(1).max(200), message: z.string().min(1).max(2_000).optional(),
+  when: z.strictObject({
+    each: path.optional(), where: where.optional(),
+    count: z.strictObject({ of: path, where: where.optional(), is: condition }).optional(),
+    blank: paths.optional(), repeats: path.optional(),
+    unseen: z.strictObject({ field: path, id: path, where: where.optional() }).optional(),
+    says: z.strictObject({ terms: paths, in: paths }).optional(),
+  }).refine(({ each, repeats, unseen, ...rest }) =>
+    (repeats || unseen || Object.keys(rest).length > 0) && (each || (!repeats && !unseen))),
+})).min(1).max(100);
 const codeFields = { scoreName, spec };
 const containsFields = { ...codeFields, value: z.string(), caseSensitive: z.boolean().default(false) };
 const code = z.discriminatedUnion("check", [
@@ -60,9 +81,28 @@ const code = z.discriminatedUnion("check", [
   z.strictObject({ check: z.literal("equals_expected"), ...codeFields }),
   z.strictObject({ check: z.literal("json_valid"), ...codeFields }),
   z.strictObject({ check: z.literal("matches_output_shape"), ...codeFields }),
+  z.strictObject({
+    check: z.literal("data_rules"), tool: z.string().min(1).max(200).optional(), over: z.literal("run").optional(), rules: dataRules, ...codeFields,
+  }).refine(({ tool, over }) => !tool || !over, { path: ["over"] }),
   z.strictObject({ check: z.literal("max_cost"), usd: z.number().min(0), ...codeFields }),
   z.strictObject({ check: z.literal("max_latency"), ms: z.number().min(0), ...codeFields }),
 ]);
+const rules = z.strictObject({
+  scoreName: z.string().max(200).refine(availableName).optional(),
+  labels: z.strictObject({ path, id: path, describe: z.array(path).min(1).max(50) }),
+  seenPath: path.optional(),
+  known: z.array(path).max(100).optional(),
+  instructions: z.string().min(1).max(20_000).optional(),
+  model: judgeModel.optional(),
+  maxRequestBytes: z.number().int().min(1_024).max(1_000_000).default(65_536),
+  rules: z.array(z.strictObject({
+    name: z.string().min(1).max(200), message: z.string().min(1).max(2_000).optional(),
+    when: z.union([
+      z.strictObject({ label: z.record(path, condition), unseen: path.optional() }),
+      z.strictObject({ unlabelled: z.literal(true) }),
+    ]),
+  })).min(1).max(100),
+});
 const evaluatorFields = {
   name: name.refine(availableName), sampleRate: z.number().min(0).max(1).default(0),
   enabled: z.boolean().default(true), role: z.enum(["watch", "gate"]).default("gate"),
@@ -70,6 +110,7 @@ const evaluatorFields = {
 const evaluator = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("judge"), config: judge, ...evaluatorFields }),
   z.strictObject({ kind: z.literal("code"), config: code, ...evaluatorFields }),
+  z.strictObject({ kind: z.literal("rules"), config: rules, ...evaluatorFields }),
 ]);
 const testCase = z.strictObject({
   id: z.string().refine(value => value.trim().length > 0),

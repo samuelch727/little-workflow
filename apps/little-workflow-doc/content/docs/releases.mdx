@@ -1,23 +1,43 @@
 ---
 title: Releases
-description: Package versions, release notes and migrations for alpha.19.
+description: Package versions, release notes and migrations for alpha.20.
 ---
 
-The `0.2.0-alpha.19` release covers Little Harness, Little Workflow, the LittleDB
+The `0.2.0-alpha.20` release covers Little Harness, Little Workflow, the LittleDB
 client and Little Stack Create. These packages use the npm `alpha` tag. The
 LittleDB client needs a LittleDB account. The LittleDB server is not open source.
 Little Compute remains unpublished.
 
 | Product | Package | Status | Command |
 | --- | --- | --- | --- |
-| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.19` on `alpha` | `little-harness` |
-| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.19` on `alpha` | `little` |
-| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.19` on `alpha` | `littledb` |
-| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.19` on `alpha` | `npm create @little-stack@alpha` |
+| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.20` on `alpha` | `little-harness` |
+| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.20` on `alpha` | `little` |
+| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.20` on `alpha` | `littledb` |
+| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.20` on `alpha` | `npm create @little-stack@alpha` |
 | Managed workspaces | Part of the LittleDB service | LittleDB account required | No standalone npm package |
 | [Little Compute](/docs/compute) | `@little-stack/compute` | Unpublished | No public install path |
 
 The SDKs require Node.js 22+ and AI SDK 7.
+
+## Alpha.20 changes and migrations
+
+Alpha.20 has no breaking changes.
+
+- **LittleDB CLI:** `littledb memory layers` lists a project's memory layers,
+  `memory layer publish` publishes a draft, and `memory layer attach` and
+  `detach` choose the layers an agent uses. `littledb login --key` works without
+  `--project`, and refused memory commands say why. `checks data` tests a JSON
+  file against a `data_rules` check, and `checks apply` reads rules evals from
+  `evals/<slug>.json`.
+- **Little Stack Create:** the `company-data` template runs on
+  `openai/gpt-6.2-sol`, the model new LittleDB projects start on. In a terminal,
+  `npm create @little-stack@alpha` shows a short plan before it applies changes.
+- **Little Harness:** a turn that goes on after a restart still knows its
+  background shell commands, and a managed host's authority checks may take as
+  long as the turn has left.
+
+The [alpha.20 changelog](https://github.com/samuelch727/little-workflow/blob/main/CHANGELOG.md#020-alpha20---2026-12-24)
+lists the changes.
 
 ## Alpha.19 changes and migrations
 
@@ -401,4 +421,4 @@ the client; installing the client does not install the LittleDB server.
 ## The `v0.1.0-alpha` URL segment
 
 The Harness and Workflow documentation keeps this historical URL segment so
-existing links work. The npm package version is `0.2.0-alpha.19`.
+existing links work. The npm package version is `0.2.0-alpha.20`.

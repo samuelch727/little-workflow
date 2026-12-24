@@ -111,7 +111,30 @@ const publicErrors: readonly { status: number; code: string; message: string; co
   { status: 401, code: "invalid_api_key", message: "Management key is invalid, expired or revoked." },
   { status: 403, code: "forbidden", message: "This needs an admin." },
   { status: 403, code: "forbidden", message: browserOnly },
+  {
+    status: 403, code: "forbidden", message: "This needs the project:admin permission.",
+    copy: "This needs a project admin, or an organization key with manage scope. An admin can also do it in LittleDB in the browser.",
+  },
+  { status: 400, code: "bad_request", message: "Say who may read and write this shared layer with access." },
   { status: 409, code: "conflict", message: "Respond to pending actions in the app first." },
+  { status: 403, code: "forbidden", message: "Only admins can open this layer." },
+  {
+    status: 403, code: "forbidden", message: "Open the person's memory to see its files.",
+    copy: "This layer keeps separate memory for each person. Use littledb memory people open <user> --layer <layer>.",
+  },
+  {
+    status: 400, code: "bad_request", message: "This layer has one copy for each set of key values. Say which one with keys.",
+    copy: "This layer has one copy for each set of key values. Pass --key name=value for each of its keys.",
+  },
+  {
+    status: 400, code: "bad_request", message: "Say what belongs in the layer and what does not before publishing it.",
+    copy: "Say what belongs in the layer and what does not before publishing it: " +
+      `littledb api PATCH /v1/memory/layers/<layer> --data '{"belongs":"...","notFor":"..."}'.`,
+  },
+  { status: 409, code: "conflict", message: "Only a draft memory layer can be published." },
+  { status: 400, code: "bad_request", message: "An agent can attach at most eight memory layers." },
+  { status: 409, code: "conflict", message: "An archived agent cannot attach memory layers." },
+  { status: 409, code: "conflict", message: "System agents and the LittleDB reviewer cannot attach memory layers." },
   ...["read", "write", "ingest", "feedback", "admin"].map((scope) => ({
     status: 403, code: "forbidden", message: `This needs the "${scope}" permission.`,
   })),

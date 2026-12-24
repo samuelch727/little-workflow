@@ -1,19 +1,19 @@
 ---
 title: Evals
-description: Evals score what your agent says. Create an AI judge or a code check, choose watch-only or gate, set how many live runs it scores, find its scores on a run, and add controls. LittleDB account required.
+description: Evals score what your agent says. Create an AI judge, a code check or a rules eval, choose watch-only or gate, set how many live runs it scores, find its scores on a run, and add controls. LittleDB account required.
 ---
 
 <Callout title="LittleDB account required" type="warn">
   LittleDB needs an account; the server is not open source. Little Harness and Little Workflow work without it.
 </Callout>
 
-**Evals measure; guardrails forbid.** An eval is an AI judge or a code check that scores runs (pass or fail, or on a scale). A low score is recorded. It never stops a run, and it decides nothing unless you make the eval a gate. Once it is a gate, the improvement loop uses its scores to compare a new version with the live one before the change goes live, and the release watch can roll a version back when those scores drop after it goes live.
+**Evals measure; guardrails forbid.** An eval is an AI judge, a code check or a rules eval that scores runs (pass or fail, or on a scale). A low score is recorded. It never stops a run, and it decides nothing unless you make the eval a gate. Once it is a gate, the improvement loop uses its scores to compare a new version with the live one before the change goes live, and the release watch can roll a version back when those scores drop after it goes live.
 
 A [guardrail](/docs/littledb/guardrails) is a rule in your words, with exact checks, that limits what LittleDB may change when it improves your agent. A change that breaks an active guardrail never goes live. Neither an eval nor a guardrail stops your agent's own actions while it runs.
 
 ## Create an eval
 
-Both examples use a fictional field guide agent. To create either eval through the API, send its JSON body to `POST /v1/evaluators` with a project API key that has the `write` scope. Set `subject` to an existing agent or workflow, or leave it out to apply the eval to the whole project.
+The examples use a fictional field guide agent. To create one through the API, send its JSON body to `POST /v1/evaluators` with a project API key that has the `write` scope. Set `subject` to an existing agent or workflow, or leave it out to apply the eval to the whole project.
 
 ### AI judge
 
@@ -53,6 +53,100 @@ A code check applies an exact rule. This one passes when the reply contains `Fie
 }
 ```
 
+### Rules
+
+A rules eval checks what a reply says against a list that travels with each run, such as the entries of a field guide. A model lists the facts the reply states and matches each one to an entry of the list. Code then applies your rules to that list. The model never sees the rules.
+
+This one fails a reply that gives a location the guide keeps private, or that states a fact no entry holds. Each run must record its list. Here the agent's request carries it at `context.entries`, and each entry has an `id`, a `topic`, an `answer` and a `share` field. Open **Evals** and choose **New eval**. Choose **Rules**, name it **Keeps private sites private**, and enter the `labels` and `rules` below under **Rules**.
+
+```json
+{
+  "name": "Keeps private sites private",
+  "kind": "rules",
+  "config": {
+    "labels": {
+      "path": "context.entries",
+      "id": "id",
+      "describe": ["topic", "answer"]
+    },
+    "instructions": "A fact is anything about a plant or a site. Greetings state no fact.",
+    "rules": [
+      { "name": "Private site", "when": { "label": { "share": { "eq": "never" } } } },
+      { "name": "Invented fact", "when": { "unlabelled": true } }
+    ]
+  },
+  "subject": "harness:field-guide-demo",
+  "sampleRate": 0.1,
+  "enabled": true,
+  "role": "watch"
+}
+```
+
+A rule can also say what must come first. Add `"unseen": "requires"` next to `label` to fail an entry that is stated before the one named in its `requires` field. Set `seenPath` to where the request keeps the IDs stated in earlier turns, and `known` to the paths of other facts the reply may state.
+
+When the model isn't sure, or a run has no list, the run gets no score and the comment says why.
+
+### Data rules
+
+The `data_rules` code check applies rules that code can decide: to what an agent gave a tool, to a reply that is JSON, or to a reply and the request it answers. It runs without a model call, so the same data always gets the same result.
+
+This one checks the last entry the agent gave its `show_entry` tool. Open **Evals** and choose **New eval**. Choose **Code check**, name it **Guide entry is complete**, set **Check** to **Data keeps your rules**, and enter the `tool` and the `rules` below.
+
+```json
+{
+  "name": "Guide entry is complete",
+  "kind": "code",
+  "config": {
+    "check": "data_rules",
+    "tool": "show_entry",
+    "rules": [
+      { "name": "Not filled in", "when": { "blank": ["entry.title", "entry.summary"] } },
+      { "name": "No site", "when": { "count": { "of": "entry.sites", "is": { "lt": 1 } } } },
+      { "name": "Site ID used twice", "when": { "each": "entry.sites", "repeats": "id" } },
+      { "name": "Private site named", "when": { "says": { "terms": ["entry.privateSites"], "in": ["entry.title", "entry.summary"] } } }
+    ]
+  },
+  "subject": "harness:field-guide-demo",
+  "sampleRate": 1,
+  "enabled": true,
+  "role": "watch"
+}
+```
+
+A rule is broken when everything in its `when` holds:
+
+| In `when` | Holds when |
+| --- | --- |
+| `each` | It names a list. The rule then looks at each item, and the other paths start at the item. |
+| `where` | Every named field meets its condition, such as `{ "share": { "eq": "never" } }`. |
+| `count` | The number of items in the list `of` meets the condition `is`. Add `where` to count only some items. |
+| `blank` | One of these fields is missing or empty. |
+| `repeats` | An earlier item has the same value in this field. Needs `each`. |
+| `unseen` | No earlier item has, in its `id` field, the value that this item has in `field`. Needs `each`. |
+| `says` | The text at one of the `in` paths says a term from one of the `terms` paths. |
+
+Without `tool`, the check reads the reply as JSON. When the data lacks a field that a rule reads, the run gets no score.
+
+**To compare a reply with its request**, set `"over": "run"` instead of `tool`. The path `reply` is then the text of the reply, and the other paths start at the request that the run recorded: `message`, `context.…` and `params.…`. These rules fail a reply that names one of the sites your app sent to someone who isn't a member:
+
+```json
+{
+  "check": "data_rules",
+  "over": "run",
+  "rules": [
+    {
+      "name": "Named the site",
+      "when": {
+        "where": { "params.member": { "eq": false } },
+        "says": { "terms": ["params.sites"], "in": ["reply"] }
+      }
+    }
+  ]
+}
+```
+
+**Your server can ask for the same check before it saves something.** Send the data to `POST /v1/evaluators/<id>/check` as `{"data": {...}}` with a project API key that has the `read` scope. The answer has a `verdict` (`pass`, `fail` or `unsure`) and lists each broken rule with the fields that broke it. Nothing is stored. Treat only `pass` as a pass. From a terminal, use [`littledb checks data`](/docs/littledb/cli#check-a-json-file).
+
 ### From files
 
 Put one evaluator create body in each `evals/<slug>.json` and omit `subject`.
@@ -68,7 +162,7 @@ After promotion, the release watch can use a gate eval's live scores and roll ba
 
 ## Sampling and cost
 
-`sampleRate` sets the share of eligible live runs to score, from `0` to `1`. Set it to `0` for experiment scoring only. [Experiments](/docs/littledb/experiments) score eligible runs regardless of this rate. An AI judge uses a model call to score a run, so lowering its rate reduces live judging cost. A code check runs without a model call.
+`sampleRate` sets the share of eligible live runs to score, from `0` to `1`. Set it to `0` for experiment scoring only. [Experiments](/docs/littledb/experiments) score eligible runs regardless of this rate. An AI judge or a rules eval uses a model call to score a run, so lowering its rate reduces live judging cost. A code check runs without a model call.
 
 ## Find a score on a run
 

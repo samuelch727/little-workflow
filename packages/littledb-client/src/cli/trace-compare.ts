@@ -73,7 +73,8 @@ function costText(cost: number | null): string {
   return cost === null ? "Unpriced" : `$${cost}`;
 }
 
-function printable(text: string): string {
+/** One line that can't steer the terminal. */
+export function printable(text: string): string {
   return text.replace(/[\p{Cc}\p{Cf}]/gu, value => `\\u${value.codePointAt(0)!.toString(16).padStart(4, "0")}`);
 }
 

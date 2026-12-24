@@ -1,5 +1,5 @@
-import type { LanguageModel } from "ai";
-import { createDeepSeek } from "@ai-sdk/deepseek";
+import { defaultSettingsMiddleware, wrapLanguageModel, type LanguageModel } from "ai";
+import { createOpenAI } from "@ai-sdk/openai";
 import { createHarness, localHost } from "@little-stack/harness";
 import type { LittleDB } from "@little-stack/littledb";
 import { createModelResolver } from "@little-stack/littledb/models";
@@ -15,6 +15,12 @@ import { query_sales } from "./tools/sales";
 const directory = join(process.cwd(), "agents", "data-assistant");
 const system = readFileSync(join(directory, "instructions.md"), "utf8");
 
+/** LittleDB credits never store a reply at OpenAI, so each call sends the chat so far in full. */
+const openaiProvider = (settings: Parameters<typeof createOpenAI>[0]) => (id: string) => wrapLanguageModel({
+  model: createOpenAI(settings)(id),
+  middleware: defaultSettingsMiddleware({ settings: { providerOptions: { openai: { store: false } } } }),
+});
+
 export function createAssistant(client: LittleDB & { readonly offline?: boolean }, dataDir = ".little-harness/company-data") {
   const sample = offlineModel();
   const models: Record<string, LanguageModel> = { sample };
@@ -22,11 +28,11 @@ export function createAssistant(client: LittleDB & { readonly offline?: boolean 
   const apiKey = process.env.COMPANY_DATA_GATEWAY_KEY;
   const gateway = !client.offline && url && apiKey ? { baseURL: url, apiKey } : undefined;
   const resolveModel = createModelResolver<LanguageModel>({
-    providers: { deepseek: createDeepSeek },
+    providers: { openai: openaiProvider },
     keys: {},
     credits: gateway,
   });
-  const slot = gateway ? "deepseek/deepseek-flash" : "sample";
+  const slot = gateway ? "openai/gpt-6.2-sol" : "sample";
   // Without this, a turn that can't reach LittleDB would get the stand-in model's canned answer.
   const model = gateway ? resolveModel({ id: slot, paidBy: "credits", source: "agent" }) : sample;
   const managed = client.managedHarness({

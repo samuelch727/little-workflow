@@ -1,7 +1,7 @@
 # Connect a LangGraph.js agent to LittleDB
 
 Use Node 24.2 or later. This recipe pins LangGraph.js `@langchain/langgraph@1.8.1` and `@langchain/core@1.5.6`, `zod@4.6.7`,
-and `@little-stack/littledb@0.2.0-alpha.19`.
+and `@little-stack/littledb@0.2.0-alpha.20`.
 
 ```sh
 npm install --ignore-scripts --no-audit --no-fund

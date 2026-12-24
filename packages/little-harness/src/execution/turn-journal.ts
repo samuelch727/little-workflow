@@ -4,6 +4,7 @@ import { HarnessPersistenceError, HarnessTurnNotContinuableError } from "../erro
 import type { ToolReplay } from "../events/durability.js";
 import type { SnapshotContinuationReceipts } from "../snapshot-capabilities.js";
 import type { AgentContinuationPin } from "../sub-agents/turn.js";
+import type { ShellTaskView } from "../runtime/shell-tasks.js";
 import type { FileChangeSet, HarnessTurnMetadata } from "../types.js";
 import { stableHash } from "../utils/canonical-hash.js";
 import type { SavedArrival } from "./inbox.js";
@@ -158,6 +159,11 @@ function readSavedTurn(turn: HarnessTurnRef, entries: ReadonlyMap<string, unknow
     answer,
     results: results.length,
     calls: { reused: results.length, repeated: repeated.length, unknown: open.length - repeated.length },
+    /** The commands that ran in the background, with what became of the finished ones. */
+    shellTasks: new Map(names.filter(name => name.startsWith("task-")).map(name => {
+      const taskId = name.slice("task-".length);
+      return [taskId, entries.get(`output-${taskId}`) as ShellTaskView | undefined];
+    })),
     /** Whether the model was asked for this step before, with or without a saved answer. */
     asked: (index: number) => entries.has(`step-${index}`),
     call: (key: string) => entries.get(`call-${key}`) as { readonly repeat?: true } | undefined,
@@ -325,6 +331,9 @@ export function turnRecorder(input: {
     /** Right before a call that could change something runs. */
     toolStarted: (stepId: string, toolCallId: string, repeat: boolean) =>
       write(`call-${callKey(stepId, toolCallId)}`, repeat ? { repeat: true } : {}),
+    /** Before the model gets the id of a command that goes on in the background. */
+    shellTaskStarted: (taskId: string) => write(`task-${taskId}`, {}),
+    shellTaskEnded: (view: ShellTaskView) => write(`output-${view.taskId}`, view),
     /** Before the model sees the outcome. `wrote` calls could have changed the persistent folders. */
     async toolEnded(stepId: string, toolCallId: string, outcome: ToolOutcome, wrote: boolean): Promise<void> {
       if (saved?.result(callKey(stepId, toolCallId)) !== undefined) return;

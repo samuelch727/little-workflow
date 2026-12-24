@@ -151,7 +151,10 @@ name `ModelCallInterrupted`.
   `turnLimits.accounting: "logical-turn"` the model call that was cut off counts as a
   step. With a cost limit it counts for the most it could have cost, and a call without
   a known maximum stops the turn. `deadlineMs` starts again.
-- `/tmp`, and commands that ran in the background, may be gone.
+- `/tmp` may be gone.
+- On a host with turn-local shell controls (`taskControlMode: "in-turn"`), a command that
+  finished in the background keeps its output. One that still ran is cut off, and
+  `await_tasks` tells the model that it may have done part of its work.
 - Turns of a version with approved code (code hooks), and on a host of your own whose
   Persistent Dirs can be written but don't report their changes, aren't saved.
 - A provider bills a model call that was cut off, and the one that takes its place.

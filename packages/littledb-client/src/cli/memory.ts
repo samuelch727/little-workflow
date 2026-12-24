@@ -6,6 +6,7 @@ import { apiUrl, requestApi } from "./api.js";
 import { memoryApprovalUsage } from "./approvals.js";
 import { CliError, memoryApiConnection, savedApiConnection } from "./auth.js";
 import { accessEdits, layerAccess, waitingChanges, type LayerAccessCommand } from "./memory-access.js";
+import { attachmentsPath, changeLayerAttachment, type LayerAttachmentCommand } from "./memory-attachments.js";
 import { memoryDocumentUsage, memoryFileId, reviewDocumentUsage, runMemoryDocuments, uploadDocument, type MemoryDocumentCommand } from "./memory-documents.js";
 import { showTidy, showTidyRound, tidyClaimReceipt, tidyUndoReceipt } from "./memory-tidy.js";
 
@@ -19,9 +20,13 @@ export const memoryUsage = [
   "memory pin <file> [--env <name>]",
   "memory unpin <file> [--env <name>]",
   "memory roles",
+  "memory layers [--agent <slug>]",
   "memory layers starter",
   "memory changes [--waiting] [--env <name>]",
   reviewDocumentUsage,
+  "memory layer publish <layer>",
+  "memory layer attach <layer> --agent <slug>",
+  "memory layer detach <layer> --agent <slug>",
   "memory layer access <layer>",
   "memory layer set <layer> [--role name=level ...] [--remove-role name ...] [--signed-in <level>] [--anyone <level>]",
   "memory layer set <layer> --learn off|daily|weekly [--finds save|wait]",
@@ -56,6 +61,7 @@ type MemorySelection = { project?: string | undefined; verifyEnvironments?: bool
 type MemoryCommand = MemorySelection & (
   | { request: MemoryRequest }
   | { access: LayerAccessCommand }
+  | { attachment: LayerAttachmentCommand }
   | { documents: MemoryDocumentCommand }
   | { forget: ManagedForget; confirmed: boolean }
 );
@@ -93,6 +99,11 @@ function resolveManagedMemorySelection(scope: string | undefined, env: string | 
 function checkLayer(id: string): string {
   if (!/^msp_[A-Za-z0-9_-]+$/.test(id)) throw new CliError("Supply a layer ID from LittleDB.");
   return id;
+}
+
+function checkAgent(agent: string | undefined): string {
+  if (agent === undefined || !NAME_PATTERN.test(agent)) throw new CliError("Supply an agent slug with --agent.");
+  return agent;
 }
 
 function withQuery(path: string, values: Record<string, string | undefined>): string {
@@ -175,6 +186,15 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
   }
   if (command === "layers" && action === "starter" && operands.length === 0 && accepts([])) {
     return { project, request: { method: "POST", path: "/v1/memory/layers/starter" } };
+  }
+  if (command === "layers" && action === undefined && accepts(["agent"])) {
+    return { project, request: { method: "GET", path: agent === undefined ? "/v1/memory/layers" : attachmentsPath(checkAgent(agent)) } };
+  }
+  if (command === "layer" && action === "publish" && operands.length === 1 && accepts([])) {
+    return { project, request: { method: "POST", path: `/v1/memory/layers/${checkLayer(operands[0]!)}/publish` } };
+  }
+  if (command === "layer" && (action === "attach" || action === "detach") && operands.length === 1 && accepts(["agent"])) {
+    return { project, attachment: { id: checkLayer(operands[0]!), agent: checkAgent(agent), attach: action === "attach" } };
   }
   if (command === "layer" && action === "access" && operands.length === 1 && accepts([])) {
     return { project, access: { id: checkLayer(operands[0]!) } };
@@ -438,6 +458,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
       "Environment changes require project admin access. Unassign restores the branch default.",
       "Use none, read, suggest or write. Personal layers cannot accept suggestions.",
       "Project admins can edit access rows and create Personal, Team and Company drafts with layers starter.",
+      "A chat uses a layer once it is published and attached to the chat's agent. Both need project admin access.",
       "Use memory roles for names seen in production and memory changes for waiting items. Decide them in Memory → Review.",
       "Setting --learn or --finds on a shared layer, and learn undo, require project admin access.",
       "Finds wait for approval unless you set --finds save. Then learning also corrects and removes wrong memories. Undo the newest run first.",
@@ -479,6 +500,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
   }
   const connection = await memoryApiConnection(project);
   if ("access" in parsed) return write(await layerAccess(connection, parsed.access, notice));
+  if ("attachment" in parsed) return write(await changeLayerAttachment(connection, parsed.attachment, notice));
   const { request } = parsed;
   const target = apiUrl(connection.url, request.path);
   if (verifyEnvironments) await requireMemoryEnvironments(connection);

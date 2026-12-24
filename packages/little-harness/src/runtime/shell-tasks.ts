@@ -12,11 +12,21 @@ export type ShellTaskScope = {
   drain(options?: { readonly cancel?: boolean }): Promise<void>;
 };
 
-type ShellTaskView = { taskId: string } & (
+export type ShellTaskView = { taskId: string } & (
   | { status: "running" | "cancelled" }
   | { status: "completed" | "failed"; output: ShellCommandResult }
   | { status: "failed"; error: string }
 );
+
+/** Where a turn records its background commands, for a run that goes on with it after a restart. */
+export type ShellTaskRecords = {
+  /** The commands of the earlier run. One without a view still ran when it was cut off. */
+  readonly saved?: ReadonlyMap<string, ShellTaskView | undefined> | undefined;
+  started(taskId: string): Promise<void>;
+  ended(view: ShellTaskView): Promise<void>;
+};
+
+const INTERRUPTED_COMMAND = "A restart cut this command off. It may have done part of its work. Check before you run it again.";
 
 type InTurnShellTask = {
   controller: AbortController;
@@ -26,8 +36,11 @@ type InTurnShellTask = {
 };
 
 /** One turn owns every handle and result. Nothing is registered with durable orchestration. */
-export function createInTurnShellTaskScope(signal?: AbortSignal) {
-  const tasks = new Map<string, InTurnShellTask>();
+export function createInTurnShellTaskScope(signal?: AbortSignal, records?: ShellTaskRecords) {
+  const tasks = new Map<string, InTurnShellTask>([...records?.saved ?? []].map(([taskId, view]) => [taskId, {
+    controller: new AbortController(), cancelRequested: false, done: Promise.resolve(),
+    view: view ?? { taskId, status: "failed", error: INTERRUPTED_COMMAND },
+  }]));
   const prefix = "shell_";
   const taskIdSchema = z.string().regex(/^shell_[\da-f-]{36}$/u);
   const requireTask = (taskId: string) => {
@@ -51,6 +64,7 @@ export function createInTurnShellTaskScope(signal?: AbortSignal) {
         throw controller.signal.reason;
       }
       const taskId = `${prefix}${crypto.randomUUID()}`;
+      const started = Promise.resolve(records?.started(taskId));
       const task: InTurnShellTask = { controller, cancelRequested: false, view: { taskId, status: "running" }, done: Promise.resolve() };
       task.done = completion.then(
         output => {
@@ -59,8 +73,12 @@ export function createInTurnShellTaskScope(signal?: AbortSignal) {
             : { taskId, status: output.exitCode === 0 ? "completed" : "failed", output };
         },
         () => { task.view = { taskId, status: "failed", error: "Could not finish the shell command." }; },
-      );
+      ).then(async () => {
+        // A turn that has ended is never gone on with. A record that can't be saved ends the turn by itself.
+        if (!closed) await started.then(() => records?.ended(task.view)).catch(() => {});
+      });
       tasks.set(taskId, task);
+      await started;
       return taskId;
     },
     async drain(): Promise<void> {

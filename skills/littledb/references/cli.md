@@ -192,7 +192,10 @@ Use `littledb memory pin <file>` and `littledb memory unpin <file>` with the mem
 On a server with layer access support, inspect `littledb memory roles` for
 names seen in production and `littledb memory layer access <layer>` for the table.
 Project admins can create Personal, Team and Company drafts with
-`littledb memory layers starter`. To edit the table use `littledb memory layer set <layer> --role executive=write --role staff=suggest --signed-in read --anyone none`.
+`littledb memory layers starter`, publish one with `littledb memory layer publish <layer>`
+and give it to an agent with `littledb memory layer attach <layer> --agent <slug>`
+(`detach` takes it off). Chats skip a draft or unattached layer. `littledb memory layers
+[--agent <slug>]` lists layer IDs. To edit the table use `littledb memory layer set <layer> --role executive=write --role staff=suggest --signed-in read --anyone none`.
 Repeat `--role name=level` or `--remove-role name` for distinct roles. Choose
 `none`, `read`, `suggest` or `write`. Personal layers cannot take suggestions.
 Removing a row allows other roles or the fallback to apply. Avoid concurrent

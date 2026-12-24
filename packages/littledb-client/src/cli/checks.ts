@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
@@ -6,9 +7,11 @@ import { approvalBodyLimit, approvalRequestLimit, approvalEnvelopeLimit, request
 import { CASE_ID, readCheckFiles, type CheckCase, type CheckFile } from "./checks-files.js";
 import { commandHint } from "./messages.js";
 import { configuredFetch } from "./service-api.js";
+import { printable } from "./trace-compare.js";
 import { workflowFolderEntry } from "./workflow-folder-deploy.js";
 
 export const checksUsage = "checks apply [folder] [--subject harness:<slug>|workflow:<slug>] [--project <slug>] [--dry-run] [--guardrails] [--json]";
+export const checkDataUsage = "checks data <eval> <file.json> [--project <slug>] [--json]";
 const slug = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const subjectPattern = /^(?:harness|workflow):[a-z0-9][a-z0-9._-]{0,62}$/;
 const projectSlug = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -25,6 +28,11 @@ const datasetsResponse = z.object({ datasets: z.array(named) });
 const datasetCreated = z.object({ dataset: z.object({ id }) });
 const guardrailsResponse = z.object({
   guardrails: z.array(z.object({ text: z.string(), subject: z.string().nullable() })),
+});
+const dataChecked = z.looseObject({
+  verdict: z.enum(["pass", "fail", "unsure"]),
+  broken: z.array(z.looseObject({ rule: z.string(), message: z.string().optional(), at: z.array(z.string()), terms: z.array(z.string()).optional() })),
+  unread: z.array(z.string()),
 });
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const datasetItems = z.object({
@@ -67,7 +75,7 @@ function client(connection: ServiceConfig) {
       const code = detail.success ? detail.data.error.code : undefined;
       // Only server diagnostics known to contain no submitted input, answer, or secret.
       const message = detail.success ? detail.data.error.message ?? "" : "";
-      const safe = /^(?:This needs the "(?:read|write)" permission\.|This key belongs to another project\.|An evaluator with that name exists\.|A dataset with that name exists\.|These items are \d+ bytes together; add at most \d+ bytes at once\.)$/.test(message);
+      const safe = /^(?:This needs the "(?:read|write)" permission\.|This key belongs to another project\.|An evaluator with that name exists\.|A dataset with that name exists\.|This check is inactive or has not passed its controls\.|These items are \d+ bytes together; add at most \d+ bytes at once\.)$/.test(message);
       const scope = !safe || !connection.key.startsWith("ldb_") || response.status !== 403 || !message.includes("permission")
         ? "" : ` ${keyError}`;
       throw new CheckRequestError(response.status, `${label}${method} ${path.split("?")[0]} failed (HTTP ${response.status}${code ? `, ${code}` : ""}).${safe ? ` ${message}` : ""}${scope}`);
@@ -78,6 +86,14 @@ function client(connection: ServiceConfig) {
   };
 }
 type Request = ReturnType<typeof client>;
+
+/** The project key in the environment, or without one the saved terminal sign-in. */
+async function connect(chosen: string | undefined, url?: string): Promise<ServiceConfig> {
+  const project = chosen ?? process.env.LITTLEDB_PROJECT;
+  if (project !== undefined && !projectSlug.test(project)) throw new CliError("Choose a valid project slug with --project.");
+  if (!process.env.LITTLEDB_API_KEY) return savedApiConnection(project);
+  return { key: checksProjectKey(), url: origin(url ?? process.env.LITTLEDB_URL ?? (await savedLogin())?.url ?? ""), project };
+}
 
 function subjectOf(row: z.infer<typeof named>) {
   return `${row.subject_kind}:${row.subject_slug}`;
@@ -203,13 +219,9 @@ export async function applyChecks(
     write(flags.json ? JSON.stringify({ results: [], message }) : message);
     return;
   }
-  const project = flags.project ?? process.env.LITTLEDB_PROJECT;
-  if (project !== undefined && !projectSlug.test(project)) throw new CliError("Choose a valid project slug with --project.");
-  const key = flags.dryRun ? process.env.LITTLEDB_API_KEY : checksProjectKey();
+  if (!flags.dryRun) checksProjectKey();
   const deploymentOrigin = deployment ? origin(deployment.url) : undefined;
-  const connection = key
-    ? { key: checksProjectKey(), url: origin(deploymentOrigin ?? process.env.LITTLEDB_URL ?? (await savedLogin())?.url ?? ""), project }
-    : await savedApiConnection(project);
+  const connection = await connect(flags.project, deploymentOrigin);
   const request = client(connection);
   const { project: target } = await request("GET", "/settings?projectOnly=true", projectResponse);
   if (deployment && deployment.key !== connection.key) {
@@ -338,8 +350,48 @@ export async function applyChecks(
   await attest(pending, connection, target, request, warn);
 }
 
+/** Applies a data rules check to a JSON file. Nothing is stored. Exit code 1 for anything but a pass. */
+async function checkData(argv: string[], write: Output) {
+  const usage = new CliError(`Usage: ${commandHint(checkDataUsage)}`);
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, allowPositionals: true, options: {
+      project: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean" },
+    } });
+  } catch {
+    throw usage;
+  }
+  const { positionals: [chosen, file, ...extra], values } = parsed;
+  if (values.help) return write(usage.message);
+  if (!chosen || !file || extra.length) throw usage;
+  const text = await readFile(file, "utf8").catch(() => { throw new CliError(`${file}: could not read.`); });
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new CliError(`${file}: invalid JSON.`);
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) throw new CliError(`${file}: expected a JSON object.`);
+
+  const request = client(await connect(values.project));
+  const { evaluators } = await request("GET", "/evaluators", evaluatorsResponse);
+  const found = evaluators.find(row => row.id === chosen) ?? evaluators.find(row => row.name === chosen);
+  if (!found) throw new CliError(`No eval is named “${chosen}”.`);
+  const config = z.object({ check: z.literal("data_rules") }).safeParse(found.config);
+  if (found.kind !== "code" || !config.success) throw new CliError("Only a data_rules check can check data. This eval reads runs.");
+  const result = await request("POST", `/evaluators/${found.id}/check`, dataChecked, { data }, file);
+  if (result.verdict !== "pass") process.exitCode = 1;
+  if (values.json) return write(JSON.stringify(result));
+  write({ pass: "Pass. Every rule holds.", fail: "Fail.", unsure: "Not sure. Some rules couldn't be read." }[result.verdict]);
+  for (const { rule, message, at, terms } of result.broken) {
+    write(printable(`  ${rule}: ${at.join(", ")}${terms?.length ? ` (${terms.join(", ")})` : ""}${message ? `. ${message}` : ""}`));
+  }
+  for (const line of result.unread) write(printable(`  ${line}`));
+}
+
 export async function runChecks(argv: string[], write: Output, warn: Output) {
-  const usage = () => new CliError(`Usage: ${commandHint(checksUsage)}`);
+  if (argv[0] === "data") return checkData(argv.slice(1), write);
+  const usage = () => new CliError(`Usage: ${commandHint(checksUsage)}\n       ${commandHint(checkDataUsage)}`);
   let parsed;
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, tokens: true, options: {
@@ -350,7 +402,7 @@ export async function runChecks(argv: string[], write: Output, warn: Output) {
     throw usage();
   }
   const { positionals: [action, path, ...extra], values, tokens } = parsed;
-  if (values.help) return write(`Usage: ${commandHint(checksUsage)}`);
+  if (values.help) return write(usage().message);
   const options = tokens.flatMap(token => token.kind === "option" ? [token.name] : []);
   if (action !== "apply" || extra.length || new Set(options).size !== options.length) throw usage();
   const folder = resolve(path ?? ".");

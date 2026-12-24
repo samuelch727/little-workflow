@@ -14,12 +14,12 @@ import { asTool, harnessToolContext } from "../index.js";
 import { defineAgent } from "../sub-agents/definitions.js";
 import {
   atJournalWrite, createAgent, createProcess, createTools, createWorld, cutAndContinue, cutAtEveryEvent, expectWhole, filesWith,
-  HIDDEN, call, modes, PROMPT, report, restart, run, script, scriptedModel, SECRET, SESSION, type AgentInput, type Script,
+  HIDDEN, call, modes, outcomes, PROMPT, report, restart, run, script, scriptedModel, SECRET, SESSION, type AgentInput, type Script,
 } from "../test/cut-turns.js";
 import { withTempDir } from "../test/temp.js";
 import { repeatable } from "../tool-effects.js";
 import type { HarnessResumeQueueRecord } from "../tasks/ledger.js";
-import type { HarnessEvent } from "../types.js";
+import type { HarnessEvent, HarnessHost } from "../types.js";
 import { discardTurn, unfinishedTurns } from "./continue-turn.js";
 import { generateHarness } from "./generate-harness.js";
 import { resumeParked } from "./resume-parked.js";
@@ -129,6 +129,55 @@ describe.each(modes)("continuing a turn, with %s", (mode) => {
       expect(ids).toEqual([expect.any(String), ids[0]]);
       expect(outcome.world.events.find(event => event.type === "harness.turn.continued")?.metadata)
         .toEqual({ step: 2, continuation: 1, reusedCalls: 0, repeatedCalls: 1, unknownCalls: 0 });
+    });
+  });
+
+  describe("with a command in the background", () => {
+    const wait: Script[number] = prompt => {
+      const started = outcomes(prompt)["call-x"];
+      const taskIds = started === undefined ? [] : [(JSON.parse(started) as { taskId: string }).taskId];
+      return [{ type: "tool-call", toolCallId: "call-w", toolName: "await_tasks", input: JSON.stringify({ taskIds, mode: "all" }) }];
+    };
+    const go = (dir: string, seconds: number, cut: Parameters<typeof cutAndContinue>[0]["cut"]) => cutAndContinue({
+      mode, dir, cut,
+      script: [
+        () => [{ type: "tool-call", toolCallId: "call-x", toolName: "bash", input: JSON.stringify({ command: `echo begin; sleep ${seconds}; echo end` }) }],
+        wait, report,
+      ],
+      build: async input => {
+        const host = localHost({ dataDir: input.dir, sandbox: "in-process" });
+        const inTurn = Object.assign(Object.create(host) as HarnessHost, {
+          prepareTurn: async (...args: Parameters<HarnessHost["prepareTurn"]>) =>
+            Object.assign(await host.prepareTurn(...args), { taskControlMode: "in-turn" as const }),
+        });
+        return { harness: createHarness({
+          host: input.wrapHost?.(inTurn) ?? inTurn, model: scriptedModel(input.world, input.process, input.script, input.beforeEnd),
+          runtime: { codeRuns: { checkInMs: 20 } },
+        }) };
+      },
+    });
+
+    it("still has the output of one that finished before the restart", async () => {
+      await withTempDir(async dir => {
+        const outcome = await go(dir, 0.1, process => ({ wrapHost: host => atJournalWrite(host, async (_written, name, when) => {
+          await process.alive();
+          if (name.startsWith("output-") && when === "after") await process.cut();
+        }) }));
+        const waited = JSON.parse(JSON.parse(outcome.continued!.text)["call-w"] as string) as unknown;
+        expect(waited).toEqual({ status: "satisfied", tasks: [
+          { taskId: expect.any(String), status: "completed", output: { stdout: "begin\nend\n", stderr: "", exitCode: 0 } },
+        ] });
+      });
+    });
+
+    it("says so when the restart cut it off", async () => {
+      await withTempDir(async dir => {
+        const outcome = await go(dir, 1, process => ({ beforeEnd: async step => { if (step === 1) await process.cut(); } }));
+        const waited = JSON.parse(JSON.parse(outcome.continued!.text)["call-w"] as string) as unknown;
+        expect(waited).toEqual({ status: "satisfied", tasks: [
+          { taskId: expect.any(String), status: "failed", error: expect.stringContaining("may have done part of its work") },
+        ] });
+      });
     });
   });
 

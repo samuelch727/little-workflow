@@ -5,7 +5,7 @@ import { safeMessage } from "../network-diagnostics.js";
 import { apiUrl, requestApi } from "./api.js";
 import { auditAboutNames, auditGroupTargets, auditReadActions, isAuditAbout } from "./audit-groups.generated.js";
 import { auditSentence, auditWords } from "./audit-history.generated.js";
-import { CliError, savedApiConnection, savedOrgApiConnection } from "./auth.js";
+import { chooseFirstProject, CliError, savedApiConnection, savedOrgApiConnection } from "./auth.js";
 import { dollars } from "./format.js";
 import { commandHint } from "./messages.js";
 
@@ -224,7 +224,8 @@ export async function runAdministration(command: Command, args: string[], print:
     case "projects": {
       if (opts.action === "create") {
         const data = await request("/v1/org/projects", z.object({ project }), "POST", input);
-        return show(data, [`Created project ${named(data.project)}`]);
+        const chosen = await chooseFirstProject(data.project);
+        return show(data, [`Created project ${named(data.project)}`, ...(chosen ? ["Commands here now use this project."] : [])]);
       }
       if (opts.action === "rename") {
         const data = await request("/v1/settings", z.object({ ok: z.literal(true) }), "PATCH", input);

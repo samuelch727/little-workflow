@@ -12,7 +12,7 @@
     "practice": "tsx practice/run.ts"
   },
   "dependencies": {
-    "@ai-sdk/deepseek": "^3.0.58",
+    "@ai-sdk/openai": "^4.0.83",
     "@ai-sdk/react": "^4.0.129",
     "@base-ui/react": "^1.10.0",
     "@fontsource-variable/geist": "^5.3.1",

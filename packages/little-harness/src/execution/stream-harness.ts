@@ -575,6 +575,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         turnId,
         orchestration: prepared.orchestration ?? config.host.durable,
         taskControlMode: prepared.taskControlMode,
+        shellTaskRecords: recording.shellTasks,
         abortSignal: options.abortSignal,
         files: prepared.files,
         hostDataDir: prepared.dataDir,

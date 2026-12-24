@@ -566,6 +566,18 @@ describe("transactions and command", () => {
     expect(await readdir(root)).toEqual([]);
     expect(await setupCommand([root, "--yes", "--no-install"], { stdout: () => {}, stderr: () => {}, isTTY: false })).toBe(0);
   });
+  it("shows a person a short plan instead of every file as JSON", async () => {
+    const root = await next();
+    let shown = "";
+    const io = { stdout: (text: string) => { shown += text; }, stderr: () => {}, isTTY: true };
+    expect(await setupCommand([root, "--template", "existing-next", "--yes", "--no-install"], io)).toBe(0);
+    expect(shown).toContain(`${root}\nAdds `);
+    expect(shown).toContain("Changes 1 file:\n  package.json (scripts little:smoke, ");
+    expect(shown).toContain("; dependencies @little-stack/harness, ");
+    expect(shown).toContain("Use --plan to see every file.");
+    expect(shown).not.toContain('"action"');
+    expect(shown.split("\n").length).toBeLessThan(20);
+  });
   it("requires scoped native-build consent before writes", async () => {
     const root = await temp();
     expect(await setupCommand([root, "--yes", "--workflow", "--install"], { stdout: () => {}, stderr: () => {}, isTTY: false })).toBe(1);

@@ -29,7 +29,7 @@ npx littledb promote desk dev
 
 Approve the terminal sign-in in the browser. Use a new project and check its name before approving a promotion. The production connection here is the live branch of that **test project**. LittleDB improves the version that branch serves.
 
-The untouched agent model default is DeepSeek Flash. Set up a corresponding provider connection on the project or organization, or explicitly configure the project to use LittleDB credits for an eligible model. The reviewer and judge also need an available model connection and budget. The default feedback trigger is ten qualifying negative responses.
+A new project runs its agents on GPT-6.2 Sol and pays with LittleDB credits. A new organization starts with $1. To use another model or your own provider key, open Settings, Agent models. LittleDB pays for the reviewer and the judge. The default feedback trigger is ten qualifying negative responses.
 
 ## 3. Add the checks and set the case customer
 
@@ -82,7 +82,7 @@ The bootstrap counts the refund window from **order date**. Pebble Bikes’ poli
 
 ## What you should see
 
-This is what happened on a fresh staging project on 21 December 2026, with DeepSeek Flash for the agent, the reviewer and the judges.
+This is what happened on a fresh staging project on 21 December 2026, when the agent, the reviewer and the judges ran on DeepSeek Flash. They now start on GPT-6.2 Sol, which costs more.
 
 1. **Practice.** `npm run practice` ran 30 chats in about four minutes: 16 thumbs up and 14 thumbs down. Most of the downs were late deliveries that version 1 refused.
 2. **Issue.** Two minutes after the tenth thumbs down, the reviewer opened *Refund window counted from the order date, not the delivery date*. It saw the problem in 15 of 20 recent runs. It noticed that `read_policy` counts from delivery while the instructions count from the order date, and that the model followed the instructions.

@@ -77,6 +77,23 @@ export function notesOf(team: string) {
   return db().select().from(teamNotes).where(eq(teamNotes.team, team)).get()?.notes ?? team;
 }
 
+export type TeamNotes = { team: string; notes: string; people: string[] };
+
+/** Every team with somebody in it, the notes it reads, and its people. */
+export function listTeams(): TeamNotes[] {
+  const here = listPeople().filter(({ state }) => state === "active" || state === "invited");
+  return [...Map.groupBy(here, ({ team }) => team)].map(([team, people]) => ({
+    team, notes: notesOf(team), people: people.filter(({ state }) => state === "active").map(({ name }) => name),
+  }));
+}
+
+/** Lets a team read another team's notes, or its own again. Each of its people then gets a new main conversation: see `chatsOf`. */
+export function giveNotes(team: string, notes: string) {
+  const teams = listTeams();
+  if (![team, notes].every(name => teams.some(each => each.team === name || each.notes === name))) throw new Refused(404, "This team is not here any more.");
+  db().insert(teamNotes).values({ team, notes }).onConflictDoUpdate({ target: teamNotes.team, set: { notes } }).run();
+}
+
 /**
  * LittleDB keeps a conversation on the team notes it started with, and refuses the next message when the
  * person's team reads other notes now. So that person gets a new main conversation, the last one in `main`.

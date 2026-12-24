@@ -1,63 +1,24 @@
 import assert from "node:assert/strict";
-import { globSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import test, { mock } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import * as app from "./app.ts";
 
-process.env.DATA_FOLDER = mkdtempSync(join(tmpdir(), "assistant-"));
-delete process.env.NEXT_PUBLIC_AGENT_URL;
-delete process.env.LITTLEDB_USER_SECRET;
-const printed = mock.method(console, "log", () => {}).mock;
-mock.method(console, "warn", () => {});
-
-const root = fileURLToPath(new URL("..", import.meta.url));
-const site = "http://127.0.0.1:3000";
-type Handler = (request: Request, context: { params: Promise<object> }) => Promise<Response>;
+const { call, connect, cookieOf, lastMail, root } = app;
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
-
-/** Calls a route the way Next.js does. `body` is sent as JSON, from the app's own page. */
-async function call(method: string, path: string, { cookie, body, origin = site }: { cookie?: string; body?: unknown; origin?: string } = {}) {
-  const url = new URL(path, site);
-  const [file, params] = url.pathname.startsWith("/api/auth/") ? ["api/auth/[...all]", {}]
-    : /^\/api\/people\/(.+)$/u.test(url.pathname) ? ["api/people/[id]", { id: url.pathname.split("/").at(-1) }]
-      : [url.pathname.slice(1), {}];
-  const route = await import(pathToFileURL(join(root, "app", file, "route.ts")).href) as Record<string, Handler>;
-  return route[method]!(new Request(url, {
-    method,
-    headers: { host: url.host, origin, "content-type": "application/json", ...cookie && { cookie } },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }), { params: Promise.resolve(params) });
-}
-
-const cookieOf = (response: Response) => response.headers.getSetCookie().map(cookie => cookie.split(";")[0]).join("; ");
 const signIn = (email: string, password: string) => call("POST", "/api/auth/sign-in/email", { body: { email, password } });
-type Row = { id: string; name: string; email: string; role: string; team: string; state: string };
-const people = async (cookie: string) => (await (await call("GET", "/api/people", { cookie })).json() as { people: Row[] }).people;
-const find = async (cookie: string, email: string) => (await people(cookie)).find(person => person.email === email);
-const lastMail = () => String(printed.calls.at(-1)!.arguments[0]);
 
 const ada = { name: "Ada Spoke", email: "ada.spoke@pebble-bikes.example", password: "wheels and gears" };
 let admin = "";
-
-/** Invites a person and lets them join. */
-async function member(name: string, change: { role?: string; team?: string } = {}) {
-  const email = `${name.toLowerCase()}@pebble-bikes.example`;
-  const invited = await call("POST", "/api/people", { cookie: admin, body: { email, role: "member", team: "Workshop", ...change } });
-  assert.equal(invited.status, 200);
-  const { link } = await invited.json() as { link: string };
-  const invitation = link.split("/").at(-1)!;
-  const joined = await call("POST", "/api/join", { body: { invitation, name, password: "a long password" } });
-  assert.equal(joined.status, 200);
-  return { cookie: cookieOf(joined), email, invitation, id: (await find(admin, email))!.id };
-}
+const member = (name: string, change?: { role?: string; team?: string }) => app.member(admin, name, change);
 
 test("the first account is the admin, and then sign-up closes", async () => {
   const both = await Promise.all([ada, { ...ada, email: "someone@else.example" }].map(body => call("POST", "/api/sign-up", { body })));
   assert.deepEqual(both.map(({ status }) => status).sort(), [200, 403], "two people at the same moment");
   const first = both.findIndex(({ status }) => status === 200);
   admin = cookieOf(both[first]!);
-  const [person, ...others] = await people(admin);
+  const [person, ...others] = await app.people(admin);
   assert.equal(others.length, 0);
   assert.equal(person!.role, "admin");
   ada.email = person!.email;
@@ -70,7 +31,7 @@ test("the first account is the admin, and then sign-up closes", async () => {
 test("an invitation makes one account, with the email, role and team the admin chose", async () => {
   const una = await member("Una", { team: "Workshop" });
   assert(lastMail().includes(`/join/${una.invitation}`), "the link is printed in the terminal");
-  const { name, role, team, state } = (await find(admin, una.email))!;
+  const { name, role, team, state } = (await app.find(admin, una.email))!;
   assert.deepEqual({ name, role, team, state }, { name: "Una", role: "member", team: "Workshop", state: "active" });
   assert.equal((await call("POST", "/api/join", { body: { invitation: una.invitation, name: "Again", password: "a long password" } })).status, 404);
   assert.equal((await call("POST", "/api/people", { cookie: admin, body: { email: una.email.toUpperCase(), role: "admin", team: "Office" } })).status, 409);
@@ -78,7 +39,7 @@ test("an invitation makes one account, with the email, role and team the admin c
   const invite = async (body: object) => (await (await call("POST", "/api/people", { cookie: admin, body })).json() as { link: string }).link;
   const link = await invite({ email: "ivo@pebble-bikes.example", role: "member", team: "workshop" });
   assert.equal(await invite({ email: "ivo@pebble-bikes.example", role: "member", team: "Field" }), link, "asking again gives the same link");
-  const ivo = (await find(admin, "ivo@pebble-bikes.example"))!;
+  const ivo = (await app.find(admin, "ivo@pebble-bikes.example"))!;
   assert.deepEqual([ivo.state, ivo.team], ["invited", "Field"]);
   await call("DELETE", `/api/people/${ivo.id}`, { cookie: admin });
   const late = await call("POST", "/api/join", { body: { invitation: link.split("/").at(-1), name: "Ivo", password: "a long password" } });
@@ -87,7 +48,7 @@ test("an invitation makes one account, with the email, role and team the admin c
 
 test("a team keeps the spelling it already has", async () => {
   const kim = await member("Kim", { team: "WORKSHOP" });
-  assert.equal((await find(admin, kim.email))!.team, "Workshop");
+  assert.equal((await app.find(admin, kim.email))!.team, "Workshop");
 });
 
 test("a wrong password and an unknown email get the same answer", async () => {
@@ -119,9 +80,9 @@ test("every app route refuses a signed-out request, except the ones people need 
   // The tool route reads the call before it asks who is calling, so this is a whole one.
   const toolCall = { v: 1, tool: "company_calendar", input: {}, toolCallId: "call", scope: "assistant", sessionId: "main" };
   for (const file of files.filter(each => !open.has(each))) {
-    const route = await import(pathToFileURL(join(root, file)).href) as Record<string, Handler | undefined>;
+    const route = await import(pathToFileURL(join(root, file)).href) as Record<string, app.Handler | undefined>;
     for (const method of methods.filter(each => route[each])) {
-      const path = file.replace(/^app|\/route\.ts$/gu, "").replace("[id]", "somebody");
+      const path = file.replace(/^app|\/route\.ts$/gu, "").replace("[id]", "somebody").replace("[...path]", "chats");
       assert.equal((await call(method, path, { body: method === "GET" ? undefined : toolCall })).status, 401, `${method} ${path}`);
     }
   }
@@ -141,7 +102,7 @@ test("the browser cannot reach Better Auth's own admin routes", async () => {
 
 test("a member cannot use the People routes, and nobody can change a role or a team from Settings", async () => {
   const tao = await member("Tao");
-  const una = (await find(admin, "una@pebble-bikes.example"))!;
+  const una = (await app.find(admin, "una@pebble-bikes.example"))!;
   for (const [method, path, body] of [
     ["GET", "/api/people"],
     ["POST", "/api/people", { email: "x@pebble-bikes.example", role: "admin", team: "Office" }],
@@ -153,10 +114,10 @@ test("a member cannot use the People routes, and nobody can change a role or a t
   for (const body of [{ role: "admin" }, { team: "Office" }, { banned: false }]) {
     await call("POST", "/api/auth/update-user", { cookie: tao.cookie, body: { name: "Tao Bell", ...body } });
   }
-  const { role, team } = (await find(admin, tao.email))!;
+  const { role, team } = (await app.find(admin, tao.email))!;
   assert.deepEqual({ role, team }, { role: "member", team: "Workshop" });
   assert.equal((await call("POST", "/api/auth/update-user", { cookie: tao.cookie, body: { name: "Tao Bell" } })).status, 200);
-  assert.equal((await find(admin, tao.email))!.name, "Tao Bell");
+  assert.equal((await app.find(admin, tao.email))!.name, "Tao Bell");
 });
 
 test("a request from another website is refused", async () => {
@@ -167,7 +128,7 @@ test("a request from another website is refused", async () => {
 
 test("an admin changes other people, and not themselves", async () => {
   const rio = await member("Rio");
-  const me = (await find(admin, ada.email))!;
+  const me = (await app.find(admin, ada.email))!;
   assert.equal((await call("PATCH", `/api/people/${me.id}`, { cookie: admin, body: { role: "member" } })).status, 409);
   assert.equal((await call("DELETE", `/api/people/${me.id}`, { cookie: admin })).status, 409);
   assert.equal((await call("PATCH", `/api/people/${rio.id}`, { cookie: admin, body: { team: "a/b" } })).status, 400);
@@ -179,7 +140,7 @@ test("a blocked person is signed out and cannot sign in until they are allowed a
   const joe = await member("Joe");
   const block = (blocked: boolean) => call("PATCH", `/api/people/${joe.id}`, { cookie: admin, body: { blocked } });
   assert.equal((await block(true)).status, 200);
-  assert.equal((await find(admin, joe.email))!.state, "blocked");
+  assert.equal((await app.find(admin, joe.email))!.state, "blocked");
   assert.equal((await call("POST", "/api/agent-token", { cookie: joe.cookie })).status, 401);
   const refused = await signIn(joe.email, "a long password");
   assert.equal(refused.status, 403);
@@ -220,7 +181,7 @@ test("what the assistant watches for a person is paused while they are blocked",
   const refused = await block(true);
   assert.equal(refused.status, 502);
   assert.match(await refused.text(), /Lea is blocked, but Pebble still watches/u);
-  assert.equal((await find(admin, lea.email))!.state, "blocked");
+  assert.equal((await app.find(admin, lea.email))!.state, "blocked");
   assert.equal((await call("POST", "/api/agent-token", { cookie: lea.cookie })).status, 401);
   down = false;
   for (const blocked of [false, true]) assert.equal((await block(blocked)).status, 200);
@@ -274,12 +235,12 @@ test("a person stays in the list until LittleDB has deleted everything about the
 
   for (const attempt of ["not finished", "an error"]) {
     assert.equal(await remove(), false, attempt);
-    assert.equal((await find(admin, sam.email))!.state, "removing");
+    assert.equal((await app.find(admin, sam.email))!.state, "removing");
   }
   assert.equal((await call("POST", "/api/agent-token", { cookie: sam.cookie })).status, 401);
   assert.equal((await call("PATCH", `/api/people/${sam.id}`, { cookie: admin, body: { blocked: false } })).status, 409);
   assert.equal(await remove(), true);
-  assert.equal(await find(admin, sam.email), undefined);
+  assert.equal(await app.find(admin, sam.email), undefined);
   assert.equal((await signIn(sam.email, "a long password")).status, 401);
 
   assert.deepEqual(seen.map(({ method, url }) => `${method} ${url}`), Array(3).fill("DELETE https://agents.example/c/lc_test/users/me"));
@@ -305,13 +266,3 @@ test("the calendar tool shows a person their own team's dates, and refuses a cal
     await assert.rejects(ask(eve.id), /401/u);
   }
 });
-
-/** Pretends the assistant is deployed, for one test. */
-function connect(t: { after(run: () => void): void }) {
-  process.env.NEXT_PUBLIC_AGENT_URL = "https://agents.example/c/lc_test";
-  process.env.LITTLEDB_USER_SECRET = "a secret for tests only";
-  t.after(() => {
-    delete process.env.NEXT_PUBLIC_AGENT_URL;
-    delete process.env.LITTLEDB_USER_SECRET;
-  });
-}

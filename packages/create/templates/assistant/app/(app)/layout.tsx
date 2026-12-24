@@ -1,10 +1,16 @@
 import { cookies } from "next/headers";
 import type { ReactNode } from "react";
 import { AppShell } from "@/components/app-shell";
+import { AssistantProvider } from "@/components/assistant";
+import { mine } from "@/lib/chats";
+import { place } from "@/lib/littledb";
 import { memberPage } from "@/lib/session";
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
-  const { name, role, team } = await memberPage();
+  const person = await memberPage();
+  const { name, role, team } = person;
   const open = (await cookies()).get("sidebar_state")?.value !== "false";
-  return <AppShell me={{ name, role, team }} open={open}>{children}</AppShell>;
+  return <AssistantProvider place={place()} mine={mine(person)} me={{ name, role, team }}>
+    <AppShell open={open}>{children}</AppShell>
+  </AssistantProvider>;
 }

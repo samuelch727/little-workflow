@@ -1,19 +1,9 @@
-import { PageHeader } from "@/components/app-shell";
-import { AssistantMark } from "@/components/assistant-mark";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { assistant } from "@/lib/brand";
+import { chatsOf } from "@/lib/people";
 import { memberPage } from "@/lib/session";
+import { Conversation } from "./conversation";
 
+/** The main conversation. It never ends, and it is the same one on every device. */
 export default async function AssistantPage() {
-  await memberPage();
-  return <>
-    <PageHeader title={assistant} />
-    <Empty>
-      <EmptyHeader>
-        <EmptyMedia><AssistantMark className="size-12" /></EmptyMedia>
-        <EmptyTitle>The conversation is not built yet</EmptyTitle>
-        <EmptyDescription>This is a preview of the template. {assistant} runs beside the app already, and its tests show what it can do.</EmptyDescription>
-      </EmptyHeader>
-    </Empty>
-  </>;
+  const { main } = chatsOf(await memberPage());
+  return <Conversation key={main.at(-1)} id={main.at(-1)!} />;
 }

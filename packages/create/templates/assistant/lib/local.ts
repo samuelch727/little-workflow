@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { UIMessage } from "ai";
-import { asc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq, max, min, sql } from "drizzle-orm";
 import { dataFolder, db } from "./db.ts";
 import { localAnswer, localMessage } from "./schema.ts";
 
@@ -12,24 +12,51 @@ import { localAnswer, localMessage } from "./schema.ts";
 export const assistantFolder = join(dataFolder, "assistant");
 
 /** A message a trigger caused says which one, so the page can show why it is there. */
-export type LocalMessage = UIMessage<{ trigger?: { id: string; label?: string } }>;
+type LocalMessage = UIMessage<{ trigger?: { id: string; label?: string } }>;
 
-export function saveMessage(session: string, message: LocalMessage) {
+export function saveMessage(session: string, message: UIMessage) {
   db().insert(localMessage).values({ id: message.id, session, message, at: new Date() })
     .onConflictDoUpdate({ target: localMessage.id, set: { message }, setWhere: eq(localMessage.session, session) }).run();
 }
 
 /** Saves what the assistant wrote on its own, after a trigger. */
 export function saveTriggerAnswer({ session, trigger, label, text }: { session: string; trigger: string; label?: string; text: string }) {
-  saveMessage(session, {
+  const message: LocalMessage = {
     id: randomUUID(), role: "assistant", parts: [{ type: "text", text }],
     metadata: { trigger: { id: trigger, ...label && { label } } },
+  };
+  saveMessage(session, message);
+}
+
+/**
+ * A conversation in the form LittleDB gives it. There a trigger's turn starts with a message that nobody wrote,
+ * and `startedBy` on it says so.
+ */
+export function loadChat(session: string): UIMessage[] {
+  return messagesOf(session).all().flatMap(({ message, at }) => {
+    const { metadata, ...answer } = message as LocalMessage;
+    if (!metadata?.trigger) return answer;
+    const startedBy = { kind: "trigger", id: `${metadata.trigger.id}.${chatOf(session)}`, at: at.toISOString() };
+    return [{ id: `${answer.id}-start`, role: "user", parts: [], metadata: { littledb: { startedBy } } }, answer];
   });
 }
 
-export function loadChat(session: string): LocalMessage[] {
-  return db().select().from(localMessage).where(eq(localMessage.session, session)).orderBy(asc(localMessage.at), sql`rowid`).all()
-    .map(({ message }) => message as LocalMessage);
+const chatOf = (session: string) => session.slice(session.indexOf(".") + 1);
+const messagesOf = (session: string) => db().select().from(localMessage).where(eq(localMessage.session, session)).orderBy(asc(localMessage.at), sql`rowid`);
+const ofPerson = (person: string) => sql`substr(${localMessage.session}, 1, ${person.length + 1}) = ${`${person}.`}`;
+
+/** A person's conversations, the newest first. A turn is counted when it has an answer. */
+export function listChats(person: string) {
+  const { session, at, message } = localMessage;
+  const turns = sql`sum(json_extract(${message}, '$.role') = 'assistant')`.mapWith(Number);
+  const chats = db().select({ session, begun: min(at), changed: max(at), turns }).from(localMessage).where(ofPerson(person)).groupBy(session).orderBy(desc(min(at))).all();
+  return chats.map(({ session, begun, changed, turns }) => {
+    const [first] = messagesOf(session).limit(1).get()!.message.parts;
+    return {
+      id: chatOf(session), title: first?.type === "text" ? first.text.slice(0, 80) : "", turns,
+      createdAt: begun!.toISOString(), updatedAt: changed!.toISOString(),
+    };
+  });
 }
 
 /** Hands the page's answer to the assistant, which waits for it in its own program. */
@@ -51,7 +78,7 @@ export async function pageAnswer(toolCallId: string, signal?: AbortSignal): Prom
 
 /** Deletes a person's conversations, files and memory on this computer. Their triggers stop with them. */
 export function forgetHere(person: string) {
-  db().delete(localMessage).where(sql`substr(${localMessage.session}, 1, ${person.length + 1}) = ${`${person}.`}`).run();
+  db().delete(localMessage).where(ofPerson(person)).run();
   rmSync(join(assistantFolder, `person-${person}`), { recursive: true, force: true });
   const sessions = join(assistantFolder, "sessions");
   for (const session of listFolder(sessions)) {
@@ -59,9 +86,10 @@ export function forgetHere(person: string) {
   }
 }
 
-function listFolder(folder: string) {
+/** The names in a folder, and none while nothing was saved there. */
+export function listFolder(folder: string, recursive = false) {
   try {
-    return readdirSync(folder);
+    return readdirSync(/* turbopackIgnore: true */ folder, { recursive, encoding: "utf8" });
   } catch {
     return [];
   }

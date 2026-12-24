@@ -89,9 +89,10 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     } };
     return result.status === "armed" ? `I'll check the stock every hour and write to you here when a bike drops below ${below}.` : refused(result);
   }],
-  [/^(?:please )?remember (for (?:my|the) team )?(?:that )?(.+?)[.!]*$/iu, ({ match: [, team, fact], step }) => {
+  [/^(?:please )?remember (for (?:my|the) team )?(?:that )?(.+?)[.!]*$/iu, ({ match: [, team, said], step }) => {
+    const fact = said!.charAt(0).toUpperCase() + said!.slice(1);
     if (step > 0) return team ? `Your team can read it now: ${fact}.` : `I'll remember that: ${fact}.`;
-    const name = fact!.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 40) || "note";
+    const name = fact.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 40) || "note";
     const file = `---\ndescription: ${JSON.stringify(fact)}\n---\n\n${fact}\n`;
     return { tool: "bash", input: { command: `cat > /persistent/memory/${team ? "team" : "personal"}/${name}.md <<'MEMORY'\n${file}MEMORY` } };
   }],

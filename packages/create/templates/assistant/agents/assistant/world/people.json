@@ -1,0 +1,16 @@
+{
+  "today": "2026-12-24",
+  "people": [
+    {"name": "Ada Spoke", "team": "Office", "job": "Managing director", "email": "ada.spoke@pebble-bikes.example"},
+    {"name": "Tao Bell", "team": "Office", "job": "Sales assistant", "email": "tao.bell@pebble-bikes.example"},
+    {"name": "Rio Chain", "team": "Office", "job": "Bookkeeper", "email": "rio.chain@pebble-bikes.example"},
+    {"name": "Lea Saddle", "team": "Office", "job": "Marketing", "email": "lea.saddle@pebble-bikes.example", "away": {"until": "2027-01-08", "reason": "Parental leave"}},
+    {"name": "Ivo Pedal", "team": "Field", "job": "Dealer visits, north", "email": "ivo.pedal@pebble-bikes.example"},
+    {"name": "Mina Rim", "team": "Field", "job": "Dealer visits, south", "email": "mina.rim@pebble-bikes.example"},
+    {"name": "Bo Fender", "team": "Field", "job": "Events and test rides", "email": "bo.fender@pebble-bikes.example", "away": {"until": "2026-12-28", "reason": "Holiday"}},
+    {"name": "Una Hub", "team": "Workshop", "job": "Head mechanic", "email": "una.hub@pebble-bikes.example"},
+    {"name": "Sam Cassette", "team": "Workshop", "job": "Mechanic", "email": "sam.cassette@pebble-bikes.example", "away": {"until": "2027-01-12", "reason": "Recovering from surgery"}},
+    {"name": "Kit Brake", "team": "Workshop", "job": "Mechanic", "email": "kit.brake@pebble-bikes.example"},
+    {"name": "Nell Derail", "team": "Workshop", "job": "Warehouse and deliveries", "email": "nell.derail@pebble-bikes.example"}
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "assistant",
+  "title": "Team assistant",
+  "job": "Give each person at Pebble Bikes an assistant that remembers them and watches things for them.",
+  "runs": "managed",
+  "shows": ["Managed agents", "Triggers", "Memory", "Feedback"],
+  "subjects": [{ "kind": "harness", "slug": "assistant" }],
+  "firstRun": ["npm test", "npm run dev"],
+  "verify": "npm test",
+  "practiceCost": null,
+  "status": "preview"
+}

@@ -1,0 +1,9 @@
+{
+  "today": "2026-12-24",
+  "models": [
+    {"model": "City 2", "inStock": 6, "full": 40, "priceEur": 890},
+    {"model": "Trail 5", "inStock": 26, "full": 40, "priceEur": 1490},
+    {"model": "Cargo 1", "inStock": 12, "full": 20, "priceEur": 3490},
+    {"model": "Kids 20", "inStock": 31, "full": 40, "priceEur": 330}
+  ]
+}

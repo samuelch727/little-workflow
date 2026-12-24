@@ -1,0 +1,44 @@
+import { useState } from "react";
+
+/** Better Auth's own answers, in this app's words. */
+const words: Record<string, string> = {
+  INVALID_EMAIL_OR_PASSWORD: "The email or the password is wrong.",
+  INVALID_PASSWORD: "The current password is wrong.",
+  INVALID_TOKEN: "This link was used or has ended. Ask for a new one.",
+};
+
+/** Calls one of this app's routes from the page. When the route refuses, the error has the sentence to show. */
+export async function send<Answer>(method: "POST" | "PATCH" | "DELETE", path: string, body: object = {}): Promise<Answer> {
+  let response: Response;
+  try {
+    response = await fetch(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  } catch {
+    throw new Error("The app did not answer. Check your connection and try again.");
+  }
+  const answer = await response.json().catch(() => null) as { code?: string; message?: string } | null;
+  if (!response.ok) throw new Error(words[answer?.code ?? ""] ?? answer?.message ?? "Something went wrong. Try again.");
+  return answer as Answer;
+}
+
+/** Signs out on this device and loads the app anew, so nothing of the person stays in the page. */
+export async function signOut() {
+  await send("POST", "/api/auth/sign-out");
+  window.location.assign("/sign-in");
+}
+
+/** Runs one piece of work at a time. While it runs `busy` is true, and `error` keeps what went wrong. */
+export function useWork() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  async function run(work: () => Promise<void>) {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await work();
+    } catch (problem) {
+      setError((problem as Error).message);
+    }
+    setBusy(false);
+  }
+  return { busy, error, run };
+}

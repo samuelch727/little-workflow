@@ -1,0 +1,13 @@
+{
+  "today": "2026-12-24",
+  "events": [
+    { "date": "2026-12-21", "title": "Weekly stock count", "who": "Workshop" },
+    { "date": "2026-12-25", "title": "Closed for the holidays", "who": "everyone" },
+    { "date": "2026-12-28", "title": "Year-end figures due", "who": "Office" },
+    { "date": "2026-12-29", "title": "20 City 2 arrive from Velo Parts", "who": "Workshop" },
+    { "date": "2027-01-01", "title": "Closed", "who": "everyone" },
+    { "date": "2027-01-05", "title": "Dealer round, north and south", "who": "Field" },
+    { "date": "2027-01-11", "title": "Plan the spring order", "who": "Office" },
+    { "date": "2027-03-13", "title": "Bike fair", "who": "everyone" }
+  ]
+}

@@ -1,0 +1,49 @@
+import { randomUUID } from "node:crypto";
+import { signUserToken } from "@little-stack/littledb/agents/server";
+import { forgetHere } from "./local.ts";
+import { chatsOf, notesOf, type Person } from "./people.ts";
+import { memoryRoles } from "./roles.ts";
+
+/** The deployed assistant, or null while the app runs on its own. */
+export function connection() {
+  const { NEXT_PUBLIC_AGENT_URL: address, LITTLEDB_USER_SECRET: secret } = process.env;
+  if (!address || !secret) return null;
+  const id = /^https:\/\/[^/?#]+\/c\/([\w-]{1,100})\/?$/u.exec(address)?.[1];
+  if (!id) throw new Error("NEXT_PUBLIC_AGENT_URL must be the address LittleDB shows for the agent. It ends in /c/lc_…");
+  return { url: address.replace(/\/$/u, ""), id, secret };
+}
+
+/**
+ * Tells LittleDB who is talking. Role and team come from this app's database, never from the browser.
+ * The assistant uses them to choose which memories this person can read and change.
+ */
+export async function userToken(person: Person) {
+  const agent = connection();
+  if (!agent) return null;
+  chatsOf(person); // Notices other team notes before a conversation starts on them.
+  return signUserToken(agent.secret, {
+    user: person.id,
+    connection: agent.id,
+    keys: { team: notesOf(person.team) },
+    roles: memoryRoles(person.role),
+    name: person.name.replace(/\p{Cc}/gu, " ").slice(0, 200) || undefined,
+    // Long enough for a slow answer. A blocked person's last token works until it ends.
+    expiresInSeconds: 3600,
+  });
+}
+
+/** Deletes a person's chats, files, triggers, traces and memory. False means LittleDB has not finished: call it again. */
+export async function forget(personId: string) {
+  forgetHere(personId);
+  const agent = connection();
+  if (!agent) return true;
+  const token = await signUserToken(agent.secret, { user: personId, connection: agent.id, use: "delete", op: randomUUID() });
+  try {
+    const response = await fetch(`${agent.url}/users/me`, { method: "DELETE", headers: { "x-little-user": token } });
+    if (!response.ok) throw new Error(`LittleDB answered ${response.status}.`);
+    return (await response.json() as { complete?: boolean }).complete === true;
+  } catch (error) {
+    console.error("A person could not be deleted in LittleDB.", error);
+    return false;
+  }
+}

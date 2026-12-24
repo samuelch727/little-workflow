@@ -214,14 +214,15 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
           await run("npm", ["rebuild", ...nativeBuild, "--ignore-scripts=false"], root);
         }
       }
-      if (parsed.verify && verifyCommand) {
+    }, ...parsed.verify && { verify: async () => {
+      if (verifyCommand) {
         // This command comes from the shipped template, with no user input interpolated.
         await run(verifyCommand, [], root, { LITTLE_DEMO: "1" }, true);
-      } else if (parsed.verify) {
+      } else {
         await run(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "-p", "tsconfig.little.json"], root);
         await run(process.execPath, [join(root, "node_modules/tsx/dist/cli.mjs"), "scripts/little-smoke.mts"], root, { LITTLE_DEMO: "1" });
       }
-    } });
+    } } });
     await out(`${plan.files.length ? "Little project ready" : "Already configured (no file changes)"}. ${parsed.install ? "Dependencies installed. " : "Install dependencies before running. "}${parsed.verify ? (bundled ? "Keyless verification passed. " : "Typecheck and keyless smoke passed. ") : ""}See ${bundled ? "README.md" : "LITTLE.md"}.\n`);
     return 0;
   } catch (error) { await err(`${error instanceof Error ? error.message : String(error)}\n`); return 1; }

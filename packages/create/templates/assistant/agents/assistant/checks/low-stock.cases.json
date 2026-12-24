@@ -1,0 +1,14 @@
+[
+  {
+    "name": "one bike is low",
+    "args": { "below": 5 },
+    "tools": [{ "tool": "stock_levels", "input": {}, "output": { "models": [{ "model": "City 2", "inStock": 4 }, { "model": "Trail 5", "inStock": 26 }] } }],
+    "expect": { "fire": true, "data": { "low": [{ "model": "City 2", "inStock": 4 }] } }
+  },
+  {
+    "name": "exactly enough",
+    "args": { "below": 5 },
+    "tools": [{ "tool": "stock_levels", "input": {}, "output": { "models": [{ "model": "City 2", "inStock": 5 }] } }],
+    "expect": { "fire": false }
+  }
+]

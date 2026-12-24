@@ -113,9 +113,19 @@ async function placeWithoutReplacement(root: string, source: string, target: str
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return false; throw error; }
 }
 async function cleanupRecoveryFiles(root: string, journal: Journal): Promise<string[]> {
+  return removeUnchanged(root, [...(journal.temporaryFiles ?? []), ...(journal.captures ?? []).map(c => ({ path: c.path, after: c.expected, encoding: c.encoding }))]);
+}
+/** Removes the second link of every generated file. The journal stops relying on them first. */
+async function releaseLinks(root: string, journal: Journal): Promise<void> {
+  journal.linkedWrites = false;
+  await saveJournal(root, journal);
+  const retained = await removeUnchanged(root, journal.temporaryFiles ?? []);
+  if (retained.length) throw new Error(`Concurrent edits to recovery files: ${retained.join(", ")}`);
+}
+async function removeUnchanged(root: string, files: ({ path: string; after: string } & JournalContent)[]): Promise<string[]> {
   const retained: string[] = [];
   const removable: string[] = [];
-  for (const file of [...(journal.temporaryFiles ?? []), ...(journal.captures ?? []).map(c => ({ path: c.path, after: c.expected, encoding: c.encoding }))]) {
+  for (const file of files) {
     if (typeof file.path !== "string" || typeof file.after !== "string") throw new Error(`Invalid ${JOURNAL}; recover manually.`);
     const current = await readContent(root, file.path, file.encoding);
     if (current === null) continue;
@@ -154,6 +164,12 @@ async function ensureParents(root: string, path: string, journal: Journal, after
 export type ApplySetupOptions = {
   /** Runs after every file is placed and before the transaction commits, for example an install. A throw rolls the files back. */
   complete?: () => Promise<void>;
+  /**
+   * Runs after `complete`, on the files as the finished project has them. The second links that prove
+   * which files are ours are gone by then, because tools can refuse a file with two links. A throw rolls
+   * the files back, and a file whose content changed is kept.
+   */
+  verify?: () => Promise<void>;
 };
 
 /**
@@ -178,7 +194,7 @@ export async function applySetupPlanWithHooks(
   options: ApplySetupOptions & SetupTransactionHooks = {},
 ): Promise<void> {
   if (plan.conflicts.length) throw new Error(`Resolve conflicts before applying:\n${plan.conflicts.join("\n")}`);
-  if (!plan.files.length) { await options.complete?.(); return; }
+  if (!plan.files.length) { await options.complete?.(); await options.verify?.(); return; }
   await assertSafePath(plan.root, JOURNAL);
   for (const file of plan.files) {
     if (await readContent(plan.root, file.path, file.encoding) !== file.before) throw new Error(`Changed since preview: ${file.path}`);
@@ -232,6 +248,10 @@ export async function applySetupPlanWithHooks(
       await options.afterWrite?.(index);
     }
     await options.complete?.();
+    if (options.verify) {
+      await releaseLinks(plan.root, journal);
+      await options.verify();
+    }
     // A killed cleanup must finish the committed operation, without mistaking
     // a removed ownership link for an independently replaced destination.
     journal.committed = true;

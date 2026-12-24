@@ -134,6 +134,13 @@ Little Compute remains unpublished, with its first release candidate under Unrel
 - `little-harness start` serves a person's triggers on a local host: `GET /triggers?user=`, `GET` and `DELETE /triggers/<id>`, and `POST /triggers/<id>/pause` or `/resume`.
 - Local trigger checks use the TypeScript installed beside the harness when the project's is TypeScript 7, which has no compiler API, and otherwise say to install `typescript@6`.
 
+### Little Stack Create
+
+- `--verify` works for a template with a trigger of its own. It failed with
+  "Check sources must be regular files with one link.", because create still had
+  a second link to each new file. `applySetupPlan` takes `verify`, which runs
+  after those links are gone.
+
 ## [0.2.0-alpha.16] - 2026-12-24
 
 ### Little Workflow

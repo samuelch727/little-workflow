@@ -516,23 +516,26 @@ test("settings show rejects malformed roles without printing the response", asyn
   expect(requests).toHaveLength(1);
 });
 
-test("settings set, show and clear a branch refresh URL", async () => {
-  const paramsRefreshUrl = "https://developer.fixture.invalid/refresh";
+test.each([
+  ["params-refresh-url", "paramsRefreshUrl", "parameter refresh"],
+  ["turn-callback-url", "turnCallbackUrl", "turn callback"],
+])("settings set, show and clear a branch's %s", async (flag, setting, name) => {
+  const url = "https://developer.fixture.invalid/hook";
   const { requests } = await service((_path, body, method) => ({
-    body: { agent: { name: "demo" }, memoryKeys: {}, paramsRefreshUrl: method === "PATCH" ? body.paramsRefreshUrl : paramsRefreshUrl },
+    body: { agent: { name: "demo" }, memoryKeys: {}, [setting]: method === "PATCH" ? body[setting] : url },
   }));
   const stdout = output();
   await main(["settings", "show", "demo", "--branch", "preview"]);
-  expect(JSON.parse(stdout()).paramsRefreshUrl).toBe(paramsRefreshUrl);
-  await main(["settings", "set", "demo", "--branch", "preview", "--params-refresh-url", paramsRefreshUrl]);
-  await main(["settings", "set", "demo", "--branch", "preview", "--clear-params-refresh-url"]);
-  expect(stdout()).toContain("Connection parameter refresh URL saved.");
-  expect(stdout()).toContain("Connection parameter refresh URL cleared.");
+  expect(JSON.parse(stdout())[setting]).toBe(url);
+  await main(["settings", "set", "demo", "--branch", "preview", `--${flag}`, url]);
+  await main(["settings", "set", "demo", "--branch", "preview", `--clear-${flag}`]);
+  expect(stdout()).toContain(`Connection ${name} URL saved.`);
+  expect(stdout()).toContain(`Connection ${name} URL cleared.`);
   const path = "/v1/agents/demo/settings?branch=preview";
   expect(requests).toEqual([
     { method: "GET", path, body: undefined },
-    { method: "PATCH", path, body: { paramsRefreshUrl } },
-    { method: "PATCH", path, body: { paramsRefreshUrl: null } },
+    { method: "PATCH", path, body: { [setting]: url } },
+    { method: "PATCH", path, body: { [setting]: null } },
   ]);
 });
 
@@ -548,6 +551,8 @@ test("refresh URL settings reject malformed addresses and flags before a request
     ["--params-refresh-url", url, "--params-refresh-url", url],
     ["--clear-params-refresh-url=true"],
     ["--clear-params-refresh-url", "--memory-keys", "{}"],
+    ["--turn-callback-url", "http://developer.fixture.invalid/acted"],
+    ["--turn-callback-url", url, "--params-refresh-url", url],
   ]) await expect(main(["settings", "set", "demo", ...flags])).rejects.toThrow();
   await expect(main(["settings", "show", "demo", "--clear-params-refresh-url"])).rejects.toThrow();
   expect(fetch).not.toHaveBeenCalled();
@@ -3550,7 +3555,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.16 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.17 status support",
   );
 });
 

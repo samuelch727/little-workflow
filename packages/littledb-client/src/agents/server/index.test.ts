@@ -9,7 +9,7 @@ import { build } from "esbuild";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { CLI_OR_BUNDLE_TEST_TIMEOUT_MS } from "../../test/cli-bundle-timeout.js";
-import { paramsRefreshRoute, sendAgentEvent, signUserToken } from "./index.js";
+import { paramsRefreshRoute, sendAgentEvent, signUserToken, turnCallbackRoute } from "./index.js";
 
 // Synthetic SHA-384 vectors using the same claims as plan #348 vectors 1 and 3.
 const secret = "test-user-secret-not-a-real-one";
@@ -109,6 +109,52 @@ describe("paramsRefreshRoute", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+});
+
+describe("turnCallbackRoute", () => {
+  const turn = {
+    id: "turn-fixture", chatId: "main", status: "completed", reply: "Two orders are late.",
+    version: { agent: "support", branch: "main", id: "dep_fixture", number: 3, production: true },
+    startedBy: { kind: "trigger", id: "orders" }, user: "user-1",
+  };
+  function callbackRequest(payload: unknown, { age = 0, info = "turn-callback" } = {}) {
+    const body = JSON.stringify(payload);
+    const timestamp = String(Math.floor(Date.now() / 1000) - age);
+    const key = Buffer.from(hkdfSync("sha384", secret, "", `littledb/user-token/${info}/v1`, 48));
+    const signature = "sha384=" + createHmac("sha384", key).update(`${timestamp}.${body}`).digest("hex");
+    return new Request("https://developer.fixture.invalid/acted", {
+      method: "POST", body, headers: { "x-littledb-timestamp": timestamp, "x-littledb-signature": signature },
+    });
+  }
+
+  it("hands a verified turn to the backend, also with an overlapping secret", async () => {
+    const handler = vi.fn();
+    const route = turnCallbackRoute(["other-public-fixture", secret], handler);
+    expect((await route(callbackRequest(turn))).status).toBe(204);
+    const { reply: _reply, user: _user, ...rest } = turn;
+    const waiting = { ...rest, status: "waiting", startedBy: { kind: "schedule", id: "monday" } };
+    expect((await route(callbackRequest(waiting))).status).toBe(204);
+    expect(handler.mock.calls).toEqual([[turn], [waiting]]);
+  });
+
+  it("asks for another try when the backend fails", async () => {
+    const response = await turnCallbackRoute(secret, async () => { throw new Error("synthetic application detail"); })(callbackRequest(turn));
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe("");
+  });
+
+  it.each([
+    ["an old timestamp", () => callbackRequest(turn, { age: 301 })],
+    ["a request signed for the parameter refresh", () => callbackRequest(turn, { info: "params-refresh" })],
+    ["a completed turn without its reply", () => callbackRequest({ ...turn, reply: undefined })],
+    ["a turn without its starter", () => callbackRequest({ ...turn, startedBy: undefined })],
+    ["a wrong method", () => new Request("https://developer.fixture.invalid/acted")],
+  ] as const)("refuses %s", async (_name, request) => {
+    const handler = vi.fn();
+    const response = await turnCallbackRoute(secret, handler)(request());
+    expect(response.status).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
   });
 });
 

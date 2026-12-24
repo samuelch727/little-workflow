@@ -11,8 +11,9 @@ const invalidClaims = "Invalid lut4 token claims.";
 const paramsTooLarge = "The signed user token would exceed the token size limit. Pass fewer or smaller params.";
 const sealedInfo = "littledb/user-token/lut4/sealed/v1";
 const paramsRefreshInfo = "littledb/user-token/params-refresh/v1";
-const paramsRefreshWindowMs = 300_000;
-const refreshBodyDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const turnCallbackInfo = "littledb/user-token/turn-callback/v1";
+const signedRequestWindowMs = 300_000;
+const signedBodyDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export type AgentEventData = null | boolean | number | string | readonly AgentEventData[] | { readonly [key: string]: AgentEventData };
 
@@ -117,15 +118,83 @@ export function paramsRefreshRoute(
   };
 }
 
+/** A turn that a trigger or a schedule started, once it has ended. */
+export type TurnCallback = {
+  /** Every try for one turn carries the same ID. */
+  readonly id: string;
+  readonly chatId: string;
+  /** The person the turn ran for, as your backend signed them. A schedule or a developer trigger has none. */
+  readonly user?: string;
+  readonly startedBy: { readonly kind: "trigger" | "schedule"; readonly id: string };
+  /** The deployment that ran the turn. */
+  readonly version: {
+    readonly agent: string; readonly branch: string; readonly id: string; readonly number: number; readonly production?: boolean;
+  };
+} & (
+  | { readonly status: "completed"; readonly reply: string }
+  | { readonly status: "failed" | "waiting"; readonly reply?: undefined }
+);
+
+/** Verify a LittleDB turn callback and hand it to your backend. LittleDB tries again when the handler throws. */
+export function turnCallbackRoute(
+  secret: string | readonly string[],
+  handler: (turn: TurnCallback) => unknown,
+): (request: Request) => Promise<Response> {
+  const secrets = typeof secret === "string" ? [secret] : [...secret];
+  return async (request) => {
+    let turn: TurnCallback | undefined;
+    try {
+      turn = turnCallback((await verifySignedRequest(request, secrets, turnCallbackInfo))?.payload);
+    } catch {
+      return new Response(null, { status: 401 });
+    }
+    if (turn === undefined) return new Response(null, { status: 401 });
+    try {
+      await handler(turn);
+      return new Response(null, { status: 204 });
+    } catch {
+      return new Response(null, { status: 500 });
+    }
+  };
+}
+
+function turnCallback(payload: Record<string, unknown> | undefined): TurnCallback | undefined {
+  if (payload === undefined) return undefined;
+  const { id, chatId, user, startedBy, status, reply, version } = payload;
+  const starter = startedBy as Record<string, unknown> | null | undefined;
+  if (typeof id !== "string" || id === "" || typeof chatId !== "string" || chatId === "" ||
+      (user !== undefined && typeof user !== "string") ||
+      (starter?.kind !== "trigger" && starter?.kind !== "schedule") || typeof starter.id !== "string" ||
+      (status === "completed" ? typeof reply !== "string" : status !== "failed" && status !== "waiting") ||
+      version === null || typeof version !== "object") return undefined;
+  return Object.freeze(payload) as TurnCallback;
+}
+
 async function verifyRefreshRequest(
   request: Request,
   secrets: readonly string[],
 ): Promise<{ context: ParamsRefreshContext; signingSecret: string } | undefined> {
+  const verified = await verifySignedRequest(request, secrets, paramsRefreshInfo);
+  if (verified === undefined) return undefined;
+  const { id, user, connection, chatId, reason } = verified.payload;
+  if (typeof id !== "string" || id === "" || typeof chatId !== "string" || chatId === "" ||
+      typeof user !== "string" || user.length < 1 || user.length > 200 || /\p{Surrogate}/u.test(user) ||
+      typeof connection !== "string" || !connectionPattern.test(connection) ||
+      (reason !== "tool" && reason !== "turn-start")) return undefined;
+  return { context: Object.freeze({ user, connection, chatId, reason }), signingSecret: verified.signingSecret };
+}
+
+/** The JSON object of a request that LittleDB signed with one of the user secrets in the last five minutes. */
+async function verifySignedRequest(
+  request: Request,
+  secrets: readonly string[],
+  info: string,
+): Promise<{ payload: Record<string, unknown>; signingSecret: string } | undefined> {
   if (request.method !== "POST") return undefined;
   const timestamp = request.headers.get("x-littledb-timestamp");
   const hex = /^sha384=([0-9a-f]{96})$/i.exec(request.headers.get("x-littledb-signature") ?? "")?.[1];
   if (hex === undefined || timestamp === null || !/^\d{1,12}$/.test(timestamp) ||
-      Math.abs(Date.now() - Number(timestamp) * 1000) > paramsRefreshWindowMs) return undefined;
+      Math.abs(Date.now() - Number(timestamp) * 1000) > signedRequestWindowMs) return undefined;
 
   const body = await request.arrayBuffer();
   const prefix = encoder.encode(`${timestamp}.`);
@@ -138,7 +207,7 @@ async function verifyRefreshRequest(
   for (const candidate of secrets) {
     if (typeof candidate !== "string" || candidate === "" || /\p{Surrogate}/u.test(candidate)) continue;
     const material = await subtle.importKey("raw", encoder.encode(candidate), "HKDF", false, ["deriveKey"]);
-    const key = await deriveUserHmacKey(subtle, material, paramsRefreshInfo, "verify");
+    const key = await deriveUserHmacKey(subtle, material, info, "verify");
     if (await subtle.verify("HMAC", key, signature, message)) {
       signingSecret = candidate;
       break;
@@ -146,14 +215,9 @@ async function verifyRefreshRequest(
   }
   if (signingSecret === undefined) return undefined;
 
-  const payload: unknown = JSON.parse(refreshBodyDecoder.decode(body));
+  const payload: unknown = JSON.parse(signedBodyDecoder.decode(body));
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-  const { id, user, connection, chatId, reason } = payload as Record<string, unknown>;
-  if (typeof id !== "string" || id === "" || typeof chatId !== "string" || chatId === "" ||
-      typeof user !== "string" || user.length < 1 || user.length > 200 || /\p{Surrogate}/u.test(user) ||
-      typeof connection !== "string" || !connectionPattern.test(connection) ||
-      (reason !== "tool" && reason !== "turn-start")) return undefined;
-  return { context: Object.freeze({ user, connection, chatId, reason }), signingSecret };
+  return { payload: payload as Record<string, unknown>, signingSecret };
 }
 
 function checkedMemoryKeys(value: SignUserTokenOptions["keys"]): SignUserTokenOptions["keys"] {

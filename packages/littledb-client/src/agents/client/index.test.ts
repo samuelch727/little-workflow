@@ -1,6 +1,6 @@
 import { createUIMessageStreamResponse, readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
-import { littleAgent, LittleAgentError, MessageBuilder, type ChatPage, type ChatSummary, type ChatUpdate } from "./index.js";
+import { littleAgent, LittleAgentError, MessageBuilder, type AgentTrigger, type ChatPage, type ChatSummary, type ChatUpdate } from "./index.js";
 import { MAX_TOOL_INPUT_PREVIEW_LENGTH } from "./partial-json.js";
 import { PARAMS_REFRESH_CHUNK_TYPE, type ParamsRefreshChunk } from "../protocol.js";
 
@@ -425,5 +425,41 @@ describe("managed chat listing and updates", () => {
     const result = agent.updateChat("chat-1", update);
     await expect(result).rejects.toBeInstanceOf(LittleAgentError);
     await expect(result).rejects.toMatchObject({ status: 413, message: error });
+  });
+});
+
+describe("the signed-in user's triggers", () => {
+  const trigger = {
+    id: "orders", chatId: "main", description: "Late orders", status: "armed", when: { kind: "every", every: "15m" }, nextAt: "2026-12-24T03:15:00.000Z",
+    lastCheck: { at: "2026-12-24T03:00:00.000Z", result: "quiet" }, lastFiredAt: null, skippedUntil: null,
+    days: [{ date: "2026-12-24", checks: 12, fires: 0 }],
+  } satisfies AgentTrigger;
+
+  it("lists, reads, pauses, resumes and removes as that user", async () => {
+    const seen: string[] = [];
+    const { agent } = fakeAgent((request) => {
+      expect(request.headers.get("x-little-user")).toBe(user);
+      const url = new URL(request.url);
+      seen.push(`${request.method} ${url.pathname.slice("/c/lc_test".length)}${url.search}`);
+      if (request.method === "DELETE") return Response.json({ removed: true });
+      return Response.json(url.pathname.endsWith("/triggers") ? { enabled: true, triggers: [trigger], nextCursor: "orders" }
+        : { ...trigger, status: url.pathname.endsWith("/pause") ? "paused" : "armed", checks: [trigger.lastCheck] });
+    });
+
+    await expect(agent.triggers.list()).resolves.toEqual({ enabled: true, triggers: [trigger], nextCursor: "orders" });
+    await agent.triggers.list({ cursor: "orders" });
+    await expect(agent.triggers.get("orders")).resolves.toEqual({ ...trigger, checks: [trigger.lastCheck] });
+    await expect(agent.triggers.pause("orders")).resolves.toMatchObject({ status: "paused" });
+    await expect(agent.triggers.resume("orders.main/2")).resolves.toMatchObject({ status: "armed" });
+    await expect(agent.triggers.remove("orders")).resolves.toBeUndefined();
+    expect(seen).toEqual([
+      "GET /triggers", "GET /triggers?cursor=orders", "GET /triggers/orders", "POST /triggers/orders/pause",
+      "POST /triggers/orders.main%2F2/resume", "DELETE /triggers/orders",
+    ]);
+  });
+
+  it("reports an unknown id with its status", async () => {
+    const { agent } = fakeAgent(() => Response.json({ error: "No such trigger." }, { status: 404 }));
+    await expect(agent.triggers.get("someone-elses")).rejects.toMatchObject({ name: "LittleAgentError", status: 404, message: "No such trigger." });
   });
 });

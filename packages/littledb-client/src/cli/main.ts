@@ -133,6 +133,7 @@ const reviewerScheduleUsage = `settings set reviewer-schedule ${reviewerSchedule
 const subAgentCodeUsage = "settings set sub-agent-code on|off [--project <slug>]";
 const connectionRolesUsage = "settings set <agent> --memory-roles <a,b> [--branch <b>]\n  settings set <agent> --clear-memory-roles [--branch <b>]";
 const paramsRefreshUrlUsage = "settings set <agent> --params-refresh-url <url> [--branch <b>]\n  settings set <agent> --clear-params-refresh-url [--branch <b>]";
+const turnCallbackUrlUsage = "settings set <agent> --turn-callback-url <url> [--branch <b>]\n  settings set <agent> --clear-turn-callback-url [--branch <b>]";
 const testParamsUsage = "settings set <agent> --test-params <json>\n  settings set <agent> --clear-test-params";
 const testUserUsage = (legacy: boolean) => `test-user <agent> [--branch <b>] [--keys <json>]${legacy ? "" : " [--roles <a,b>]"} [--name <name>] [--params <json>]`;
 const chatUsage = "chat <agent|url> [--branch <b>] [--file <path> ...] [--params <json> (named agent only)]";
@@ -154,7 +155,7 @@ const help = (legacy: boolean) => `littledb: sign in, deploy agents and send run
   ${contextSetUsage}
   ${legacy ? "" : `${outcomesUsage.join("\n  ")}\n  `}settings show <agent> [--branch <b>]${legacy ? "" : "  (JSON: connection and agent settings)"}
   settings set <agent> --memory-keys <json> [--branch <b>]
-  ${agentAttachmentUsage}  (production only)${legacy ? "" : `\n  ${connectionRolesUsage}\n  ${paramsRefreshUrlUsage}\n  ${testParamsUsage}\n  ${agentAccessUsage}  (production only)\n  ${subAgentCodeUsage}\n  ${reviewerScheduleUsage}\n  ${policyUsage.join("\n  ")}\n  ${gatesUsage.join("\n  ")}\n  ${alertsUsage.join("\n  ")}\n  ${reviewUsage.join("\n  ")}\n  ${improvementUsage.join("\n  ")}\n  ${traceCompareUsage}\n  ${traceRerunUsage.join("\n  ")}`}
+  ${agentAttachmentUsage}  (production only)${legacy ? "" : `\n  ${connectionRolesUsage}\n  ${paramsRefreshUrlUsage}\n  ${turnCallbackUrlUsage}\n  ${testParamsUsage}\n  ${agentAccessUsage}  (production only)\n  ${subAgentCodeUsage}\n  ${reviewerScheduleUsage}\n  ${policyUsage.join("\n  ")}\n  ${gatesUsage.join("\n  ")}\n  ${alertsUsage.join("\n  ")}\n  ${reviewUsage.join("\n  ")}\n  ${improvementUsage.join("\n  ")}\n  ${traceCompareUsage}\n  ${traceRerunUsage.join("\n  ")}`}
   ${testUserUsage(legacy)}
   ${chatUsage}${legacy ? "" : `\n  ${personalUsage.join("\n  ")}`}
   schedules <agent> | schedules run|pause|resume <agent> <id>
@@ -174,6 +175,7 @@ const BOOLEAN_FLAGS = new Set([
   "clear-memory-roles",
   "clear-params-refresh-url",
   "clear-test-params",
+  "clear-turn-callback-url",
   "fail-on-breaking",
   "dry-run",
   "checks",
@@ -755,7 +757,13 @@ function connectionBranch(flags: Flags, command: string, options: string[]): str
   return flags.branch;
 }
 
-function checkedParamsRefreshUrl(value: unknown, error: string): string {
+/** The addresses a connection can hold on the developer's own server. */
+const connectionUrls = [
+  { flag: "params-refresh-url", setting: "paramsRefreshUrl", name: "parameter refresh" },
+  { flag: "turn-callback-url", setting: "turnCallbackUrl", name: "turn callback" },
+] as const;
+
+function checkedConnectionUrl(value: unknown, error: string): string {
   if (typeof value === "string" && /^https:\/\//i.test(value) && !/^https:\/\/[^/?#]*@/i.test(value) && !value.includes("#")) {
     try {
       const url = new URL(value);
@@ -1007,15 +1015,15 @@ async function runMain(
   const clearRoles = flags["clear-memory-roles"] !== undefined;
   const roleList = flags["memory-roles"];
   const setsConnectionRoles = clearRoles || roleList !== undefined;
-  const clearParamsRefreshUrl = flags["clear-params-refresh-url"] !== undefined;
-  const refreshUrl = flags["params-refresh-url"];
-  const setsParamsRefreshUrl = clearParamsRefreshUrl || refreshUrl !== undefined;
-  if (setsParamsRefreshUrl) {
+  const connectionUrl = connectionUrls.find(({ flag }) => flags[flag] !== undefined || flags[`clear-${flag}`] !== undefined);
+  const clearConnectionUrl = connectionUrl !== undefined && flags[`clear-${connectionUrl.flag}`] !== undefined;
+  if (connectionUrl !== undefined) {
+    const { flag } = connectionUrl;
     const options = argv.filter(arg => arg.startsWith("--")).map(arg => arg.split("=", 1)[0]);
     if (legacy || command !== "settings" || args[0] !== "set" || missingValues.size ||
         Object.values(flags).includes("") || new Set(options).size !== options.length ||
-        (clearParamsRefreshUrl && (refreshUrl !== undefined || argv.some(arg => arg.startsWith("--clear-params-refresh-url="))))) {
-      throw new CliError("For settings set, choose --params-refresh-url with an address or --clear-params-refresh-url without a value. Supply each option once.");
+        (clearConnectionUrl && (flags[flag] !== undefined || argv.some(arg => arg.startsWith(`--clear-${flag}=`))))) {
+      throw new CliError(`For settings set, choose --${flag} with an address or --clear-${flag} without a value. Supply each option once.`);
     }
   }
   if (flags.roles !== undefined || setsConnectionRoles) {
@@ -1912,7 +1920,7 @@ async function runMain(
         return out("Production agent settings saved.");
       }
       if (!legacy && action === "set" && (agent === "sub-agent-code" || agent === "reviewer-schedule") &&
-        (args.length !== 2 || (flags["memory-keys"] === undefined && !setsConnectionRoles && !setsParamsRefreshUrl))) {
+        (args.length !== 2 || (flags["memory-keys"] === undefined && !setsConnectionRoles && connectionUrl === undefined))) {
         const projectFlags = argv.filter((arg) => arg === "--project" || arg.startsWith("--project="));
         const usage = agent === "reviewer-schedule" ? reviewerScheduleUsage : subAgentCodeUsage;
         if (args.length !== 3 || !value || projectFlags.length > 1 || missingValues.has("project") ||
@@ -1927,8 +1935,8 @@ async function runMain(
         return setSubAgentCode(value, flags.project);
       }
       if (args.length !== 2 || !agent || (action !== "show" && action !== "set"))
-        throw new CliError(`Usage: littledb settings show <agent> [--branch <b>] | settings set <agent> --memory-keys <json> [--branch <b>]${legacy ? "" : ` | ${connectionRolesUsage} | ${paramsRefreshUrlUsage} | ${testParamsUsage}`}`);
-      const setting = setsParamsRefreshUrl ? (clearParamsRefreshUrl ? "clear-params-refresh-url" : "params-refresh-url")
+        throw new CliError(`Usage: littledb settings show <agent> [--branch <b>] | settings set <agent> --memory-keys <json> [--branch <b>]${legacy ? "" : ` | ${connectionRolesUsage} | ${paramsRefreshUrlUsage} | ${turnCallbackUrlUsage} | ${testParamsUsage}`}`);
+      const setting = connectionUrl !== undefined ? `${clearConnectionUrl ? "clear-" : ""}${connectionUrl.flag}`
         : setsConnectionRoles ? (clearRoles ? "clear-memory-roles" : "memory-roles") : "memory-keys";
       const branch = connectionBranch(flags, "settings", action === "set" ? [setting] : []);
       const path = `/agents/${encodeURIComponent(agent)}/settings${branch === undefined ? "" : `?${new URLSearchParams({ branch })}`}`;
@@ -1937,7 +1945,7 @@ async function runMain(
         if (missingValues.has("branch") || argv.filter(arg => arg === "--branch" || arg.startsWith("--branch=")).length > 1) {
           throw new CliError("Supply --branch once with a branch name.");
         }
-        type ConnectionSettings = { memoryKeys?: unknown; memoryRoles?: unknown; paramsRefreshUrl?: unknown; testParams?: unknown };
+        type ConnectionSettings = { memoryKeys?: unknown; memoryRoles?: unknown; paramsRefreshUrl?: unknown; turnCallbackUrl?: unknown; testParams?: unknown };
         const read = () => api<ConnectionSettings & { agent?: AgentDetails; settings?: ConnectionSettings & AgentDetails }>(flags, "GET", path);
         const reply = legacy ? await read() : await agentSettingsRequest(read);
         const connection = reply?.settings ?? reply;
@@ -1946,24 +1954,24 @@ async function runMain(
         const memoryKeys = memoryKeyObject(savedKeys, "The service returned invalid connection memory keys.");
         const attachments = showAgentAttachments(details?.attachments);
         if (legacy) return writeJson({ memoryKeys, ...attachments });
-        const address = connection.paramsRefreshUrl;
-        const paramsRefreshUrl = address == null ? address
-          : checkedParamsRefreshUrl(address, "The service returned an invalid connection parameter refresh URL.");
+        const [paramsRefreshUrl, turnCallbackUrl] = connectionUrls.map(({ setting, name }) => {
+          const address = connection[setting];
+          return address == null ? address : checkedConnectionUrl(address, `The service returned an invalid connection ${name} URL.`);
+        });
         const testParams = branch !== undefined || connection.testParams === undefined ? undefined
           : testParamsObject(connection.testParams, "The service returned invalid agent test parameters.");
         const access = agentAccessView(details, reply.settings === undefined ? agent : undefined);
-        return writeJson({ memoryKeys, memoryRoles: connectionMemoryRoles(connection.memoryRoles), paramsRefreshUrl, ...access, ...attachments, testParams });
+        return writeJson({ memoryKeys, memoryRoles: connectionMemoryRoles(connection.memoryRoles), paramsRefreshUrl, turnCallbackUrl, ...access, ...attachments, testParams });
       }
-      if (setsParamsRefreshUrl) {
+      if (connectionUrl !== undefined) {
         if (!NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
-        const paramsRefreshUrl = clearParamsRefreshUrl ? null
-          : checkedParamsRefreshUrl(refreshUrl, "--params-refresh-url needs an HTTPS address without userinfo or a fragment.");
+        const { flag, setting: field, name } = connectionUrl;
+        const url = clearConnectionUrl ? null : checkedConnectionUrl(flags[flag], `--${flag} needs an HTTPS address without userinfo or a fragment.`);
         const reply = await agentSettingsRequest(() =>
-          api<{ agent?: { name?: string }; paramsRefreshUrl?: unknown }>(flags, "PATCH", path, { paramsRefreshUrl }));
-        const confirmed = reply?.paramsRefreshUrl === paramsRefreshUrl ||
-          (paramsRefreshUrl === null && reply?.agent?.name === agent && reply.paramsRefreshUrl === undefined);
-        if (!confirmed) throw new CliError("The service did not confirm the connection parameter refresh URL.");
-        return out(paramsRefreshUrl === null ? "Connection parameter refresh URL cleared." : "Connection parameter refresh URL saved.");
+          api<{ agent?: { name?: string }; paramsRefreshUrl?: unknown; turnCallbackUrl?: unknown }>(flags, "PATCH", path, { [field]: url }));
+        const confirmed = reply?.[field] === url || (url === null && reply?.agent?.name === agent && reply[field] === undefined);
+        if (!confirmed) throw new CliError(`The service did not confirm the connection ${name} URL.`);
+        return out(`Connection ${name} URL ${url === null ? "cleared" : "saved"}.`);
       }
       if (setsConnectionRoles) {
         if (!NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");

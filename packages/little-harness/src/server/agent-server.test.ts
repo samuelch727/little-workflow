@@ -207,6 +207,69 @@ describe("agent server", () => {
     });
   }, 15_000);
 
+  it("lets a person see, pause, resume and remove the triggers of their own chats", async () => {
+    await withServer({
+      harness: (dataDir) => createHarness({
+        host: localHost({ dataDir, sandbox: "in-process" }),
+        triggers: true,
+        runtime: { bash: false },
+        model: model(prompt => {
+          if (toolResult(prompt, "set_trigger")) return { text: "Done." };
+          const [, id, when] = /Set (\w+) every (\w+)/u.exec(JSON.stringify(prompt)) ?? [];
+          return id ? { call: { toolName: "set_trigger", input: {
+            id, description: `Watch ${id}`, when: { kind: "every", every: when }, then: { prompt: "Secret plan." },
+          } } } : { text: "Fired." };
+        }),
+      }),
+    }, async server => {
+      const own = async (user: string, path = "", method = "GET") => {
+        const response = await fetch(`${server.url}/triggers${path}?user=${user}`, {
+          method, ...(method === "GET" ? {} : { headers: { "content-type": "application/json" } }), ...(method === "POST" ? { body: "{}" } : {}),
+        });
+        return { status: response.status, body: await response.json() as any };
+      };
+      expect(await own("ada")).toEqual({ status: 200, body: { enabled: true, triggers: [], nextCursor: null } });
+      await post(`${server.url}/sessions/ada.main/messages`, { prompt: "Set orders every 1d" });
+      await post(`${server.url}/sessions/ada.second/messages`, { prompt: "Set orders every 1s" });
+      await post(`${server.url}/sessions/adam.main/messages`, { prompt: "Set stock every 1d" });
+
+      const listed = await own("ada");
+      expect(listed.body.triggers.map(({ id }: { id: string }) => id)).toEqual(["orders.main", "orders.second"]);
+      expect(listed.body.triggers[0]).toEqual({
+        id: "orders.main", chatId: "main", description: "Watch orders", status: "armed", when: { kind: "every", every: "1d" },
+        nextAt: expect.any(String), lastCheck: null, lastFiredAt: null, skippedUntil: null, days: [],
+      });
+      expect(JSON.stringify(listed.body)).not.toContain("Secret plan");
+      await vi.waitFor(async () => {
+        const { body } = await own("ada", "/orders.second");
+        expect(body.checks[0]).toEqual({ at: expect.any(String), result: "fired" });
+        expect(body.days.at(-1)).toEqual({ date: expect.any(String), checks: 0, fires: expect.any(Number) });
+      }, { timeout: 5000 });
+
+      const paused = await own("ada", "/orders.second/pause", "POST");
+      expect(paused).toMatchObject({ status: 200, body: { status: "paused", nextAt: null } });
+      expect(await own("ada", "/orders.second/pause", "POST")).toEqual(paused);
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      expect((await own("ada", "/orders.second")).body.checks).toEqual(paused.body.checks);
+      expect(await own("ada", "/orders.second/resume", "POST")).toMatchObject({ status: 200, body: { status: "armed", nextAt: expect.any(String) } });
+      await vi.waitFor(async () => {
+        expect((await own("ada", "/orders.second")).body.checks[0].at > paused.body.checks[0].at).toBe(true);
+      }, { timeout: 5000 });
+
+      const missing = { status: 404, body: { error: "No such trigger." } };
+      for (const [path, method] of [["", "GET"], ["/pause", "POST"], ["/resume", "POST"], ["", "DELETE"]] as const) {
+        expect(await own("ada", `/stock.main${path}`, method)).toEqual(missing);
+        expect(await own("adam", `/orders.main${path}`, method)).toEqual(missing);
+      }
+      expect(await own("ada", "/orders.second", "DELETE")).toEqual({ status: 200, body: { removed: true } });
+      expect(await own("ada", "/orders.second")).toEqual(missing);
+      expect((await own("ada")).body.triggers).toHaveLength(1);
+      expect((await own("adam")).body.triggers).toHaveLength(1);
+      expect((await own("")).status).toBe(400);
+      expect((await own("ada.main")).status).toBe(400);
+    });
+  }, 20_000);
+
   it("binds trigger tools to local messages and delivers a timed developer trigger", async () => {
     const trace: Array<Record<string, unknown>> = [];
     await withServer({

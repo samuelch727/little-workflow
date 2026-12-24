@@ -32,6 +32,8 @@ little-harness dev loan-officer               # restarts on change, chat in the 
 | `POST /sessions/<session>/questions/<requestId>/answer` | `{ "option"?, "text"?, "value"?, "answeredBy"? }`. Records the answer; the turn that waited for it continues. The same answer again succeeds and changes nothing; a different one is refused. |
 | `POST /sessions/<session>/questions/answer` | The same, with the question named in the body: `{ "key": "..." }` (the key a tool asked it with) or `{ "requestId": "..." }`. |
 | `POST /schedules/<id>/run` | Runs a schedule now. |
+| `GET /triggers?user=<user>` | On a local host, what the agent watches for one person: the triggers set in the sessions `<user>` and `<user>.<chat>`. Returns `{ enabled, triggers, nextCursor }`, the shape of [`agent.triggers.list()`](/docs/littledb/managed-agents/website#show-a-person-their-triggers) on a managed agent. |
+| `GET /triggers/<id>?user=<user>` | One of them, with its last ten checks. `POST` to `/triggers/<id>/pause` or `/resume` pauses or resumes it, and `DELETE` on `/triggers/<id>` removes it. A local trigger belongs to one chat, so its id here is `<trigger>.<chat>`. Take `user` from your own sign-in, never from the browser. |
 
 ```bash
 curl -s localhost:3000/sessions/APP-1001/messages \

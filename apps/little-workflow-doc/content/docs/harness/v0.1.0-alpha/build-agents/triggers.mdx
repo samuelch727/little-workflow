@@ -42,7 +42,7 @@ For a managed connection with event ingress enabled, use `sendAgentEvent(connect
 
 ## Write and test a check
 
-Install TypeScript in the agent project to compile and test local checks. The script default export receives the arguments, previous state, event if present, and an invocation-bound tool bridge. Return a boolean or an object with `fire`, optional JSON `data` and `state`, and an optional `note`. Omit `state` to keep it or return `state: null` to clear it.
+Install TypeScript 6 in the agent project (`npm install -D typescript@6`) to compile and test local checks. TypeScript 7 has no compiler API for them yet. The script default export receives the arguments, previous state, event if present, and an invocation-bound tool bridge. Return a boolean or an object with `fire`, optional JSON `data` and `state`, and an optional `note`. Omit `state` to keep it or return `state: null` to clear it.
 
 ```ts
 // checks/stock.ts
@@ -89,5 +89,15 @@ A session gets the trigger tools when its harness declares `triggers: true` and 
 Setting a trigger pins its check and relative imports. Failing saved cases prevent arming. The first live timed check initializes state without waking a turn. Experiments, shadows, and test replays can run saved or host-recorded cases. In a live trial the verified host can set the prepared turn's `triggerMode: "live"` and let its tool gate decide whether writes run. Resuming an ordinary live turn keeps its live policy.
 
 Pinned check files require Linux with procfs or macOS 11 or later. Python checks require the machine runner. The built-in local host refuses live tool calls when `turnOptions` or `executionRegistry` supplies per-turn policy it cannot reconstruct.
+
+### On LittleDB
+
+A managed agent that declares `triggers: true` gets these tools in every project, for people your backend [signed in](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server). An anonymous visitor's chat doesn't get them, because there is no known person to wake up for later. A trigger belongs to the person who asked for it, and the turn it starts runs in the chat it was set in, with no page open.
+
+Checks count toward the project's spending caps. A person's cap is $1 a day unless you change it. The project has no monthly cap until you set one, for example `npx @little-stack/littledb@alpha credits caps --project-month 50`. At a cap, checks are skipped until it resets.
+
+To let people see, pause and remove their own triggers in your app, use [`agent.triggers`](/docs/littledb/managed-agents/website#show-a-person-their-triggers).
+
+### On a local host
 
 A local operator can decide a pending request with `little-harness triggers approve <name> <id> --session <session-id>` or the matching `decline` command. The running local server applies an approval to that pending trigger's pinned source and initializes any timed check in the owning session.

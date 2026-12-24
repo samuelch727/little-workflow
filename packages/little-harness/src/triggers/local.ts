@@ -17,6 +17,7 @@ import type {
 } from "./contract.js";
 import { intervalMs, normalizeTriggerThen, normalizeTriggerWhen, script } from "./definition.js";
 import { decideTriggerFire } from "./firing.js";
+import { countOwnTrigger, ownTrigger, type OwnTrigger, type OwnTriggerCheck, type OwnTriggerDay } from "./own.js";
 import { loadTriggerSource, TriggerSourceError, triggerSourcePath, type DeveloperTrigger, type TriggerSource } from "./source.js";
 import { TriggerFileError } from "./source-files.js";
 import { failedTriggerTest, setTriggerSchema } from "./tools.js";
@@ -30,7 +31,7 @@ type LocalEntry = {
   readonly spec: TriggerSpec;
   readonly source?: TriggerSource;
   readonly snapshot?: string;
-  status: "armed" | "pending" | "disarmed" | "failed";
+  status: "armed" | "paused" | "pending" | "disarmed" | "failed";
   next?: number;
   approvedAt?: string;
   late?: true;
@@ -39,6 +40,9 @@ type LocalEntry = {
   lastRun?: TriggerRunRecord;
   lastFiredAt?: string;
   fires: number;
+  days?: OwnTriggerDay[];
+  /** Up to ten checks, newest first. */
+  checks?: OwnTriggerCheck[];
   failureReported?: boolean;
   developerRevision?: string;
   active?: Wake;
@@ -241,7 +245,8 @@ export function createLocalTriggerRuntime(input: {
           ...(next === undefined ? {} : { next }),
           ...(source === undefined ? {} : { source }),
           ...(snapshot === undefined ? {} : { snapshot }),
-          ...(first === undefined ? {} : { lastRun: first, matched: first.result!.fire }),
+          ...(first === undefined ? {} : { lastRun: first, matched: first.result!.fire,
+            ...countOwnTrigger({}, { record: first, fired: false, now: Date.now() }) }),
         };
         const committed = await db.change(entries => {
           if (!active || signal.aborted) return false;
@@ -324,6 +329,7 @@ export function createLocalTriggerRuntime(input: {
       if (checked) {
         current.state = checked.state;
         current.lastRun = checked.record;
+        Object.assign(current, countOwnTrigger(current, { record: checked.record, fired: false, now: Date.now() }));
         if (checked.record.result) current.matched = checked.record.result.fire;
       }
       if (checked?.record.status === "failed") {
@@ -414,6 +420,7 @@ export function createLocalTriggerRuntime(input: {
       }
       if (decision.lastMatched !== undefined) item.matched = decision.lastMatched;
       if (decision.action !== "nothing") { item.lastFiredAt = at; item.fires++; }
+      Object.assign(item, countOwnTrigger(item, { record, fired: decision.action !== "nothing", now }));
       if (notifyFailure || decision.action !== "nothing") {
         const wake: Wake = {
           id: item.pending?.id ?? randomUUID(), at, count: (item.pending?.count ?? 0) + 1,
@@ -588,6 +595,51 @@ export function createLocalTriggerRuntime(input: {
       await alarm();
     },
     bind: bindHarness,
+    /**
+     * The triggers of one person: those of the sessions `<user>` and `<user>.<chat>`. A local trigger belongs to one
+     * chat, so the id names both, `<trigger>.<chat>`, and can only ever reach a session of the same person.
+     */
+    own(user: string) {
+      const enabled = input.agentAuthored && harness.config.triggers !== undefined;
+      const mine = (entry: LocalEntry) => enabled && !isDeveloper(entry) && (entry.owner === user || entry.owner?.startsWith(`${user}.`));
+      const idOf = (entry: LocalEntry) => entry.spec.id + entry.owner!.slice(user.length);
+      const shown = (entry: LocalEntry) => ownTrigger(idOf(entry), entry.owner!.slice(user.length + 1) || user, entry);
+      const view = (entry: LocalEntry | undefined) => entry && { ...shown(entry), checks: entry.checks ?? [] };
+      const find = (entries: readonly LocalEntry[], id: string) => entries.find(entry => mine(entry) && idOf(entry) === id);
+      return {
+        async list(): Promise<{ enabled: boolean; triggers: OwnTrigger[]; nextCursor: null }> {
+          const triggers = (await db.read()).filter(mine).map(shown);
+          return { enabled, triggers: triggers.sort((a, b) => a.id < b.id ? -1 : 1), nextCursor: null };
+        },
+        get: async (id: string) => view(find(await db.read(), id)),
+        /** `undefined` when there is no such trigger, `false` when it is neither armed nor paused. */
+        async control(id: string, action: "pause" | "resume") {
+          const changed = await db.change(entries => {
+            const entry = find(entries, id);
+            if (!entry) return undefined;
+            const wanted = action === "pause" ? "paused" : "armed";
+            if (entry.status === wanted) return view(entry);
+            if (entry.status !== (action === "pause" ? "armed" : "paused")) return false;
+            entry.status = wanted;
+            const next = action === "pause" ? undefined : nextTime(entry.spec, Date.now());
+            if (next === undefined) delete entry.next;
+            else entry.next = next;
+            return view(entry);
+          });
+          await alarm();
+          return changed;
+        },
+        async remove(id: string) {
+          const removed = await db.change(entries => {
+            const entry = find(entries, id);
+            if (entry) entries.splice(entries.indexOf(entry), 1);
+            return entry !== undefined;
+          });
+          await alarm();
+          return removed;
+        },
+      };
+    },
     async event(event: TriggerEvent, sessionId?: string) {
       if (!active) return;
       if (sessionId !== undefined && !input.agentAuthored) return;

@@ -203,6 +203,20 @@ export function connectPage(connectionUrl: string, token: () => Promise<string>)
 List conversations with `agent.chats({})`. It returns `{ chats, cursor }`. Pass
 `{ cursor }` from the previous page to fetch more chats.
 
+For an agent with `triggers: true`, `agent.triggers` is what it watches for the
+signed-in user: `list({ cursor? })` returns `{ enabled, triggers, nextCursor }`,
+`get(id)` adds the last `checks`, and `pause(id)`, `resume(id)` and `remove(id)`
+change it. Each trigger is `{ id, chatId, description, status, when, nextAt, lastCheck,
+lastFiredAt, skippedUntil, days }`. Results are `quiet`, `fired` or `failed`,
+never what a check read. Another user's id is a 404. In `agent.history(chatId)`,
+`metadata.littledb.startedBy` (`{ kind: "trigger" | "schedule", id, at }`) marks a
+user message that a trigger or schedule wrote.
+
+To tell the developer's server when such a turn has ended, set
+`settings set <agent> --turn-callback-url <https-url> [--branch <branch>]` and mount
+`turnCallbackRoute(secret, handler)` from `@little-stack/littledb/agents/server`.
+`secret` is the user secret. The handler gets `{ id, chatId, user?, startedBy, status,
+reply?, version }`. LittleDB tries four times with the same `id` when the handler throws.
 
 Supply the connection URL printed for the intended branch/production target.
 For anonymous access, omit `user` and the browser keeps a random identity.

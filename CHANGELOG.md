@@ -117,6 +117,23 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.17] - 2026-12-24
+
+### LittleDB client
+
+- `agent.triggers` in `@little-stack/littledb/agents/client` lists what a managed
+  agent watches for the signed-in person, and pauses, resumes or removes it. It
+  needs a LittleDB that lets people manage their own triggers.
+- `turnCallbackRoute` in `@little-stack/littledb/agents/server` receives the signed
+  request that LittleDB sends when a turn that a trigger or a schedule started has
+  ended. Set the address with `settings set <agent> --turn-callback-url <url>`. It
+  needs a LittleDB with turn callbacks.
+
+### Little Harness
+
+- `little-harness start` serves a person's triggers on a local host: `GET /triggers?user=`, `GET` and `DELETE /triggers/<id>`, and `POST /triggers/<id>/pause` or `/resume`.
+- Local trigger checks use the TypeScript installed beside the harness when the project's is TypeScript 7, which has no compiler API, and otherwise say to install `typescript@6`.
+
 ## [0.2.0-alpha.16] - 2026-12-24
 
 ### Little Workflow

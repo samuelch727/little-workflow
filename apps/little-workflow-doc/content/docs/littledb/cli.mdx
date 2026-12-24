@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.15` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.16` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -445,9 +445,19 @@ Make decisions in Memory → Review.
 
 ### Set learning on a shared layer
 
-Use `littledb memory layer set <layer> --learn off|daily|weekly` with the layer ID.
-This setting requires project admin access and defaults to `off`. When learning
-runs, its findings from production chats wait for approval in Memory → Review.
+| Command | Result |
+| --- | --- |
+| `littledb memory layer set <layer> --learn off\|daily\|weekly` | Sets how often LittleDB rereads new production chats for what no chat saved. The default is `off`. |
+| `littledb memory layer set <layer> --finds save\|wait` | Sets what happens to what it finds. With `wait`, the default, finds wait in Memory → Review. With `save`, they save themselves. |
+| `littledb memory learn list <layer>` | Lists what each run saved, corrected, removed or suggested, newest first, with the reason for each fix. |
+| `littledb memory learn undo <layer> <run>` | Takes back everything one run did, with restored and left counts. |
+
+With `save`, learning also corrects or removes memories that later chats show to
+be wrong. It never changes a memory that a person or your code wrote, approved,
+restored or pinned. Those get a note in Updates.
+
+A memory that changed again after the run stays as it is and counts as left, so
+undo the newest run first. The two settings and `undo` require project admin access.
 
 ### Tidy memory
 

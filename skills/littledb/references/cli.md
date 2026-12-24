@@ -211,7 +211,10 @@ browser input, chat text or a model's claims.
 
 Use `littledb memory layer set <layer> --learn off|daily|weekly` with a shared
 layer ID and project admin access. The default is `off`. Production chat
-findings wait for a person to approve them.
+findings wait for a person to approve them. With `--finds save` they save
+themselves, and learning also corrects or removes memories that later chats
+show to be wrong. `memory learn list <layer>` shows what each run did.
+`memory learn undo <layer> <run>` takes one run back. Undo the newest run first.
 
 Use `littledb agents sub-agents <agent>` for named definitions, workflows, and
 one-offs. Add `--all` to follow one-off pages and keep first-page metrics.

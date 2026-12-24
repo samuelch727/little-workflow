@@ -2,6 +2,8 @@ import { isStepCount, type StopCondition } from "ai";
 import { parkedThisStep } from "./park-resume.js";
 
 const CLOSING_REPLY = "Write a closing reply now. Explain what you completed, what remains, and why the turn stopped.";
+/** Without it the reply speaks of a check that the user never saw. */
+const UNSEEN = "The user can't see this check, so don't mention it.";
 export const STEP_LIMIT_CLOSING_NOTE = `[Harness step limit reached]\n${CLOSING_REPLY}`;
 
 /** Why a turn writes its closing reply. */
@@ -16,13 +18,13 @@ export function closingModelStep(maxSteps: number | undefined, logicalStepDue?: 
     async prepare(stepNumber: number, progress?: { decision: "continue" | "steer" | "stop"; reason: string; note: string }) {
       if (progress?.decision === "stop") {
         reason = "progress-check";
-        return `[Automatic progress check: stop]\n${CLOSING_REPLY}\nChecker's reason: ${progress.reason}${progress.note ? `\nChecker's note: ${progress.note}` : ""}`;
+        return `[Automatic progress check: stop]\n${CLOSING_REPLY} ${UNSEEN}\nChecker's reason: ${progress.reason}${progress.note ? `\nChecker's note: ${progress.note}` : ""}`;
       }
       if ((maxSteps !== undefined && maxSteps > 1 && stepNumber === maxSteps - 1) || await logicalStepDue?.()) {
         reason = "step-limit";
-        return progress?.decision === "steer" ? `${STEP_LIMIT_CLOSING_NOTE}\n[Automatic progress check: suggestion]\n${progress.note}` : STEP_LIMIT_CLOSING_NOTE;
+        return progress?.decision === "steer" ? `${STEP_LIMIT_CLOSING_NOTE}\n[Automatic progress check: suggestion]\n${UNSEEN}\n${progress.note}` : STEP_LIMIT_CLOSING_NOTE;
       }
-      if (progress?.decision === "steer") return `[Automatic progress check: suggestion]\n${progress.note}`;
+      if (progress?.decision === "steer") return `[Automatic progress check: suggestion]\n${UNSEEN}\n${progress.note}`;
     },
   };
 }

@@ -28,12 +28,13 @@ import { streamHarness } from "./stream-harness.js";
 const hash = `sha256:${"a".repeat(64)}` as SnapshotDigest;
 
 /** An installed version of the scripted agent. */
-async function installedAgent(input: AgentInput) {
+async function installedAgent(input: AgentInput, authorize?: () => string | false) {
   const tools = createTools(input.world, input.process, input.during);
   const model = scriptedModel(input.world, input.process, input.script, input.beforeEnd);
   const names = Object.keys(tools);
   const registry = await createHarnessSnapshotRegistry({
-    runtime: hash, turnLimits: { maxSteps: 6 }, assertCurrent: () => undefined,
+    runtime: hash, turnLimits: { maxSteps: 6 },
+    ...(authorize ? { capabilities: { installation: hash, authorize } } : { assertCurrent: () => undefined }),
     tools: Object.fromEntries(names.map(name => [name, { tool: tools[name]!, implementationHash: hash, effect: name === "look" ? "read" : "write" }])),
     envelope: { allowedTools: names, requiredTools: [], defaultTools: names, ownerRules: "" },
   });
@@ -42,7 +43,7 @@ async function installedAgent(input: AgentInput) {
     runtime: { bash: false }, turnLimits: { maxSteps: 6 },
   });
   const { content } = registry.admit({ harnessFormat: 1, system: "Installed.", files: {}, tools: Object.fromEntries(names.map(name => [name, { description: name }])) });
-  return { harness, first: { executionSnapshot: await registry.snapshot(content, { model, toolState: digest(null), memorySnapshot: digest(null) }) } };
+  return { harness, first: { executionSnapshot: await registry.snapshot(content, { model, toolState: digest(null), memorySnapshot: digest(null), ...registry.capabilityPins }) } };
 }
 
 describe.each(modes)("continuing a turn, with %s", (mode) => {
@@ -52,6 +53,22 @@ describe.each(modes)("continuing a turn, with %s", (mode) => {
       expect(outcome.world.events.filter(event => event.type === "harness.snapshot.catalog_presented")).toHaveLength(1);
     });
     expect(points.length).toBeGreaterThan(12);
+  });
+
+  it("asks again before it shows an answer that was saved before the restart", async () => {
+    await withTempDir(async dir => {
+      let processes = 0, asked = 0;
+      await expect(cutAndContinue({
+        mode, dir, script: [() => [{ type: "text", text: "The saved answer." }]],
+        build: input => {
+          const restarted = ++processes === 2;
+          // The turn may start again. Access ends right after that.
+          return installedAgent(input, () => restarted && ++asked > 1 ? false : "scope");
+        },
+        cut: process => ({ onEvent: async event => { if (event.type === "harness.model.responded") await process.cut(); } }),
+      })).rejects.toThrow(/authoriz/i);
+      expect(asked).toBe(2);
+    });
   });
 
   it("keeps edits in persistent folders that the turn had not saved yet", async () => {

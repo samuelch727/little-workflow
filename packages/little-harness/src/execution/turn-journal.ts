@@ -353,12 +353,15 @@ export function turnRecorder(input: {
       readonly closing: { reason(): ClosingReason | undefined; restore(reason: ClosingReason): void };
       readonly toolCalls: { used(): number; restore(calls: number): void };
       readonly interrupted: (attempt: InterruptedModelCall) => Promise<void>;
+      /** A saved answer calls no model, so nothing else would ask whether the turn may still show it. */
+      readonly beforeSavedAnswer?: (() => Promise<void>) | undefined;
     }): PrepareStepFunction<any> {
       return async event => {
         const index = event.stepNumber ?? 0;
         const before = saved?.step(index);
         if (before?.closing !== undefined) run.closing.restore(before.closing);
         if (before !== undefined && index < answered) {
+          await run.beforeSavedAnswer?.();
           attempts.set(index, before.attempt);
           run.toolCalls.restore(before.toolCalls + saved!.settledCalls(`step_${index + 1}`));
           const system = playedInstructions(before, index);

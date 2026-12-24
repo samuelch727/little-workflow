@@ -24,8 +24,11 @@ export const memoryUsage = [
   reviewDocumentUsage,
   "memory layer access <layer>",
   "memory layer set <layer> [--role name=level ...] [--remove-role name ...] [--signed-in <level>] [--anyone <level>]",
-  "memory layer set <layer> --learn off|daily|weekly",
+  "memory layer set <layer> --learn off|daily|weekly [--finds save|wait]",
+  "memory layer set <layer> --finds save|wait",
   "memory layer set <layer> --tidy off|weekly",
+  "memory learn list <layer>",
+  "memory learn undo <layer> <run>",
   "memory tidy <layer> [--person <user>] [--key name=value ...] [--env <name>]",
   "memory tidy list <layer> [--key name=value ...] [--env <name>]",
   "memory tidy show <tidy> [--env <name>]",
@@ -138,7 +141,7 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
       options: {
         layer: { type: "string" }, q: { type: "string" }, org: { type: "string" },
         agent: { type: "string" }, scope: { type: "string" }, project: { type: "string" },
-        env: { type: "string" }, branch: { type: "string" }, learn: { type: "string" },
+        env: { type: "string" }, branch: { type: "string" }, learn: { type: "string" }, finds: { type: "string" },
         tidy: { type: "string" }, person: { type: "string" }, round: { type: "boolean" },
         own: { type: "boolean" }, "reads-production": { type: "boolean" },
         key: { type: "string", multiple: true }, yes: { type: "boolean" },
@@ -182,13 +185,14 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     const edits = accessEdits(values.role ?? [], values["remove-role"] ?? [], values["signed-in"], values.anyone);
     return { project, access: { id: checkLayer(operands[0]!), edits } };
   }
-  if (command === "layer" && action === "set" && operands.length === 1 && accepts(["learn"])) {
-    const { learn } = values;
-    if (learn !== "off" && learn !== "daily" && learn !== "weekly") {
+  if (command === "layer" && action === "set" && operands.length === 1 && accepts(["learn", "finds"])) {
+    const { learn, finds } = values;
+    if (learn !== undefined && learn !== "off" && learn !== "daily" && learn !== "weekly") {
       throw new CliError("Use --learn off, --learn daily, or --learn weekly.");
     }
+    if (finds !== undefined && finds !== "save" && finds !== "wait") throw new CliError("Use --finds save or --finds wait.");
     const path = `/v1/memory/layers/${checkLayer(operands[0]!)}`;
-    return { project, request: { method: "PATCH", path, body: { learn } } };
+    return { project, request: { method: "PATCH", path, body: { learn, finds } } };
   }
   if (command === "layer" && action === "set" && operands.length === 1 && accepts(["tidy"])) {
     const { tidy } = values;
@@ -274,6 +278,17 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
       throw new CliError("Supply a suggestion ID from the selected memory change.");
     }
     return { project, documents: { action: "review", id, path, suggestion, env, out } };
+  }
+  if (command === "learn") {
+    const [layerId, run] = operands;
+    if (!layerId || !accepts([])) throw usage();
+    const path = `/v1/memory/layers/${checkLayer(layerId)}/rounds`;
+    if (action === "list" && operands.length === 1) return { project, request: { method: "GET", path } };
+    if (action === "undo" && run && operands.length === 2) {
+      if (!/^[A-Za-z0-9_-]+$/.test(run)) throw new CliError("Supply a run ID from littledb memory learn list <layer>.");
+      return { project, request: { method: "POST", path: `${path}/${run}/undo` } };
+    }
+    throw usage();
   }
   if (command === "tidy") {
     const [operand] = operands;
@@ -424,7 +439,8 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
       "Use none, read, suggest or write. Personal layers cannot accept suggestions.",
       "Project admins can edit access rows and create Personal, Team and Company drafts with layers starter.",
       "Use memory roles for names seen in production and memory changes for waiting items. Decide them in Memory → Review.",
-      "Setting --learn on a shared layer requires project admin access. Finds wait for approval.",
+      "Setting --learn or --finds on a shared layer, and learn undo, require project admin access.",
+      "Finds wait for approval unless you set --finds save. Then learning also corrects and removes wrong memories. Undo the newest run first.",
       "Tidy settings, manual tidy and undo require project admin access. Use --key org=<org> for a specific memory organization.",
       "Tidy list is for shared copies. Use --round for production round IDs. Show can read the latest round of each layer.",
       "For scoped app-memory Forget, use a signed-in project admin session.",

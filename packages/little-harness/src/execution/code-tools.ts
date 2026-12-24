@@ -2,6 +2,7 @@ import { jsonSchema, type ToolSet } from "ai";
 import { canonicalJson } from "../harness-contract-v1/hash.js";
 import * as contract from "../harness-contract-v1/harness.js";
 import type { SnapshotEmitter, SnapshotToolDefinition } from "../execution-snapshot.js";
+import type { CheckAccess, SnapshotCapabilityUse } from "../snapshot-capabilities.js";
 import { DEFAULT_CODE_WALL_MS } from "../reviewer-code-limits.js";
 import type {
   CodeBundle,
@@ -75,7 +76,7 @@ export type CodeToolInstallation = {
   limits: Omit<CodeRunLimits, "deadlineAtMs"> & { wallMs?: number };
   /** Perform the installation, deployment, principal and session or claim/attempt checks. */
   assertCurrent(scope: CodeToolScope, io?: CodeHookHostIO): void | Promise<void>;
-  /** For managed hook catalogs only, the installed capability check covers the same authority as assertCurrent. */
+  /** The installed capability check covers the same live authority as assertCurrent, so the SDK asks only the first. */
   useManagedCapabilityAuthority?: true;
   /** Opt in for the qualified native-only managed tool profile. authorize remains the installed route policy. */
   managedToolAuthority?: ManagedCodeToolAuthority;
@@ -113,10 +114,10 @@ type RawGuard = {
     context: ScopedContext,
     liveHumanInput: boolean,
     attachedMemorySave: boolean,
-    execute: (checkAccess: () => Promise<void>) => unknown,
+    execute: (checkAccess: CheckAccess) => unknown,
     recordEffect: (effect: Effect, stubbed: boolean) => void,
   ): Promise<unknown>;
-  disclose(name: string, input: unknown, value: unknown, context: ScopedContext): Promise<void>;
+  disclose(name: string, input: unknown, value: unknown, context: ScopedContext, uses?: readonly SnapshotCapabilityUse[]): Promise<void>;
 };
 
 export class InvalidCodeToolArguments extends Error {
@@ -135,30 +136,32 @@ function callAccess(name: string, context: ScopedContext) {
 export function codeToolAccess(
   installation: CodeToolInstallation,
   scope: CodeToolScope,
-  checkManagedCurrent?: (signal?: AbortSignal) => Promise<void>,
+  checkManagedCurrent?: (signal?: AbortSignal, uses?: readonly SnapshotCapabilityUse[]) => Promise<void>,
   hostPhase?: RunCodeHookHostPhase,
   boundaryAuthority = false,
   managedTools = false,
 ) {
-  const current = async (signal?: AbortSignal) => {
-    // The qualified managed host uses the same live authority for both checks.
-    if (!managedTools && !(installation.useManagedCapabilityAuthority && checkManagedCurrent && hostPhase && !scope.snapshot.content.code.tools.length)) {
+  // The qualified managed host uses the same live authority for both checks.
+  const sameAuthority = managedTools || (installation.useManagedCapabilityAuthority === true && checkManagedCurrent !== undefined &&
+    (hostPhase === undefined || !scope.snapshot.content.code.tools.length));
+  const current = async (signal?: AbortSignal, uses?: readonly SnapshotCapabilityUse[]) => {
+    if (!sameAuthority) {
       if (hostPhase) await hostPhase(io => installation.assertCurrent(scope, io), signal);
       else await installation.assertCurrent(scope);
     }
-    await checkManagedCurrent?.(signal);
+    await checkManagedCurrent?.(signal, uses);
   };
-  async function allowed(access: ToolAccess, signal?: AbortSignal, live = true) {
+  async function allowed(access: ToolAccess, signal?: AbortSignal, live = true, uses?: readonly SnapshotCapabilityUse[]) {
     // Exposing a tool in the internal catalog is preparation. The model dispatch
     // still checks the whole managed scope immediately before sending that catalog.
-    if (live && (!boundaryAuthority || access.phase !== "expose")) await current(signal);
+    if (uses?.length || (live && (!boundaryAuthority || access.phase !== "expose"))) await current(signal, uses);
     const decision = hostPhase
       ? await hostPhase(io => installation.authorize(scope, access, io), signal)
       : await installation.authorize(scope, access);
     return decision === true;
   }
-  async function requireAccess(access: ToolAccess, signal?: AbortSignal, live = true) {
-    if (!(await allowed(access, signal, live)))
+  async function requireAccess(access: ToolAccess, signal?: AbortSignal, live = true, uses?: readonly SnapshotCapabilityUse[]) {
+    if (!(await allowed(access, signal, live, uses)))
       codeSnapshotError("Current authority refused the code tool operation.");
   }
   function open(context: ScopedContext) {
@@ -170,8 +173,8 @@ export function codeToolAccess(
     async dispatch(name, input, installedEffect, context, liveHumanInput, attachedMemorySave, execute, recordEffect) {
       const value = contract.json(input);
       const access = { ...callAccess(name, context), phase: "invoke" as const, input: value };
-      const checkAccess = async () => {
-        await requireAccess(access, context.abortSignal, context[RAW_CALL]?.managed !== true);
+      const checkAccess = async (uses?: readonly SnapshotCapabilityUse[]) => {
+        await requireAccess(access, context.abortSignal, context[RAW_CALL]?.managed !== true, uses);
         open(context);
       };
       if (!boundaryAuthority) await checkAccess();
@@ -203,13 +206,13 @@ export function codeToolAccess(
       if (!stub) codeSnapshotError("The installed code tool route requires a qualified effect adapter.");
       return stub(scope, name, value, context.abortSignal);
     },
-    async disclose(name, input, value, context) {
+    async disclose(name, input, value, context, uses) {
       await requireAccess({
         ...callAccess(name, context),
         phase: "disclose",
         input: contract.json(input),
         value: contract.json(value),
-      }, context.abortSignal, context[RAW_CALL]?.managed !== true);
+      }, context.abortSignal, context[RAW_CALL]?.managed !== true, uses);
       open(context);
     },
   };
@@ -428,7 +431,7 @@ export async function assembleCodeTools(options: {
             return { status: "fallback", reason: "invalid_input" };
           }
           try {
-            if (!prepared) await access.requireAccess({ route: "model", phase: "invoke", tool: name, input: checked });
+            if (!prepared) await access.requireAccess({ route: "model", phase: "invoke", tool: name, input: checked }, signal);
           } catch {
             return { status: "fallback", reason: "authorization_lost" };
           }
@@ -445,7 +448,6 @@ export async function assembleCodeTools(options: {
                 if (!isOpen()) throw new Error("Code tool invocation has expired.");
                 await access.requireAccess({ route: "model", phase: "invoke", tool: name, input: checked }, signal);
               };
-              await assertCurrent();
               const invocation = await prepareCodeInvocation({
                 snapshot: scope.snapshot,
                 sessionId: scope.sessionId,
@@ -643,10 +645,14 @@ export function bindFormat3CodeFlow(options: {
     const signal = turnSignal === undefined ? controller.signal : AbortSignal.any([controller.signal, turnSignal]);
     const wall = createCodeInvocationWall(guestDeadline, ownerDeadline, signal);
     let invocation: ReviewerCodeInvocation;
+    const allowed = async () => {
+      signal.throwIfAborted();
+      if (await policy.authorize(invocation) !== true) fail("authorization_lost");
+      signal.throwIfAborted();
+    };
     const checked = async () => {
       signal.throwIfAborted();
-      await access.current(signal);
-      if (await policy.authorize(invocation) !== true) fail("authorization_lost");
+      await Promise.all([access.current(signal), allowed()]);
       signal.throwIfAborted();
     };
     let toolSequence = 0;
@@ -657,7 +663,8 @@ export function bindFormat3CodeFlow(options: {
       if (!calls.includes(name) || !target?.execute || target.needsApproval) return { status: "error", reason: "denied" };
       if (callSignal.aborted) return { status: "error", reason: "expired" };
       try {
-        await checked();
+        // The tool's own route asks for the turn's authority right before it acts and before it shows the result.
+        await allowed();
         const execute = target.execute;
         const rawInput = contract.json(args);
         const use = async (abortSignal: AbortSignal | undefined) => {
@@ -669,7 +676,7 @@ export function bindFormat3CodeFlow(options: {
           } as ScopedContext);
         };
         const value = contract.json(await executeWithToolBudget(toolBudget, name, callSignal, use));
-        await checked();
+        await allowed();
         callSignal.throwIfAborted();
         return { status: "ok", value };
       } catch {
@@ -712,12 +719,10 @@ export function bindFormat3CodeFlow(options: {
       if (result.status !== "ok") return fail(result.reason);
       if (contract.utf8Bytes(canonicalJson(result.value)) > installation.limits.outputBytes) return fail("result_too_large");
       const disclose = async () => {
-        await checked();
         const value = await policy.disclose(invocation, contract.json(result.value));
-        if (value === undefined) return fail("authorization_lost");
-        await checked();
-        return contract.json(value);
+        return value === undefined ? fail("authorization_lost") : contract.json(value);
       };
+      await checked();
       const output = await disclose();
       await emit({
         type: "harness.snapshot.code_run",
@@ -725,6 +730,7 @@ export function bindFormat3CodeFlow(options: {
       });
       await beforeDelivery();
       if (contract.digest(await disclose()) !== contract.digest(output)) return fail("authorization_lost");
+      await checked();
       const text = typeof output === "string" ? output
         : output !== null && typeof output === "object" && !Array.isArray(output) && typeof output.text === "string"
           ? output.text : "";

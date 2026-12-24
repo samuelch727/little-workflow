@@ -45,9 +45,9 @@ export function turnStepControls(input: {
     logicalClosing: logicalClosing !== undefined,
     maxModelSteps,
     stopWhen: canClose ? () => closing.reason() !== undefined : undefined,
-    async beforeToolInvocation() {
+    async beforeToolInvocation(check: () => void | Promise<void> = input.beforeInvocation) {
       if (closing.reason() !== undefined) throw new HarnessInputError("Tool calls are disabled for the closing reply.");
-      await input.beforeInvocation();
+      await check();
     },
     prepareInbox<T extends PrepareStepFunction<any>>(prepareStep: T, inbox: HarnessInbox | undefined, run: {
       messages: readonly ModelMessage[];

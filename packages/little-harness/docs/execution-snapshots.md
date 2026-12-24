@@ -95,11 +95,20 @@ applies on calls without a snapshot.
   continue to use in-session `ask` without a delivery adapter.
 
 The capability authorizer verifies the authenticated session, current
-installation and operation-specific grants at use. MCP dispatch and result
-checks receive validated arguments as runtime data. The disclosure check must
-also cover previously visible results, including on resume. On success the
-authorizer returns the same opaque scope identifier throughout that logical turn. This identifier
-carries no credential and grants no access by itself. On cold continuation the
+installation and operation-specific grants at use. The SDK calls
+`authorize(context, uses)` once at each boundary of a turn: before memory is
+opened and before what it holds is kept, right before a model call, before an
+installed tool acts, before an MCP call is sent, before a tool's result is shown,
+and before a continued turn shows an answer it had saved. `uses` lists everything that question covers: the turn,
+each mounted memory layer, each enabled MCP operation and the use about to happen.
+Answer all of them on one read made for that call, refuse if any is refused, and
+never answer from a cache. The SDK keeps no answer and sets no time during which
+one stays valid. An MCP session's opening messages carry nothing of the turn, so
+the managed gateway checks the turn and the operation on each request itself.
+MCP dispatch and result uses carry validated arguments as runtime data. The
+disclosure uses must also cover previously visible results, including on resume.
+On success the authorizer returns the same opaque scope identifier throughout that
+logical turn. This identifier carries no credential and grants no access by itself. On cold continuation the
 runtime checks the original scope and memory receipts before opening the model.
 A missing or changed required binding or withdrawn grant fails closed.
 Capability turns keep tool results out of ordinary session spools.
@@ -186,7 +195,7 @@ separately bounded, cancelable phases. The prepared host checks current authorit
 brokered read and after the read before returning its result to the runner. The
 SDK applies the installed route policy and keeps its checks at model dispatch and
 tool-result delivery. Installations with MCP, memory, human input, approvals,
-registered hooks, logical-turn accounting or raw fallbacks use the ordinary path.
+registered hooks, logical-turn accounting or raw fallbacks prepare in one phase.
 A direct model call can use a named installed human-input tool when the host
 grants the call and classifies it as write. Its `ask` request, delivery and answer
 use the managed capability authorizer. A parked `ask` reuses the snapshot

@@ -1,7 +1,7 @@
 import { asSchema, jsonSchema, tool, zodSchema, type LanguageModel, type ToolSet } from "ai";
 import { z } from "zod";
 import * as contract from "./harness-contract-v1/harness.js";
-import { installSnapshotCapabilities, type SnapshotCapabilityContext, type SnapshotManagedCapabilities, type SnapshotTurnCapabilities } from "./snapshot-capabilities.js";
+import { installSnapshotCapabilities, type CheckAccess, type SnapshotCapabilityUse, type SnapshotCapabilityContext, type SnapshotManagedCapabilities, type SnapshotTurnCapabilities } from "./snapshot-capabilities.js";
 import { HarnessInputError, SnapshotSkillLookupError } from "./errors.js";
 import type { HumanInputAsk, HumanInputOptions } from "./human-input/types.js";
 import { isParkedToolOutput } from "./execution/park-resume.js";
@@ -537,7 +537,6 @@ export async function createHarnessSnapshotRegistry(options: {
     },
     capabilityPins: capabilities?.pins,
     supportsHookBoundaryAuthority: nativeBoundaryAuthority && codeInstallation?.useManagedCapabilityAuthority === true,
-    supportsToolBoundaryAuthority: managedToolAuthority !== undefined,
     descriptor,
     envelope,
     registryHash: owner.registryHash,
@@ -648,7 +647,8 @@ export async function createHarnessSnapshotRegistry(options: {
         if (snapshot.pins.code?.[key as keyof typeof installationPins] !== value)
           fail(`The installed code ${key} pin is missing or changed.`);
       const scope = Object.freeze({ snapshot, sessionId });
-      const local = managedTurn && managedToolAuthority !== undefined;
+      // A turn with installed capabilities asks for its authority at each boundary.
+      const local = managedTurn && capabilities !== undefined;
       if (!local) {
         if (capabilities) await api.current(snapshot);
         await installation.assertCurrent(scope);
@@ -683,13 +683,13 @@ export async function createHarnessSnapshotRegistry(options: {
       const { snapshot, scope, bundle, installation } = verified;
       const hostPhase = delivery?.hostPhase;
       const managed = snapshot.format === 2 && turnCapabilities && !delivery ? managedToolAuthority : undefined;
-      const boundaryAuthority = managed !== undefined || delivery?.boundaryAuthority;
-      const access = codeToolAccess(installation, scope, turnCapabilities && (async (signal) => {
+      const boundaryAuthority = delivery ? delivery.boundaryAuthority : turnCapabilities !== undefined;
+      const access = codeToolAccess(installation, scope, turnCapabilities && (async (signal, uses) => {
         if (hostPhase) await hostPhase(io => api.current(snapshot, io), signal);
         else await api.current(snapshot);
-        await turnCapabilities.checkCurrent(signal);
+        await turnCapabilities.checkCurrent(signal, uses);
       }), hostPhase, boundaryAuthority, managed !== undefined);
-      const raw = await api.tools(snapshot, emit, tools, turnCapabilities, access.rawGuard, delivery, managed !== undefined);
+      const raw = await api.tools(snapshot, emit, tools, turnCapabilities, access.rawGuard, delivery);
       const schemas = installCodeToolSchemas(installation, snapshot.content.code.tools);
       const catalog = await assembleCodeTools({ installation, access, scope, bundle, raw, schemas, emit, turnDeadline, turnIdentity,
         ...(managed === undefined ? {} : { managed }) });
@@ -832,13 +832,14 @@ export async function createHarnessSnapshotRegistry(options: {
       turnCapabilities?: SnapshotTurnCapabilities,
       rawGuard?: ReturnType<typeof codeToolAccess>["rawGuard"],
       delivery?: CodeHookToolDelivery,
-      managedTools = false,
     ): Promise<ToolSet> {
       if (snapshot.format !== 1 && !rawGuard && !delivery)
         fail("Code snapshot raw tools require an installed guard.");
       await api.assertTools(tools);
       if (capabilities && turnCapabilities === undefined) fail("Snapshot capability tools require an authorized turn.");
       const files = contract.parseHarnessFiles(snapshot.content.files);
+      // This guard's own check before it shows a result covers the turn's capabilities too.
+      const boundaryGuard = turnCapabilities && !delivery ? rawGuard : undefined;
       const out: ToolSet = {};
       for (const name of owner.envelope.allowedTools) {
         const selection = snapshot.content.tools[name]!;
@@ -914,6 +915,7 @@ export async function createHarnessSnapshotRegistry(options: {
               effect: canonical.effect,
             };
             let dispatched = false;
+            let resultUses: readonly SnapshotCapabilityUse[] = [];
             let stubbed = false;
             let effect = canonical.effect;
             let recorded = false;
@@ -943,9 +945,14 @@ export async function createHarnessSnapshotRegistry(options: {
               const liveHumanInput = canAsk && typeof ask === "function" && !delivery;
               const parkedReceipts = new Set<string>();
               if (delivery && !delivery.boundaryAuthority) await delivery.assertToolCurrent();
-              const invoke = (checkAccess?: () => Promise<void>) => {
+              const invoke = async (checkAccess?: CheckAccess) => {
+                // The guard of a code turn has just asked, and an MCP call asks right before it is sent.
+                if (!checkAccess && !isMcpTool) await turnCapabilities?.checkCurrent(context.abortSignal);
                 if (isMcpTool)
-                  return turnCapabilities!.executeMcp(name, input, () => { dispatched = true; }, context.abortSignal, checkAccess);
+                  return turnCapabilities!.executeMcp(name, input, uses => {
+                    dispatched = true;
+                    resultUses = uses;
+                  }, context.abortSignal, checkAccess);
                 if (attachedMemoryTool) {
                   if (rawGuard && !rawGuard.isModelCall(context))
                     fail("Turn-attached memory tools require the answering model's call.");
@@ -1002,8 +1009,8 @@ export async function createHarnessSnapshotRegistry(options: {
               }
               if ((rawGuard || delivery) && isParkedToolOutput(result) && !parkedReceipts.has(contract.digest(result)))
                 fail("Code routes require a completed JSON result.");
-              if (managedTools) await rawGuard!.disclose(name, input, result, context);
-              else await turnCapabilities?.checkCurrent(context.abortSignal);
+              if (boundaryGuard) await boundaryGuard.disclose(name, input, result, context, resultUses);
+              else await turnCapabilities?.checkCurrent(context.abortSignal, resultUses);
               await emit({
                 type: "harness.snapshot.tool_effect",
                 metadata: {
@@ -1014,7 +1021,7 @@ export async function createHarnessSnapshotRegistry(options: {
                 },
               });
               recorded = true;
-              if (!managedTools) await rawGuard?.disclose(name, input, result, context);
+              if (!boundaryGuard) await rawGuard?.disclose(name, input, result, context);
               if (protectedResult) {
                 return await delivery.afterToolResult(
                   name, result, rawGuard && ((shaped) => rawGuard.disclose(name, input, shaped, context)), context.abortSignal,

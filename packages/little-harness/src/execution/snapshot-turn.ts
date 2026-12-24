@@ -35,10 +35,12 @@ type SnapshotEventSink = (event: SnapshotEvent) => Promise<void>;
 type State = {
   snapshot: HarnessExecutionSnapshot | CodeToolSnapshot;
   codeHooks?: PreparedCodeHooks;
+  /** Ask once at each boundary: before the model, before a tool acts, and before its result is shown. */
   boundaryAuthority: boolean;
   deadlineAtMs?: number | undefined;
   turnIdentity?: { turnId: string; runId: string };
   checkCodeCatalog?: () => Promise<void>;
+  checkCodeCurrent?: () => Promise<void>;
   verifyCode?: () => Promise<unknown>;
   runFlow?: Awaited<ReturnType<State["registry"]["codeTools"]>>["runFlow"];
   registry: NonNullable<Config["executionRegistry"]>;
@@ -187,7 +189,7 @@ export async function prepareSnapshotTurn<T extends Turn>(
   await capabilities?.admit();
   const state: State = {
     snapshot,
-    boundaryAuthority: hookTurn?.hooks.boundaryAuthority ?? (verifiedCode?.snapshot.format === 2 && registry.supportsToolBoundaryAuthority),
+    boundaryAuthority: hookTurn ? hookTurn.hooks.boundaryAuthority : capabilities !== undefined,
     ...(hookTurn === undefined ? {} : { codeHooks: hookTurn.hooks }),
     registry,
     tools: {},
@@ -229,7 +231,7 @@ export async function prepareSnapshotTurn<T extends Turn>(
     state.checkCodeCatalog = catalog.checkCatalog;
     state.triggerTestOnly = catalog.triggerTestOnly;
     state.runFlow = catalog.runFlow;
-    checkCodeCurrent = catalog.checkCurrent;
+    checkCodeCurrent = state.checkCodeCurrent = () => catalog.checkCurrent();
   } else {
     state.tools = await registry.tools(snapshot, emit, config.tools, capabilities);
   }
@@ -375,8 +377,9 @@ export async function bindSnapshotEvents(
     await emit(event);
   };
   for (const event of state.pending.splice(0)) await state.emit(event);
+  const checksPresentation = state.codeHooks !== undefined && state.boundaryAuthority;
   if (presented) {
-    if (state.boundaryAuthority) await state.capabilities!.checkCurrent();
+    if (checksPresentation) await state.capabilities!.checkCurrent();
     return;
   }
   for (const warning of state.snapshot.warnings)
@@ -384,7 +387,7 @@ export async function bindSnapshotEvents(
       type: "harness.snapshot.warning",
       metadata: { ...warning, executionHash: state.snapshot.executionHash },
     });
-  if (state.boundaryAuthority) await state.capabilities!.checkCurrent();
+  if (checksPresentation) await state.capabilities!.checkCurrent();
   await state.emit({
     type: "harness.snapshot.catalog_presented",
     metadata: {
@@ -412,7 +415,25 @@ export async function guardSnapshotInvocation(turn: unknown, preparing = false):
     );
   }
   await state.registry.assertTools(((turn as Turn).harness.config as Config).tools);
-  if (!preparing || !state.boundaryAuthority) await state.capabilities?.checkCurrent();
+  if (state.boundaryAuthority && preparing) return;
+  await (state.boundaryAuthority && state.checkCodeCurrent ? state.checkCodeCurrent() : state.capabilities?.checkCurrent());
+}
+
+/**
+ * An installed tool asks for the turn's authority right before it acts and before it returns its result.
+ * A tool the host adds, such as a trigger tool, doesn't, and nobody has asked about a saved or stand-in result.
+ */
+export function snapshotToolChecks(turn: unknown) {
+  const state = snapshotState(turn);
+  if (!state?.capabilities) return undefined;
+  const { capabilities, boundaryAuthority, codeHooks, tools: installed } = state;
+  const asks = (name: string) => boundaryAuthority && Object.hasOwn(installed, name);
+  return {
+    asksBeforeActing: asks,
+    async disclose(name: string, executed: boolean) {
+      if (!executed || codeHooks || !asks(name)) await capabilities.checkCurrent();
+    },
+  };
 }
 
 /** Give both entry points the running turn deadline and refuse unqualified durable tool replay. */

@@ -40,8 +40,8 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
   modelToolInvocations?: {
     get(toolCallId: string): { invocationId?: string | undefined } | undefined;
   },
-  beforeDisclosure?: (toolName: string) => Promise<void>,
-  beforePrepare?: () => void | Promise<void>,
+  beforeDisclosure?: (toolName: string, executed: boolean) => Promise<void>,
+  beforePrepare?: (toolName: string) => void | Promise<void>,
   checkMemoryTool?: (run: () => PromiseLike<unknown> | unknown) => Promise<unknown>,
   agentInvocation?: (input: AgentToolInvocation<TExtraBody>) => {
     agents: Agents;
@@ -78,13 +78,14 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
         typeof execute === "function"
           ? (input: unknown, options: unknown) => runTool(name, options, async () => {
               const executeOptions: Record<string, unknown> = { ...(isObject(options) ? options : {}), ...toolOptions };
+              const beforeCall = () => beforePrepare ? beforePrepare(name) : ctx.beforeInvocation?.();
               const toolCallId = typeof executeOptions.toolCallId === "string" ? executeOptions.toolCallId : undefined;
               // A model tool call runs only after the session log acknowledged its start, so a
               // rerun of the run can always tell that it ran.
-              await (beforePrepare ?? ctx.beforeInvocation)?.();
+              await beforeCall();
               ctx.abortSignal?.throwIfAborted();
               await modelToolStarts?.acknowledgeToolStart(toolCallId, name);
-              await (beforePrepare ?? ctx.beforeInvocation)?.();
+              await beforeCall();
               ctx.abortSignal?.throwIfAborted();
               // Read only after the start gate chose this call's occurrence. Keep it off ctx:
               // workflows inherit ctx, while their steps have their own idempotencyKey.
@@ -112,7 +113,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
               if (replayState?.replay.kind === "completed") {
                 const { result, stubbed = false } = replayState.replay;
                 if (recordedStep !== undefined) await recorder!.toolEnded(recordedStep, toolCallId!, { output: result, stubbed }, false);
-                await beforeDisclosure?.(name);
+                await beforeDisclosure?.(name, false);
                 if (stubbed && toolCallId !== undefined) stubIds?.add(toolCallId);
                 return result;
               }
@@ -137,12 +138,12 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                   executionSignal?.throwIfAborted();
                   const checkCurrent = async () => {
                     executionSignal?.throwIfAborted();
-                    await (beforePrepare ?? ctx.beforeInvocation)?.();
+                    await beforeCall();
                     executionSignal?.throwIfAborted();
                   };
                   const decision = await turnToolGate.decide(tools, name, input, toolCallId, checkCurrent);
                   if (decision.action === "stub") {
-                    await beforeDisclosure?.(name);
+                    await beforeDisclosure?.(name, false);
                     if (toolCallId !== undefined) stubIds?.add(toolCallId);
                     stubbed = true;
                     return decision.result;
@@ -151,7 +152,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                 const result = await executeWithToolBudget(ctx, name, executionSignal, (abortSignal) => {
                   const run = async () => {
                     if (turnToolGate !== undefined) {
-                      await (beforePrepare ?? ctx.beforeInvocation)?.();
+                      await beforeCall();
                       abortSignal?.throwIfAborted();
                     }
                     const refreshedContext = refreshedToolContext?.();
@@ -184,7 +185,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                     ? checkMemoryTool(run)
                     : run();
                 }, modelToolPosition === undefined ? undefined : toolCallId);
-                await beforeDisclosure?.(name);
+                await beforeDisclosure?.(name, true);
                 return spoolToolResultIfNeeded(name, result, executeOptions, ctx);
               };
               if (recordedStep === undefined) return call();

@@ -5,7 +5,7 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.15`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.16`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
 
@@ -50,7 +50,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 | Private network or company proxy | [private-network.md](references/private-network.md) | key with `ingest` + `read`, `review` mode, `HTTPS_PROXY`/`NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `lastKnownFile` for restarts while LittleDB is unreachable |
 | Anything else on `/v1` | package-docs | `db.request(method, path, body)` throws `LittleDBError` (`status`, `code`, `retryable`); OTLP/HTTP at `<url>/v1/otlp/v1/traces` |
 
-Use `littledb memory --help` for People, shared-layer copies, and test environments. With project admin access, use `littledb memory layer set <layer> --learn off|daily|weekly` to set a shared layer’s learning cadence. Pass `--env <name>` to select the memory environment. For managed People Open and Forget, `--scope branch:<name>` is the older spelling of the same choice. Preview managed Forget with its agent slug and the intended `--env`. Confirm with `--yes` using an authorized management key or signed-in admin session. For your own SDK backend, `db.memory.layers({ environment })` overrides `LITTLEDB_MEMORY_ENV` from `littleDBFromEnv()`. Omitting both selects production. See the CLI reference for environment commands and credential requirements.
+Use `littledb memory --help` for People, shared-layer copies, and test environments. With project admin access, use `littledb memory layer set <layer> --learn off|daily|weekly` to set a shared layer’s learning cadence. Add `--finds save` to let its finds save themselves and correct wrong memories. `littledb memory learn list <layer>` shows each run, and `memory learn undo <layer> <run>` takes one back. Pass `--env <name>` to select the memory environment. For managed People Open and Forget, `--scope branch:<name>` is the older spelling of the same choice. Preview managed Forget with its agent slug and the intended `--env`. Confirm with `--yes` using an authorized management key or signed-in admin session. For your own SDK backend, `db.memory.layers({ environment })` overrides `LITTLEDB_MEMORY_ENV` from `littleDBFromEnv()`. Omitting both selects production. See the CLI reference for environment commands and credential requirements.
 
 Where Tidy is available, admins set `littledb memory layer set <layer> --tidy off|weekly` or request `littledb memory tidy <layer>` for one exact copy. Pass repeated `--key name=value` selectors, `--key org=<org>` for a specific memory organization, and `--person <user>` for a personal copy. Tidy history lists shared copies only. Show and undo a single tidy by ID and same environment. Use `--round` with a weekly round ID. Round commands use production. Check `undo.running` before treating undo counts as final.
 

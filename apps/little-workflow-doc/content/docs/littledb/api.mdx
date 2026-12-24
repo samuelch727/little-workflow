@@ -19,8 +19,8 @@ The key selects the project. For example, a key created in `my-project` can make
 | `feedback` | Send or withdraw end-user feedback. |
 | `read` | Read project data and resolve a version. |
 | `write` | Change project data, such as a dataset or issue. |
-| `memory` | Read, save and remove notes in every memory layer, people’s own included. No other scope grants it. See [Show memory in your app](/docs/littledb/memory#show-memory-in-your-app). |
-| `admin` | Grants the other project scopes, except `memory`. |
+| `memory` | Read, save and remove notes in every memory layer, people’s own included, and nothing else in the project. See [Show memory in your app](/docs/littledb/memory#show-memory-in-your-app). |
+| `admin` | Grants every scope in this table, so an `admin` key can open people’s own notes too. |
 
 Try a read with a key that has `read`. The response is a JSON object with a `traces` array, which may be empty, and a `nextCursor` field. `nextCursor` is `null` when there’s no next page.
 

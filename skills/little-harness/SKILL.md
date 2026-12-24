@@ -5,7 +5,7 @@ description: "Use when working with the little-harness package: createHarness, s
 
 # Little Harness
 
-This release: `@little-stack/harness@0.2.0-alpha.15`.
+This release: `@little-stack/harness@0.2.0-alpha.16`.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/harness/skills/little-harness/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-harness/`; the package copy is made when the package is packed.
 
@@ -386,7 +386,8 @@ Read `packages/little-harness/docs/execution-snapshots.md` before using it. The 
 qualified route requires a concrete model, inline files and `bash:false`. A managed
 owner registry can also install individually pinned read-only MCP operations over its
 gateway, read-only attached memory, and `humanInput:{tool:false}` for named installed
-tools. Use `registry.capabilityPins` and a current authorizer. Keep generic MCP,
+tools. Use `registry.capabilityPins` and an `authorize(context, uses)` that answers every
+listed use on one fresh read, never from a cache. Keep generic MCP,
 writable memory, model-facing human input and implicit task controls refused.
 Continuations check their original live authority and authorized memory revisions.
 With `triggers: true` and a prepared session store, format 1, 2 and 3 model turns

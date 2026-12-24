@@ -80,6 +80,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
   const model = modelFor(steps, seen);
   const calls: string[] = [];
   const uses: SnapshotCapabilityUse[] = [];
+  const questions: (readonly SnapshotCapabilityUse[])[] = [];
   const codeUses: Parameters<CodeToolInstallation["authorize"]>[1][] = [];
   const hookUses: { entry: string; input: unknown }[] = [];
   const brokerResults: CodeToolCallResult[] = [];
@@ -125,6 +126,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     catalog: [identity, historical],
     receipt: "revision_first",
     revokeAfterCall: false,
+    revokedFrom: Infinity,
     denyDispatch: false,
     denyResult: false,
     denyAsk: false,
@@ -243,13 +245,14 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     },
     capabilities: {
       installation: digest(replacement ? "replacement fixture installation" : "fixture installation"),
-      authorize: (context, use) => {
+      authorize: (context, asked) => {
         expect(context.sessionId).toBe("fixture");
         expect(context.snapshot.format).toBe(hookProfile && context.snapshot.format === 3 ? 3 : format);
-        uses.push(use);
-        if (!state.authorized ||
-            (use.kind === "mcp" && ((state.denyDispatch && use.phase === "dispatch") || (state.denyResult && use.phase === "result"))) ||
-            (state.denyAsk && use.kind === "human-input" && use.phase === "request")) return false;
+        uses.push(...asked);
+        questions.push(asked);
+        if (!state.authorized || questions.length >= state.revokedFrom || asked.some(use =>
+          (use.kind === "mcp" && ((state.denyDispatch && use.phase === "dispatch") || (state.denyResult && use.phase === "result"))) ||
+          (state.denyAsk && use.kind === "human-input" && use.phase === "request"))) return false;
         return state.scope;
       },
       mcp: {
@@ -343,7 +346,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
       expect(sessionId).toBe("fixture");
     },
   });
-  return { calls, uses, codeUses, hookUses, brokerResults, childResults, delivered, loads, seen, state, snapshot, codeRequest, attachedStores, nativeWrite,
+  return { calls, uses, questions, codeUses, hookUses, brokerResults, childResults, delivered, loads, seen, state, snapshot, codeRequest, attachedStores, nativeWrite,
     registry, makeRegistry, harnessFor, makeHooks, hookModules, context,
   };
 }
@@ -455,7 +458,7 @@ describe.each(attachedModes)("Format 1 turn-attached memory with %s and %s steps
       expect(f.snapshot).toEqual(installed);
     }));
 
-  it("scopes all five authorization checks to each memory tool call and keeps save checks fresh", () =>
+  it("asks before and after each memory tool call in its own scope, and keeps save checks fresh", () =>
     withTempDir(async dir => {
       const f = await attachedFixture(dir, [
         { toolName: "read_file", input: { path: file } },
@@ -466,7 +469,7 @@ describe.each(attachedModes)("Format 1 turn-attached memory with %s and %s steps
       if (policy === "explicit") expect(f.registry.ownerLimits.maxSteps).toBeUndefined();
       const scoped = f.checks.filter(scope => scope !== undefined);
       const [read, write] = new Set(scoped);
-      expect(scoped).toEqual([...Array(5).fill(read), ...Array(5).fill(write)]);
+      expect(scoped).toEqual([read, read, write, write]);
       expect(read?.aborted).toBe(true);
       expect(write?.aborted).toBe(true);
       expect(f.checks.at(-1)).toBeUndefined();
@@ -588,7 +591,7 @@ it("does not open another attached-memory tool scope after a failed check in the
     const f = await attachedFixture(dir, []);
     const capabilities = f.registry.prepareCapabilities({ snapshot: f.snapshot, sessionId: "fixture" }, undefined, undefined)!;
     await capabilities.mountMemory("turn_fixture", async () => {});
-    const check = () => capabilities.withMemoryToolInvocation!("read_file", undefined, () => capabilities.discloseTool());
+    const check = () => capabilities.withMemoryToolInvocation!("read_file", undefined, () => capabilities.checkCurrent());
     f.state.current = false;
     await expect(check()).rejects.toThrow(/attached memory is no longer authorized/);
     f.state.current = true;
@@ -1069,6 +1072,57 @@ describe.each(routes)("format %s snapshot capabilities with %s", (format, mode) 
       expect(result).toMatchObject({ persistence: { status: "not-configured" } });
       await expect(result.session.files.read(file)).rejects.toMatchObject({ code: "ENOENT" });
       expect(JSON.stringify(f.snapshot)).not.toMatch(/Fixture memory bytes|revision_first|authority_fixture/);
+    }));
+
+  const everything = ["turn", "memory:disclose", "mcp:disclose", "human-input:disclose"];
+  // What the turn asks, in order, with what ran before it: model calls, MCP calls.
+  const boundaries = ([
+    ["the start", everything, 0, 0],
+    ["opening memory", ["turn", "memory:load"], 0, 0],
+    ["saving the memory index", everything, 0, 0],
+    ["the first model call", everything, 0, 0],
+    ["the MCP tool in a code turn", everything, 1, 0],
+    ["sending the MCP call", [...everything, "mcp:dispatch"], 1, 0],
+    ["showing the MCP result", [...everything, "mcp:result"], 1, 1],
+    ["the second model call", everything, 1, 1],
+    ["the memory read", everything, 2, 1],
+    ["showing the memory read", everything, 2, 1],
+    ["the last model call", everything, 2, 1],
+  ] as const).filter(([name]) => format === 2 || !name.endsWith("in a code turn"));
+  const steps = [
+    { toolName: "lookup_reference", input: { id: "sample" } }, { toolName: "read_file", input: { path: file } }, { text: "Done" },
+  ];
+
+  it("asks one question at each boundary of the turn", () =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, steps, format);
+      expect(await run(f)).toMatchObject({ status: "completed" });
+      expect(f.questions.map(asked => asked.map(use => "phase" in use ? `${use.kind}:${use.phase}` : use.kind)))
+        .toEqual(boundaries.map(([, asked]) => asked));
+    }));
+
+  it.each(boundaries.map(([name, , models, calls], index) => ({ name, models, calls, index })))(
+    "stops when access ends before $name", ({ models, calls, index }) =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, steps, format);
+      f.state.revokedFrom = index + 1;
+      await expect(run(f)).rejects.toThrow();
+      expect(f.seen).toHaveLength(models);
+      expect(f.calls).toHaveLength(calls);
+      if (models < 2) expect(JSON.stringify(f.seen)).not.toContain("fixture MCP result");
+    }));
+
+  it("neither saves nor traces memory that went away while it loaded", () =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, steps, format);
+      f.state.revokedFrom = 3;
+      const events: HarnessEvent[] = [];
+      const options = { harness: f.harnessFor(), session: "fixture", prompt: "Read the fixture.", executionSnapshot: f.snapshot,
+        onEvent: (event: HarnessEvent) => { events.push(event); } };
+      await expect(mode === "generate" ? generateHarness(options) : streamHarness(options).finished).rejects.toThrow(/authoriz/i);
+      expect(f.loads).toHaveLength(1);
+      expect(events.length).toBeGreaterThan(0);
+      expect(JSON.stringify(events)).not.toContain("guide.md");
     }));
 
   it("refuses changed and missing pins, catalog drift and a missing layer before the model", () =>

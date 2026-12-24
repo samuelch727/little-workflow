@@ -117,6 +117,25 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.16] - 2026-12-24
+
+### Little Workflow
+
+- Workflows run again on Cloudflare Workers. A recent Workers runtime implements
+  `URLPattern` in JavaScript, and the hashing guard took that for tampering, so
+  every workflow failed with "Built-in exotic objects are not hashable".
+
+### LittleDB CLI
+
+- `memory layer set <layer> --finds save` lets a shared layer save what it finds in
+  past chats and correct wrong memories. `memory learn list` shows what each run
+  did, and `memory learn undo` takes one run back. They need a LittleDB with the
+  daily memory check.
+
+### Little Harness
+
+- **Breaking:** A snapshot registry's `capabilities.authorize(context, uses)` takes the list of uses it must allow, and answers all of them on one read. A turn asks once before a model call, before a tool acts, before an MCP call is sent and before a result is shown, where it asked once per memory layer and MCP operation, several times over. No answer is kept.
+
 ## [0.2.0-alpha.15] - 2026-12-24
 
 ### LittleDB client

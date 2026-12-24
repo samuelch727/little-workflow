@@ -3,6 +3,7 @@ import nodeProcess from "node:process";
 import { types as utilTypes } from "node:util";
 
 const createHashFn = createHash;
+const functionPrototype = Function.prototype;
 const functionToString = Function.prototype.toString;
 const arrayCtor = Array;
 const arrayIsArray = Array.isArray;
@@ -492,15 +493,19 @@ function createPlatformBrandChecks(
     [finalizationRegistryProbeToken],
     [() => ""],
   );
-  addPrototypeMethod(
-    checks,
-    markCompromised,
-    globalScope,
-    "URLPattern",
-    "test",
-    ["https://example.com/"],
-    ["https://example.com/:path*"],
-  );
+  // Cloudflare Workers implement URLPattern in JavaScript since December 2026. Its instances are
+  // ordinary objects with no native brand to probe, and their prototype keeps them from hashing.
+  if (!isJavaScriptClass(globalScope, "URLPattern", "test")) {
+    addPrototypeMethod(
+      checks,
+      markCompromised,
+      globalScope,
+      "URLPattern",
+      "test",
+      ["https://example.com/"],
+      ["https://example.com/:path*"],
+    );
+  }
 
   addPrototypeMethod(
     checks,
@@ -1098,6 +1103,27 @@ function hasOwnProperty(
   property: string,
 ): boolean {
   return objectGetOwnPropertyDescriptor(scope, property) !== undefined;
+}
+
+/** A base class written in JavaScript, method included: not a native one with something patched. */
+function isJavaScriptClass(
+  scope: Record<string, unknown>,
+  constructorName: string,
+  methodName: string,
+): boolean {
+  const constructor = ownDataPropertyValue(scope, constructorName);
+  if (
+    typeof constructor !== "function" ||
+    utilIsProxy(constructor) ||
+    objectGetPrototypeOf(constructor) !== functionPrototype ||
+    !hasLiteralAt(reflectApply(functionToString, constructor, []), 0, "class ")
+  ) {
+    return false;
+  }
+
+  const prototype = objectGetOwnPropertyDescriptor(constructor, "prototype")?.value as object;
+  const method = objectGetOwnPropertyDescriptor(prototype, methodName)?.value as unknown;
+  return typeof method === "function" && !utilIsProxy(method) && !isTrustedBrandProbe(method);
 }
 
 function isTrustedBrandProbe(

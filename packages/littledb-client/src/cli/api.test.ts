@@ -723,6 +723,40 @@ test.each(["off", "daily", "weekly"])("sets shared-layer learning to %s through 
 });
 
 test.each([
+  { flags: ["--finds", "save"], body: { finds: "save" } },
+  { flags: ["--learn", "daily", "--finds", "wait"], body: { learn: "daily", finds: "wait" } },
+])("sets what happens to a shared layer's finds ($flags)", async ({ flags, body }) => {
+  request.mockResolvedValueOnce(Response.json({ layer: { id: "msp_demo", ...body } }));
+  await main(["memory", "layer", "set", "msp_demo", ...flags]);
+  expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/memory/layers/msp_demo", origin), expect.objectContaining({
+    method: "PATCH", body: JSON.stringify(body),
+  }));
+});
+
+test.each([
+  { args: ["list", "msp_demo"], method: "GET", path: "/v1/memory/layers/msp_demo/rounds",
+    answer: { rounds: [{ id: "mscan_demo", canUndo: true, changes: [{ path: "hours.md", did: "corrected", why: "The shift moved." }] }] } },
+  { args: ["undo", "msp_demo", "mscan_demo"], method: "POST", path: "/v1/memory/layers/msp_demo/rounds/mscan_demo/undo", answer: { restored: 2, left: 1 } },
+])("shows and undoes what learning did ($args)", async ({ args, method, path, answer }) => {
+  request.mockResolvedValueOnce(Response.json(answer));
+  await main(["memory", "learn", ...args, "--project", "fixture-project"]);
+  expect(request).toHaveBeenCalledExactlyOnceWith(new URL(path, origin), expect.objectContaining({
+    method, headers: expect.objectContaining({ "x-littledb-project": "fixture-project" }),
+  }));
+  expect(write).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(answer)}\n`);
+});
+
+test.each([
+  ["learn"], ["learn", "list"], ["learn", "list", "../fixture"], ["learn", "list", "msp_demo", "--env", "test"],
+  ["learn", "undo", "msp_demo"], ["learn", "undo", "msp_demo", "../fixture"], ["learn", "undo", "msp_demo", "a", "b"],
+  ["learn", "show", "msp_demo"], ["layer", "set", "msp_demo", "--finds", "suggest"], ["layer", "set", "msp_demo", "--finds", "save", "--tidy", "off"],
+])("rejects invalid learning commands before calling LittleDB (%j)", async (...args) => {
+  await expect(main(["memory", ...args])).rejects.toThrow();
+  expect(request).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+});
+
+test.each([
   ["msp_demo"],
   ["msp_demo", "--learn", "hourly"],
   ["msp_demo", "--learn", "daily", "--learn", "off"],

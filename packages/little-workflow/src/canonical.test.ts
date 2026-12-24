@@ -678,6 +678,56 @@ describe("canonical json", () => {
     }
   });
 
+  describe("with a replaced global URLPattern", () => {
+    async function canonicalWith(replacement: unknown) {
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, "URLPattern");
+      Object.defineProperty(globalThis, "URLPattern", {
+        value: replacement, enumerable: false, configurable: true, writable: true,
+      });
+      try {
+        vi.resetModules();
+        return (await import("./entries/internals.js")) as unknown as Required<CanonicalApi>;
+      } finally {
+        if (descriptor === undefined) Reflect.deleteProperty(globalThis, "URLPattern");
+        else Object.defineProperty(globalThis, "URLPattern", descriptor);
+        vi.resetModules();
+      }
+    }
+
+    it("hashes when the runtime implements the class in JavaScript, as Cloudflare Workers do", async () => {
+      let calls = 0;
+      class RuntimeURLPattern {
+        #pattern: unknown;
+        constructor(input: unknown) {
+          this.#pattern = input;
+        }
+        test() {
+          calls += 1;
+          return this.#pattern !== undefined;
+        }
+      }
+      const { canonicalJson } = await canonicalWith(RuntimeURLPattern);
+      expect(canonicalJson({ b: [1, "two"], a: null })).toBe('{"a":null,"b":[1,"two"]}');
+      expect(() => canonicalJson(new RuntimeURLPattern("/:id"))).toThrow(TypeError);
+      expect(calls).toBe(0);
+    });
+
+    it.each([
+      ["a class over a native one", class extends WeakRef<object> { test() { return true; } }],
+      ["a class with a native method", (() => {
+        class Borrowed {}
+        Object.defineProperty(Borrowed.prototype, "test", { value: RegExp.prototype.test, configurable: true });
+        return Borrowed;
+      })()],
+      ["a class without the method", class {}],
+      ["a plain function", Object.assign(function () {}, { prototype: { test() { return true; } } })],
+      ["a proxy", new Proxy(class { test() { return true; } }, {})],
+    ])("fails closed for %s", async (_name, replacement) => {
+      const { canonicalJson } = await canonicalWith(replacement);
+      expect(() => canonicalJson({ a: 1 })).toThrow("Built-in exotic objects are not hashable.");
+    });
+  });
+
   it("does not trust borrowed native platform brand probes", async () => {
     if (typeof FinalizationRegistry === "undefined") {
       return;

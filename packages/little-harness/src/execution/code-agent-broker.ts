@@ -234,6 +234,7 @@ export async function openCodeInvocation(
   invocation.signal.addEventListener("abort", close, { once: true });
   if (invocation.signal.aborted) close();
 
+  /** The broker asks for the invocation's authority right before and right after this. */
   async function dispatch(
     operation: ReviewerCodeAgentOperation,
     tools?: ReviewerCodeToolIO,
@@ -249,7 +250,6 @@ export async function openCodeInvocation(
       position: operation.position,
       fingerprint: contract.digest({ invocation: invocation.binding, inputs: invocation.inputs, authorityHash, operation }),
     });
-    await assertCurrent();
     const reserved = await store.reserve(binding, visited);
     const matches = (evidence: ReviewerCodeOperationBinding) => evidence.invocationKey === binding.invocationKey &&
       evidence.invocationFingerprint === binding.invocationFingerprint && evidence.position === binding.position &&
@@ -276,7 +276,6 @@ export async function openCodeInvocation(
       } finally {
         endDispatch?.();
       }
-      await assertCurrent();
       receipt = await lookup();
     }
     if (receipt?.status !== "settled" || typeof receipt.receiptId !== "string" || receipt.receiptId.length === 0)
@@ -290,7 +289,6 @@ export async function openCodeInvocation(
         throw new Error("Code child result remains unsettled.");
     }
     await store.confirm(binding, contract.digest({ receiptId: receipt.receiptId, value }));
-    await assertCurrent();
     visited.add(binding.position);
     return value;
   }
@@ -334,7 +332,8 @@ export async function openCodeInvocation(
             if (!available || name !== operation.name || contract.digest(input) !== inputHash)
               return { status: "error", reason: "denied" };
             available = false;
-            await assertCurrent();
+            assertOpen();
+            // The installed tool route asks right before the tool acts.
             return callGuestTool(name, contract.json(input));
           },
         });
@@ -420,7 +419,7 @@ export async function openCodeInvocation(
               // The output check has failed for this attempt.
             }
           }
-          await assertCurrent();
+          assertOpen();
           if (!allowed) {
             return contract.json({
               status: "error", reason: admitted.kind === "refused" ? "not_allowed" : "invalid_output",

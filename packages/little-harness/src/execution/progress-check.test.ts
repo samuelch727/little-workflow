@@ -261,6 +261,7 @@ describe.each(modes)("%s progress check", mode => {
     expect(closing.tools).toEqual(worker.requests[0]?.tools);
     expect(closing.prompt.some(message => message.role === "tool")).toBe(true);
     expect(userTexts(closing).at(-1)).toContain("[Automatic progress check: stop]");
+    expect(userTexts(closing).at(-1)).toContain("The user can't see this check, so don't mention it.");
     await vi.waitFor(() => expect(fixture.checks[0]?.metadata).toMatchObject({
       status: "answered", decision: "stop", lookedAtStep: 1, appliedAtStep: 2, model: "checker",
     }));

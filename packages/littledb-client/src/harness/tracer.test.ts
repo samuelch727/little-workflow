@@ -104,7 +104,7 @@ describe("harnessTracer", () => {
     await event(type, { ...check, status: "answered", decision: "steer", appliedAtStep: 31,
       reason: "The fixture can continue.", note: "Look at the next label." }, { occurrenceId: "check-answered", timestamp });
     await event(type, { ...check, status: "failed", error: { message: "fixture-raw-check-error" } }, { occurrenceId: "check-failed", timestamp });
-    const skipped = { ...check, status: "skipped", reason: "logical-turn-cost-cap" };
+    const skipped = { ...check, status: "skipped", reason: "cost-cap" };
     await event(type, skipped, { occurrenceId: "check-skipped", timestamp });
     await event(type, skipped, { occurrenceId: "check-skipped", timestamp });
     await event("harness.session.completed", {}, { timestamp: endTime });
@@ -131,7 +131,7 @@ describe("harnessTracer", () => {
         name: "Progress check", type: "event", status: "ok", model: "fixture-model",
         startTime: "2026-11-18T00:00:02.800Z", endTime: timestamp,
         attributes: { progressCheck: { trigger: "schedule", lookedAtStep: 30, appliedAtStep: null, status: "skipped",
-          decision: "continue", reason: "logical-turn-cost-cap" } },
+          decision: "continue", reason: "cost-cap" } },
       },
     ]);
     expect(spans.find(span => span.id === "turn")).toMatchObject({ output: "The synthetic worker reply.", status: "ok" });
@@ -151,10 +151,10 @@ describe("harnessTracer", () => {
       attributes: { progressCheck: { trigger: "repeat", lookedAtStep: 4, status: "answered", decision: "continue" } } });
     await event("harness.progress_check.completed", {
       trigger: "schedule", lookedAtStep: 30, appliedAtStep: null, status: "skipped", decision: "continue",
-      durationMs: 0, reason: "logical-turn-cost-cap", note: "fixture-decision-note",
+      durationMs: 0, reason: "cost-cap", note: "fixture-decision-note",
     }, { occurrenceId: "skipped" });
     expect([...fake.spans.values()].find(item => item.id === "progress-check:turn-1:skipped")).toMatchObject({
-      type: "event", attributes: { progressCheck: { reason: "logical-turn-cost-cap" } },
+      type: "event", attributes: { progressCheck: { reason: "cost-cap" } },
     });
     expect(JSON.stringify(fake.ingestBatches)).not.toContain("fixture-decision-");
   });

@@ -110,7 +110,7 @@ import { stepToolEmitter, toolCallEventData } from "./tool-events.js";
 import { uncachedInstructions, withPromptCaching } from "./prompt-caching.js";
 import { withTurnMessages } from "./turn-messages.js";
 import { withTurnOptions } from "./turn-options.js";
-import { assertSnapshotCatalog, bindSnapshotEvents, guardSnapshotInvocation, snapshotConfig, snapshotState, startCodeSnapshotRun } from "./snapshot-turn.js";
+import { assertSnapshotCatalog, bindSnapshotEvents, guardSnapshotInvocation, snapshotConfig, snapshotState, snapshotToolChecks, startCodeSnapshotRun } from "./snapshot-turn.js";
 import type { HarnessInbox } from "./inbox.js";
 import { logicalTurnBudget, modelInvocationGuard } from "./logical-turn-budget.js";
 import { createTurnLimiter, HarnessTurnLimitError, turnLimitCause } from "./turn-limits.js";
@@ -477,7 +477,9 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       };
       const beforeInvocation = () => checkInvocation(false);
       const beforePrepare = snapshot?.boundaryAuthority ? () => checkInvocation(true) : undefined;
-      const budget = contextOnly ? undefined : await logicalTurnBudget({ modelBilling: config.host.modelBilling?.bind(config.host), withModelAttempt: config.host.withModelAttempt?.bind(config.host), limits: options.turnLimits ?? config.turnLimits, services: orchestration, sessionId: session.id, runId, priorEvents, beforeInvocation, resumed: resume !== undefined, interrupted: saved !== undefined, budgetRef: saved !== undefined ? saved.start.budgetRef : parkedId === undefined ? undefined : await parkedTurnBudgetRef({ services: orchestration, session, continuationId: parkedId }), ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
+      // Before the host adds its own tools to the installed ones.
+      const toolChecks = snapshotToolChecks(options);
+      const budget = contextOnly ? undefined : await logicalTurnBudget({ modelBilling: config.host.modelBilling?.bind(config.host), withModelAttempt: config.host.withModelAttempt?.bind(config.host), limits: options.turnLimits ?? config.turnLimits, services: orchestration, sessionId: session.id, runId, priorEvents, beforeInvocation, ...(beforePrepare ? { beforePrepare } : {}), resumed: resume !== undefined, interrupted: saved !== undefined, budgetRef: saved !== undefined ? saved.start.budgetRef : parkedId === undefined ? undefined : await parkedTurnBudgetRef({ services: orchestration, session, continuationId: parkedId }), ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
 
       const traceOptions = resolveTraceOptions(config.trace, options.trace);
       const warnings: HarnessWarning[] = [];
@@ -569,8 +571,8 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       }
       if (snapshot?.runFlow || options.codeFlow) {
         if (snapshot?.runFlow) {
-          await beforeInvocation();
-          if (snapshot.capabilities && !snapshot.boundaryAuthority)
+          await (beforePrepare ?? beforeInvocation)();
+          if (snapshot.capabilities && (!snapshot.boundaryAuthority || snapshot.capabilities.hasMemory))
             await snapshot.capabilities.mountMemory(turnId, emitTurnEvent);
         }
         const beforeDelivery = async () => {
@@ -590,8 +592,8 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           commitManual: async () => codeFlowTurnPersistence, warnings,
         };
       }
-      if (snapshot?.capabilities && !snapshot.boundaryAuthority) {
-        await beforeInvocation();
+      if (snapshot?.capabilities && (!snapshot.boundaryAuthority || snapshot.capabilities.hasMemory)) {
+        await (beforePrepare ?? beforeInvocation)();
         await snapshot.capabilities.mountMemory(turnId, emitTurnEvent, saved?.folders);
       }
       await prepared.loadPersistentDirs({ emit: emitTurnEvent, changes: saved?.folders });
@@ -703,8 +705,10 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           });
       // A resumed attached-memory turn renders memory again from its fresh checkout.
       const parkedSystem = built.system;
-      if (snapshot?.capabilities && (resumed === undefined || snapshot.registry.hasAttachedMemory) && !snapshot.boundaryAuthority) {
+      if (snapshot?.capabilities && (resumed === undefined || snapshot.registry.hasAttachedMemory) && snapshot.capabilities.hasMemory) {
         const memory = await snapshot.capabilities.renderMemory();
+        // The index is about to be saved and traced, and loading it took a while.
+        await beforeInvocation();
         if (memory.text) built.system = [built.system, memory.text].filter(Boolean).join("\n\n");
         warnings.push(...memory.warnings);
       }
@@ -815,8 +819,8 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         modelToolPositions,
         records,
         toolReplayStates,
-        snapshot?.capabilities?.discloseTool,
-        beforePrepare,
+        toolChecks?.disclose,
+        beforePrepare && (name => controls.beforeToolInvocation(toolChecks?.asksBeforeActing(name) ? beforePrepare : undefined)),
         prepared.checkMemoryTool,
         agentTurn?.invocation,
         snapshot?.capabilities?.withMemoryToolInvocation,
@@ -978,6 +982,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           prepareStep: recorder?.prepareStep(reasoning.prepareStep(turnPrepareStep), {
             model: turnModelHandle, arrivals: inbox.arrivals, closing, toolCalls,
             interrupted: attempt => emitTurnEvent(interruptedModelEvent(attempt)),
+            beforeSavedAnswer: snapshot?.capabilities && beforeInvocation,
           }) ?? reasoning.prepareStep(turnPrepareStep),
           toolChoice: options.toolChoice,
           activeTools: options.activeTools,

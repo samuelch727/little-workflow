@@ -24,6 +24,8 @@ export async function logicalTurnBudget(input: {
   readonly priorEvents: readonly { readonly type: string }[];
   readonly signal?: AbortSignal;
   readonly beforeInvocation?: () => void | Promise<void>;
+  /** The checks that need no fresh authority, before a step that asks for it right after. */
+  readonly beforePrepare?: () => void | Promise<void>;
   readonly modelBilling?: HarnessHost["modelBilling"];
   readonly withModelAttempt?: HarnessHost["withModelAttempt"];
 }) {
@@ -97,11 +99,13 @@ export async function logicalTurnBudget(input: {
     signal?.throwIfAborted();
   }
   async function reserve(provider: { provider: string; modelId: string }, signal?: AbortSignal, upperMicros?: number) {
-    await input.beforeInvocation?.();
+    // The request itself asks again after this hold.
+    const prepare = input.beforePrepare ?? input.beforeInvocation;
+    await prepare?.();
     while (limits.maxCostUsd !== undefined && writes.has(key)) {
       await waitForParentSettlement(signal);
       // A trusted guard may have changed during the write.
-      await input.beforeInvocation?.();
+      await prepare?.();
     }
     signal?.throwIfAborted();
     return ledger.reserve(ref, { runId: input.runId, model: `${provider.provider}/${provider.modelId}`,

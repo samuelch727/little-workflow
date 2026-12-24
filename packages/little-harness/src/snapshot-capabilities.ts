@@ -47,7 +47,10 @@ export type SnapshotMcpInstallation = Readonly<{
   }>[];
   /** The managed gateway's current finite operation policy, obtained without MCP discovery. */
   currentCatalog(context: SnapshotCapabilityContext): Promise<readonly SnapshotMcpOperation[]>;
-  /** Return the host's raw deployment-scoped LittleDB MCP gateway fetch binding. */
+  /**
+   * Return the host's raw deployment-scoped LittleDB MCP gateway fetch binding. It checks the
+   * turn and this operation again right before it forwards each request.
+   */
   gatewayFetch(context: SnapshotCapabilityContext, operation: SnapshotMcpOperation): Promise<typeof fetch>;
 }>;
 
@@ -95,10 +98,12 @@ export type SnapshotManagedCapabilities = Readonly<{
   /** Stable owner installation identity, including its project and deployment, with no user data. */
   installation: SnapshotDigest;
   /**
-   * Resolve current authority for the actual operation and principal. Return false to deny,
-   * or a stable opaque scope identifier (never a credential) for this authenticated session.
+   * Resolve current authority for the principal and for every use listed, all on one read made
+   * for this call. Return false if any use is refused, or a stable opaque scope identifier
+   * (never a credential) for this authenticated session. The SDK asks right before the model
+   * is called, before a tool acts and before its result is shown. It never keeps an answer.
    */
-  authorize(context: SnapshotCapabilityContext, use: SnapshotCapabilityUse): string | false | Promise<string | false>;
+  authorize(context: SnapshotCapabilityContext, uses: readonly SnapshotCapabilityUse[]): string | false | Promise<string | false>;
   mcp?: SnapshotMcpInstallation;
   memory?: SnapshotMemoryInstallation;
   attachedMemory?: SnapshotAttachedMemoryInstallation;
@@ -136,11 +141,11 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
   const installation = hash(options.installation, "/installation");
   const check = options.authorize;
   if (typeof check !== "function") fail("Snapshot capabilities need a current authorization check.");
-  const authorize = async (context: SnapshotCapabilityContext, use: SnapshotCapabilityUse) => {
+  const authorize = async (context: SnapshotCapabilityContext, uses: readonly SnapshotCapabilityUse[]) => {
     context.signal?.throwIfAborted();
     let allowed: string | false;
     try {
-      allowed = await check(context, use);
+      allowed = await check(context, uses);
     } catch {
       fail("Current snapshot capability authorization is unavailable.");
     }
@@ -272,22 +277,28 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
           priorAttachedGrant = receipt.grant;
         }
       }
-      const checkUse = async (use: SnapshotCapabilityUse, request = context) => {
-        const current = await withAuthority(request, bound => authorize(bound, use));
+      const checkUses = async (uses: readonly SnapshotCapabilityUse[], request = context) => {
+        const current = await withAuthority(request, bound => authorize(bound, uses));
         if (scope === undefined) scope = current;
         if (current !== scope) fail("The authorized snapshot scope changed.");
       };
       const enabledOperations = catalog.filter(operation => context.snapshot.content.tools[operation.alias]?.enabled);
       const canDiscloseHumanInput = [...humanInputTools].some(name => context.snapshot.content.tools[name]?.enabled);
-      const checkCurrent = async (signal?: AbortSignal, reuseWithinTool = true) => {
+      const turnUses: readonly SnapshotCapabilityUse[] = Object.freeze([
+        { kind: "turn" },
+        ...layers.map(layer => ({ kind: "memory", layer, phase: "disclose" } as const)),
+        ...enabledOperations.map(operation => ({ kind: "mcp", operation, phase: "disclose" } as const)),
+        ...(canDiscloseHumanInput ? [{ kind: "human-input", phase: "disclose" } as const] : []),
+      ]);
+      /** One question for everything the turn can reach, plus the use about to happen. */
+      const checkCurrent = async (signal?: AbortSignal, uses: readonly SnapshotCapabilityUse[] = [], reuseWithinTool = true) => {
         const request = signal ? { ...context, signal } : context;
         try {
-          await checkUse({ kind: "turn" }, request);
-          for (const layer of layers) await checkUse({ kind: "memory", layer, phase: "disclose" }, request);
-          for (const operation of enabledOperations) await checkUse({ kind: "mcp", operation, phase: "disclose" }, request);
-          if (canDiscloseHumanInput) await checkUse({ kind: "human-input", phase: "disclose" }, request);
-          if (checkout && attached) await checkAttached(request, checkout.turnId, checkout.receipt,
-            reuseWithinTool ? toolScopes?.getStore() : undefined);
+          await Promise.all([
+            checkUses(uses.length ? [...turnUses, ...uses] : turnUses, request),
+            checkout && attached ? checkAttached(request, checkout.turnId, checkout.receipt,
+              reuseWithinTool ? toolScopes?.getStore() : undefined) : undefined,
+          ]);
         } catch (error) {
           if (checkout && attached) attachmentRefused = true;
           throw error;
@@ -339,21 +350,20 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
       let mountedConfig = memoryConfig;
       const mountMemory = async (turnId: string, emit: (event: HarnessEventInput) => Promise<unknown>, unsaved?: UnsavedFolderChanges) => {
         if (attached) {
-          await checkUse({ kind: "turn" });
+          await checkUses([{ kind: "turn" }]);
           let view: Awaited<ReturnType<SnapshotAttachedMemoryInstallation["load"]>>;
           try { view = await attached.load(context, turnId); }
           catch { fail("The authorized turn's attached memory is unavailable."); }
           if (!validReceipt(view.receipt) || (priorAttachedGrant !== undefined && view.receipt !== priorAttachedGrant))
             fail("The authorized parked attached memory grant is unavailable or changed.");
-          await checkAttached(context, turnId, view.receipt);
-          const mount = await mountSnapshotAttachedMemory(context, turnId, view.memory, emit, () => checkCurrent(undefined, false), unsaved);
-          await checkAttached(context, turnId, view.receipt);
+          // The files stay in this turn's private checkout. The checks before a model call and
+          // around a tool cover this grant from here on.
+          const mount = await mountSnapshotAttachedMemory(context, turnId, view.memory, emit, () => checkCurrent(undefined, [], false), unsaved);
           checkout = { turnId, receipt: view.receipt, mount };
           return;
         }
         if (loadMemory === undefined) return;
-        await checkUse({ kind: "turn" });
-        for (const layer of layers) await checkUse({ kind: "memory", layer, phase: "load" });
+        await checkUses([{ kind: "turn" }, ...layers.map(layer => ({ kind: "memory", layer, phase: "load" } as const))]);
         let views: readonly SnapshotMemoryView[];
         try { views = await loadMemory(context, turnId); }
         catch { fail("The authorized snapshot memory view is unavailable."); }
@@ -373,7 +383,6 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
         const mount = createFsFileWriter(fs);
         for (const [i, view] of views.entries()) {
           const layer = layers[i]!;
-          await checkUse({ kind: "memory", layer, phase: "disclose" });
           await fs.mkdir(layer.harnessDir, { recursive: true });
           for (const [relative, content] of Object.entries(view.files)) {
             if (relative.split("/").some(part => !part || part === "." || part === "..") ||
@@ -390,6 +399,7 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
       };
 
       return {
+        hasMemory: attached !== undefined || layers.length > 0,
         mountMemory,
         files,
         withMemoryToolInvocation: toolScopes === undefined ? undefined :
@@ -409,13 +419,12 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
         /** Edits in the turn's attached memory that wait for its end. */
         unsavedMemory: async () => checkout?.mount.changes(),
         releaseAttachedMemory() { checkout = undefined; },
-        async executeAttachedMemory(name: string, input: unknown, call: Parameters<NonNullable<ToolSet[string]["execute"]>>[1]) {
+        /** The caller asks right before this. */
+        executeAttachedMemory(name: string, input: unknown, call: Parameters<NonNullable<ToolSet[string]["execute"]>>[1]) {
           if (!checkout || !Object.hasOwn(attachedTools, name)) fail("The turn's attached memory is unavailable.");
-          await checkCurrent(call.abortSignal);
           return checkout.mount.execute(name, input, call);
         },
         async renderMemory() {
-          await checkCurrent();
           if (checkout) return checkout.mount.render();
           return buildMemorySystemContext(mountedConfig, files, {
             readOnlyDirs, hasMemorySkill: false, indexFor: dir => indexes.get(dir),
@@ -430,39 +439,42 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
           }) };
         },
         async admit() {
+          // Ask both at once. A refused turn says so, whichever answer comes first.
+          const listed = checkCatalog(context);
+          listed.catch(() => {});
           await checkCurrent();
-          await checkCatalog(context);
-          const checked = new Set<SnapshotDigest>();
-          for (const operation of enabledOperations) {
-            const binding = digest({ server: operation.server, endpoint: operation.endpoint, binding: operation.binding, signIn: operation.signIn });
-            if (checked.has(binding)) continue;
-            await preflight(operation);
-            checked.add(binding);
-          }
+          await listed;
+          const servers = new Map(enabledOperations.map(operation => [digest({ server: operation.server, endpoint: operation.endpoint,
+            binding: operation.binding, signIn: operation.signIn }), operation]));
+          await Promise.all([...servers.values()].map(preflight));
         },
         checkCurrent,
         humanInput: humanInput === undefined ? undefined
           : (phase: "request" | "deliver" | "answer", question: HumanInputQuestion) =>
-              checkUse({ kind: "human-input", question, phase }),
-        discloseTool: () => checkCurrent(),
-        async executeMcp(alias: string, input: unknown, onDispatch: () => void, signal?: AbortSignal, checkAccess?: () => Promise<void>) {
+              checkUses([{ kind: "human-input", question, phase }]),
+        /** Asks right before the call is sent. The caller asks about the uses `onDispatch` hands it before it shows the result. */
+        async executeMcp(alias: string, input: unknown, onDispatch: (result: readonly SnapshotCapabilityUse[]) => void, signal?: AbortSignal,
+          checkAccess: CheckAccess = uses => checkCurrent(signal, uses)) {
           const operation = operations.get(alias);
           if (operation === undefined) fail("Snapshot MCP operation is unavailable.");
           const args = object(json(input), "/mcp/input");
           const request = signal === undefined ? context : { ...context, signal };
+          const dispatch = [{ kind: "mcp", operation, phase: "dispatch", args }] as const;
           try {
-            await checkUse({ kind: "mcp", operation, phase: "dispatch", args }, request);
             await checkCatalog(request);
-            await checkAccess?.();
             const fetchThroughGateway = await openGateway(request, operation);
             const client = await createMCPClient({
               transport: {
                 type: "http", url: operation.endpoint, redirect: "error",
                 async fetch(url, init) {
-                  await checkUse({ kind: "mcp", operation, phase: "dispatch", args }, request);
-                  await checkAccess?.();
                   const requested = url instanceof Request ? url.url : new URL(url).href;
                   if (requested !== operation.endpoint) fail("The installed snapshot MCP endpoint changed.");
+                  // Opening the session sends nothing of the turn, and the gateway checks each request
+                  // itself. The call carries the arguments, so ask again right before it.
+                  if (callsTool(init?.body ?? (url instanceof Request ? url.body : undefined))) {
+                    await checkAccess(dispatch);
+                    onDispatch([{ kind: "mcp", operation, phase: "result", args }]);
+                  }
                   const headers = new Headers(init?.headers ?? (url instanceof Request ? url.headers : undefined));
                   headers.delete(PREFLIGHT_HEADER);
                   headers.delete(GATEWAY_HEADER);
@@ -478,9 +490,6 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
             });
             let output: Awaited<ReturnType<typeof client.callTool>>;
             try {
-              await checkUse({ kind: "mcp", operation, phase: "dispatch", args }, request);
-              await checkAccess?.();
-              onDispatch();
               output = await client.callTool({
                 name: operation.operation, arguments: args,
                 ...(signal === undefined ? {} : { options: { signal } }),
@@ -489,7 +498,6 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
               await client.close();
             }
             if ("isError" in output && output.isError) fail("The managed snapshot MCP operation failed.");
-            await checkUse({ kind: "mcp", operation, phase: "result", args }, request);
             return output;
           } catch {
             fail("The managed snapshot MCP operation was unavailable or refused.");
@@ -498,6 +506,20 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
       };
     },
   };
+}
+
+/** Ask for everything the turn can reach and the uses about to happen. */
+export type CheckAccess = (uses?: readonly SnapshotCapabilityUse[]) => Promise<void>;
+
+/** Every MCP message except the ones that open and close a session. An unreadable body counts as a call. */
+function callsTool(body: unknown): boolean {
+  if (body === undefined || body === null) return false;
+  try {
+    const { method } = JSON.parse(body as string) as { method?: unknown };
+    return method !== "initialize" && method !== "notifications/initialized" && method !== "server/discover";
+  } catch {
+    return true;
+  }
 }
 
 function validReceipt(receipt: unknown): receipt is string {

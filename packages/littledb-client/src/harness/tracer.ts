@@ -677,7 +677,7 @@ export function createHarnessTracer(
         const model = stringValue(metadata.model);
         const usage = status === "skipped" ? undefined : toLittleDBUsage(metadata.usage);
         const knownSkipReason = (status === "skipped" || status === "failed") &&
-          (metadata.reason === "logical-turn-cost-cap" || metadata.reason === "unavailable-price");
+          (metadata.reason === "cost-cap" || metadata.reason === "unavailable-price");
         const reason = capture || knownSkipReason ? stringValue(metadata.reason) : undefined;
         const note = capture && typeof metadata.note === "string" ? metadata.note : undefined;
 

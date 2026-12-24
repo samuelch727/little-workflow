@@ -117,6 +117,34 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.20] - 2026-12-24
+
+### Little Harness
+
+- A turn that goes on after a restart still knows the shell commands it had started in the background, on hosts with turn-local shell controls. `await_tasks` gives the output of one that had finished, and says when the restart cut one off. It failed with "Shell task was not found in this turn" before.
+- A managed host of approved code may give its authority checks as long as the turn has left (`managedAuthority.timeoutMs`, at most 10 seconds before), so that it can ask again after a timeout instead of ending the turn.
+
+### LittleDB CLI
+
+- `checks apply` reads rules evals from `evals/<slug>.json`. It needs a LittleDB
+  with rules evals.
+- `checks data` applies a `data_rules` check to a JSON file and names each broken
+  rule. `checks apply` creates the check from a file, also for rules that compare
+  a reply with its request (`"over": "run"`). Both need a LittleDB with data rules.
+- `littledb memory layers` lists a project's memory layers, `memory layer publish` publishes a
+  draft, and `memory layer attach` and `detach` choose the layers an agent uses.
+- `littledb login --key` works without `--project`. The first project you make with
+  `littledb projects create` becomes the saved one.
+- Refused memory commands say why, for example when a layer keeps separate memory for each person.
+- Piping output into a command that stops early, such as `head`, no longer prints a stack trace.
+
+### Little Stack Create
+
+- The `company-data` template runs on `openai/gpt-6.2-sol`, the model new LittleDB
+  projects start on.
+- In a terminal, `npm create @little-stack@alpha` shows a short plan before it asks to apply the
+  changes. `--plan` still prints every file as JSON.
+
 ## [0.2.0-alpha.19] - 2026-12-24
 
 ### Little Stack Create

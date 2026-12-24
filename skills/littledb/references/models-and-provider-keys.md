@@ -135,6 +135,11 @@ may supply a custom fetch. Do not guess the gateway URL from your LittleDB URL
 or put gateway credentials in a browser. A project's gateway credential is
 not the same as its tracing key.
 
+LittleDB credits never store a reply at OpenAI. For an OpenAI model on credits,
+set `providerOptions.openai.store` to `false`, for example with
+`defaultSettingsMiddleware` from `ai`. Otherwise a turn that calls a tool fails
+on its next model call.
+
 A named `models` slot selected by content wins over a resolved model. Without
 `resolveModel`, Harness keeps its code model unless a named slot overrides it.
 The resolved `provider/model` is managed separately from ordinary prompt

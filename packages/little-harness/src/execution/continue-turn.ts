@@ -2,6 +2,7 @@ import { HarnessInputError, HarnessTurnNotContinuableError } from "../errors.js"
 import type { Harness, HarnessHost, HarnessSession, PersistentDir, PreparedTurn } from "../types.js";
 import type { AgentContinuationPin } from "../sub-agents/turn.js";
 import { modelFailedEventData } from "./model-events.js";
+import type { ShellTaskRecords } from "../runtime/shell-tasks.js";
 import type { snapshotState, SnapshotResumeContext } from "./snapshot-turn.js";
 import {
   loadSavedTurn,
@@ -129,6 +130,12 @@ export function turnRecording(host: HarnessHost<any>, turn: HarnessTurnRef, save
   const journal = host.durable?.turnJournal;
   let held: { release(): Promise<void> } | undefined;
   let recorder: TurnRecorder | undefined;
+  /** Keeps the turn's background commands. A turn that isn't recorded keeps none. */
+  const shellTasks: ShellTaskRecords = {
+    saved: saved?.shellTasks,
+    started: async taskId => recorder?.shellTaskStarted(taskId),
+    ended: async view => recorder?.shellTaskEnded(view),
+  };
 
   return {
     /** Starts to record, unless the host or the turn can't be continued later. */
@@ -167,6 +174,7 @@ export function turnRecording(host: HarnessHost<any>, turn: HarnessTurnRef, save
       await recorder.start({ ...input.start, ...(receipts === undefined ? {} : { snapshotReceipts: receipts }) });
       return recorder;
     },
+    shellTasks,
     /** The turn ended, in whatever way, so nothing of it is left to continue. */
     async end(): Promise<void> {
       recorder?.close();

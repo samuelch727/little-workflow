@@ -761,7 +761,7 @@ npx @little-stack/littledb@alpha deploy agents --all --branch dev
 echo "Say hello in one sentence." | npx @little-stack/littledb@alpha chat support --branch dev
 ```
 
-`login` opens browser approval and saves the terminal key with mode 0600. It signs in to hosted LittleDB at `https://app.littledb.dev`; name another LittleDB with `--url <origin>` or `LITTLEDB_URL`. A saved sign-in keeps its own address. Interrupted polling resumes with the same command. `login --key <management-key> --url <origin> --project <slug>` supports scripts, and a key is never sent to an address you didn't name; prefer `LITTLEDB_MANAGEMENT_KEY` for CI so secrets do not enter shell history. `logout` removes `config.json` and `login-pending.json` in `~/.config/littledb`, and names those deletions in its output. It does not revoke keys; revoke them in LittleDB Settings. `whoami` shows the address, organization, project and scopes, never the key.
+`login` opens browser approval and saves the terminal key with mode 0600. It signs in to hosted LittleDB at `https://app.littledb.dev`; name another LittleDB with `--url <origin>` or `LITTLEDB_URL`. A saved sign-in keeps its own address. Interrupted polling resumes with the same command. `login --key <management-key> --url <origin> [--project <slug>]` supports scripts, and a key is never sent to an address you didn't name; prefer `LITTLEDB_MANAGEMENT_KEY` for CI so secrets do not enter shell history. `logout` removes `config.json` and `login-pending.json` in `~/.config/littledb`, and names those deletions in its output. It does not revoke keys; revoke them in LittleDB Settings. `whoami` shows the address, organization, project and scopes, never the key.
 
 Commands retain the agent tool's arguments:
 

@@ -151,6 +151,14 @@ export async function savedApiConnection(projectFlag: string | undefined, { appr
   return { url: saved.url, key: saved.key, project, ...(organization ? { organization } : {}) };
 }
 
+/** Make a new project the default of a sign-in that has none. Returns whether it did. */
+export async function chooseFirstProject({ slug, name }: Named): Promise<boolean> {
+  const saved = await savedLogin();
+  if (!saved || saved.project) return false;
+  await save(file(), { ...saved, project: { slug, name } });
+  return true;
+}
+
 /** Use the agents service designated by this saved sign-in. The Worker verifies terminal provenance. */
 export async function savedGatewayKeyConnection(projectFlag?: string): Promise<ServiceConfig> {
   const saved = await savedApiLogin();
@@ -423,14 +431,13 @@ export async function login(
       throw new CliError(
         "Use a management key, or run login without --key for browser approval.",
       );
-    const project = flags.project ?? process.env.LITTLEDB_PROJECT;
-    if (!project) throw new CliError("Give --project <slug> when using --key.");
+    const project = flags.project || process.env.LITTLEDB_PROJECT;
     const r = await fetch(
-      url + "/api/org/key?project=" + encodeURIComponent(project),
+      url + "/api/org/key" + (project ? "?project=" + encodeURIComponent(project) : ""),
       {
         headers: {
           authorization: `Bearer ${flags.key}`,
-          "x-littledb-project": project,
+          ...(project ? { "x-littledb-project": project } : {}),
         },
       },
     );
@@ -440,7 +447,7 @@ export async function login(
       );
     const me = (await r.json()) as {
       organization: Named;
-      project: Named;
+      project?: Named;
       key: { scopes: string[] };
     };
     await save(file(), {
@@ -448,10 +455,13 @@ export async function login(
       agentsUrl: server.agentsUrl,
       key: flags.key,
       organization: me.organization,
-      project: me.project,
+      ...(me.project ? { project: me.project } : {}),
       scopes: me.key.scopes,
     });
-    out(`Signed in to ${me.organization.name} / ${me.project.name}.`);
+    out(me.project
+      ? `Signed in to ${me.organization.name} / ${me.project.name}.`
+      : `Signed in to ${me.organization.name}. No project is chosen yet. Make one with ` +
+        `${commandHint("projects create <name> --slug <slug>")}, or name one with --project <slug>.`);
     return;
   }
   type Pending = {
@@ -623,6 +633,6 @@ export async function whoami(out: (s: string) => void, flags: Flags = {}) {
     return;
   }
   out(
-    `${saved!.url}\n${saved!.organization?.name ?? "Organization"} / ${saved!.project?.name ?? "Project"}\nScopes: ${saved!.scopes?.join(", ") ?? "check Settings"}`,
+    `${saved!.url}\n${saved!.organization?.name ?? "Organization"} / ${saved!.project?.name ?? "No project chosen"}\nScopes: ${saved!.scopes?.join(", ") ?? "check Settings"}`,
   );
 }

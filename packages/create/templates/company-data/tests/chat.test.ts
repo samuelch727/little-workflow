@@ -24,8 +24,10 @@ test("a follow-up reaches the model with the chat so far", async t => {
     say("1", "user", "Show 2026 revenue"), say("2", "assistant", "Here it is."), say("3", "assistant"),
     say("4", "user", "Only the north"),
   )).text();
-  const { messages } = JSON.parse(sent[0]) as { messages: { role: string; content: string }[] };
-  assert.deepEqual(messages.filter(message => message.role !== "system").map(({ role, content }) => [role, content]), [
+  const { input, store } = JSON.parse(sent[0]) as { store?: boolean; input: { role: string; content: string | { text: string }[] }[] };
+  assert.equal(store, false);
+  const said = input.filter(message => message.role === "user" || message.role === "assistant");
+  assert.deepEqual(said.map(({ role, content }) => [role, typeof content === "string" ? content : content.map(part => part.text).join("")]), [
     ["user", "Show 2026 revenue"], ["assistant", "Here it is."], ["user", "Only the north"],
   ]);
   assert.equal((await send(say("1", "user", "Hello"), say("2", "assistant", "Hi."))).status, 400);

@@ -18,7 +18,7 @@ import type { ToolGate, ToolGateOrigin } from "../tool-gate.js";
 import { AGENT_TOOL } from "../sub-agents/definitions.js";
 import { createHumanInputTurn } from "../human-input/tool.js";
 import { sessionResultsDir } from "../human-input/requests.js";
-import { createInTurnShellTaskScope, createShellTaskScope, type ShellTaskScope } from "../runtime/shell-tasks.js";
+import { createInTurnShellTaskScope, createShellTaskScope, type ShellTaskRecords, type ShellTaskScope } from "../runtime/shell-tasks.js";
 import type { SnapshotTurnCapabilities } from "../snapshot-capabilities.js";
 import type { HumanInputAsk } from "../human-input/types.js";
 import type {
@@ -82,6 +82,8 @@ export type AssembleTurnToolsOptions<TExtraBody = unknown> = {
   /** Turn-scoped orchestration services (from PreparedTurn); absent when the host has none. */
   orchestration: HarnessOrchestrationServices | undefined;
   taskControlMode?: "in-turn" | "off" | undefined;
+  /** Keeps the turn's own background commands across a restart. */
+  shellTaskRecords?: ShellTaskRecords | undefined;
   abortSignal?: AbortSignal | undefined;
   /** The turn's file store (PreparedTurn `files`), read for the workflows the agent defined. */
   files?: FileWriter | undefined;
@@ -208,7 +210,7 @@ export async function assembleTurnTools<TExtraBody>(
     });
     const shellTasksAllowed = config.runtime?.bash !== false && config.taskTools !== false;
     const inTurnShellTasks = options.taskControlMode === "in-turn" && shellTasksAllowed
-      ? createInTurnShellTaskScope(options.abortSignal) : undefined;
+      ? createInTurnShellTaskScope(options.abortSignal, options.shellTaskRecords) : undefined;
     const durableShellTasks = options.taskControlMode === undefined && orchestration !== undefined && shellTasksAllowed
       ? createShellTaskScope({ sessionId: session.id, sessionDataDir: sessionResultsDir(session), services: orchestration }) : undefined;
     const shellTasks = inTurnShellTasks ?? durableShellTasks;

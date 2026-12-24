@@ -8,7 +8,7 @@ import { approvalUsage, isApprovalCommand, rolloutApprovalUsage, runApprovalComm
 import { administrationUsage, isAdministrationCommand, runAdministration, runWorkflowGraph } from "./administration.js";
 import { apiUsage, runApi } from "./api.js";
 import { gatewayKeysUsage, runGatewayKeys } from "./gateway-keys.js";
-import { applyChecks, checksProjectKey, checksUsage, runChecks } from "./checks.js";
+import { applyChecks, checkDataUsage, checksProjectKey, checksUsage, runChecks } from "./checks.js";
 import { hasCheckFiles, readCheckFiles } from "./checks-files.js";
 import { codeEditingUsage, runCodeEditing } from "./code-editing.js";
 import { memoryUsage, runMemory } from "./memory.js";
@@ -141,7 +141,7 @@ const chatUsage = "chat <agent|url> [--branch <b>] [--file <path> ...] [--params
 const help = (legacy: boolean) => `littledb: sign in, deploy agents and send runs to LittleDB${legacy ? "" : "\n  --version"}
   login [--url <LittleDB>] [--project <slug>] [--key <management-key>]
   logout | whoami${legacy ? "" : `\n  ${apiUsage}\n  ${approvalUsage.join("\n  ")}\n  ${administrationUsage.join("\n  ")}\n  ${gatewayKeysUsage.join("\n  ")}\n  ${memoryUsage.join("\n  ")}\n  ${organizationMemoryUsage.join("\n  ")}\n  ${skillUsage.join("\n  ")}`}
-  deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key]${legacy ? "" : " [--restricted] [--exact] [--checks]"}${legacy ? "" : `\n  ${checksUsage}`}
+  deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key]${legacy ? "" : " [--restricted] [--exact] [--checks]"}${legacy ? "" : `\n  ${checksUsage}\n  ${checkDataUsage}`}
   pull <agent> [dir] [--force]${legacy ? "" : `\n  pull <workflow> [dir] --workflow [--types] [--force]\n  ${workflowsUsage.join("\n  ")}\n  ${shapesUsage}\n  ${shapeCheckUsage}`}
   build [folder] [--out <file>]${legacy ? "" : `\n  ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}`}
   agents | status <agent> | versions <agent> | history <agent>${legacy ? "" : `\n  ${codeEditingUsage}\n  ${rolloutApprovalUsage.join("\n  ")}\n  ${inspectionUsages.join("\n  ")}`}

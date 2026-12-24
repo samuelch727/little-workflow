@@ -81,7 +81,7 @@ they cover. Its score is only shown.
 
 ## What you should see
 
-This is what happened on a fresh staging project on 22 December 2026, with DeepSeek Flash for the assistant, the reviewer and the judge.
+This is what happened on a fresh staging project on 22 December 2026, when the assistant, the reviewer and the judge ran on DeepSeek Flash. They now start on GPT-6.2 Sol, which costs more.
 
 1. **Practice.** `npm run practice` played 30 chats in about six minutes: 17 thumbs up and 13 thumbs down. Twelve of the downs were quarters or fiscal years counted from January.
 2. **Issue.** The review started by itself after about ten thumbs down. Two minutes later it opened *Q1 and FY figures use calendar quarters, not Pebble Bikes' 1 February fiscal year*.

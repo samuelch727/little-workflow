@@ -708,6 +708,19 @@ for (const mode of ["generate", "stream"] as const) {
         }));
       }));
 
+    it("gives a phase what the turn has left when the host allows more", async () =>
+      withTempDir(async (dir) => {
+        const allowed: number[] = [];
+        const f = await fixture(dir, {
+          managed: { timeoutMs: 3_600_000, onPrepare: async (io) => { allowed.push(io.deadlineAtMs - Date.now()); } },
+          turnDeadlineMs: 30_000, shape: { status: "ok", value: { count: 43 } },
+        });
+        expect((await execute(f)).declaredOutput).toEqual(output);
+        expect(allowed).toHaveLength(1);
+        expect(allowed[0]).toBeGreaterThan(10_000);
+        expect(allowed[0]).toBeLessThanOrEqual(30_000);
+      }));
+
     it("abandons late authorization after its phase deadline", async () =>
       withTempDir(async (dir) => {
         const late = deferred<void>();

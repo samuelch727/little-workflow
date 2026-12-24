@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runAdministration } from "./administration.js";
 import {
   login,
   config,
@@ -52,6 +53,17 @@ beforeEach(async () => {
           project: { slug: "project", name: "Project" },
           key: { scopes: ["read", "deploy"] },
         }),
+      );
+    if (req.url === "/api/org/key")
+      return void res.end(
+        JSON.stringify({
+          organization: { slug: "org", name: "Organization" },
+          key: { scopes: ["read", "deploy"] },
+        }),
+      );
+    if (req.url === "/v1/org/projects")
+      return void res.end(
+        JSON.stringify({ project: { id: "prj_first", createdAt: "2026-12-24T00:00:00.000Z", ...JSON.parse(body) } }),
       );
     if (req.url === "/api/cli/config")
       return void res.end(JSON.stringify({ agentsUrl, signIn: true }));
@@ -191,6 +203,26 @@ test("paste login and env-only whoami use management inspection without exposing
   await whoami((s) => lines.push(s));
   expect(lines.join("")).toContain("Organization / Project");
   expect(lines.join("")).not.toContain("ldbm_");
+});
+
+test("a key alone signs in, and the first project made becomes the default", async () => {
+  const lines: string[] = [];
+  const saved = async () => JSON.parse(await readFile(join(home, ".config/littledb/config.json"), "utf8"));
+  await login({ url, key: "ldbm_script_test" }, (line) => lines.push(line), opts);
+  expect(lines.join("\n")).toContain("Signed in to Organization. No project is chosen yet.");
+  expect(lines.join("\n")).toContain("littledb projects create <name> --slug <slug>");
+  expect((await saved()).project).toBeUndefined();
+  await whoami((line) => lines.push(line));
+  expect(lines.at(-1)).toContain("Organization / No project chosen");
+
+  await runAdministration("projects", ["create", "First", "--slug", "first"], (line) => lines.push(line));
+  expect(lines.at(-1)).toBe("Created project first\tFirst\nCommands here now use this project.");
+  expect((await saved()).project).toEqual({ slug: "first", name: "First" });
+  expect((await config({})).project).toBe("first");
+
+  await runAdministration("projects", ["create", "Second", "--slug", "second"], (line) => lines.push(line));
+  expect(lines.at(-1)).toBe("Created project second\tSecond");
+  expect((await saved()).project).toEqual({ slug: "first", name: "First" });
 });
 
 async function storeLogin(savedUrl = "https://saved.example") {

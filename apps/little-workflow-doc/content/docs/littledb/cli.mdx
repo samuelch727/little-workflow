@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.19` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.20` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -30,7 +30,7 @@ Code: ABCD-EFGH
 Signed in to my-project / my-project.
 ```
 
-`whoami [--url <origin>] [--project <slug>] [--key <management-key>]` prints the origin, organization, project and scopes. A browser sign-in saves `read` and `deploy` scopes. With an explicit key, `login` checks a management key and requires `--project` or `LITTLEDB_PROJECT`. It also needs `--url` or `LITTLEDB_URL` when no sign-in is saved, so a key is never sent to a LittleDB you didn't name.
+`whoami [--url <origin>] [--project <slug>] [--key <management-key>]` prints the origin, organization, project and scopes. A browser sign-in saves `read` and `deploy` scopes. With an explicit key, `login` checks a management key. Name the project with `--project` or `LITTLEDB_PROJECT`, or leave it out: the first project you make with `littledb projects create` becomes the saved one. It also needs `--url` or `LITTLEDB_URL` when no sign-in is saved, so a key is never sent to a LittleDB you didn't name.
 
 The CLI checks these sources in order.
 
@@ -413,6 +413,29 @@ The CLI saves to a new local file. By default its name uses the change ID, optio
 suggestion ID, and the original extension if it is a simple alphanumeric extension.
 The CLI verifies the exact edit's reported size. Waiting edit metadata has no SHA-256,
 so the receipt reports `sha256Verified: false`.
+
+### Publish a layer and attach it to an agent
+
+A chat uses a layer once the layer is published and attached to the chat's agent.
+These commands need project admin access, except the two that list.
+
+```sh
+littledb memory layers starter
+littledb memory layer publish msp_team
+littledb memory layer attach msp_team --agent support
+```
+
+| Command | Result |
+| --- | --- |
+| `littledb memory layers` | Lists the project's layers with their IDs, keys and state. |
+| `littledb memory layers --agent <slug>` | Lists the IDs of the layers an agent uses, in the order it reads them. |
+| `littledb memory layer publish <layer>` | Publishes a draft. Its keys are fixed from then on. |
+| `littledb memory layer attach <layer> --agent <slug>` | Adds the layer after the ones the agent already uses. An agent can use up to eight. |
+| `littledb memory layer detach <layer> --agent <slug>` | Takes the layer off the agent and keeps its memory. |
+
+Attach and detach read the agent's list and write it back with your change, so
+avoid simultaneous edits. Attaching says so when the layer is still a draft or
+the agent's live version doesn't use memory layers.
 
 ### Manage access to a memory layer
 
@@ -1048,7 +1071,7 @@ Use `--json` for the aligned steps as JSON.
 
 ```bash
 littledb traces rerun "$TRACE_ID" --instructions @instructions.md
-littledb traces rerun "$TRACE_ID" --model deepseek/deepseek-flash --reasoning high
+littledb traces rerun "$TRACE_ID" --model openai/gpt-6.2-sol --reasoning high
 littledb traces rerun "$TRACE_ID" --list
 ```
 
@@ -1160,6 +1183,20 @@ in the app.
 `deploy --checks` applies checks after each successful upload. Deploy leaves
 `evals/`, `cases/`, `guardrails/` and `practice/` out of the bundle and retained
 source, including when you deploy without `--checks`.
+
+### Check a JSON file
+
+`checks data` applies an eval's [data rules](/docs/littledb/evals#data-rules) to a
+JSON file and prints each broken rule with the fields that broke it. Name the eval
+or pass its ID.
+
+```bash
+littledb checks data "Guide entry is complete" entry.json --project field-guide
+```
+
+It exits with code 1 unless every rule holds, so a script can stop there. Pass
+`--json` for the whole answer. It uses `LITTLEDB_API_KEY` with project `read`, or
+your saved `littledb login`, and stores nothing.
 
 ## Improve
 

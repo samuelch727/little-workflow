@@ -39,7 +39,8 @@ type HookCode = Pick<HarnessCodeVersionContent["code"], "files" | "tools" | "sha
 type ToolSurface = Extract<CodeFallbackDecision, { surface: "afterToolResult" }>;
 type ReplySurface = Extract<CodeFallbackDecision, { surface: "beforeReply" }>;
 type CodeHookReply = { text: string; declaredOutput?: FilledCodeOutput };
-const MAX_AUTHORITY_PHASE_MS = 10_000;
+/** The longest that a timer can wait. */
+const MAX_AUTHORITY_PHASE_MS = 2_147_483_647;
 const MAX_USER_BYTES = 4_096;
 const MAX_INPUT_BYTES = 64 * 1024;
 const MAX_EMITTED_BYTES = 64 * 1024;
@@ -78,7 +79,8 @@ export type ManagedCodeHookRun = Readonly<{
 }>;
 
 export type ManagedCodeHookAuthority = Readonly<{
-  /** Maximum milliseconds per trusted host operation, from 1 through 10,000. */
+  /** Maximum milliseconds per trusted host operation. The turn's own deadline ends one sooner,
+   * so a host that asks again after a timeout can give it the whole turn. */
   timeoutMs: number;
   /** Opt in when turn capabilities and hook authority use the same exact live read,
    * modules are already admitted locally, and code-tool policy callbacks are local. */

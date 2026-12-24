@@ -649,6 +649,78 @@ describe("memory layer access", () => {
     }
   });
 
+  test("lists layers and publishes a draft with one request each", async () => {
+    const list = { layers: [{ id, state: "draft" }] };
+    const used = { subject: "harness:desk", layers: [id], ignoredByLive: false };
+    const live = { layer: { id, state: "live" } };
+    for (const answer of [list, used, live]) request.mockResolvedValueOnce(Response.json(answer));
+    await main(["memory", "layers", "--project", "demo"]);
+    await main(["memory", "layers", "--agent", "desk"]);
+    await main(["memory", "layer", "publish", id]);
+    expect(request.mock.calls.map(([url, init]) => [String(url), init?.method, init?.body])).toEqual([
+      [`${origin}/v1/memory/layers`, "GET", undefined],
+      [`${origin}/v1/memory/attachments?subject=harness%3Adesk`, "GET", undefined],
+      [`${origin}/v1/memory/layers/${id}/publish`, "POST", undefined],
+    ]);
+    expect(write.mock.calls.map(([json]) => JSON.parse(json))).toEqual([list, used, live]);
+  });
+
+  test.each([
+    { action: "attach", before: ["msp_a", "msp_b"], after: ["msp_a", "msp_b", id] },
+    { action: "attach", before: [], after: [id] },
+    { action: "detach", before: ["msp_a", id, "msp_b"], after: ["msp_a", "msp_b"] },
+  ])("$action keeps the agent's other layers in order ($before)", async ({ action, before, after }) => {
+    const answer = { subject: "harness:desk", layers: after, ignoredByLive: false };
+    request.mockResolvedValueOnce(Response.json({ ...answer, layers: before })).mockResolvedValueOnce(Response.json(answer))
+      .mockResolvedValueOnce(Response.json({ layer: { id, state: "live" } }));
+    const notice = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    await main(["memory", "layer", action, id, "--agent", "desk"]);
+    expect(request).toHaveBeenNthCalledWith(2, new URL("/v1/memory/attachments", origin), expect.objectContaining({
+      method: "PUT", body: JSON.stringify({ subject: "harness:desk", layers: after }),
+    }));
+    expect(write).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(answer)}\n`);
+    expect(notice).not.toHaveBeenCalled();
+  });
+
+  test("attaching again changes nothing and says why chats still skip the layer", async () => {
+    const answer = { subject: "harness:desk", layers: [id], ignoredByLive: true };
+    request.mockResolvedValueOnce(Response.json(answer)).mockResolvedValueOnce(Response.json({ layer: { id, state: "draft" } }));
+    const notice = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    await main(["memory", "layer", "attach", id, "--agent", "desk"]);
+    expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET"]);
+    expect(write).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(answer)}\n`);
+    expect(notice.mock.calls.map(([line]) => line)).toEqual([
+      expect.stringContaining(`littledb memory layer publish ${id}`), expect.stringContaining("doesn't use memory layers yet"),
+    ]);
+  });
+
+  test("detaching a layer the agent doesn't use sends no change", async () => {
+    request.mockResolvedValueOnce(Response.json({ subject: "harness:desk", layers: ["msp_a"] }));
+    await main(["memory", "layer", "detach", id, "--agent", "desk"]);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not report an attachment that LittleDB didn't confirm", async () => {
+    request.mockResolvedValueOnce(Response.json({ layers: ["msp_a"] })).mockResolvedValueOnce(Response.json({ layers: [id] }));
+    await expect(main(["memory", "layer", "attach", id, "--agent", "desk"])).rejects.toThrow("did not confirm");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { args: ["list", id], status: 403, code: "forbidden", message: "Open the person's memory to see its files.", shown: "memory people open <user> --layer <layer>" },
+    { args: ["list", id], status: 403, code: "forbidden", message: "Only admins can open this layer.", shown: "Only admins can open this layer." },
+    { args: ["list", id], status: 400, code: "bad_request",
+      message: "This layer has one copy for each set of key values. Say which one with keys.", shown: "Pass --key name=value for each of its keys." },
+    { args: ["layer", "publish", id], status: 403, code: "forbidden",
+      message: "This needs the project:admin permission.", shown: "This needs a project admin, or an organization key with manage scope." },
+    { args: ["layer", "publish", id], status: 409, code: "conflict", message: "Only a draft memory layer can be published.", shown: "Only a draft" },
+    { args: ["layer", "publish", id], status: 400, code: "bad_request",
+      message: "Say what belongs in the layer and what does not before publishing it.", shown: "littledb api PATCH /v1/memory/layers/<layer>" },
+  ])("says why LittleDB refused: $message", async ({ args, status, code, message, shown }) => {
+    request.mockResolvedValueOnce(Response.json({ error: { code, message } }, { status }));
+    await expect(main(["memory", ...args])).rejects.toThrow(shown);
+  });
+
   test("lists production sightings and creates the starter set with one request each", async () => {
     const sightings = { roles: [{ name: "staff", lastSeenAt: "2026-12-15T00:00:00Z" }] };
     const drafts = { layers: ["Personal", "Team", "Company"].map(name => ({ name, state: "draft" })) };
@@ -701,7 +773,9 @@ describe("memory layer access", () => {
     ]) await expect(set(...flags)).rejects.toThrow();
     for (const args of [
       ["layer", "access", "../bad"], ["layer", "access", id, "--anyone", "read"], ["roles", "--role", "guest"],
-      ["layers", "starter", "--yes"], ["changes", "--waiting", "--waiting"], ["changes", "--approve"],
+      ["layers", "starter", "--yes"], ["layers", "--agent", "Bad Agent"], ["layer", "publish"], ["layer", "publish", "../bad"],
+      ["layer", "publish", id, "--agent", "desk"], ["layer", "attach", id], ["layer", "attach", "../bad", "--agent", "desk"],
+      ["layer", "detach", id, "--agent", "../desk"], ["changes", "--waiting", "--waiting"], ["changes", "--approve"],
       ["changes", "--env"], ["changes", "--env="], ["changes", "--env", "a&status=approved"],
       ["changes", "--env", "a", "--env=b"], ["changes", "--waiting", "--env", "a".repeat(64)],
       ["changes", "approve", "mchg_demo"], ["changes", "reject", "mchg_demo"], ["changes", "--status", "approved"],

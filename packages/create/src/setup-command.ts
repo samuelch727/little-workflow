@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { AGENT_NAME_PATTERN, pullStandardAgent } from "@little-stack/littledb/agents/pull";
 import { discoverTemplates, FRAMEWORK_TEMPLATES, isFrameworkTemplate, NATIVE_BUILD_PACKAGE, selectTemplate } from "./bundled-templates.js";
+import { planSummary } from "./plan-summary.js";
 import { invokingPackageManager, planSetupProject, SETUP_DEFAULTS, useCaseOptions, type SetupOptions } from "./setup-plan.js";
 import { applySetupPlan, readText, recoverSetup } from "./setup-transaction.js";
 
@@ -187,7 +188,8 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
     } : undefined, bundled);
     const nativeBuild = bundled?.metadata.nativeBuild ?? (parsed.options.workflow ? [NATIVE_BUILD_PACKAGE] : []);
     const verifyCommand = bundled?.metadata.verify;
-    await out(`${JSON.stringify({ root: plan.root, options: plan.options, files: plan.files.map(f => ({ path: f.path, action: f.before === null ? "create" : "merge", ...(f.path === "package.json" ? { before: f.before && JSON.parse(f.before), after: JSON.parse(f.after) } : {}) })), warnings: plan.warnings, conflicts: plan.conflicts, ...(bundled && { verify: verifyCommand }) }, null, 2)}\n`);
+    // The full list is for tools and for --plan. A person answers a question right after it.
+    await out(tty && !parsed.plan ? planSummary(plan) : `${JSON.stringify({ root: plan.root, options: plan.options, files: plan.files.map(f => ({ path: f.path, action: f.before === null ? "create" : "merge", ...(f.path === "package.json" ? { before: f.before && JSON.parse(f.before), after: JSON.parse(f.after) } : {}) })), warnings: plan.warnings, conflicts: plan.conflicts, ...(bundled && { verify: verifyCommand }) }, null, 2)}\n`);
     if (parsed.plan) return plan.conflicts.length ? 1 : 0;
     if (plan.conflicts.length) throw new Error("No files changed. Resolve the previewed conflicts, then rerun.");
     if (!parsed.yes) {

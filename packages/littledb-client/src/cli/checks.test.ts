@@ -21,6 +21,24 @@ const digest = "b".repeat(64);
 const rubric = "The answer stays on topic.";
 const judge = { name: "Useful answer", kind: "judge", config: { rubric } };
 const exact = { name: "Contains a note", kind: "code", config: { check: "contains", value: "Note" } };
+const disclosure = { name: "Tells only what was asked", kind: "rules", config: {
+  labels: { path: "context.case.topics", id: "id", describe: ["topic", "answer"] },
+  seenPath: "context.told",
+  known: ["context.case.opening"],
+  instructions: "Greetings state no fact.",
+  rules: [
+    { name: "Private topic", when: { label: { share: { eq: "never" } } } },
+    { name: "Too early", message: "Its prerequisite comes first.", when: { label: { share: { eq: "after" } }, unseen: "requires" } },
+    { name: "Invented fact", when: { unlabelled: true } },
+  ],
+} };
+const complete = { name: "Guide entry is complete", kind: "code", config: { check: "data_rules", tool: "show_entry", rules: [
+  { name: "Not filled in", when: { blank: ["entry.title"] } },
+  { name: "Too few sites", when: { count: { of: "entry.sites", where: { share: { ne: "never" } }, is: { lt: 2 } } } },
+  { name: "Site named twice", when: { each: "entry.sites", repeats: "id" } },
+  { name: "Unknown nearby site", message: "Move it down.", when: { each: "entry.sites", where: { near: { exists: true } }, unseen: { field: "near", id: "id" } } },
+  { name: "Private site named", when: { says: { terms: ["entry.private"], in: ["entry.title", "entry.sites"] } } },
+] } };
 const caseId = "littledb.caseId";
 
 type Packet = { method: string; url: URL; headers: Headers; payload: unknown };
@@ -152,6 +170,7 @@ beforeEach(async () => {
   evaluators = [];
   approve = [];
   approveTarget = projectId;
+  process.exitCode = undefined;
   intercept = () => undefined;
   stdout = [];
   stderr = [];
@@ -162,6 +181,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  process.exitCode = undefined;
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -181,6 +201,136 @@ test("applies two evals and a 25-line dataset twice and makes no second write", 
   packets = [];
   await apply();
   expect(results().map((x: { status: string }) => x.status)).toEqual(["same", "same", "same"]);
+  expect(writes()).toEqual([]);
+});
+
+test("creates a rules eval from a file, then reports the same and a changed rule", async () => {
+  await fixture("evals/disclosure.json", disclosure);
+  await apply();
+  expect(results()).toEqual([{ file: "evals/disclosure.json", status: "created" }]);
+  expect(writes()[0]?.payload).toMatchObject({ ...disclosure, subject: "harness:support", config: { ...disclosure.config, maxRequestBytes: 65_536 } });
+  stdout = [];
+  packets = [];
+  await apply();
+  expect(results()).toEqual([{ file: "evals/disclosure.json", status: "same" }]);
+  await fixture("evals/disclosure.json", { ...disclosure, config: { ...disclosure.config, rules: disclosure.config.rules.slice(0, 2) } });
+  stdout = [];
+  await apply();
+  expect(results()).toEqual([{ file: "evals/disclosure.json", status: "differs" }]);
+  expect(writes()).toEqual([]);
+});
+
+test.each([
+  [{ rules: [] }, "config.rules"],
+  [{ rules: [{ name: "Both", when: { unlabelled: true, unseen: "requires" } }] }, "config.rules.0.when"],
+  [{ rules: [{ name: "Empty", when: { label: { share: {} } } }] }, "config.rules.0.when"],
+  [{ labels: { path: "context.case.topics", id: "id", describe: [] } }, "config.labels.describe"],
+])("refuses an unusable rules eval before any request (%#)", async (change, field) => {
+  await fixture("evals/disclosure.json", { ...disclosure, config: { ...disclosure.config, ...change } });
+  await expect(apply()).rejects.toThrow(`evals/disclosure.json: ${field}`);
+  expect(packets).toEqual([]);
+});
+
+test("creates a data rules check from a file, then reports the same", async () => {
+  await fixture("evals/complete.json", complete);
+  await apply();
+  expect(results()).toEqual([{ file: "evals/complete.json", status: "created" }]);
+  expect(writes()[0]?.payload).toMatchObject({ ...complete, subject: "harness:support" });
+  stdout = [];
+  await apply();
+  expect(results()).toEqual([{ file: "evals/complete.json", status: "same" }]);
+});
+
+test.each([
+  [{ each: "entry.sites" }],
+  [{ each: "entry.sites", where: { share: { eq: "never" } }, repeats: "" }],
+  [{ repeats: "id" }],
+  [{ unseen: { field: "near", id: "id" } }],
+  [{ blank: [] }],
+  [{ count: { of: "entry.sites" } }],
+])("refuses an unusable data rule before any request (%#)", async when => {
+  await fixture("evals/complete.json", { ...complete, config: { check: "data_rules", rules: [{ name: "Rule", when }] } });
+  await expect(apply()).rejects.toThrow("evals/complete.json: config.rules.0.when");
+  expect(packets).toEqual([]);
+});
+
+test("creates data rules over a reply and its request, and refuses a tool beside them", async () => {
+  const body = { name: "Keeps the site back", kind: "code", config: { check: "data_rules", over: "run", rules: [
+    { name: "Named the site", when: { where: { "params.member": { eq: false } }, says: { terms: ["params.sites"], in: ["reply"] } } },
+  ] } };
+  await fixture("evals/site.json", body);
+  await apply();
+  expect(results()).toEqual([{ file: "evals/site.json", status: "created" }]);
+  expect(writes()[0]?.payload).toMatchObject(body);
+  packets = [];
+  await fixture("evals/site.json", { ...body, config: { ...body.config, tool: "show_entry" } });
+  await expect(apply()).rejects.toThrow("evals/site.json: config.over");
+  expect(packets).toEqual([]);
+});
+
+const row = (body: { name: string; kind: string; config: Record<string, unknown> }) =>
+  ({ ...body, id: publicId("evl", evaluators.length), subject_kind: "harness", subject_slug: "support", sample_rate: 0, enabled: true, role: "gate" });
+const checkFile = (...args: string[]) => main(["checks", "data", complete.name, join(folder, "entry.json"), ...args]);
+const answers = (body: object) => {
+  intercept = ({ url }) => url.pathname.endsWith("/check") ? Response.json({ version: "v1", ...body }) : undefined;
+};
+
+test("checks a JSON file with an eval's data rules and names each broken rule", async () => {
+  evaluators.push(row(exact), row(complete));
+  await fixture("entry.json", { entry: { title: "", sites: [] } });
+  answers({ verdict: "fail", broken: [
+    { rule: "Not filled in", at: ["entry.title"] },
+    { rule: "Private site named", at: ["entry.sites.0.note"], terms: ["North ridge"], message: "Say the area only." },
+  ], unread: ["Unknown nearby site: couldn't read near.\u001b[2J"] });
+  await checkFile();
+  expect(packets.at(-1)).toMatchObject({ method: "POST", payload: { data: { entry: { title: "", sites: [] } } } });
+  expect(packets.at(-1)?.url.pathname).toBe(`/v1/evaluators/${evaluators[1]!.id}/check`);
+  expect(stdout.join("")).toBe([
+    "Fail.",
+    "  Not filled in: entry.title",
+    "  Private site named: entry.sites.0.note (North ridge). Say the area only.",
+    "  Unknown nearby site: couldn't read near.\\u001b[2J",
+    "",
+  ].join("\n"));
+  expect(process.exitCode).toBe(1);
+});
+
+test("exits 0 only for a pass, and prints the whole answer with --json", async () => {
+  evaluators.push(row(complete));
+  await fixture("entry.json", { entry: {} });
+  answers({ verdict: "pass", broken: [], unread: [] });
+  await checkFile();
+  expect(stdout.join("")).toBe("Pass. Every rule holds.\n");
+  expect(process.exitCode).toBeUndefined();
+  stdout = [];
+  answers({ verdict: "unsure", broken: [], unread: ["Too few sites: couldn't read entry.sites."] });
+  await checkFile("--json");
+  expect(JSON.parse(stdout.join(""))).toEqual({ version: "v1", verdict: "unsure", broken: [], unread: ["Too few sites: couldn't read entry.sites."] });
+  expect(process.exitCode).toBe(1);
+});
+
+test("checks a file with the saved sign-in when no project key is set", async () => {
+  vi.stubEnv("LITTLEDB_API_KEY", undefined);
+  await login();
+  evaluators.push(row(complete));
+  await fixture("entry.json", { entry: {} });
+  answers({ verdict: "pass", broken: [], unread: [] });
+  await checkFile();
+  expect(packets.at(-1)?.headers.get("authorization")).toBe(`Bearer ${terminalKey}`);
+});
+
+test("refuses a file or an eval it can't check with", async () => {
+  evaluators.push(row({ ...exact, name: complete.name }));
+  await expect(checkFile()).rejects.toThrow("could not read");
+  await fixture("entry.json", "{");
+  await expect(checkFile()).rejects.toThrow("invalid JSON");
+  await fixture("entry.json", "[]");
+  await expect(checkFile()).rejects.toThrow("expected a JSON object");
+  expect(packets).toEqual([]);
+  await fixture("entry.json", "{}");
+  await expect(checkFile()).rejects.toThrow("Only a data_rules check can check data.");
+  await expect(main(["checks", "data", "Other", join(folder, "entry.json")])).rejects.toThrow("No eval is named “Other”.");
+  await expect(main(["checks", "data", "Other"])).rejects.toThrow("checks data <eval> <file.json>");
   expect(writes()).toEqual([]);
 });
 

@@ -656,6 +656,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         turnId,
         orchestration,
         taskControlMode: prepared.taskControlMode,
+        shellTaskRecords: recording?.shellTasks,
         abortSignal: options.abortSignal,
         files: prepared.files,
         hostDataDir: prepared.dataDir,

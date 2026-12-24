@@ -3555,7 +3555,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.19 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.20 status support",
   );
 });
 
@@ -3776,6 +3776,13 @@ test("built organization and project commands use the saved origin, keep scope a
     expect(headers[index]?.["x-littledb-project"]).toBe(row.selected);
   }
   expect(requests).toHaveLength(cases.length);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test.runIf(process.platform !== "win32")("a reader that closes the pipe early ends the CLI without a stack trace", async () => {
+  const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+  const { stderr } = await promisify(execFile)("sh", ["-c", '("$0" "$1" --help; echo "exit $?" >&2) | true', process.execPath, cli],
+    { env: { HOME: home, PATH: process.env.PATH } });
+  expect(stderr).toBe("exit 141\n");
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
 test("spend --by-day sends ranges longer than 400 days unchanged and respects server validation", async () => {

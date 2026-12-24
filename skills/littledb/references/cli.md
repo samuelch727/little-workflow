@@ -200,6 +200,10 @@ edits because the CLI reads and replaces the full table. Editing a `legacySdk`
 layer applies the table to direct SDK mounts too. `littledb memory changes [--waiting] [--env <name>]`
 lists waiting summaries for the selected environment, defaulting to production. Leave decisions to a person in Memory → Review.
 
+`settings set <agent> --turn-callback-url <https-url> [--branch <branch>]` names the
+address LittleDB posts to when a turn that a trigger or schedule started has ended.
+`--clear-turn-callback-url` removes it, and `settings show` prints it.
+
 With agents service support, `settings set <agent> --memory-roles a,b [--branch <branch>]`
 sets connection roles separately from keys. Use `settings set <agent> --clear-memory-roles [--branch <branch>]`
 on its own to remove the override and use verified token roles again. Omitting both flags leaves

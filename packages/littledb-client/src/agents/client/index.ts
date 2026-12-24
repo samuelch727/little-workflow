@@ -154,6 +154,53 @@ export type ChatUpdate = {
   readonly metadata?: JSONValue | undefined;
 };
 
+/** One check of a trigger. The page gets how it ended, never what it read. */
+export type AgentTriggerCheck = { readonly at: string; readonly result: "quiet" | "fired" | "failed" };
+
+/** Something the agent watches for the signed-in user, or does at a time they asked for. */
+export type AgentTrigger = {
+  readonly id: string;
+  /** The chat it answers in, or null when it opens a new one each time. */
+  readonly chatId: string | null;
+  readonly description: string | null;
+  /** `pending` waits for approval. `disarmed` is over, such as a reminder that has fired. */
+  readonly status: "armed" | "paused" | "pending" | "disarmed" | "suspended" | "failed";
+  readonly when:
+    | { readonly kind: "every"; readonly every: string }
+    | { readonly kind: "cron"; readonly cron: string; readonly timezone: string }
+    | { readonly kind: "at"; readonly at: string }
+    | { readonly kind: "event" };
+  readonly nextAt: string | null;
+  readonly lastCheck: AgentTriggerCheck | null;
+  readonly lastFiredAt: string | null;
+  /** A spending cap skips its checks until then. */
+  readonly skippedUntil: string | null;
+  /** The last seven days, in UTC, oldest first. A day without a check is left out. */
+  readonly days: readonly { readonly date: string; readonly checks: number; readonly fires: number }[];
+};
+
+export type AgentTriggerDetails = AgentTrigger & {
+  /** The last checks, newest first. */
+  readonly checks: readonly AgentTriggerCheck[];
+};
+
+export type AgentTriggerPage = {
+  /** False when the agent can't set triggers. True with an empty list means none are set yet. */
+  readonly enabled: boolean;
+  readonly triggers: readonly AgentTrigger[];
+  /** Pass it to `list` for the next page, or null at the end. */
+  readonly nextCursor: string | null;
+};
+
+/** The signed-in user's own triggers. An unknown id is a `LittleAgentError` with status 404. */
+export type AgentTriggers = {
+  list(options?: { readonly cursor?: string | null | undefined }): Promise<AgentTriggerPage>;
+  get(id: string): Promise<AgentTriggerDetails>;
+  pause(id: string): Promise<AgentTriggerDetails>;
+  resume(id: string): Promise<AgentTriggerDetails>;
+  remove(id: string): Promise<void>;
+};
+
 export type LittleAgent = {
   readonly url: string;
   /** Which agent, branch and version the URL serves, and the client tools it declares. */
@@ -169,6 +216,8 @@ export type LittleAgent = {
   /** A chat's messages, to show it again (`useChat({ messages })`). Traced replies carry `metadata.littledb.traceId`. */
   history(chatId: string): Promise<UIMessage[]>;
   deleteChat(chatId: string): Promise<void>;
+  /** What the agent watches for this user: list, pause, resume and remove. */
+  readonly triggers: AgentTriggers;
   /** Upload a file to this chat and return the part to put in a message. */
   uploadFile(chatId: string, file: AgentUploadFile, options?: UploadFileOptions): Promise<WireFilePart>;
   /** Read a file reference back with the same user identity as this chat. */
@@ -462,6 +511,9 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     return { chats: page.chats, cursor: page.cursor ?? null };
   }
 
+  const triggerPath = (id: string, action = "") => `/triggers/${encodeURIComponent(id)}${action}`;
+  const readTrigger = async (path: string, method = "GET") => (await (await request(path, { method })).json()) as AgentTriggerDetails;
+
   const agent: LittleAgent = {
     url: base,
     info: async () => (await (await request("")).json()) as ConnectionInfo,
@@ -472,6 +524,16 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     history: async (chatId) => uiMessages(((await (await request(`/chats/${encodeURIComponent(chatId)}`)).json()) as { messages?: unknown }).messages),
     deleteChat: async (chatId) => {
       await request(`/chats/${encodeURIComponent(chatId)}`, { method: "DELETE" });
+    },
+    triggers: {
+      list: async ({ cursor } = {}) =>
+        (await (await request(cursor == null ? "/triggers" : `/triggers?${new URLSearchParams({ cursor })}`)).json()) as AgentTriggerPage,
+      get: (id) => readTrigger(triggerPath(id)),
+      pause: (id) => readTrigger(triggerPath(id, "/pause"), "POST"),
+      resume: (id) => readTrigger(triggerPath(id, "/resume"), "POST"),
+      remove: async (id) => {
+        await request(triggerPath(id), { method: "DELETE" });
+      },
     },
     uploadFile: (chatId, file, upload) => uploadFile(chatId, file, upload),
     readFile: async (chatId, part) => {

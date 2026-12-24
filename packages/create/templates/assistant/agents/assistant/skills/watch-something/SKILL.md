@@ -1,0 +1,57 @@
+---
+name: watch-something
+description: Turn "tell me when", "remind me" or "every Monday" into a trigger. Read it before you set one.
+---
+
+First choose the kind.
+
+- **A reminder or a report** has a time and no check. Call `set_trigger` with `when` and a prompt. You are done.
+- **"Tell me when…"** needs a check: a small script that looks, without waking you, and says whether to.
+
+## Write the check
+
+1. Pick the tool that shows what the person cares about, and call it once to see its answer. A check can call only tools that read.
+2. Write `/persistent/checks/<name>.ts`. Checks anywhere else are refused.
+
+   ```ts
+   import type { TriggerCheck } from "@little-stack/harness";
+
+   const check: TriggerCheck<{ below: number }> = async ({ tools, args }) => {
+     const { models } = await tools.stock_levels({}) as { models: { model: string; inStock: number }[] };
+     const low = models.filter(({ inStock }) => inStock < args.below);
+     return { fire: low.length > 0, data: { low } };
+   };
+
+   export default check;
+   ```
+
+   Return in `data` what you will want to tell the person. A check has no network and no files.
+
+3. Beside it, write `/persistent/checks/<name>.cases.json` with at least one case that should fire and one that should not.
+
+   ```json
+   [
+     { "name": "low", "args": { "below": 5 },
+       "tools": [{ "tool": "stock_levels", "input": {}, "output": { "models": [{ "model": "City 2", "inStock": 4 }] } }],
+       "expect": { "fire": true } },
+     { "name": "enough", "args": { "below": 5 },
+       "tools": [{ "tool": "stock_levels", "input": {}, "output": { "models": [{ "model": "City 2", "inStock": 5 }] } }],
+       "expect": { "fire": false } }
+   ]
+   ```
+
+4. Call `test_trigger` for one case. Wait for the answer before you test the next one.
+
+## Set it
+
+Call `set_trigger` with:
+
+- `id`: a short name, such as `low-stock`.
+- `when`: `{ "kind": "every", "every": "1h" }` unless the person said how often. Look as seldom as the person can live with.
+- `script` and `args` of the check.
+- `description`: what is watched, in the person's words. They see it on the Watching page.
+- `then.prompt`: what to tell the person when it fires, and what the answer needs to know. Write that as plain facts. That turn can't look in Team memory, so it would doubt a fact that says "as recorded in Team memory".
+
+It fires when the answer changes from no to yes, not on every check. If it is already true now, tell the person now.
+
+Then say in one sentence what you will check and how often. Don't mention scripts or cases.

@@ -1,4 +1,4 @@
-import { link, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -236,6 +236,26 @@ describe("transactions and command", () => {
     expect(await readdir(root)).toEqual([]);
     expect((await planSetup(root, options())).conflicts).toEqual([]);
   });
+  it("verifies files that have one link, and rolls them back when that fails", async () => {
+    const root = await temp();
+    const plan = await planSetup(root, options());
+    await expect(applySetupPlan(plan, { verify: async () => {
+      for (const { path } of plan.files) expect((await lstat(join(root, path))).nlink, path).toBe(1);
+      throw new Error("verify failed");
+    } })).rejects.toThrow("verify failed");
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it("keeps a file that was edited during verification", async () => {
+    const root = await temp();
+    const plan = await planSetup(root, options());
+    await expect(applySetupPlan(plan, { verify: async () => {
+      await writeFile(join(root, "agents/support/agent.ts"), "user edit");
+      throw new Error("verify failed");
+    } })).rejects.toThrow(/preserved concurrent edits: agents\/support\/agent\.ts/);
+    expect(await readFile(join(root, "agents/support/agent.ts"), "utf8")).toBe("user edit");
+  });
+
   it("preserves a pre-existing recovery directory on rollback", async () => {
     const root = await next();
     await mkdir(join(root, ".little"));

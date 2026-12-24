@@ -469,6 +469,99 @@ chat's messages, and `chat.stop()` to stop reading the current reply.
 returned page holds `chats` and a `cursor`. When the cursor is present, pass it
 as `agent.chats({ cursor })` to fetch the next page.
 
+## Show a person their triggers
+
+When your harness declares [`triggers: true`](/docs/harness/v0.1.0-alpha/build-agents/triggers#let-the-agent-set-triggers),
+a signed-in person can ask the agent to watch something or to remind them. `agent.triggers`
+shows that person what the agent set for them:
+
+```ts
+const { enabled, triggers, nextCursor } = await agent.triggers.list();
+
+for (const { id, chatId, description, status, when, nextAt, lastCheck, days } of triggers) {
+  // chatId: the chat it answers in, or null when it opens a new one each time
+  // status: "armed", "paused", "pending", "disarmed", "suspended" or "failed"
+  // when: { kind: "every", every: "15m" }, a cron, an at, or an event
+  // lastCheck: { at, result: "quiet" | "fired" | "failed" }, or null
+  // days: the last seven days, as { date, checks, fires }
+}
+
+await agent.triggers.get(id); // The same fields, and its last ten checks.
+await agent.triggers.pause(id);
+await agent.triggers.resume(id);
+await agent.triggers.remove(id);
+```
+
+`enabled` is false when this agent can't set triggers. An empty list with `enabled: true`
+means the person has none yet. A page holds up to 100. Pass `nextCursor` to
+`agent.triggers.list({ cursor })` for the next one.
+
+Each person reaches only their own. Another person's trigger id gives a `LittleAgentError`
+with status 404, the same as an unknown one. An anonymous visitor never has any. The page
+gets how a check ended, and never what the check read, what it cost, or the prompt it sends.
+To run, approve or inspect a trigger as the developer, use
+[`littledb triggers`](/docs/littledb/cli#triggers).
+
+A turn that a trigger or a schedule starts is saved in the chat as a user message with the
+trigger's prompt. In `agent.history(chatId)` that message carries
+`metadata.littledb.startedBy`, so your page can show "Your order watch fired" in its place:
+
+```ts
+type StartedBy = { kind: "trigger" | "schedule"; id: string; at: string };
+
+for (const message of await agent.history(chatId)) {
+  const startedBy = (message.metadata as { littledb?: { startedBy?: StartedBy } } | undefined)?.littledb?.startedBy;
+  if (startedBy) showWatchFired(startedBy.id, startedBy.at); // Your component.
+}
+```
+
+LittleDB sets this mark itself. A message from the page can't carry one.
+
+## Hear when the agent acted
+
+A trigger or a schedule can start a turn while nobody has your page open. Give LittleDB an
+address on your server, and it tells your app when such a turn has ended, so you can send an
+email or a push message:
+
+```bash
+npx @little-stack/littledb@alpha settings set support --turn-callback-url https://app.example/api/agent-acted
+```
+
+Mount `turnCallbackRoute` there as a POST handler, with the user secret that signs your user
+tokens:
+
+```ts
+import { turnCallbackRoute } from "@little-stack/littledb/agents/server";
+
+const secret = process.env.LITTLEDB_USER_SECRET;
+if (!secret) throw new Error("Configure LITTLEDB_USER_SECRET on the backend.");
+
+export const POST = turnCallbackRoute(secret, async ({ id, user, chatId, startedBy, status, reply }) => {
+  if (user === undefined || status !== "completed") return;
+  await notifyOnce(id, { user, chatId, text: reply }); // Your own email or push message.
+});
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The turn. Every try for it carries the same `id`, so use it to act once. |
+| `chatId` | The chat the turn ran in. |
+| `user` | The person, as your backend signed them. A schedule or one of your own triggers has none. |
+| `startedBy` | `{ kind: "trigger" \| "schedule", id }` |
+| `status` | `completed`, `failed`, or `waiting` for a person or a task. |
+| `reply` | What the agent wrote, when the turn completed. It can be empty. |
+| `version` | The deployment that ran the turn. |
+
+The helper checks the signature and the five-minute timestamp window, and answers 401 when
+either is wrong. When your handler throws, it answers 500 and LittleDB tries again after 1, 5
+and 30 seconds. Each try waits 10 seconds for an answer. A callback that never arrives changes
+nothing about the turn: the reply is in the chat.
+
+A turn that a person, a webhook or an email started sends nothing here. The address must be a
+public HTTPS one without user information or a fragment, so use a tunnel to try it on your
+laptop. Add `--branch <branch>` for a branch's own address, and use
+`settings set support --clear-turn-callback-url` to stop.
+
 ## Next
 
 - [Users](/docs/littledb/managed-agents/users): anonymous or signed, and a person's data.

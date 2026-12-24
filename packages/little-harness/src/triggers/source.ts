@@ -83,12 +83,19 @@ const contractFile = "/trigger-types.d.ts";
 const definitionDsl = "/trigger-definition.js";
 const definitionDriver = "/inspect-trigger.js";
 const inlineDriver = "/inline-check.js";
-function compilerFor(agentDir: string): typeof ts {
-  try { return createRequire(join(resolve(agentDir), "package.json"))("typescript") as typeof ts; }
-  catch {
-    try { return createRequire(import.meta.url)("typescript") as typeof ts; }
-    catch { throw new TriggerSourceError("Install the typescript package in the agent project to compile and test local trigger checks."); }
+/** The project's TypeScript, or the one installed beside the harness. TypeScript 7 has no compiler API to check with. */
+export function compilerFor(agentDir: string, harness = import.meta.url): typeof ts {
+  let version: string | undefined;
+  for (const from of [join(resolve(agentDir), "package.json"), harness]) {
+    try {
+      const compiler = createRequire(from)("typescript") as typeof ts;
+      if (typeof compiler.preProcessFile === "function") return compiler;
+      version ??= compiler.version;
+    } catch { /* Not installed there. */ }
   }
+  throw new TriggerSourceError(version === undefined
+    ? "Install the typescript package in the agent project to compile and test local trigger checks."
+    : `Local trigger checks can't use TypeScript ${version}. Install typescript@6 in the agent project.`);
 }
 
 async function compileTrigger(compiler: typeof ts, sourceFile: string, read: TriggerSourceReader, definitionTimezone?: string): Promise<TriggerProgram> {

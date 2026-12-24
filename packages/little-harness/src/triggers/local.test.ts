@@ -15,7 +15,7 @@ import type { TriggerEvent } from "./contract.js";
 import { toolEffect, withEffect, withToolEffectResolver } from "../tool-effects.js";
 import { checkContext, readTriggerTools, runTriggerCase, runTriggerCheck } from "./check.js";
 import { createLocalTriggerRuntime, localTriggerDatabase } from "./local.js";
-import { loadTriggerSource, triggerSourcePath } from "./source.js";
+import { compilerFor, loadTriggerSource, triggerSourcePath } from "./source.js";
 import { createTriggerTools, triggersAreTestOnly } from "./tools.js";
 
 const fixture = async (run: (dir: string) => Promise<void>) => {
@@ -61,6 +61,18 @@ const event = (id: string, data: TriggerEvent["data"] = null): TriggerEvent => (
 });
 
 describe("local trigger checks", () => {
+  it("skips a TypeScript that has no compiler API, and says which one to install", () => fixture(async dir => {
+    const typescript = join(dir, "node_modules/typescript");
+    await mkdir(typescript, { recursive: true });
+    await writeFile(join(typescript, "package.json"), JSON.stringify({ name: "typescript", version: "7.0.2", main: "index.js" }));
+    await writeFile(join(typescript, "index.js"), 'exports.version = "7.0.2";');
+    await writeFile(join(dir, "check.ts"), "export default () => true;");
+    const source = triggerSourcePath("agent:check.ts", dir);
+    expect((await loadTriggerSource(dir, source.entry, source.read)).program.modules["check.ts"]).toContain("export default");
+    expect(() => compilerFor(dir, join(dir, "package.json")))
+      .toThrow("Local trigger checks can't use TypeScript 7.0.2. Install typescript@6 in the agent project.");
+  }));
+
   it("runs the saved cases at the CLI entry point with pinned relative imports and effective state", async () => fixture(async dir => {
     const agent = join(dir, "agents", "sample");
     await mkdir(join(agent, "triggers"), { recursive: true });

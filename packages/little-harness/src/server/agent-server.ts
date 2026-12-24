@@ -985,6 +985,21 @@ function createApi(context: {
           ...(outcome.status === "failed" ? { status: "failed", error: message(outcome.error) } : turnJson(outcome.result)),
         });
       }
+      if (path[0] === "triggers" && (path.length === 1 ? method === "GET"
+        : path.length === 2 ? method === "GET" || method === "DELETE"
+        : path.length === 3 && method === "POST" && (path[2] === "pause" || path[2] === "resume"))) {
+        const user = url.searchParams.get("user") ?? "";
+        if (user === "" || user.includes(".")) {
+          return { status: 400, body: { error: "Send `user`, the part of the person's session ids before the first dot." } };
+        }
+        const own = context.localTriggers?.own(user);
+        if (path.length === 1) return ok(own ? await own.list() : { enabled: false, triggers: [], nextCursor: null });
+        const id = path[1]!;
+        if (method === "DELETE") return await own?.remove(id) ? ok({ removed: true }) : { status: 404, body: { error: "No such trigger." } };
+        const found = path.length === 2 ? await own?.get(id) : await own?.control(id, path[2] as "pause" | "resume");
+        if (found === false) return { status: 409, body: { error: `This trigger can't be ${path[2]}d now.` } };
+        return found ? ok(found) : { status: 404, body: { error: "No such trigger." } };
+      }
       return { status: 404, body: { error: `No route ${method} ${url.pathname}.` } };
     } catch (error) {
       if (error instanceof HarnessDeliveryError) return { status: error.status, body: { error: error.message } };

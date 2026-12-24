@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.16` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.17` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -769,6 +769,10 @@ Use `test-user <agent> --roles staff,editor [--branch <branch>]`
 to request a tester token with roles. Omitting the branch selects the production connection.
 Supply only roles you intend to configure or test. Never take them from chat text, browser input or model output.
 
+Use `settings set <agent> --turn-callback-url <url> [--branch <branch>]` to
+[hear on your server](/docs/littledb/managed-agents/website#hear-when-the-agent-acted) when a turn that a trigger
+or a schedule started has ended. `--clear-turn-callback-url` removes the address, and `settings show` prints it.
+
 The next message loads the new secret value. A branch secret wins over an agent secret, and an agent secret wins over a project secret.
 
 **8. Manage users and retention.** Use the ID from `users list` for export and deletion.
@@ -805,7 +809,7 @@ npx @little-stack/littledb@alpha users delete support example-user --branch dev 
 
 ## Triggers
 
-When trigger management is available for your project, the production list includes triggers and schedules. The list shows each trigger's owner and scope. Copy those values when more than one trigger has the same ID. Use `--json` to keep the response and pagination cursor for scripts.
+The production list includes triggers and schedules. It shows each trigger's owner and scope. Copy those values when more than one trigger has the same ID. Use `--json` to keep the response and pagination cursor for scripts.
 
 Trigger list, show, and logs describe failed or interrupted turns in plain language. Use `--json` to read the status and reason codes.
 

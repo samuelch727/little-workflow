@@ -13,7 +13,6 @@ const checkHelp =
   "Return `True`, `False` or a dict with `fire` and optional `data` and `state`, for example `{\"fire\": False, \"state\": {\"count\": 1}}`. " +
   "A cases file is optional. Save it beside the script (check.ts or check.py → check.cases.json) as a JSON array of {name, args?, state?, event?, tools, expect} with unique names. " +
   "The `tools` array has one {tool, input?, output} per tool call, in call order. `expect` is {fire, data?, state?}. " +
-  "Hosted LittleDB skips Python case files. " +
   "After a successful, authorized live test_trigger without `case`, save the returned `case` recording as one array entry.";
 
 const id = z.string().regex(TRIGGER_ID);

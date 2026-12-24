@@ -123,7 +123,9 @@ test("a trigger writes in its chat while no page is open, and has no tool that n
   await say("ada.main", "Remind me in 1 second to call Velo Parts");
   const message = await until(() => loadChat("ada.main").at(-1));
   assert.deepEqual(message.parts, [{ type: "text", text: "You asked me to remind you to call Velo Parts." }]);
-  assert.equal(message.metadata?.trigger?.label, "Reminder: call Velo Parts");
+  const startedBy = (loadChat("ada.main").at(-2)!.metadata as { littledb: { startedBy: { kind: string; id: string; at: string } } }).littledb.startedBy;
+  assert.equal(startedBy.kind, "trigger");
+  assert.match(startedBy.id, /^reminder-\d+\.main$/u, "the name it has in the list of watches");
   assert(!offered().includes("add_order_note"));
   assert.deepEqual(loadChat("ada.topic-spring"), []);
 });

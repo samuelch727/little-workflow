@@ -11,10 +11,12 @@
     "test": "node --test tests/*.check.ts"
   },
   "dependencies": {
+    "@ai-sdk/react": "^4.0.129",
     "@base-ui/react": "^1.10.0",
     "@fontsource-variable/geist": "^5.3.1",
     "@little-stack/harness": "__LITTLE_STACK_VERSION__",
     "@little-stack/littledb": "__LITTLE_STACK_VERSION__",
+    "@shadcn/react": "^0.3.1",
     "ai": "^7.0.126",
     "better-auth": "1.7.32",
     "class-variance-authority": "^0.7.1",
@@ -24,6 +26,7 @@
     "next": "^16.3.8",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
+    "streamdown": "^2.8.3",
     "zod": "^4.4.3"
   },
   "devDependencies": {

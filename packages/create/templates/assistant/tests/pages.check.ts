@@ -1,0 +1,287 @@
+import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
+import test, { after, before, mock } from "node:test";
+import { startAgentServer, type AgentServer } from "@little-stack/harness/server";
+import { eq } from "drizzle-orm";
+import { call, connect, cookieOf, member, site } from "./app.ts";
+
+const { agentFolder, localAssistant } = await import("../agents/assistant/local.ts");
+const { Assistant, isClosed, isNew } = await import("../lib/assistant.ts");
+const { db } = await import("../lib/db.ts");
+const { entriesOf } = await import("../lib/entries.ts");
+const { assistantFolder, pageAnswer, saveTriggerAnswer } = await import("../lib/local.ts");
+const { memoryPage } = await import("../lib/memory.ts");
+const { notesOf, personFrom } = await import("../lib/people.ts");
+const { orderNote, user } = await import("../lib/schema.ts");
+const { standInModel } = await import("../world/stand-in.ts");
+
+let server: AgentServer;
+let ada = "", tao = "", una = "";
+before(async () => {
+  server = await startAgentServer({
+    agentDir: agentFolder, agentName: "assistant", dataDir: assistantFolder, port: 0, token: "a token for tests only", log: () => {},
+    loadHarness: async () => await localAssistant({
+      dataDir: assistantFolder, model: standInModel(), askPage: pageAnswer, onAnswer: saveTriggerAnswer,
+      teamNotes: person => notesOf(db().select().from(user).where(eq(user.id, person)).get()!.team),
+    }) as never,
+  });
+  Object.assign(process.env, { LOCAL_AGENT_URL: server.url, LOCAL_AGENT_TOKEN: "a token for tests only" });
+  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  tao = (await member(ada, "Tao")).cookie;
+  una = (await member(ada, "Una")).cookie;
+});
+after(() => server.close());
+
+// Each browser is signed in as one person. What the page's own code asks this app goes to the route.
+const signedIn = new AsyncLocalStorage<string>();
+const network = globalThis.fetch;
+mock.method(globalThis, "fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
+  const url = new URL(input instanceof Request ? input.url : input, site);
+  if (url.origin !== site) return network(input, init);
+  return call(init.method ?? "GET", url.pathname + url.search, { cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined, signal: init.signal });
+});
+Object.assign(globalThis, { document: { visibilityState: "visible" } });
+
+/** Opens the app in a browser of its own. */
+async function open(cookie: string) {
+  const mine = await (await call("GET", "/api/chats", { cookie })).json();
+  const assistant = new Assistant({ kind: "local", url: `${site}/api/agent`, feedback: false }, mine);
+  const as = <T>(run: () => T) => signedIn.run(cookie, run);
+  const chat = (id: string) => assistant.read().opened[id]!;
+  const page = {
+    assistant, as,
+    get state() { return assistant.read(); },
+    main: () => assistant.read().main.at(-1)!,
+    /** Shows a conversation, and gives back what is on the screen. */
+    show: (id: string) => as(async () => { await assistant.open(id); assistant.look(id); return page.screen(id); }),
+    screen: (id: string) => entriesOf(chat(id).chat.messages, { away: chat(id).away, asked: question => question in assistant.read().questions }),
+    say: (id: string, text: string) => as(async () => {
+      await assistant.open(id);
+      assistant.look(id);
+      await chat(id).chat.sendMessage({ text });
+      return page.screen(id);
+    }),
+    refresh: () => as(() => assistant.refresh()),
+  };
+  await page.refresh();
+  return page;
+}
+
+const words = (screen: ReturnType<typeof entriesOf>) => screen.map(entry => "text" in entry ? entry.text : entry.kind);
+
+async function until<T>(look: () => T | undefined | false | Promise<T | undefined | false>) {
+  for (const end = Date.now() + 10_000; Date.now() < end;) {
+    const found = await look();
+    if (found) return found;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error(`Waited 10 seconds for ${look}`);
+}
+
+test("each person has one main conversation, and it is there on their next device", async () => {
+  const [laptop, other] = [await open(una), await open(tao)];
+  const said = words(await laptop.say("main", "Who is away?"));
+  assert.deepEqual(said.slice(0, 2), ["Who is away?", "Looked people up"]);
+  assert.match(said[2]!, /Lea Saddle, until/u);
+  assert.deepEqual(await other.show("main"), []);
+  await until(() => laptop.state.seen.main);
+  assert.deepEqual(words(await (await open(una)).show("main")), said);
+});
+
+test("a topic is its own conversation and shows in the list", async () => {
+  const page = await open(una);
+  assert.deepEqual(await page.show("topic-spring"), []);
+  await page.say("topic-spring", "What is on the calendar?");
+  await until(() => page.state.chats.some(({ id }) => id === "topic-spring"));
+  assert(!words(await page.show("main")).includes("What is on the calendar?"));
+  assert.equal((await call("GET", "/api/agent/chats/somebody-else.main", { cookie: una })).status, 404, "another person's conversation has no address here");
+});
+
+test("nothing is written before Allow, and then the app writes it for the signed-in person", async () => {
+  const page = await open(una);
+  const notes = () => db().select({ order: orderNote.order, note: orderNote.note, person: orderNote.person }).from(orderNote).all();
+  const ask = async (answer: (question: { order: string; note: string }) => Promise<object>) => {
+    const said = page.say("main", "Add a note to order PB-3107: please deliver on 27 December");
+    const question = await until(() => page.state.opened.main && page.screen("main").find(entry => entry.kind === "ask"));
+    assert.deepEqual([question.order, question.note], ["PB-3107", "please deliver on 27 December"]);
+    page.state.questions[question.call]!.answer(await answer(question));
+    return words(await said).slice(-2);
+  };
+  assert.deepEqual(await ask(async () => ({ saved: false })), ["Left it as it was", "I left the order as it was."]);
+  assert.deepEqual(notes(), []);
+  assert.deepEqual(await ask(async ({ order, note }) => (await call("POST", "/api/order-notes", { cookie: una, body: { order, note, person: "somebody" } })).json()),
+    ["Added the note to PB-3107", "The note is on PB-3107."]);
+  const me = (await personFrom(new Headers({ cookie: una })))!;
+  assert.deepEqual(notes(), [{ order: "PB-3107", note: "please deliver on 27 December", person: me.id }]);
+  assert.equal((await call("POST", "/api/order-notes", { cookie: una, body: { order: "PB-9999", note: "x" } })).status, 404);
+});
+
+test("what the assistant writes on its own is marked as new until the person looks, on every device", async () => {
+  const [laptop, phone] = [await open(tao), await open(tao)];
+  await laptop.say("main", "Remind me in 1 second to call Velo Parts");
+  laptop.assistant.look();
+  const isUnread = (page: typeof laptop) => page.state.chats.some(chat => isNew(page.state, chat));
+  await until(async () => { await laptop.refresh(); return laptop.screen("main").some(({ kind }) => kind === "away"); });
+  assert(isUnread(laptop));
+  const screen = laptop.screen("main");
+  assert.deepEqual(words(screen).slice(-2), ["away", "You asked me to remind you to call Velo Parts."]);
+  const last = screen.at(-1)!;
+  assert(last.kind === "assistant" && last.from?.id.startsWith("reminder-"), "it says which watch wrote it");
+  assert.equal(screen.filter(({ kind }) => kind === "you").length, 1, "the watch's own instruction is not shown as the person's words");
+
+  await phone.show("main");
+  await phone.refresh();
+  assert(!isUnread(phone));
+  await laptop.refresh();
+  assert(!isUnread(laptop), "read on the phone");
+});
+
+test("a person sees, pauses and removes what is watched for them, and nobody else does", async () => {
+  const [page, other] = [await open(tao), await open(una)];
+  await page.say("main", "Tell me when any bike drops below 5 in stock");
+  const watch = () => page.state.watches.find(({ description }) => description === "Any bike below 5 in stock");
+  await until(watch);
+  const { id, chatId, status } = watch()!;
+  assert.deepEqual([chatId, status], ["main", "armed"]);
+  await other.refresh();
+  assert.deepEqual(other.state.watches, []);
+  assert.equal((await call("POST", `/api/agent/triggers/${id}/pause`, { cookie: una })).status, 404);
+
+  await page.as(() => page.assistant.changeWatch(id, "pause"));
+  assert.equal(watch()!.status, "paused");
+  await page.as(() => page.assistant.changeWatch(id, "resume"));
+  assert.equal(watch()!.status, "armed");
+  await page.as(() => page.assistant.changeWatch(id, "remove"));
+  assert.equal(watch(), undefined);
+});
+
+const memory = async (cookie: string, team?: string) => (await memoryPage((await personFrom(new Headers({ cookie })))!, team))!;
+const lines = ({ notes }: { notes: { line: string }[] }) => notes.map(({ line }) => line);
+const forget = async (cookie: string, owner: object, note: string) => (await call("DELETE", "/api/memory", { cookie, body: { owner, note } })).status;
+
+test("everyone sees their own notes, their team's and the company's", async () => {
+  const eva = (await member(ada, "Eva", { team: "Field" })).cookie;
+  const pages = { una: await open(una), eva: await open(eva), ada: await open(ada) };
+  await pages.una.say("main", "Remember that I open the workshop at 7");
+  assert.deepEqual(words(pages.una.screen("main")).at(-2), "Remembered: I open the workshop at 7");
+  await pages.una.say("main", "Remember for my team that the lathe needs oil on Fridays");
+  await pages.eva.say("main", "Remember for my team that the north dealers want mornings");
+  // The local agent saves a note right after its answer.
+  await until(async () => lines((await memory(ada, "Field")).team).length);
+
+  const [hers, his, evas, admins] = [await memory(una), await memory(tao), await memory(eva, "Workshop"), await memory(ada, "Workshop")];
+  assert.deepEqual([lines(hers.yours), lines(hers.team)], [["I open the workshop at 7"], ["The lathe needs oil on Fridays"]]);
+  assert.deepEqual([lines(his.yours), lines(his.team)], [[], ["The lathe needs oil on Fridays"]]);
+  assert.deepEqual([evas.shown, evas.choices, lines(evas.team)], ["Field", ["Field"], ["The north dealers want mornings"]], "asking for another team's notes changes nothing");
+  assert.deepEqual([admins.shown, admins.choices, lines(admins.team), lines(admins.yours)], ["Workshop", ["Field", "Office", "Workshop"], ["The lathe needs oil on Fridays"], []]);
+  assert.deepEqual([hers.teams, admins.teams!.map(({ team, notes }) => [team, notes])], [undefined, [["Office", "Office"], ["Workshop", "Workshop"], ["Field", "Field"]]]);
+  assert.match(lines(his.company)[0]!, /amounts in euros/u);
+  assert.deepEqual([his.company.forget, admins.company.forget, his.team.forget], [false, true, true]);
+});
+
+test("a note is forgotten for everyone who reads it, by a person who may", async () => {
+  const { yours, team, company } = await memory(una);
+  const [own, shared] = [yours.notes[0]!.id, team.notes[0]!.id];
+  assert.equal(await forget(tao, yours.owner, own), 403, "another person's own note");
+  assert.equal(await forget(ada, yours.owner, own), 403, "an admin too");
+  assert.equal(await forget(una, { kind: "team", id: "Field" }, shared), 403, "another team's");
+  assert.equal(await forget(una, company.owner, company.notes[0]!.id), 403);
+  assert.equal(await forget(ada, company.owner, company.notes[0]!.id), 409, "a file of the project");
+  assert.equal(await forget(una, yours.owner, "../../../app.sqlite"), 404);
+
+  assert.equal(await forget(una, yours.owner, own), 200);
+  assert.equal(await forget(tao, team.owner, shared), 200);
+  assert.deepEqual([lines((await memory(una)).yours), lines((await memory(una)).team)], [[], []]);
+  const page = await open(una);
+  for (const chat of ["main", "topic-after"]) assert.equal(words(await page.say(chat, "What do you remember about me?")).at(-1), "Nothing yet. Tell me something to remember.", chat);
+});
+
+test("other team notes start a new main conversation for everyone in the team, and the old one can be read", async () => {
+  const [before, elsewhere] = [await open(una), await open(ada), await open(tao)];
+  await before.say("topic-lathe", "Who is away?");
+  await before.say("main", "Remember for my team that the keys are at the desk");
+  await elsewhere.say("main", "Remember for my team that dealers get an answer within a day");
+  await until(async () => lines((await memory(ada)).team).length);
+  assert.equal((await call("PATCH", "/api/team-notes", { cookie: una, body: { team: "Workshop", notes: "Office" } })).status, 403);
+  assert.equal((await call("PATCH", "/api/team-notes", { cookie: ada, body: { team: "Workshop", notes: "Nobody's" } })).status, 404);
+  assert.equal((await call("PATCH", "/api/team-notes", { cookie: ada, body: { team: "Workshop", notes: "Office" } })).status, 200);
+
+  // A page that was open all along does not know it yet, and hears it from its next message.
+  await before.say("main", "Who is away?");
+  assert(isClosed(before.state, "main"));
+  await until(() => before.main() === "main-2");
+
+  const page = await open(una);
+  assert.deepEqual([page.main(), isClosed(page.state, "main"), isClosed(page.state, "topic-lathe"), isClosed(page.state, "main-2")], ["main-2", true, true, false]);
+  assert.deepEqual(await page.show("main-2"), []);
+  assert((await page.show("main")).length > 0, "the one before can still be read");
+  assert.equal(words(await page.say("main-2", "What do you remember about my team?")).at(-1), "I remember:\n\n- Dealers get an answer within a day");
+  await page.say("topic-new", "Who is away?");
+  assert(!isClosed(page.state, "topic-new"));
+  assert.equal((await open(tao)).main(), "main-2");
+  assert.equal((await open(ada)).main(), "main", "the Office reads what it read before");
+  assert.deepEqual((await memory(ada, "Workshop")).choices, ["Field", "Office", "Workshop"], "notes nobody reads now can still be found");
+});
+
+test("a deployed assistant's notes come from LittleDB, with the name of the person who asks", async t => {
+  connect(t, { LITTLEDB_URL: "https://littledb.example", LITTLEDB_API_KEY: "ldb_test" });
+  const me = (await personFrom(new Headers({ cookie: una })))!;
+  const asked: string[] = [];
+  const file = (id: string, line: string, origin: object) => ({ id, path: `${id}.md`, summary: line, content: `---\ndescription: ${line}\n---\n\nMore about it.`, updatedAt: "2026-12-24T09:00:00.000Z", origin });
+  const answers: Record<string, object> = {
+    "GET /v1/memory/layers": { layers: [
+      { id: "l_me", name: "Personal", personal: true, keys: [], state: "live" }, { id: "l_team", name: "Team", personal: false, keys: ["team"], state: "live" },
+      { id: "l_all", name: "Company", personal: false, keys: [], state: "live" }] },
+    "GET /v1/memory/layers/l_team": { layer: { id: "l_team", name: "Team", personal: false, keys: ["team"], state: "live" } },
+    "GET /v1/memory/spaces/l_team": { copies: [{ org: "default", user: null, keyValues: { team: "Field" }, files: 1, lastWriteAt: null }] },
+    "GET /v1/memory/people/notes": { layers: [{ layer: { id: "l_me", name: "Personal" }, agent: { id: "a", slug: "assistant" }, keys: {}, notes: [file("own", "Short answers", { kind: "agent", by: null })] }] },
+    "GET /v1/memory/spaces/l_team/files": { files: [file("by-me", "Mine", { kind: "agent", by: { id: `u:${me.id}`, label: "Una" } }), file("by-tao", "Tao's", { kind: "agent", by: { id: "u:tao", label: "Tao" } })] },
+    "GET /v1/memory/spaces/l_all/files": { files: [file("checked", "Checked", { kind: "tidy", by: null, note: "A later chat says 10:00." })] },
+    "DELETE /v1/memory/files/own": { ok: true },
+  };
+  let allowed = true;
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit = {}) => {
+    const url = new URL(input);
+    asked.push(`${init.method ?? "GET"} ${url.pathname}${url.search}`);
+    assert.equal(new Headers(init.headers).get("x-littledb-by"), me.id);
+    if (!allowed) return Response.json({ error: { code: "forbidden", message: "This key cannot open memory." } }, { status: 403 });
+    return Response.json(answers[`${init.method ?? "GET"} ${url.pathname}`]!);
+  });
+
+  const { yours, team, company, choices } = (await memoryPage(me))!;
+  assert.deepEqual(yours.notes.map(({ line, text, by }) => [line, text, by]), [["Short answers", "More about it.", undefined]]);
+  assert.deepEqual(team.notes.map(({ by, corrected }) => [by, corrected]), [["You", false], ["Tao", false]]);
+  assert.deepEqual(company.notes.map(({ corrected, why }) => [corrected, why]), [[true, "A later chat says 10:00."]]);
+  assert.deepEqual(choices, ["Office"], "a member does not hear about other teams' notes");
+  assert(asked.some(each => each.startsWith("GET /v1/memory/people/notes") && each.includes(`user=${me.id}`)));
+  assert.equal(await forget(una, yours.owner, "by-tao"), 404, "a note that is not in these notes");
+  assert.equal(await forget(una, yours.owner, "own"), 200);
+  assert.equal(asked.at(-1), `DELETE /v1/memory/files/own?user=${me.id}`);
+
+  allowed = false;
+  assert.equal(await memoryPage(me), null, "a key without the Memory permission");
+});
+
+test("thumbs go to LittleDB for a reply in the person's own conversation, and for nothing else", async t => {
+  assert.equal((await call("POST", "/api/feedback", { cookie: una, body: {} })).status, 404, "not connected");
+  connect(t, { LITTLEDB_URL: "https://littledb.example", LITTLEDB_API_KEY: "ldb_test" });
+  const me = (await personFrom(new Headers({ cookie: una })))!;
+  const sent: any[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    if (url.host === "agents.example") {
+      const token = JSON.parse(Buffer.from(request.headers.get("x-little-user")!.split(".")[1]!, "base64url").toString()) as { sub: string };
+      assert.equal(token.sub, me.id);
+      return Response.json({ messages: [{ id: "hers", role: "assistant", parts: [], metadata: { littledb: { traceId: "trace-1" } } }] });
+    }
+    sent.push([url.pathname, await request.json()]);
+    return Response.json({ traceId: "trace-1", scores: [], revision: 1 });
+  });
+  const rate = (messageId: string) => call("POST", "/api/feedback", { cookie: una, body: { messageId, sessionId: "main", thumbs: "up" } });
+  assert((await rate("somebody-elses")).status >= 400);
+  assert.deepEqual(sent, []);
+  const answer = await rate("hers");
+  assert(answer.ok, await answer.text());
+  assert.match(JSON.stringify(sent), /trace-1/u);
+});

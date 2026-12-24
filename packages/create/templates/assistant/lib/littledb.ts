@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { littleDBFromEnv } from "@little-stack/littledb";
 import { signUserToken } from "@little-stack/littledb/agents/server";
+import type { Place } from "./assistant.ts";
 import { forgetHere } from "./local.ts";
 import { chatsOf, notesOf, type Person } from "./people.ts";
 import { memoryRoles } from "./roles.ts";
@@ -11,6 +13,13 @@ export function connection() {
   const id = /^https:\/\/[^/?#]+\/c\/([\w-]{1,100})\/?$/u.exec(address)?.[1];
   if (!id) throw new Error("NEXT_PUBLIC_AGENT_URL must be the address LittleDB shows for the agent. It ends in /c/lc_…");
   return { url: address.replace(/\/$/u, ""), id, secret };
+}
+
+/** What the browser needs to know to talk to the assistant. */
+export function place(): Place {
+  const agent = connection();
+  if (agent) return { kind: "deployed", url: agent.url, feedback: !littleDBFromEnv().offline };
+  return { kind: process.env.LOCAL_AGENT_URL ? "local" : "none", url: "/api/agent", feedback: false };
 }
 
 /**

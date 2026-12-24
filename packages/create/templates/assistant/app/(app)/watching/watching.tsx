@@ -1,0 +1,129 @@
+"use client";
+
+import type { AgentTrigger, AgentTriggerCheck } from "@little-stack/littledb/agents/client";
+import { ChevronDownIcon, EyeIcon } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { PageHeader } from "@/components/app-shell";
+import { useAssistant } from "@/components/assistant";
+import { AssistantMark } from "@/components/assistant-mark";
+import { LoadingRows } from "@/components/loading-rows";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Switch } from "@/components/ui/switch";
+import { WeekDots } from "@/components/week-dots";
+import { isClosed } from "@/lib/assistant";
+import { assistant as name } from "@/lib/brand";
+import { inSentence, momentWords, whenWords } from "@/lib/dates";
+import { useWork } from "@/lib/send";
+import { askInMain } from "@/lib/topics";
+import { cn } from "@/lib/utils";
+
+export function Watching() {
+  const { state, place } = useAssistant();
+  // A reminder that has gone off is over. It stays in the conversation, and not here.
+  const watches = state.watches.filter(({ status }) => status !== "disarmed");
+  return <>
+    <PageHeader title="Watching" />
+    {state.watching === false || place.kind === "none" ? <NotOn />
+      : state.watching === undefined ? <LoadingRows />
+        : watches.length === 0 ? <Nothing />
+          : <div className="min-h-0 flex-1 overflow-y-auto">
+            <ul tabIndex={-1} className="mx-auto w-full max-w-3xl divide-y px-4 py-2 outline-none">
+              {watches.map(watch => <Row key={watch.id} watch={watch} />)}
+            </ul>
+          </div>}
+  </>;
+}
+
+const results = { quiet: "Nothing new", fired: "Wrote to you", failed: "Failed" };
+const chatPage = (chat: string, main?: string) => chat === main ? "/" : `/t/${chat}`;
+
+function Row({ watch }: { watch: AgentTrigger }) {
+  const { assistant, state } = useAssistant();
+  const router = useRouter();
+  const { busy, error, run } = useWork();
+  const [open, setOpen] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [checks, setChecks] = useState<readonly AgentTriggerCheck[]>();
+  const { id, status, when, days, lastCheck, skippedUntil, chatId } = watch;
+  const title = watch.description ?? id;
+  const stopped = status === "failed" || status === "suspended";
+  const main = state.main.at(-1);
+  // It answers where it was set, also when the person can no longer write there.
+  const earlier = chatId !== null && chatId !== main && isClosed(state, chatId) && state.chats.some(chat => chat.id === chatId);
+
+  useEffect(() => {
+    if (open) assistant.watch(id).then(({ checks }) => setChecks(checks), () => {});
+  }, [assistant, id, open, lastCheck?.at]);
+
+  const change = (what: "pause" | "resume" | "remove") => run(() => assistant.changeWatch(id, what));
+  return <li><Collapsible open={open} onOpenChange={setOpen}>
+    <div className="flex items-center gap-3 py-3">
+      <CollapsibleTrigger className="group/row -my-1 -ml-2 flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1 text-left outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50">
+        <span className="grid min-w-0 flex-1 gap-1">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className={cn("font-medium", status !== "armed" && "text-muted-foreground")}>{title}</span>
+            {stopped && <Badge variant="destructive">Stopped</Badge>}
+          </span>
+          <span className="text-sm text-muted-foreground">{status === "paused" ? "Paused" : status === "pending" ? "Waiting for approval"
+            : skippedUntil ? `Skipped until ${inSentence(momentWords(skippedUntil))}, at the spending limit` : whenWords(when)}</span>
+          <WeekDots days={days} className="mt-1 group-data-panel-open/row:hidden sm:hidden" />
+        </span>
+        <WeekDots days={days} className="mx-2 group-data-panel-open/row:hidden max-sm:hidden" />
+        <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-data-panel-open/row:rotate-180" />
+      </CollapsibleTrigger>
+      <Switch aria-label={`Watch: ${title}`} checked={status === "armed"} disabled={busy || status !== "armed" && status !== "paused"} onCheckedChange={on => void change(on ? "resume" : "pause")} />
+    </div>
+    {error && <p role="alert" className="pb-3 text-sm text-destructive">{error}</p>}
+    <CollapsibleContent>
+      <div className="grid gap-5 pt-3 pb-6">
+        <WeekDots days={days} labels className="rounded-lg bg-muted/50 py-3" />
+        {!!checks?.length && <ul className="grid gap-2.5 text-sm">
+          {checks.map(({ at, result }) => <li key={at} className="flex items-center gap-3">
+            <span className={cn("mx-0.5 size-2 rounded-full", result === "fired" ? "bg-signal" : result === "failed" ? "bg-destructive" : "bg-muted-foreground/45")} />
+            <span className={cn(result === "quiet" && "text-muted-foreground")}>{result === "fired" ? <Link href={chatPage(chatId ?? main!, main)} className="underline underline-offset-4">{results.fired}</Link> : results[result]}</span>
+            <time dateTime={at} className="ml-auto text-muted-foreground tabular-nums">{momentWords(at)}</time>
+          </li>)}
+        </ul>}
+        {earlier && <p className="text-sm text-muted-foreground">It answers in <Link href={chatPage(chatId, main)} className="text-foreground underline underline-offset-4">an earlier conversation</Link>. To move it, ask {name} to set it again, then remove this one.</p>}
+        <div className="flex flex-wrap gap-2">
+          {stopped
+            ? <Button onClick={() => router.push(askInMain(`"${title}" stopped working. Can you fix it?`))}>Ask {name} to fix it</Button>
+            : <Button variant="outline" onClick={() => router.push(askInMain(`Change "${title}": `))}>Ask {name} to change it</Button>}
+          {removing
+            ? <><Button variant="destructive" disabled={busy} onClick={event => { event.currentTarget.closest("ul")?.focus(); void change("remove"); }}>Remove for good</Button><Button variant="ghost" autoFocus onClick={() => setRemoving(false)}>Keep it</Button></>
+            : <Button variant="ghost" onClick={() => setRemoving(true)}>Remove</Button>}
+        </div>
+      </div>
+    </CollapsibleContent>
+  </Collapsible></li>;
+}
+
+function Nothing() {
+  return <Empty>
+    <EmptyHeader>
+      <EmptyMedia><AssistantMark presence="watching" className="size-20" /></EmptyMedia>
+      <EmptyTitle className="text-2xl">Nothing to watch yet</EmptyTitle>
+      <EmptyDescription className="text-base">Ask {name} in the chat, for example:</EmptyDescription>
+    </EmptyHeader>
+    <EmptyContent>
+      {["Tell me when any bike drops below 5 in stock.", "Remind me in 1 hour to call Velo Parts."].map(text =>
+        <Button key={text} variant="outline" nativeButton={false} className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" render={<Link href={askInMain(text)} />}><EyeIcon className="text-muted-foreground" />{text}</Button>)}
+    </EmptyContent>
+  </Empty>;
+}
+
+/** Only a developer sees this, while the assistant cannot set triggers. */
+function NotOn() {
+  return <Empty>
+    <EmptyHeader>
+      <EmptyMedia><AssistantMark className="size-20 text-muted-foreground/40" /></EmptyMedia>
+      <EmptyTitle className="text-2xl">Watching is off</EmptyTitle>
+      <EmptyDescription className="text-base">This assistant cannot set triggers yet. The README says how to turn them on.</EmptyDescription>
+    </EmptyHeader>
+  </Empty>;
+}

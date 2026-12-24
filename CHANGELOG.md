@@ -117,6 +117,16 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.18] - 2026-12-24
+
+### Little Stack Create
+
+- The preview `assistant` template has its pages: one main conversation for
+  each person with topics beside it, a Watching page that lists the assistant's
+  triggers for that person, and a Memory page with the notes the assistant
+  keeps for the person, their team and the company. Start it with
+  `npm create @little-stack@alpha my-assistant -- --template assistant`.
+
 ## [0.2.0-alpha.17] - 2026-12-24
 
 ### LittleDB client

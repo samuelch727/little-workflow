@@ -41,6 +41,13 @@ export default withEffect(queryCustomers, "read");
 `toolEffect(tools, name, input?)` returns the declared effect or `unknown`.
 `once(tool)` implies `write` and cannot be combined with a `read` declaration.
 Effects describe tool calls. Existing permissions and execution rules still apply.
+
+When a restart cut a turn off while a tool ran, a continued turn runs a `read` tool
+again and never one that could have changed something. Wrap a tool that handles
+repeated calls itself with `repeatable`, and it runs again with the same
+`invocationId`: see
+[Continuing After A Restart](/docs/harness/v0.1.0-alpha/build-agents/continuing-after-a-restart#tools-that-can-be-called-twice).
+
 ## Gate a Turn's Tool Calls
 
 Pass `toolGate` to `generateHarness`, `streamHarness`, or return it from the

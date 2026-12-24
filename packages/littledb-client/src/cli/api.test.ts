@@ -246,6 +246,14 @@ test.each([
   );
 });
 
+test("says where to do what a saved sign-in is refused", async () => {
+  const message = "Do this in LittleDB in your browser. A terminal sign-in can't.";
+  request.mockResolvedValueOnce(Response.json({ error: { code: "forbidden", message } }, { status: 403 }));
+  const failure = await main(["api", "POST", "/v1/subjects/harness:support/promote", "--data", "{}"]).catch((error: unknown) => error);
+  expect(formatCliError(failure)).toBe(`Error: LittleDB API returned HTTP 403 (forbidden). ${message}`);
+  expect(write).not.toHaveBeenCalled();
+});
+
 test("keeps transport errors and malformed JSON out of verbose diagnostics", async () => {
   request.mockRejectedValueOnce(new Error(sample, { cause: { message: key } }));
   const transport = await main(["api", "GET", `/v1/traces?after=${sample}`]).catch((error: unknown) => error);

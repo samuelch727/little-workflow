@@ -106,6 +106,7 @@ export function localHost<TExtraBody = unknown>(
         emit,
         stageSkills: skills.stage,
         loadPersistentDirs: preparedPersistentDirs.load,
+        persistentDirChanges: preparedPersistentDirs.changes,
         persistentDirIndex: preparedPersistentDirs.index,
         checkMemoryTool: preparedPersistentDirs.checkMemoryTool,
         commitPersistentDirs: preparedPersistentDirs.commit,

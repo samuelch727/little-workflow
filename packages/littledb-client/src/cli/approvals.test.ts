@@ -32,6 +32,20 @@ const guardrail = "grd_" + "3".repeat(26);
 const guardrailPath = `/v1/guardrails/${guardrail}`;
 const managementKey = "mkey_" + "4".repeat(26);
 const revocationPath = `/v1/org/management-keys/${managementKey}/revoke`;
+const catalogEvent = { kind: "added", provider: "anthropic", model: "sample", modelId: "sample-1", catalogRevision: "r1",
+  facts: { provider: "anthropic", id: "sample-1", model: "sample", toolCall: true }, price: { input: 1, output: 2 } };
+const catalogEventId = "mce_" + "8".repeat(26);
+const watchDetails = { model: "deepseek:sample", project: "Sample", release: "r1", bundle: null, target: "f".repeat(64), enrolled: true, ready: true,
+  canStage: true, payer: { id: "conn_1", version: 1, label: "Team key", scope: "project", terms: "f".repeat(64), price: { input: 0.14, output: 0.28 }, maxUsd: 0.05 },
+  events: [{ id: catalogEventId, model: "sample", kind: "added", traceId: null }] };
+const modelWatchActions = [
+  { args: ["model-watch", "request-details"], path: "/v1/model-watch/details", body: {},
+    receipt: { change: "modelWatchDetails", details: watchDetails } },
+  { args: ["model-watch", "request-import", JSON.stringify(catalogEvent)], path: "/v1/model-watch/events", body: catalogEvent,
+    receipt: { change: "modelWatchRetain", event: catalogEventId } },
+  { args: ["model-watch", "request-reassess", catalogEventId, "mce_" + "9".repeat(26)], path: "/v1/model-watch/reassess",
+    body: { eventIds: [catalogEventId, "mce_" + "9".repeat(26)] }, receipt: { change: "modelWatchReassess", queued: false } },
+];
 const projectActions = [
   { args: ["guardrails", "request-edit", guardrail, '{"status":"watch"}'],
     method: "PATCH", path: guardrailPath, body: { status: "watch" }, kind: "guardrailEdit" },
@@ -126,6 +140,37 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   await rm(home, { recursive: true, force: true });
+});
+
+const lockPath = "agent/settings.json#model";
+const lock = (files: string[], rest = {}) => ({ id: guardrail, subject: "harness:support", status: "active",
+  checks: { protect: { texts: [], paths: [], files } }, ...rest });
+const unlock = async (guardrails: unknown[], args = ["--subject", "harness:support"]) => {
+  fetchMock.mockReset().mockResolvedValueOnce(Response.json({ guardrails })).mockResolvedValueOnce(started());
+  await main(["guardrails", "unlock", lockPath, ...args, "--no-wait"]);
+  expect(calls()).toEqual([["GET", `${origin}/v1/guardrails?runs=false`], ["POST", create]]);
+  return envelope(1).requests.map(({ method, path, bodyJson }: Record<"method" | "path" | "bodyJson", string>) => ({ method, path, body: JSON.parse(bodyJson) }));
+};
+
+test("unlock asks a person to remove the lock, or only its path when the rule holds more", async () => {
+  expect(await unlock([lock([lockPath])])).toEqual([{ method: "DELETE", path: guardrailPath, body: {} }]);
+  expect(await unlock([lock([lockPath, "agent/skills/"])])).toEqual([{ method: "PATCH", path: guardrailPath,
+    body: { checks: { protect: { texts: [], paths: [], files: ["agent/skills/"] } } } }]);
+  expect(await unlock([lock([lockPath], { checks: { protect: { texts: ["Hello"], files: [lockPath] }, limits: { maxCostUsd: 1 } } })]))
+    .toEqual([{ method: "PATCH", path: guardrailPath, body: { checks: { limits: { maxCostUsd: 1 }, protect: { texts: ["Hello"] } } } }]);
+  // A lock on the whole project goes only when no agent is named.
+  expect(await unlock([lock([lockPath], { subject: null })], [])).toEqual([{ method: "DELETE", path: guardrailPath, body: {} }]);
+});
+
+test.each([
+  ["nothing locked", [], "No lock on exactly"],
+  ["only a folder above it", [lock(["agent/"])], "No lock on exactly"],
+  ["a lock that is off", [lock([lockPath], { status: "off" })], "No lock on exactly"],
+  ["a lock on the whole project", [lock([lockPath], { subject: null })], "every agent"],
+])("unlock asks for nothing with %s", async (_name, guardrails, message) => {
+  fetchMock.mockReset().mockResolvedValueOnce(Response.json({ guardrails }));
+  await expect(main(["guardrails", "unlock", lockPath, "--subject", "harness:support"])).rejects.toThrow(message);
+  expect(calls()).toEqual([["GET", `${origin}/v1/guardrails?runs=false`]]);
 });
 
 test("dispatches only exact approval subcommands and leaves proposal comments to their own handler", async () => {
@@ -729,6 +774,42 @@ test.each(projectActions)("$kind only requests review and accepts its own minima
   expect(await done).toBe("ok");
   expect(calls()).toEqual([["POST", create], ["GET", poll]]);
   expect(JSON.parse(output.trim().split("\n").at(-1)!)).toEqual(result);
+});
+
+test.each(modelWatchActions)("$path asks the owner once and prints what they approved", async ({ args, path, body, receipt }) => {
+  const result = { status: "approved", results: [{ index: 0, status: 200, json: receipt }] };
+  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json(result));
+  const { done } = await waiting(args);
+  const bodyJson = JSON.stringify(body);
+  expect(envelope()).toEqual({ requests: [{ method: "POST", path, bodyJson, bodySha256: digest(bodyJson) }] });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await done).toBe("ok");
+  expect(calls()).toEqual([["POST", create], ["GET", poll]]);
+  expect(JSON.parse(output.trim().split("\n").at(-1)!)).toEqual(result);
+});
+
+test("model watch requests refuse other input offline, and another action's receipt", async () => {
+  for (const args of [
+    ["request-details", "extra"], ["request-details", "--note", "Synthetic"], ["request-import"], ["request-import", "{"], ["request-import", "[]"],
+    ["request-import", JSON.stringify({ ...catalogEvent, at: 1 })], ["request-import", JSON.stringify(catalogEvent), "extra"],
+    ["request-reassess"], ["request-reassess", "*"], ["request-reassess", catalogEventId, catalogEventId],
+  ]) await expect(main(["model-watch", ...args])).rejects.toThrow(/Usage:|Provide/);
+  await expect(main(["api", "--approve", "POST", "/v1/model-watch/details", '{"all":true}'])).rejects.toThrow("cannot be requested");
+  expect(fetchMock).not.toHaveBeenCalled();
+  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json({
+    status: "approved", results: [{ index: 0, status: 200, json: { change: "modelWatchReassess", queued: true } }],
+  }));
+  const { done } = await waiting(["model-watch", "request-details"]);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await done).toContain("Unexpected approval result");
+});
+
+test("model watch details drop control characters and the sign-in from names", async () => {
+  const details = { ...watchDetails, payer: { ...watchDetails.payer, label: `Team\u001b[2J\u202e ${key}` } };
+  fetchMock.mockResolvedValueOnce(Response.json({ status: "approved",
+    results: [{ index: 0, status: 200, json: { change: "modelWatchDetails", details } }] }));
+  await main(check);
+  expect(JSON.parse(output).results[0].json.details.payer.label).toBe("Team[2J [redacted]");
 });
 
 test("a different project settings receipt and mixed settings input fail closed", async () => {

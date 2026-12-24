@@ -5,6 +5,7 @@ import { normalizeHarnessPrefix, resolveHarnessPath, type HarnessRootDirs } from
 import { diskStorage, type WorkspaceStorage } from "../files/storage.js";
 import { isTurnMemoryDir } from "../memory/turn-memory.js";
 import { createMemoryWriteCheck } from "../memory/write-check.js";
+import type { UnsavedFolderChanges } from "../execution/turn-journal.js";
 import { sha256Hex } from "../ids.js";
 import type { LocalHostPaths } from "../local-host/paths.js";
 import type { VirtualHostPaths } from "../virtual-host/paths.js";
@@ -16,7 +17,7 @@ import type {
   PersistentDir,
   PersistentDirCommitOptions,
   PersistentDirCommitResult,
-  PersistentDirEventOptions,
+  PersistentDirLoadEventOptions,
   PersistentDirLoadResult,
   PersistenceStatus,
 } from "../types.js";
@@ -35,7 +36,9 @@ export type PreparePersistentDirsOptions<TExtraBody = unknown> = {
 };
 
 export type PreparedPersistentDirs = {
-  load(options?: PersistentDirEventOptions): Promise<void>;
+  load(options?: PersistentDirLoadEventOptions): Promise<void>;
+  /** This turn's edits in its writable dirs that aren't stored yet. Undefined without such a dir. */
+  changes(): Promise<UnsavedFolderChanges | undefined>;
   dispose(): Promise<void>;
   index(harnessDir: string): readonly string[] | undefined;
   checkMemoryTool(run: () => PromiseLike<unknown> | unknown): Promise<unknown>;
@@ -116,6 +119,13 @@ export async function preparePersistentDirs<TExtraBody>(
           continue;
         }
         const { cursor, index } = data;
+        const unsaved = writable.get(dir) ? loadOptions.changes?.[normalizeHarnessPrefix(dir.harnessDir)] : undefined;
+        if (unsaved !== undefined) {
+          await writeSnapshot(storage, checkoutRoot, { ...unsaved.created, ...unsaved.updated });
+          for (const file of unsaved.deleted) {
+            await storage.removeFile(resolveStorageFilePath(storage.path, checkoutRoot, file));
+          }
+        }
         loaded.push({
           dir,
           checkoutRoot,
@@ -147,6 +157,14 @@ export async function preparePersistentDirs<TExtraBody>(
       temporary.clear();
       session.setReadOnlyPersistentDirs(session.getReadOnlyPersistentDirs().filter((dir) =>
         !options.persistentDirs.some((option) => isTurnMemoryDir(option) && option.harnessDir === dir)));
+    },
+    async changes() {
+      const writable = loaded.filter((item) => item.writable);
+      if (writable.length === 0) return undefined;
+      return Object.fromEntries(await Promise.all(writable.map(async (item) => [
+        normalizeHarnessPrefix(item.dir.harnessDir),
+        diffSnapshots(item.before, await storage.snapshot(item.checkoutRoot)),
+      ] as const)));
     },
     index(harnessDir) {
       return loaded.find((item) => item.dir.harnessDir === harnessDir)?.index;

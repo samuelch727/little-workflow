@@ -765,8 +765,9 @@ echo "Say hello in one sentence." | npx @little-stack/littledb@alpha chat suppor
 
 Commands retain the agent tool's arguments:
 
-- `build [folder] [--out file]`, `deploy [folder] [--all --branch name] [--dry-run] [--no-source]`.
-- `pull <agent> [dir] [--force]` writes the production deployment's retained source to the named directory, which defaults to the agent name. With a LittleDB management key with read and deploy scopes, pull also writes the published version’s instructions and original knowledge files. Agents created with the New agent form include an `agent.ts` that keeps using the managed instructions, model, and knowledge when you add a tool and redeploy to the same agent.
+- `build [folder] [--out file]`, `deploy [folder] [--all --branch name] [--dry-run] [--no-source] [--exact]`.
+- When LittleDB's reviewer changed files of an agent's code, a deploy to production keeps that change on your new code and says so. If you edited one of the same files, your version goes live and LittleDB offers its change again as a proposal. `deploy --exact` drops LittleDB's change to the code.
+- `pull <agent> [dir] [--force]` writes the production deployment's retained source to the named directory, which defaults to the agent name. With a LittleDB management key with read and deploy scopes, pull also writes the published version’s instructions and original knowledge files, and the files of your code that LittleDB changed in it. Agents created with the New agent form include an `agent.ts` that keeps using the managed instructions, model, and knowledge when you add a tool and redeploy to the same agent.
 - `agents`, `history <agent>`.
 - `status <agent>` shows the production code deployment, the LittleDB prompt version live on production, any running trial, and the agent's branches and schedules.
 - `versions <agent> [--branch name]` lists code deployments and recent LittleDB versions in separate sections. `--branch` filters code deployments only. The LittleDB list marks the production live and trial versions. Both commands use LittleDB read access for prompt versions and show `none yet` for an unregistered subject or empty history. An agents-only key shows code deployments and a short availability message.
@@ -819,10 +820,23 @@ Run `littledb login` first. Project commands use the saved LittleDB origin and t
 | `littledb reviews coverage` or `littledb reviews traces --subject harness:desk --limit 10` | Inspect reviewer coverage or search reviewer-visible traces. Search defaults to production. Use `--environment any` for all environments and `--offset` set to `nextOffset` to continue. |
 | `littledb org memory requests [--json]` | List waiting requests visible to the approver across the saved organization. Decisions stay in the browser. |
 | `littledb guardrails draft "Keep the greeting." --subject harness:desk` | Ask the reviewer model for an unsaved draft. Model charges can apply. |
+| `littledb guardrails list [--subject harness:desk]` | List the project's rules, or one agent's, with the locks among them. |
+| `littledb guardrails lock agent/settings.json#model --subject harness:desk` | Lock a file, a folder or a setting of an agent, so LittleDB can't change it. People still can. Without `--subject` it holds for every agent of the project. |
+| `littledb access show desk` | List what code that LittleDB changed in the agent may use beyond your own code, and what proposals wait for. |
+| `littledb access allow desk --proposal <id>` | Allow the sites, servers or machine that a proposal's code asks for. Its tests start then. Allow something in advance with `--access '[{"kind":"site","host":"api.example.com","auth":{"bearer":"API_KEY"}}]'`. Requires project `write` access. |
+| `littledb access remove desk <access-id>` | Take it back. Access that a live version, a trial or a test uses is refused. |
+| `littledb triggers [--failing] [--project <slug>] [--json]` | List every production schedule and trigger in the project, or only the failing ones. Needs a terminal sign-in. |
+| `littledb datasets import <file> [--name <dataset>] [--input <column>] [--expected <column>] [--tags <column>] [--project <slug>]` | Create a dataset from a CSV or JSONL file. Columns are guessed when you leave the options out. Running the same import again adds nothing twice. Works with a terminal sign-in, a project key with `write` or a management key with `manage`. |
+| `littledb datasets export <datasetId> [--format jsonl\|csv] [--out <path>] [--project <slug>]` | Save every test case, archived ones too. An existing file is never overwritten. |
+| `littledb traces export [filters] [--out <path>] [--project <slug>]` | Save the matching runs as JSONL, with the same filters as `traces list`. Hidden text stays hidden. An existing file is never overwritten. |
+| `littledb traces rerun <trace> [--instructions <text\|@file\|->] [--model <provider/model>] [--reasoning <level>] [--json]` | Send a run's saved message to its agent again with a change, and print both answers with their evals. Only tools that read run, and nothing goes live. |
+| `littledb traces rerun <trace> --list\|--stop` | List the tries on a run, or stop the one that is going. |
+| `littledb alerts` | Show which project alerts are sent and where. `alerts add email`, `alerts add slack <url\|@file\|-> --channel "#channel"` and `alerts add webhook <url>` add a destination, `alerts set <email\|slack\|webhook> <alert> on\|off` chooses what it gets, and `alerts test\|retry\|remove <destination>` manages it. Needs the saved sign-in of a project admin. |
 | `littledb traces flag <id> --span <span-id> --comment "Check color"` | Attach a flag. Optionally include `--expected <text>` and `--selection '{"quote":"blue","path":"text"}'`. |
 | `littledb installations show harness:desk` | Read the verified installation and its ID. `littledb installations revoke harness:desk <installation-id>` revokes that installation and requires settings write access. |
 | `littledb agents create desk --model <provider/model> --instructions @instructions.md` | Create a managed agent and its first published content version. |
 | `littledb settings show desk` | Print connection memory settings and the agent's users, allowed origins and limits when reported. |
+| `littledb settings set <agent> --save-automatic-requests on\|off [--project <slug>]` | Save what automatic runs were asked, so they can become test cases. Off by default. Answers are never saved by this setting. A terminal sign-in needs the owner or admin role. |
 | `littledb settings set desk --users signed` | Require signed users. You can also set `--allowed-origins <json>` and `--limits <json>`. These flags use the production settings route and require project `write` permission. |
 | `littledb agents knowledge desk --expected-version <version-id> --files @files.json` | Replace the knowledge list and publish a new version. Supply an array of stored file references. An empty list clears knowledge. |
 | `littledb test-user desk --memory-env qa --branch preview` | Start a tester identity for an existing non-production memory environment, pinned to the selected deployment. Keep the returned chat credential private. |
@@ -858,6 +872,8 @@ By default, 50 new production runs or 5 failed runs can trigger a review after a
 
 Use `littledb policy show` for the project's effective improvement policy. Add `--agent <agent>` to see where each effective policy value comes from, or `--json` for structured output.
 
+Use `littledb policy keep [--project <slug>]` to confirm the project's current rules and complete the “Choose what ships by itself” step. Use a saved sign-in with project settings write access on a server that supports this confirmation. The project keeps its current policy and gates.
+
 Use `littledb policy set` with `--goal <text>`, `--deciding-score <name>`, or `--instructions <text>`. Read instructions from a file with `--instructions @file` or from standard input with `--instructions -`. Use `--clear-goal`, `--clear-deciding-score`, or `--clear-instructions` to restore inheritance for a field.
 
 - Repeat `--outcome-gate <name>=<margin>` to add or update gates by outcome name. Use `--outcome-gate <name>` for the default margin on a success outcome. Repeat `--clear-outcome-gate <name>` to remove specific gates. An agent edit starts from the inherited list if the agent has no list of its own and saves the resulting list as an override.
@@ -876,7 +892,7 @@ littledb projects show --project sandbox
 littledb projects members --project sandbox
 littledb keys list
 littledb audit --limit 20
-littledb audit --project sandbox --limit 20
+littledb audit --project sandbox --about keys --since 7d --limit 20
 littledb spend --by-day --project sandbox --from 2026-01-01 --to 2026-01-31
 littledb workflows graph ticket-summary dev --version ver_example --project sandbox
 littledb model-connections list --project sandbox
@@ -929,6 +945,7 @@ littledb agents reviewer-code-rollout <agent> trial-format3 <version-id> --share
 littledb agents reviewer-code-rollout <agent> stop <rollout-id>
 littledb guardrails request-edit <id> '{"status":"watch"}'
 littledb guardrails request-remove <id>
+littledb guardrails unlock <path> [--subject <ref>]
 littledb settings request-outcomes '{"resolved":{"type":"success","matureAfterHours":24,"missing":"zero"}}'
 littledb settings request-reviewer-format-3 on
 littledb keys request-revoke <key-id>

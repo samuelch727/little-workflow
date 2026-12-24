@@ -18,6 +18,7 @@
     "outcomes",
     "user-feedback",
     "asking-a-person",
+    "continuing-after-a-restart",
     "workflows",
     "dynamic-workflows",
     "sub-agents",

@@ -49,6 +49,8 @@ class ToolBudget {
   constructor(private readonly budgets: HarnessWorkflowBudgets, private readonly warnings: HarnessWarning[]) {
     this.slots = new Semaphore(budgets.maxConcurrentToolCalls);
   }
+  used(): number { return this.calls; }
+  restore(calls: number): void { this.calls = calls; }
   async run<T>(name: string, signal: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>, modelToolCallId?: string): Promise<T> {
     signal?.throwIfAborted();
     if (++this.calls > this.budgets.maxToolCallsPerTurn) {
@@ -105,6 +107,17 @@ class ToolBudget {
 
 export function turnToolBudget(budgets: HarnessWorkflowBudgets, warnings: HarnessWarning[]) {
   return { [TOOL_BUDGET]: new ToolBudget(budgets, warnings) };
+}
+
+/** The turn's tool-call count, so that a run which continues a cut-off turn goes on from its count. */
+export function turnToolCalls(context: object) {
+  const gate = (context as { [TOOL_BUDGET]?: ToolBudget })[TOOL_BUDGET];
+  return { used: () => gate?.used() ?? 0, restore: (calls: number) => { gate?.restore(calls); } };
+}
+
+/** Whether the budget refused this call before it ran. */
+export function refusedByToolBudget(error: unknown): boolean {
+  return error instanceof Error && modelRefusals.has(error);
 }
 
 /** Preserve the parent's gate without copying any of its invocation-specific capabilities. */

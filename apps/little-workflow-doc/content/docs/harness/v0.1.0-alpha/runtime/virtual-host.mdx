@@ -98,9 +98,12 @@ the answer, result and filesystem save finish before HTTP success. The keyless
 model demonstrates this with `ask: What should I call you?`.
 
 A restart preserves an acknowledged parked turn and completed files and history.
-It does not recover a turn that was active or resuming when the process died,
-nor a reply that completed but was not saved to history. Claimed records have no
-recovery protocol, and this example makes no exactly-once execution guarantee.
+This example does not go on with a turn that was active or resuming when the
+process died, nor does it recover a reply that completed but was not saved to
+history. With a durable `store`, your app can continue such a turn: see
+[Continuing After A Restart](/docs/harness/v0.1.0-alpha/build-agents/continuing-after-a-restart).
+Save the filesystem while the turn runs too, or the files it wrote in `/session` are
+gone when it goes on.
 
 ## Stream a reply
 

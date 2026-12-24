@@ -1,8 +1,9 @@
+import type { LanguageModelUsage } from "ai";
 import { join } from "node:path";
 import { HarnessTurnLimitError } from "../execution/turn-limits.js";
-import { isKnownBudgetUsage } from "../execution/turn-budget.js";
+import { blocksProgressCheck, isKnownBudgetUsage } from "../execution/turn-budget.js";
 import type { AgentBudgetAttempt, HarnessTurnBudgetCaps, HarnessTurnBudgetLedger, HarnessTurnBudgetRef, HarnessTurnBudgetState } from "../execution/turn-budget.js";
-import { canonicalJson } from "../events/durability.js";
+import { canonicalJson, sha256Digest } from "../events/durability.js";
 import { recordKey, type DurableJsonStore } from "./durable-store.js";
 
 const MAX_RECEIPTS = 10_000;
@@ -11,6 +12,19 @@ export function budgetUncertain(message: string): never {
 }
 function validRef(ref: HarnessTurnBudgetRef): boolean {
   return ref?.version === "lh.turn-budget.v1" && [ref.sessionId, ref.originRunId].every(value => typeof value === "string" && value.length > 0 && value.length <= 1024);
+}
+/** Bounded checks already count against spend while open, including after a restart. */
+function attemptCost(attempt: AgentBudgetAttempt): number {
+  if (attempt.state === "settled") return attempt.costUsd ?? 0;
+  return attempt.kind === "check" && attempt.state !== "refused" ? attempt.upperUsd ?? 0 : 0;
+}
+/** Round each existing cost up and the ceiling down, including on reload. */
+function remainingMicros(state: HarnessTurnBudgetState, maxCostUsd: number): number {
+  const spent = state.receipts.reduce((sum, r) => sum + (r.debitMicros !== undefined && r.costUsd === r.debitMicros / 1e6
+    ? r.debitMicros : Math.ceil((r.costUsd ?? 0) * 1e6)), 0)
+    + (state.agentAttempts ?? []).reduce((sum, r) => sum + Math.ceil(attemptCost(r) * 1e6), 0);
+  const cap = Math.floor(maxCostUsd * 1e6);
+  return Number.isSafeInteger(cap) && Number.isSafeInteger(spent) ? cap - spent : -1;
 }
 function readState(value: unknown, ref: HarnessTurnBudgetRef): HarnessTurnBudgetState {
   const state = value as HarnessTurnBudgetState | undefined;
@@ -46,6 +60,8 @@ function readState(value: unknown, ref: HarnessTurnBudgetRef): HarnessTurnBudget
   const identities = new Set<string>();
   for (const attempt of attempts) {
     if (!attempt || typeof attempt.runId !== "string" || !attempt.runId ||
+        (attempt.kind !== undefined && attempt.kind !== "check") ||
+        (attempt.kind === "check" && state.caps.maxCostUsd !== null && attempt.upperUsd === null) ||
         !Number.isSafeInteger(attempt.index) || attempt.index < 0 ||
         !(attempt.upperUsd === null || isUsd(attempt.upperUsd)) ||
         !["reserved", "refused", "uncertain", "settled"].includes(attempt.state)) {
@@ -57,11 +73,12 @@ function readState(value: unknown, ref: HarnessTurnBudgetRef): HarnessTurnBudget
     if (attempt.state === "settled") {
       if (!(attempt.costUsd === null || isUsd(attempt.costUsd)) || !isKnownBudgetUsage(attempt.usage) ||
           !/^sha256:[a-f0-9]{64}$/.test(attempt.responseDigest) ||
-          (attempt.upperUsd !== null && (attempt.costUsd === null || attempt.costUsd > attempt.upperUsd))) {
+          (attempt.upperUsd !== null && (attempt.costUsd === null ||
+            (attempt.kind !== "check" && attempt.costUsd > attempt.upperUsd)))) {
         budgetUncertain("The settled child attempt is malformed.");
       }
-      cost += attempt.costUsd ?? 0;
     }
+    cost += attemptCost(attempt);
   }
   if (Math.abs(cost - state.costUsd) > 1e-10) budgetUncertain("The logical turn's saved spend does not match its receipts.");
   return state;
@@ -71,7 +88,9 @@ export function checkModelAdmission(state: HarnessTurnBudgetState): void {
   // A reserved occurrence already consumes one step, even if its usage is unknown.
   // Count-only limits need no usage proof. A spend ceiling still requires it;
   // an HTTP status or a retryable error is never a zero-cost receipt.
-  if (state.caps.maxCostUsd !== null && (state.receipts.some(receipt => receipt.state === "reserved") || state.agentAttempts?.some(attempt => attempt.state === "reserved" || attempt.state === "uncertain"))) budgetUncertain("A model reservation has no known response usage; no fresh allowance is granted.");
+  if (state.caps.maxCostUsd !== null && (state.receipts.some(receipt => receipt.state === "reserved") ||
+      state.agentAttempts?.some(attempt => attempt.kind !== "check" && (attempt.state === "reserved" || attempt.state === "uncertain"))))
+    budgetUncertain("A model reservation has no known response usage; no fresh allowance is granted.");
   if (state.caps.maxCostUsd !== null && state.costUsd >= state.caps.maxCostUsd) throw new HarnessTurnLimitError("CostLimitExceeded", `The turn reached its cumulative cost limit of $${state.caps.maxCostUsd}.`, { costUsd: state.costUsd, steps: state.steps });
   if (state.caps.maxSteps !== null && state.steps >= state.caps.maxSteps) throw new HarnessTurnLimitError("StepLimitExceeded", `The turn reached its cumulative limit of ${state.caps.maxSteps} model calls.`, { steps: state.steps });
   if (state.steps >= MAX_RECEIPTS) budgetUncertain("The logical turn exhausted its occurrence ledger capacity.");
@@ -108,6 +127,7 @@ export function createTurnBudgetLedger(store: DurableJsonStore, rootDir: string)
     if (state.receipts.some(receipt => receipt.state === "reserved")) budgetUncertain("The logical turn has unresolved spend.");
     let held = 0;
     for (const attempt of state.agentAttempts ?? []) {
+      if (attempt.kind === "check") continue;
       if (attempt.state === "uncertain" || attempt.state === "settled" && attempt.costUsd === null ||
           attempt.state === "reserved" && (attempt.upperUsd === null || !live.has(claimKey(state.ref, attempt)))) {
         budgetUncertain("The logical turn has unresolved child spend.");
@@ -120,6 +140,7 @@ export function createTurnBudgetLedger(store: DurableJsonStore, rootDir: string)
   return {
     boundedDebits: true,
     agents: {
+      boundedChecks: true,
       available(ref) {
         return locked(ref, async state => {
           if (!state) budgetUncertain("The child has no logical-turn budget.");
@@ -143,15 +164,24 @@ export function createTurnBudgetLedger(store: DurableJsonStore, rootDir: string)
           const callSpent = attempts.reduce((sum, attempt) => sum +
             (attempt.runId === call.runId && attempt.state === "settled" ? attempt.costUsd ?? 0 : 0), 0);
           const upperUsd = call.upperUsd ?? 0;
+          const check = call.kind === "check";
+          const cap = state.caps.maxCostUsd;
+          if (check && cap !== null && (attempts.some(blocksProgressCheck) || state.costUsd + held >= cap ||
+              upperUsd > (cap - state.costUsd - held) / 2 ||
+              (state.receipts.some(r => r.upperMicros !== undefined) &&
+                Math.ceil(upperUsd * 1e6) * 2 + Math.ceil(held * 1e6) > remainingMicros(state, cap)))) {
+            throw new HarnessTurnLimitError("CostLimitExceeded", "The turn cannot admit another bounded progress check.");
+          }
           if ((call.callUsd !== null && upperUsd > call.callUsd - callSpent - heldForCall) ||
               (state.caps.maxCostUsd !== null && upperUsd > state.caps.maxCostUsd - state.costUsd - held)) {
             throw new HarnessTurnLimitError("CostLimitExceeded", "The child attempt exceeds the remaining allowance.");
           }
-          const attempt: AgentBudgetAttempt = { runId: call.runId, index: call.index, upperUsd: call.upperUsd, state: "reserved" };
-          const updated = { ...state, agentAttempts: [...attempts, attempt] };
+          const attempt: AgentBudgetAttempt = { ...(check ? { kind: "check" } : {}),
+            runId: call.runId, index: call.index, upperUsd: call.upperUsd, state: "reserved" };
+          const updated = { ...state, costUsd: state.costUsd + attemptCost(attempt), agentAttempts: [...attempts, attempt] };
           readState(updated, ref);
           await write(updated);
-          live.add(claimKey(ref, call));
+          if (!check) live.add(claimKey(ref, call));
         });
       },
       async close(ref, identity, outcome) {
@@ -165,7 +195,7 @@ export function createTurnBudgetLedger(store: DurableJsonStore, rootDir: string)
             ? { ...attempt, state: outcome } : { ...attempt, ...outcome, state: "settled" };
           attempts[index] = updatedAttempt;
           const updated = { ...state, agentAttempts: attempts,
-            costUsd: state.costUsd + (updatedAttempt.state === "settled" ? updatedAttempt.costUsd ?? 0 : 0) };
+            costUsd: state.costUsd - attemptCost(attempt) + attemptCost(updatedAttempt) };
           readState(updated, ref);
           try { await write(updated); }
           finally { live.delete(claimKey(ref, identity)); }
@@ -196,12 +226,7 @@ export function createTurnBudgetLedger(store: DurableJsonStore, rootDir: string)
           if (!Number.isSafeInteger(upper) || upper < 0 || state.caps.maxCostUsd === null ||
               state.agentAttempts?.some(item => item.state === "settled" && item.costUsd === null))
             budgetUncertain("The model has no provable debit bound.");
-          // Round each existing cost up and the ceiling down. Never gain an
-          // extra micro-dollar through floating point subtraction or reload.
-          const spent = state.receipts.reduce((sum, r) => sum + (r.debitMicros !== undefined && r.costUsd === r.debitMicros / 1e6 ? r.debitMicros : Math.ceil((r.costUsd ?? 0) * 1e6)), 0)
-            + (state.agentAttempts ?? []).reduce((sum, r) => sum + (r.state === "settled" ? Math.ceil((r.costUsd ?? 0) * 1e6) : 0), 0);
-          const cap = Math.floor(state.caps.maxCostUsd * 1e6);
-          if (!Number.isSafeInteger(cap) || !Number.isSafeInteger(spent) || upper > cap - spent)
+          if (upper > remainingMicros(state, state.caps.maxCostUsd))
             throw new HarnessTurnLimitError("CostLimitExceeded", "The next model hold exceeds the remaining allowance.");
         }
         const occurrenceId = `${ref.originRunId}:model:${state.steps + 1}`;
@@ -241,6 +266,31 @@ export function createTurnBudgetLedger(store: DurableJsonStore, rootDir: string)
         const receipts = [...state.receipts];
         receipts[index] = { occurrenceId: receipt.occurrenceId, runId: receipt.runId, model: receipt.model, state: "refused", refusal: "host-attested" };
         const updated = { ...state, receipts };
+        readState(updated, ref);
+        await write(updated);
+      });
+    },
+    async settleInterrupted(ref) {
+      await locked(ref, async (state, write) => {
+        if (!state) budgetUncertain("The logical turn's budget is missing.");
+        const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, inputTokenDetails: {}, outputTokenDetails: {} } as LanguageModelUsage;
+        let costUsd = state.costUsd;
+        const receipts = state.receipts.map(receipt => {
+          if (receipt.state !== "reserved" || !receipt.upperMicros) return receipt;
+          const spent = receipt.upperMicros / 1e6;
+          costUsd += spent;
+          return { ...receipt, state: "settled" as const, estimated: true as const, debitMicros: receipt.upperMicros, costUsd: spent, usage,
+            pricedModel: receipt.model.slice(receipt.model.indexOf("/") + 1),
+            responseDigest: sha256Digest({ interrupted: receipt.occurrenceId }) };
+        });
+        const agentAttempts = state.agentAttempts?.map((attempt): AgentBudgetAttempt => {
+          if (attempt.kind === "check" || attempt.state !== "reserved" || attempt.upperUsd === null || live.has(claimKey(ref, attempt))) return attempt;
+          costUsd += attempt.upperUsd;
+          return { ...attempt, state: "settled", costUsd: attempt.upperUsd, usage,
+            responseDigest: sha256Digest({ interrupted: [attempt.runId, attempt.index] }) };
+        });
+        const updated = { ...state, receipts, costUsd, ...(agentAttempts === undefined ? {} : { agentAttempts }) };
+        if (canonicalJson(updated) === canonicalJson(state)) return;
         readState(updated, ref);
         await write(updated);
       });

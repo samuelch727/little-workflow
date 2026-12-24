@@ -292,6 +292,21 @@ streamHarness({
 });
 ```
 
+### `continueTurn`
+
+`string`
+
+The `turnId` of a turn that a restart cut off. Goes on with that turn from its last
+finished step, as the same turn and
+under the same message id. Needs `session`, takes no `prompt`,
+`type` or `input`, and rejects with a `HarnessTurnNotContinuableError` when there is
+nothing to go on with. `unfinishedTurns({ harness })` lists such turns. See
+[Continuing After A Restart](/docs/harness/v0.1.0-alpha/build-agents/continuing-after-a-restart).
+
+```ts
+const stream = streamHarness({ harness, session: chatId, continueTurn: turnId });
+```
+
 ### `sessionLog`
 
 `HarnessSessionLog` (type from `@little-stack/harness/events`)
@@ -427,12 +442,11 @@ streamHarness({
 
 `stopWhen` takes AI SDK 7 stop conditions such as `isStepCount(8)` (imported
 from `ai`). Caller conditions can end a turn earlier, but cannot disable the
-always-on model-step cap: `turnLimits.maxSteps` when explicitly set, otherwise
-`workflowBudgets.maxModelSteps` (20 by default). An explicit hard limit above 20
-is honored and still throws `StepLimitExceeded` at that limit. This also applies
-to condition arrays and conditions that always return false. The cap is evaluated
-first when both cap and caller conditions would stop the same step. Hard
-`turnLimits` and parking keep their separate behavior.
+configured model-step cap. An explicit `turnLimits.maxSteps` takes precedence
+over `workflowBudgets.maxModelSteps`. The default 20-step cap applies while
+[`progressCheck`](/docs/harness/v0.1.0-alpha/reference/create-harness#progresscheck)
+is off. This also applies to condition arrays and conditions that always return
+false. If a cap and caller condition stop on the same step, the cap is reported.
 
 ### `connector`
 
@@ -642,4 +656,14 @@ result.finished.then(async ({ persistence }) => {
 return result.toUIMessageStreamResponse();
 ```
 
-The completed result includes `stopReason: "step-limit"` when the harness's own step condition (`workflowBudgets.maxModelSteps`, or the default of 20) ends a tool-calling loop. A caller-supplied `stopWhen` that fires after a tool-calling step instead reports `stopReason: "stop-condition"`. Natural completion omits the field. Hard `turnLimits` retain their error semantics.
+An inline turn with a per-run `turnLimits.maxSteps` or
+`workflowBudgets.maxModelSteps` of at least 2 reserves the last allowed call
+for a closing reply and returns `stopReason: "step-limit"`. A progress check that asks the turn to
+stop uses the next call for a closing reply and returns
+`stopReason: "progress-check"`. Both closing requests keep the SDK tool list
+and disable calls. A caller-supplied `stopWhen` can report
+`"stop-condition"`. Natural completion omits the field. For an inline logical
+turn with a cap of at least 2, the closing reply uses the final provider attempt
+when that allowance is known before preparing the step. Exhaustion during
+provider retries still returns `StepLimitExceeded`. Cost, deadline, and
+logical-turn admission errors retain their limit reasons.

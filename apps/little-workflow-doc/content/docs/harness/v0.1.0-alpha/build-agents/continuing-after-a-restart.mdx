@@ -1,0 +1,165 @@
+---
+title: Continuing After A Restart
+description: Go on with a turn that a deploy or a crash cut off, from its last finished step, without doing anything twice.
+---
+
+A deploy, a crash or a machine that goes away stops the turns that were running.
+On a host with durable services, such as `localHost`, a running turn saves its
+progress. When your server starts again, continue it:
+
+```ts
+import { generateHarness, unfinishedTurns } from "@little-stack/harness";
+
+// When your server starts, before it takes new messages.
+for (const { sessionId, turnId } of await unfinishedTurns({ harness })) {
+  const result = await generateHarness({ harness, session: sessionId, continueTurn: turnId });
+  if (result.status === "completed") await sendReply(sessionId, result.text);
+}
+```
+
+It is the same turn, with the same `turnId`, `runId`, trace and budget. The model
+is asked again only for the answer that was cut off. The steps and tool calls that
+had finished don't run again: their saved results are used.
+
+There is nothing to turn on. Little Harness never continues a turn by itself: your
+app decides when a turn was cut off.
+
+## What Happens To The Step That Was Cut Off
+
+| Where the restart came | What the continued turn does |
+| --- | --- |
+| While the model was answering | Asks the model again. |
+| While a tool marked `read` ran | Runs it again with the same `toolCallId`. |
+| While a tool marked `repeatable` ran | Runs it again with the same `toolCallId` and `invocationId`. |
+| While any other tool ran | Doesn't run it. The model reads that the call may or may not have taken effect, and that it should check before it does it again. |
+
+An email may have gone out right before the restart, so a call that could have
+changed something is never run again on a guess. Mark the tools that only read:
+
+```ts
+import { withEffect } from "@little-stack/harness";
+
+export default withEffect(searchOrders, "read");
+```
+
+## Tools That Can Be Called Twice
+
+If a tool handles a repeated call itself, mark it `repeatable`. It gets the same
+`invocationId` again, for example to pass on as an idempotency key:
+
+```ts
+import { harnessToolContext, repeatable } from "@little-stack/harness";
+import { tool } from "ai";
+
+export default repeatable(tool({
+  description: "Refund an order.",
+  inputSchema: refundSchema,
+  execute: async ({ orderId, amount }, options) =>
+    payments.refund({ orderId, amount }, {
+      idempotencyKey: harnessToolContext(options).invocationId,
+    }),
+}));
+```
+
+A `repeatable` tool that runs [sub-agents](/docs/harness/v0.1.0-alpha/build-agents/sub-agents)
+through `harnessToolContext(options).agents` gets the results of the ones that had
+finished, and runs only the rest.
+
+## Stream A Continued Turn
+
+`streamHarness` takes `continueTurn` too. The stream starts with the text of the
+steps that had finished and goes on from there, under the same message id, so a
+client replaces the half message it had with the whole one:
+
+```ts
+const stream = streamHarness({ harness, session: sessionId, continueTurn: turnId });
+return stream.toUIMessageStreamResponse();
+```
+
+## What To Pass
+
+Pass the options the turn started with that aren't data: `extraBody`, `output`,
+`turnLimits`, `stopWhen`, `prepareStep`, `inbox` and the callbacks. Leave out
+`prompt`, `type` and `input`, and don't add `messages`: the turn has its own. With an
+installed version, the `turnOptions` hook gets the decision it made before the
+restart, as it does for a parked turn.
+
+## When A Turn Can't Go On
+
+`continueTurn` rejects with a `HarnessTurnNotContinuableError`. Its `reason` is:
+
+| `reason` | Meaning |
+| --- | --- |
+| `not_found` | The turn has ended, or it was cut off before its first model step. In the second case, run the message again: nothing had happened yet. |
+| `running` | Another run has the turn, in this process or in another one that shares the data dir. |
+| `no_progress` | The turn was continued three times without finishing a step or a tool call. It ends as failed, and the message names the step. |
+| `unsupported` | The host doesn't save running turns, or the turn can't be saved: see [below](#limits). |
+
+To leave a turn instead, call `discardTurn({ harness, sessionId, turnId })`.
+
+## A Parked Turn That Was Being Continued
+
+A restart can also cut off a turn that
+[waited for a person](/docs/harness/v0.1.0-alpha/build-agents/asking-a-person) and
+was going on after the answer. `unfinishedTurns` lists it like any other. If your
+app puts the queued turn back on its queue instead, `resumeParked` goes on from the
+progress it had. With a `sessionLog`, `resumeParked` replays the log instead, and
+runs a call that never finished again with the same `toolCallId`.
+
+## What Is Saved, And Where
+
+`localHost` keeps the progress in `turn-journals/` in its data dir: the
+conversation the turn started with, each model answer and each tool result. It is
+private data of your host. It holds the conversation also when your
+[trace settings](/docs/harness/v0.1.0-alpha/foundations/tracing) hide it, and none
+of it goes into events, logs or error messages. It is removed when the turn ends,
+in whatever way.
+
+Edits in memory and in [Persistent Dirs](/docs/harness/v0.1.0-alpha/foundations/persistent-dirs)
+that a turn made and had not committed yet are saved with it, so they aren't lost.
+
+A turn writes one small file before each model step, one for the answer, one before
+each tool that isn't marked `read` and one for each tool result. If a write fails,
+the turn stops with a `HarnessPersistenceError` instead of going on unsaved.
+
+The host's `durable.turnJournal` does the saving. A host built with
+`createDurableOrchestrationServices({ rootDir, store })` has it on whatever its
+store is, as `virtualHost({ store })` does. The progress is as durable as that store.
+
+## The Trace
+
+A `harness.turn.continued` event says where the turn went on:
+
+| Metadata | Meaning |
+| --- | --- |
+| `step` | The model step it went on with, from 1. |
+| `continuation` | How many times the turn was continued so far. |
+| `reusedCalls` | Tool calls whose saved results were used. |
+| `repeatedCalls` | `repeatable` calls that ran again. |
+| `unknownCalls` | Calls that may or may not have taken effect. |
+
+A model call that the restart cut off ends as `harness.model.failed` with the error
+name `ModelCallInterrupted`.
+
+## Limits
+
+- Continue a session's unfinished turn before you run a new message in it. The new
+  turn would not know what the unfinished one did.
+- If your app aborts its turns when it shuts down, they end as cancelled and there is
+  nothing left to continue. Let the process stop without that.
+- Steps, tool calls and cost that were spent stay spent. With
+  `turnLimits.accounting: "logical-turn"` the model call that was cut off counts as a
+  step. With a cost limit it counts for the most it could have cost, and a call without
+  a known maximum stops the turn. `deadlineMs` starts again.
+- `/tmp`, and commands that ran in the background, may be gone.
+- Turns of a version with approved code (code hooks), and on a host of your own whose
+  Persistent Dirs can be written but don't report their changes, aren't saved.
+- A provider bills a model call that was cut off, and the one that takes its place.
+
+## See Also
+
+- [generateHarness](/docs/harness/v0.1.0-alpha/reference/generate-harness#continueturn) and
+  [streamHarness](/docs/harness/v0.1.0-alpha/reference/stream-harness#continueturn): the `continueTurn` option.
+- [Tools](/docs/harness/v0.1.0-alpha/build-agents/tools#declare-tool-effects): `withEffect` and `repeatable`.
+- [Execution Environments](/docs/harness/v0.1.0-alpha/runtime/execution-environments): a session log, to
+  run a turn again in another process from its events alone.

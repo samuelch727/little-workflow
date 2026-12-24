@@ -89,6 +89,76 @@ async function harnessWith(onEvent: Parameters<typeof createHarness>[0]["onEvent
 }
 
 describe("harnessTracer", () => {
+  it("records one advisory span per progress check without changing the turn's reply or status", async () => {
+    const { event, fake } = recordLiveSpans();
+    const type = "harness.progress_check.completed";
+    const timestamp = "2026-11-18T00:00:04.000Z";
+    const endTime = "2026-11-18T00:00:05.000Z";
+    const check = {
+      trigger: "schedule", lookedAtStep: 30, appliedAtStep: null, decision: "continue",
+      durationMs: 1200, model: "fixture-model", usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 4, modelCalls: 1 },
+      input: "fixture-raw-check-input", output: "fixture-raw-check-output",
+    };
+    await event("harness.session.started");
+    await event("harness.model.responded", { text: "The synthetic worker reply." });
+    await event(type, { ...check, status: "answered", decision: "steer", appliedAtStep: 31,
+      reason: "The fixture can continue.", note: "Look at the next label." }, { occurrenceId: "check-answered", timestamp });
+    await event(type, { ...check, status: "failed", error: { message: "fixture-raw-check-error" } }, { occurrenceId: "check-failed", timestamp });
+    const skipped = { ...check, status: "skipped", reason: "logical-turn-cost-cap" };
+    await event(type, skipped, { occurrenceId: "check-skipped", timestamp });
+    await event(type, skipped, { occurrenceId: "check-skipped", timestamp });
+    await event("harness.session.completed", {}, { timestamp: endTime });
+
+    const spans = [...fake.spans.values()];
+    expect(spans.filter(span => span.name === "Progress check")).toEqual([
+      {
+        id: "progress-check:turn-1:check-answered", traceId: liveTraceId, parentId: "turn",
+        name: "Progress check", type: "llm", status: "ok", model: "fixture-model",
+        startTime: "2026-11-18T00:00:02.800Z", endTime: timestamp,
+        usage: { inputTokens: 8, outputTokens: 3, cacheReadTokens: 4 },
+        attributes: { progressCheck: { trigger: "schedule", lookedAtStep: 30, appliedAtStep: 31, status: "answered",
+          decision: "steer", reason: "The fixture can continue.", note: "Look at the next label." } },
+      },
+      {
+        id: "progress-check:turn-1:check-failed", traceId: liveTraceId, parentId: "turn",
+        name: "Progress check", type: "llm", status: "ok", model: "fixture-model",
+        startTime: "2026-11-18T00:00:02.800Z", endTime: timestamp,
+        usage: { inputTokens: 8, outputTokens: 3, cacheReadTokens: 4 },
+        attributes: { progressCheck: { trigger: "schedule", lookedAtStep: 30, appliedAtStep: null, status: "failed", decision: "continue" } },
+      },
+      {
+        id: "progress-check:turn-1:check-skipped", traceId: liveTraceId, parentId: "turn",
+        name: "Progress check", type: "event", status: "ok", model: "fixture-model",
+        startTime: "2026-11-18T00:00:02.800Z", endTime: timestamp,
+        attributes: { progressCheck: { trigger: "schedule", lookedAtStep: 30, appliedAtStep: null, status: "skipped",
+          decision: "continue", reason: "logical-turn-cost-cap" } },
+      },
+    ]);
+    expect(spans.find(span => span.id === "turn")).toMatchObject({ output: "The synthetic worker reply.", status: "ok" });
+    expect(JSON.stringify(fake.ingestBatches)).not.toContain("fixture-raw-check-");
+  });
+
+  it("omits progress decision text when trace content capture is off", async () => {
+    const { event, fake } = recordLiveSpans({ captureContent: false });
+    await event("harness.session.started");
+    await event("harness.progress_check.completed", {
+      trigger: "repeat", lookedAtStep: 4, appliedAtStep: null,
+      status: "answered", decision: "continue", durationMs: 0, model: "fixture-model",
+      usage: { inputTokens: 7, outputTokens: 1 }, reason: "fixture-decision-reason", note: "fixture-decision-note",
+    }, { occurrenceId: "check" });
+    const span = [...fake.spans.values()].find(span => span.name === "Progress check");
+    expect(span).toMatchObject({ type: "llm", usage: { inputTokens: 7, outputTokens: 1 },
+      attributes: { progressCheck: { trigger: "repeat", lookedAtStep: 4, status: "answered", decision: "continue" } } });
+    await event("harness.progress_check.completed", {
+      trigger: "schedule", lookedAtStep: 30, appliedAtStep: null, status: "skipped", decision: "continue",
+      durationMs: 0, reason: "logical-turn-cost-cap", note: "fixture-decision-note",
+    }, { occurrenceId: "skipped" });
+    expect([...fake.spans.values()].find(item => item.id === "progress-check:turn-1:skipped")).toMatchObject({
+      type: "event", attributes: { progressCheck: { reason: "logical-turn-cost-cap" } },
+    });
+    expect(JSON.stringify(fake.ingestBatches)).not.toContain("fixture-decision-");
+  });
+
   it("upserts one outcome-only refresh span per occurrence on an open turn", async () => {
     const { event, fake } = recordLiveSpans({ captureContent: false });
     const type = "harness.params.refresh";

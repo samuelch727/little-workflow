@@ -557,12 +557,45 @@ function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
     case "harness.session.completed":
     case "harness.session.failed":
       return sessionMetadataSchema;
+    case "harness.turn.continued":
+      return z.object({
+        step: z.number().int().positive(),
+        continuation: z.number().int().positive(),
+        reusedCalls: z.number().int().nonnegative(),
+        repeatedCalls: z.number().int().nonnegative(),
+        unknownCalls: z.number().int().nonnegative(),
+      }).strict();
     case "harness.model.called":
       return modelRequestedMetadataSchema.or(protectedModelRequestedMetadataSchema);
     case "harness.model.responded":
       return modelRespondedMetadataSchema.or(protectedModelRespondedMetadataSchema);
     case "harness.model.failed":
       return modelFailedMetadataSchema;
+    case "harness.progress_check.completed":
+      return z.object({
+        lookedAtStep: z.number().int().positive(),
+        appliedAtStep: z.number().int().positive().nullable(),
+        trigger: z.enum(["schedule", "repeat"]),
+        status: z.enum(["answered", "failed", "cancelled", "skipped"]),
+        decision: z.enum(["continue", "steer", "stop"]),
+        reason: z.string().optional(),
+        note: z.string().optional(),
+        model: z.string().nullable(),
+        usage: z.object({
+          inputTokens: z.number().int().nonnegative(),
+          outputTokens: z.number().int().nonnegative(),
+          inputTokenDetails: z.object({
+            noCacheTokens: z.number().int().nonnegative(),
+            cacheReadTokens: z.number().int().nonnegative(),
+            cacheWriteTokens: z.number().int().nonnegative(),
+          }).strict().optional(),
+          outputTokenDetails: z.object({ reasoningTokens: z.number().int().nonnegative() }).strict().optional(),
+          modelCalls: z.number().int().nonnegative(),
+          toolCalls: z.number().int().nonnegative(),
+        }).strict(),
+        costUsd: z.number().nonnegative().nullable(),
+        durationMs: z.number().nonnegative(),
+      }).strict();
     case "harness.tool_call.started":
       return toolStartedMetadataSchema;
     case "harness.tool_call.succeeded":

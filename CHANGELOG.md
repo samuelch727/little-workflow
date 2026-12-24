@@ -117,6 +117,47 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.15] - 2026-12-24
+
+### LittleDB client
+
+- `db.memory.manage({ by })` lets your server build its own memory page: it lists
+  layers and their copies, reads, saves and removes notes, and reads one person's
+  own notes. The project key needs the new `memory` permission, which opens every
+  layer and comes with no other permission. It needs a LittleDB that offers it.
+
+### LittleDB CLI
+
+- `traces rerun` sends a past run's message to its agent again with changed
+  instructions, model or reasoning, and prints both answers. It needs a LittleDB
+  with "Try a change".
+- `model-watch request-details`, `request-import` and `request-reassess` ask the
+  owner in the browser to show model watch, add a catalog event or assess events.
+  They need a LittleDB that offers model watch to your project.
+- `alerts` shows which project alerts are sent and where, adds, tests and removes
+  destinations, and turns each alert on or off. It needs a LittleDB that lets a
+  terminal sign-in manage alerts.
+- `traces compare` lines up a try or an experiment run with the run it answers.
+- `deploy` sends the package files that the build used, so LittleDB can test a
+  changed file of the agent without installing anything. When LittleDB's change to
+  the code is live, `deploy` says what became of it, and `--exact` serves exactly
+  what you deployed. It needs a LittleDB whose reviewer can change an agent's code.
+- `pull` also brings the files that LittleDB changed in the live version.
+- `access show`, `access allow` and `access remove` decide which new sites, MCP
+  servers or machine LittleDB's changed code may use.
+- `littledb api` says to use the browser when LittleDB refuses a saved terminal
+  sign-in for an action only a person may take there.
+
+### Little Harness
+
+- A turn that a deploy or a crash cut off can go on from its last finished step, on `localHost` and any host with durable services. `unfinishedTurns({ harness })` lists such turns, `generateHarness` and `streamHarness` take `continueTurn: turnId`, and `discardTurn` forgets one. Finished steps and tool calls don't run again. An unfinished tool runs again only when it is marked `read` or with the new `repeatable(tool)`; for any other one the model reads that it may or may not have taken effect. The new event is `harness.turn.continued`, the new error `HarnessTurnNotContinuableError`. Guide: [Continuing After A Restart](apps/little-workflow-doc/content/docs/harness/v0.1.0-alpha/build-agents/continuing-after-a-restart.mdx).
+- `resumeParked` without a session log goes on from the progress of a continuation that a restart cut off, instead of starting it over.
+- A lock in the data dir that a dead process left is taken over at once also when the restarted process has the same pid, as in a container, and only by one process at a time.
+- Inline turns can opt into a progress check. A check can let the run continue, leave a hint, or ask it to write a closing reply.
+- Logical turns with a cost ceiling wait for bounded progress checks. An unknown cost keeps its reservation across restarts and disables later checks. Snapshots can opt in through the explicit step policy without changing existing pins.
+- **Breaking:** Inline turns at a per-run `turnLimits.maxSteps` or `workflowBudgets.maxModelSteps` of 2 or more use the last allowed model call for a closing reply and return `stopReason: "step-limit"`. Logical turns do the same when the ledger shows exactly one attempt left before the step.
+- Inbox messages are inserted once at their arrival point, including in conversations saved for resumption.
+
 ## [0.2.0-alpha.14] - 2026-12-23
 
 ### Little Harness

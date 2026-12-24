@@ -10,15 +10,13 @@ import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { HarnessMcpConfig, HarnessWorkflow } from "@little-stack/harness";
-import type { ToolSet } from "ai";
 import * as esbuild from "esbuild";
-import { declaredShapes, type HarnessShapeSource } from "../../output-shape.js";
-import type { ShapeSides } from "../../contract.js";
-import { manifestMcpDiagnostic, parseManifestMcp, parseSandboxSpec, type AgentManifest, type JsonSchema, type ManifestMcpServer, type ManifestTool, type SandboxSpec, type ScheduleSpec } from "../protocol.js";
-import { agentEntry, assertNoCheckInputs, compileAgentBundle } from "./compiler.js";
+import { parseSandboxSpec, type AgentManifest, type ScheduleSpec } from "../protocol.js";
+import { assertNoCheckInputs, compileAgentBundle } from "./compiler.js";
+import { declaration, describeAgent, scheduleSpec, type AgentDefinition, type AgentDescription } from "./describe.js";
+import { AGENT_ENTRY_FILES, buildFromPack, discoverAgent, discoveredEntry, isSource, stem, type FolderFiles, type PackagePack } from "./pack.js";
 import { checkDirectoryName, privateSourceName } from "../source.js";
 import { compilerInputs, packageInputs, resolutionInputs, TraversalInputs } from "./provenance.js";
 
@@ -37,34 +35,28 @@ export type BundleResult = {
   readonly searchPaths: readonly string[];
   /** Whether the available metadata could be inspected; never a complete native read set. */
   readonly provenanceInspected: boolean;
+  /** What LittleDB needs next to these source files to build the folder again. Undefined when that
+   * wouldn't give this bundle. */
+  packages(source: FolderFiles): Promise<PackagePack | undefined>;
 };
 
-const SOURCE = /\.(ts|mts|js|mjs)$/;
 export { IGNORED_DIRS } from "../source.js";
-export const AGENT_ENTRY_FILES = ["agent.ts", "agent.mts", "agent.js", "agent.mjs"] as const;
-const MAX_SKILL_BYTES = 2_000_000;
+export { AGENT_ENTRY_FILES, type FolderFiles, type PackagePack } from "./pack.js";
 
 export async function bundleAgent(folder: string, options: { name?: string | undefined } = {}): Promise<BundleResult> {
   const dir = resolve(folder);
-  const agentFile = AGENT_ENTRY_FILES.map((file) => join(dir, file)).find((file) => existsSync(file));
-  if (agentFile === undefined) throw new Error(`${dir} is not an agent folder: it has no agent.ts.`);
   const warnings: string[] = [];
-
-  const tools = await sourceFiles(join(dir, "tools"));
-  const workflows = await sourceFiles(join(dir, "workflows"));
-  const schedules = await sourceFiles(join(dir, "schedules"));
-  const triggerFiles = await sourceFiles(join(dir, "triggers"));
-  const triggers = triggerFiles.length === 0 ? [] : await loadDeveloperTriggers(dir);
-  const skills = await discoverSkills(join(dir, "skills"), warnings);
-  const { entry, instructions } = await agentEntry({
-    agent: agentFile,
-    tools: tools.map((file) => ({ name: stem(file), file })),
-    workflows,
-    schedules: schedules.map((file) => ({ name: stem(file), file })),
-    ...(triggers.length === 0 ? {} : { triggers: Object.fromEntries(triggers.map(({ files: _files, ...trigger }) => [trigger.spec.id, trigger])) }),
-    skills: skills.map(({ name, module, files }) => module === undefined ? { name, files: files ?? {} } : { name, module }),
-    instructions: join(dir, "instructions.md"),
-  }, readText);
+  const found = await discoverAgent(await folderPaths(dir), async (path) => (await readFile(join(dir, path)).catch(() => undefined))?.toString("utf8"), warnings);
+  if (found === undefined) throw new Error(`${dir} is not an agent folder: it has no agent.ts.`);
+  const at = (path: string) => join(dir, path);
+  const agentFile = at(found.agent);
+  const workflows = found.workflows;
+  const schedules = found.schedules.map(at);
+  const skills = found.skills;
+  const triggers = (await sourceFiles(dir, "triggers")).length === 0 ? [] : await loadDeveloperTriggers(dir);
+  const triggerEntries = triggers.length === 0 ? undefined
+    : Object.fromEntries(triggers.map(({ files: _files, ...trigger }) => [trigger.spec.id, trigger]));
+  const { entry, instructions } = await discoveredEntry(found, at, triggerEntries, (path) => readFile(join(dir, path), "utf8").catch(() => undefined));
   const built = await compileAgentBundle(esbuild, entry, dir).catch((error: unknown) => {
     throw new Error(`Building ${basename(dir)} failed:\n${formatEsbuildError(error)}`);
   });
@@ -98,13 +90,70 @@ export async function bundleAgent(folder: string, options: { name?: string | und
     ...(inspected.managed ? { managed: true } : {}),
     ...(inspected.managedKnowledge ? { managedKnowledge: true } : {}),
     ...(inspected.sandbox === undefined ? {} : { sandbox: inspected.sandbox }),
+    ...(inspected.network === undefined ? {} : { network: inspected.network }),
+    ...(inspected.triggerApproval === undefined ? {} : { triggerApproval: inspected.triggerApproval }),
     sdk: { harness: packageVersion(dir, "@little-stack/harness"), ai: packageVersion(dir, "ai") },
     files: await hashFolder(dir),
   };
   const inputs = [...new Set([...codeInputs, ...textInputs, ...compiler.inputs, ...packages.inputs].map((file) => realpathSync(file)))];
   const provenanceInspected = resolution.complete && compiler.complete;
   if (!provenanceInspected) warnings.push("Could not inspect available resolution metadata for Git provenance.");
-  return { name: options.name ?? basename(dir).toLowerCase(), bundle, manifest, warnings, inputs, traversals, searchPaths, provenanceInspected };
+  return { name: options.name ?? basename(dir).toLowerCase(), bundle, manifest, warnings, inputs, traversals, searchPaths, provenanceInspected,
+    async packages(source) {
+      const pack = await packageFiles(graphDir, built.metafile!, resolution.pure, source, triggerEntries);
+      const again = await buildFromPack(esbuild, source, pack).catch(() => undefined);
+      return again?.bundle === bundle ? pack : undefined;
+    },
+  };
+}
+
+/** The part of a build that isn't the folder's own source. */
+async function packageFiles(dir: string, metafile: esbuild.Metafile, pure: ReadonlySet<string>, source: FolderFiles, triggers: PackagePack["triggers"]): Promise<PackagePack> {
+  const files: Record<string, string> = {};
+  const imports: Record<string, Record<string, string>> = {};
+  const names: Record<string, string> = {};
+  const modules: string[] = [];
+  const types = new Map<string, boolean>();
+  const isModule = async (folder: string): Promise<boolean> => {
+    const known = types.get(folder);
+    if (known !== undefined) return known;
+    const manifest = await readFile(join(folder, "package.json"), "utf8").catch(() => undefined);
+    const parent = dirname(folder);
+    let module = false;
+    if (manifest !== undefined) {
+      try { module = (JSON.parse(manifest) as { type?: unknown }).type === "module"; } catch { /* esbuild ignores it too */ }
+    } else if (parent !== folder) module = await isModule(parent);
+    types.set(folder, module);
+    return module;
+  };
+  for (const [path, input] of Object.entries(metafile.inputs)) {
+    const file = resolve(dir, path);
+    const own = Object.hasOwn(source, path);
+    if (!own && !existsSync(file)) continue; // The entry, and the stubs that the compiler makes.
+    const edges = input.imports.filter((edge) => !edge.external && edge.original !== undefined);
+    if (own) {
+      for (const edge of edges) if (!/^\.{0,2}(\/|$)/.test(edge.original!)) names[edge.original!] = edge.path;
+      continue;
+    }
+    files[path] = await readFile(file, "utf8");
+    imports[path] = Object.fromEntries(edges.map((edge) => [`${edge.kind}:${edge.original!}`, edge.path]));
+    if (await isModule(dirname(file))) modules.push(path);
+  }
+  return { format: 1, files, imports, names, modules, pure: Object.keys(files).filter((path) => pure.has(path)),
+    module: await isModule(dir), ...(triggers === undefined ? {} : { triggers }) };
+}
+
+/** The paths that decide what the folder holds. Links to files count, as they do for Node. */
+async function folderPaths(dir: string): Promise<string[]> {
+  const paths = (await readdir(dir).catch(() => [] as string[])).filter((name) => (AGENT_ENTRY_FILES as readonly string[]).includes(name));
+  for (const folder of ["tools", "workflows", "schedules"]) paths.push(...(await sourceFiles(dir, folder)));
+  const skills = await readdir(join(dir, "skills"), { withFileTypes: true }).catch(() => []);
+  for (const skill of skills.filter((entry) => entry.isDirectory())) {
+    const folder = join(dir, "skills", skill.name);
+    for (const file of [...await walk(folder), ...(await readdir(folder)).filter((name) => /^(SKILL\.md|skill\.m?[tj]s)$/.test(name)).map((name) => join(folder, name))])
+      paths.push(relative(dir, file).split(sep).join("/"));
+  }
+  return paths;
 }
 
 async function loadDeveloperTriggers(dir: string) {
@@ -125,7 +174,7 @@ async function inspectFolder(
   entry: string,
   scheduleFiles: readonly string[],
   warnings: string[],
-): Promise<{ tools: ManifestTool[]; managed: boolean; managedKnowledge?: boolean; sandbox: SandboxSpec | undefined; schedules: ScheduleSpec[]; mcp?: readonly ManifestMcpServer[]; shapes?: AgentManifest["shapes"] }> {
+): Promise<AgentDescription & { schedules: ScheduleSpec[] }> {
   // Timer errors must refuse deployment even when the agent cannot load to describe its tools.
   const schedules = await inspectSchedules(dir, scheduleFiles);
   const scratch = await mkdtemp(join(tmpdir(), "little-agent-"));
@@ -144,78 +193,27 @@ async function inspectFolder(
     // Write next to the folder so its bare imports resolve from its node_modules.
     const file = join(dir, `.little-agent-inspect-${randomUUID()}.mjs`);
     await writeFile(file, built.outputFiles[0]!.text);
-    let definition: { default: {
-      harness: { config?: HarnessShapeSource["config"] & { tools?: Record<string, unknown>; mcp?: HarnessMcpConfig; workflows?: readonly HarnessWorkflow[] } };
-      tools: Record<string, unknown>;
-      workflows: readonly HarnessWorkflow[];
-      managed?: unknown;
-      sandbox?: unknown;
-    } };
+    let definition: { default: AgentDefinition };
     try {
       definition = await import(pathToFileURL(file).href);
     } finally {
       await rm(file, { force: true });
     }
-    const all = { ...definition.default.tools, ...(definition.default.harness?.config?.tools ?? {}) };
-    if (definition.default.harness?.config === undefined) throw new Error("agent.ts must default-export createHarness(...).");
-    const managed = definition.default.managed as { bootstrap?: unknown; resolveOnly?: unknown; knowledge?: unknown } | null | undefined;
-    if (managed !== undefined) {
-      const bootstrap = managed?.bootstrap;
-      if (bootstrap === null || typeof bootstrap !== "object" || Array.isArray(bootstrap)) {
-        throw new Error("agent.ts's `managed` export must be { bootstrap: { ... } }: the settings LittleDB starts from.");
-      }
-    }
-    const sandbox = sandboxSpec(definition.default.sandbox);
-    const mcp = inspectMcp(definition.default.harness.config.mcp, warnings);
     const requireFromFolder = createRequire(join(dir, "package.json"));
     const { asSchema } = (await import(pathToFileURL(requireFromFolder.resolve("ai")).href)) as typeof import("ai");
-    const toolEffect = await folderToolEffect(requireFromFolder);
-    const config = definition.default.harness.config;
-    const harness = await declaredShapes({ config });
-    const workflowShapes: Record<string, ShapeSides> = Object.create(null);
-    const loadWorkflow: () => Promise<typeof import("@little-stack/workflow/internals")> = () =>
-      import(pathToFileURL(requireFromFolder.resolve("@little-stack/workflow/internals")).href);
-    for (const workflow of [...(config.workflows ?? []), ...definition.default.workflows]) {
-      if (workflow.shapeDefinition === undefined) continue;
-      try {
-        const sides = (await declaredShapes(workflow.shapeDefinition, loadWorkflow)).workflow;
-        if (sides !== undefined) workflowShapes[workflow.id] = sides;
-      } catch {
-        warnings.push(`Could not read ${workflow.id}'s input and output shapes.`);
-      }
-    }
-    const shapes = {
-      ...(Object.keys(harness).length === 0 ? {} : { harness }),
-      ...(Object.keys(workflowShapes).length === 0 ? {} : { workflows: workflowShapes }),
-    };
-    const out: ManifestTool[] = [];
-    for (const [name, value] of Object.entries(all)) {
-      const tool = value as { description?: string; inputSchema?: unknown; execute?: unknown };
-      let inputSchema: JsonSchema | undefined;
-      try {
-        inputSchema = tool.inputSchema === undefined ? undefined : ((await asSchema(tool.inputSchema as never).jsonSchema) as JsonSchema);
-      } catch {
-        warnings.push(`Could not read ${name}'s input schema.`);
-      }
-      const effect = toolEffect?.(all as ToolSet, name);
-      out.push({
-        name,
-        kind: typeof tool.execute === "function" ? "server" : "client",
-        ...(tool.description === undefined ? {} : { description: tool.description }),
-        ...(inputSchema === undefined ? {} : { inputSchema }),
-        ...(effect === "read" || effect === "write" ? { effect } : {}),
-      });
-    }
-    return {
-      tools: out, managed: managed !== undefined, managedKnowledge: managed?.resolveOnly === true && managed.knowledge === true,
-      sandbox, schedules, ...(mcp === undefined ? {} : { mcp }),
-      ...(Object.keys(shapes).length === 0 ? {} : { shapes }),
-    };
+    const described = await describeAgent(definition.default, {
+      asSchema, toolEffect: await folderToolEffect(requireFromFolder),
+      workflow: () => import(pathToFileURL(requireFromFolder.resolve("@little-stack/workflow/internals")).href),
+    }, warnings);
+    return { ...described, schedules };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("agent.ts")) throw error;
     warnings.push(`Could not load the folder to list its tools: ${error instanceof Error ? error.message : String(error)}`);
     // Still say whether it has managed settings, so its experiments run, and which container it asks for.
     const source = await readFile(agentFile, "utf8").catch(() => "");
+    if (/export\s+(const|let|var)\s+network\b/.test(source)) {
+      throw new Error(`agent.ts's \`network\` export needs the folder to load: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const declared = /export\s+(const|let|var)\s+sandbox\b/.test(source);
     if (declared && /\b(hosts|internet)\s*:/.test(source)) {
       // Guessing the network rules from the source could lock out a host the agent needs.
@@ -223,9 +221,9 @@ async function inspectFolder(
     }
     const instanceType = /instanceType\s*:\s*["']([\w-]+)["']/.exec(source)?.[1];
     const sandbox = declared
-      ? sandboxSpec({ ...(instanceType === undefined ? {} : { instanceType }), ...(/snapshots\s*:\s*true\b/.test(source) ? { snapshots: true } : {}) })
+      ? declaration("sandbox", { ...(instanceType === undefined ? {} : { instanceType }), ...(/snapshots\s*:\s*true\b/.test(source) ? { snapshots: true } : {}) }, parseSandboxSpec)
       : undefined;
-    return { tools: [], managed: /export\s+(const|let|var)\s+managed\b/.test(source), sandbox, schedules };
+    return { tools: [], ...(/export\s+(const|let|var)\s+managed\b/.test(source) ? { managed: true } : {}), ...(sandbox === undefined ? {} : { sandbox }), schedules };
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -244,33 +242,6 @@ async function folderToolEffect(requireFromFolder: NodeJS.Require): Promise<type
   return toolEffect;
 }
 
-function inspectMcp(config: HarnessMcpConfig | undefined, warnings: string[]): readonly ManifestMcpServer[] | undefined {
-  if (config === undefined) return undefined;
-  try {
-    const servers = config.servers.flatMap((server) => {
-      const transport = server.transport;
-      if (transport.type === "stdio") {
-        warnings.push("stdio MCP servers do not run in a managed agent.");
-        return [];
-      }
-      const auth = server.auth;
-      const manifestAuth: ManifestMcpServer["auth"] = auth === undefined ? { mode: "none" }
-        : "user" in auth ? { mode: "user", ...(auth.scopes === undefined ? {} : { scopes: auth.scopes }) }
-        : "param" in auth ? ("bearer" in auth.param
-          ? { mode: "param", header: "authorization", scheme: "bearer", name: auth.param.bearer }
-          : { mode: "param", header: auth.param.header, name: auth.param.name })
-        : "bearer" in auth.agent ? { mode: "agent", header: "authorization", scheme: "bearer", secret: auth.agent.bearer }
-        : { mode: "agent", header: auth.agent.header, secret: auth.agent.secret };
-      return [{ id: server.id, description: server.description, transport: transport.type, url: transport.url, auth: manifestAuth }];
-    });
-    return parseManifestMcp(servers);
-  } catch (error) {
-    const diagnostic = manifestMcpDiagnostic(error);
-    if (diagnostic !== undefined) throw new Error(`agent.ts's \`mcp\` config: ${diagnostic}`);
-    throw new Error("agent.ts's `mcp` config must declare valid MCP servers, HTTP or SSE URLs, and sign-in modes.");
-  }
-}
-
 /** Load each module separately so an import-time validation error names the schedule file. */
 async function inspectSchedules(dir: string, files: readonly string[]): Promise<ScheduleSpec[]> {
   if (files.length === 0) return [];
@@ -284,20 +255,12 @@ async function inspectSchedules(dir: string, files: readonly string[]): Promise<
     const id = stem(source);
     const output = join(dir, `.little-agent-inspect-${randomUUID()}.mjs`);
     try {
-      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)) throw new Error("Schedule file names must be 1-64 letters, digits, '-' or '_', starting with a letter or digit.");
       if (seen.has(id)) throw new Error(`Schedule id ${JSON.stringify(id)} is defined by more than one file.`);
       seen.add(id);
       const built = await esbuild.build({ entryPoints: [source], bundle: true, format: "esm", platform: "node", target: "node22", packages: "external", write: false, logLevel: "silent" });
       await writeFile(output, built.outputFiles[0]!.text);
       const loaded = (await import(pathToFileURL(output).href)) as { default?: unknown };
-      if (!isHarnessSchedule(loaded.default)) throw new Error("A schedule file must default-export defineSchedule({ ... }).");
-      // Check again in case a module modified the object after defineSchedule returned it.
-      const schedule = defineSchedule(loaded.default);
-      if (schedule.session.length > 200 || schedule.session.includes("\0")) throw new Error("A schedule's session must be 1-200 characters without NUL.");
-      if (typeof schedule.catchUp !== "boolean") throw new Error("A schedule's catchUp must be true or false.");
-      if (schedule.description !== undefined && typeof schedule.description !== "string") throw new Error("A schedule's description must be text.");
-      if (schedule.type !== undefined) throw new Error("Input Type schedules aren't supported on managed agents yet.");
-      specs.push({ id, cron: schedule.cron, timezone: schedule.timezone, session: schedule.session, catchUp: schedule.catchUp, kind: "prompt", ...(schedule.description === undefined ? {} : { description: schedule.description }) });
+      specs.push(scheduleSpec(id, loaded.default, { isHarnessSchedule, defineSchedule }));
     } catch (error) {
       throw new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -307,54 +270,9 @@ async function inspectSchedules(dir: string, files: readonly string[]): Promise<
   return specs;
 }
 
-/** `agent.ts`'s `sandbox` export, checked and in manifest form (see {@link parseSandboxSpec}). */
-function sandboxSpec(value: unknown): SandboxSpec | undefined {
-  if (value === undefined) return undefined;
-  try {
-    return parseSandboxSpec(value);
-  } catch (error) {
-    throw new Error(`agent.ts's \`sandbox\` export: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-type DiscoveredSkill = { name: string; module?: string; files?: Record<string, string> };
-
-async function discoverSkills(skillsDir: string, warnings: string[]): Promise<DiscoveredSkill[]> {
-  const entries = await readdir(skillsDir, { withFileTypes: true }).catch(() => []);
-  const skills: DiscoveredSkill[] = [];
-  for (const entry of entries.filter((e) => e.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
-    const dir = join(skillsDir, entry.name);
-    const module = ["skill.ts", "skill.mts", "skill.js", "skill.mjs"].map((file) => join(dir, file)).find((file) => existsSync(file));
-    if (module !== undefined) {
-      skills.push({ name: entry.name, module });
-      continue;
-    }
-    if (!existsSync(join(dir, "SKILL.md"))) continue;
-    const files: Record<string, string> = {};
-    let bytes = 0;
-    for (const file of await walk(dir)) {
-      const content = await readFile(file);
-      bytes += content.length;
-      if (bytes > MAX_SKILL_BYTES) {
-        warnings.push(`Skill ${entry.name} is over 2 MB; the rest of its files were left out.`);
-        break;
-      }
-      // Skills are text; anything that is not UTF-8 is left out.
-      const text = content.toString("utf8");
-      if (text.includes("�")) continue;
-      files[relative(dir, file).split(sep).join("/")] = text;
-    }
-    skills.push({ name: entry.name, files });
-  }
-  return skills;
-}
-
-async function sourceFiles(dir: string): Promise<string[]> {
-  const entries = await readdir(dir).catch(() => [] as string[]);
-  return entries
-    .filter((entry) => SOURCE.test(entry) && !/\.(test|spec)\.[^.]+$/.test(entry) && !entry.endsWith(".d.ts"))
-    .sort()
-    .map((entry) => join(dir, entry));
+async function sourceFiles(dir: string, folder: string): Promise<string[]> {
+  const entries = await readdir(join(dir, folder)).catch(() => [] as string[]);
+  return entries.map((entry) => `${folder}/${entry}`).filter(isSource).sort();
 }
 
 async function walk(dir: string, excludeChecks = false): Promise<string[]> {
@@ -394,10 +312,6 @@ function packageVersion(dir: string, name: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-function stem(file: string): string {
-  return basename(file).replace(SOURCE, "");
 }
 
 function formatEsbuildError(error: unknown): string {

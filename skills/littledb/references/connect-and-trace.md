@@ -84,6 +84,11 @@ and a host callback that resolves current attachment keys. It accepts online,
 read-only views only. The runtime rechecks grants and matches the original
 memory revision receipt on continuation. These keys and receipts stay outside
 the execution pins.
+For a memory page in the person's own app, call `db.memory.manage({ by })` on the
+server with a key that has the `memory` permission: `layers`, `layer`, `notes`,
+`personNotes`, `saveNote` (shared layers) and `removeNote`. The key opens every
+person's notes, so check on the server who may see and change what, and pass
+`user` to `removeNote` when people remove their own.
 Failed attached loads and stores report a `LittleDBError` through `onError` with
 the HTTP `status` when available and a bounded `code`.
 LittleDB sends newest-change-first note order when supported. `maxIndexBytes`

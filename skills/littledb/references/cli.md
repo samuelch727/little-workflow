@@ -81,7 +81,7 @@ Use the saved login at its original origin. Check `whoami` before a requested ch
 | `projects show [--project <slug>]` | Project identity and role. |
 | `projects members [--project <slug>]` | Organization membership counts by role, without personal details. |
 | `keys list` | Organization key metadata only. Requires an owner or admin terminal sign-in. Keep key creation and revocation in the app. |
-| `audit [--project <slug>] [--limit <n>] [--cursor <cursor>]` | Admin audit summaries for the organization by default. Explicitly select a project for its history. Repeat the same scope with the returned next cursor. Limit 1–100, default 50. |
+| `audit [--project <slug>] [--about <group>] [--since <time>] [--limit <n>] [--cursor <cursor>]` | Admin audit summaries for the organization by default. Explicitly select a project for its history. `--about` accepts `anything`, `agents`, `versions`, `proposals`, `issues`, `evals`, `memory`, `models`, `keys`, `settings`, `deleted` or `reads`. Filters apply to each page of redacted results. `--since 7d` starts at UTC midnight seven days ago. Use a fixed date such as `--since 2026-12-01` to keep paging after that cutoff would change. Repeat the same scope and filters with the returned next cursor. Limit 1–100, default 50. |
 | `spend --by-day [--project <slug>] [--from YYYY-MM-DD] [--to YYYY-MM-DD]` | Project spend for inclusive UTC days, defaulting to the past 30 days. |
 | `workflows graph <slug> <branch> --version <id> [--project <slug>]` | Topology for one exact branch version. |
 | `model-connections list [--org \| --project <slug>]` | Connection status and stored model IDs for the selected project or saved organization. |
@@ -132,6 +132,8 @@ the person who authorized that sign-in can decide.
   Use a share from 0.01 through 0.9.
 - `littledb guardrails request-edit <id> <json>` requests an owner review of
   a loosening edit. `guardrails request-remove <id>` requests removal.
+- `littledb guardrails unlock <path> [--subject <ref>]` requests an owner review to unlock one part of an agent.
+  Use the exact path that was locked.
 - `littledb settings request-outcomes <json|null>` requests replacement or clearing
   of the project's definitions. `settings request-reviewer-format-3 <on|off>`
   requests an owner review on a cell that offers format 3.
@@ -153,10 +155,11 @@ Denial, failure and expiry exit unsuccessfully. Some selected changes can have
 been saved before a batch failed. On uncertainty, check the changes or score settlement and never
 resubmit automatically.
 
-Use `littledb workflows --help` for workflows made in LittleDB. Use a management
-key with `manage` access and a project selection, or set `LITTLEDB_API_KEY` to a
-key with `write` access to its own project. Edit also needs `read` access to
-look up the live version.
+Use `littledb workflows --help` for workflows made in LittleDB. A saved terminal
+sign-in works, as does a management key with `manage` access and a project
+selection, or `LITTLEDB_API_KEY` with `write` access to its own project. Edit also
+needs `read` access to look up the live version. With a terminal sign-in, a person
+approves or rejects a test run's step in the browser.
 
 | Command | Effect |
 | --- | --- |
@@ -257,6 +260,8 @@ By default, 50 new production runs or 5 failed runs can trigger a review after a
 
 Use `littledb policy show` for the project's effective improvement policy. Add `--agent <agent>` to see where each effective policy value comes from, or `--json` for structured output.
 
+Use `littledb policy keep [--project <slug>]` to confirm the project's current rules and complete the “Choose what ships by itself” step. Use a saved sign-in with project settings write access on a server that supports this confirmation. The project keeps its current policy and gates.
+
 Use `littledb policy set` with `--goal <text>`, `--deciding-score <name>`, or `--instructions <text>`. Read instructions from a file with `--instructions @file` or from standard input with `--instructions -`. Use `--clear-goal`, `--clear-deciding-score`, or `--clear-instructions` to restore inheritance for a field.
 
 - Repeat `--outcome-gate <name>=<margin>` to add or update gates by outcome name. Use `--outcome-gate <name>` for the default margin on a success outcome. Repeat `--clear-outcome-gate <name>` to remove specific gates. An agent edit starts from the inherited list if the agent has no list of its own and saves the resulting list as an override.
@@ -264,6 +269,27 @@ Use `littledb policy set` with `--goal <text>`, `--deciding-score <name>`, or `-
 - Use `--trial on` or `--trial off` to set live trials, and `--trial-min-runs <n>` to set the minimum number of runs per side. The minimum is a whole number of at least 5.
 
 The command edits the project's policy by default. Add `--agent <agent>` to edit the agent's override. The saved sign-in needs project admin access. Changing the deciding score or outcome requires an owner's terminal sign-in. Loosening the improvement policy, such as lowering `--trial-min-runs` or setting `--trial off`, requires a terminal sign-in approved by an organization owner. An admin's terminal sign-in receives `owner_required`. If the stored policy changed after the command read it, LittleDB rejects the write.
+
+### Gates
+
+An eval scores a run. A gate decides whether a change can go live. With a saved terminal sign-in, run `littledb gates` to see the rules and how often each held up a recent change. Use `--json` for the server response or `--project <slug>` to select a project. Choose a gate by its key or exact name.
+
+```sh
+littledb gates show "Answer quality"
+littledb gates set "Answer quality" 5 --dry-run
+littledb gates set "Answer quality" 5 --agent support
+littledb gates set "Answer quality" --use-shared --agent support
+littledb gates set "Answer quality" show
+littledb gates add eval "Answer quality"
+littledb gates add outcome resolved=0.02
+```
+
+Use points for a score drop (`5` means five points), a ratio such as `1.2` for cost or speed, and a percentage such as `10%` for the error rate. Outcome margins use the outcome's units. Use `on` or `off` for policy switches and `stop` or `show` for an eval's role. Adding an existing eval sets its role to stop changes. Trust checks still apply. For guardrails, follow the existing draft and approval commands.
+
+Before saving, `set` previews the effect on recent results where measurements are available. Past decisions stay unchanged. Use `--dry-run` to preview only. The same owner and version checks as `policy set` apply to policy changes. If someone else saved first, read the policy again before retrying.
+
+Use `--agent support` (or `--agent workflow:check` for a workflow) to select one agent. A policy edit then writes only that agent's override. An agent's list of score limits replaces the project list, so the first edit starts from the inherited list. `--use-shared` removes just the selected score's entry and uses the shared margin. Eval roles apply to the eval itself and cannot be overridden per agent.
+
 
 On servers with memory environments, pass `--env <name>` on `littledb memory
 people`, `memory people open`, `memory people forget` and `memory list <layer-id>`
@@ -343,6 +369,7 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha build [folder] [--name <name>] [--out <file>]` | Bundle one folder locally; default `.`. |
 | `npx @little-stack/littledb@alpha deploy [folder] [--branch <branch>] [--name <name>] [-m <message>] [--dry-run] [--rotate-tracing-key]` | Bundle/upload one agent; default `.`. |
 | `npx @little-stack/littledb@alpha deploy [folder] --all --branch <branch> [-m <message>] [--dry-run] [--rotate-tracing-key]` | Bundle/upload workspace; default `agents`; forbids `--name`. |
+| `npx @little-stack/littledb@alpha deploy [folder] --exact` | Deploy to production and drop LittleDB's own change to the agent's code. Without it that change stays live on the new code, or comes back as a proposal when you edited one of the same files; the command says which. |
 | `npx @little-stack/littledb@alpha agents` | List agents and production pointers. |
 | `littledb agents code-editing <agent> [--project <slug>]` | Read reviewer code-editing settings as JSON using the LittleDB control API with project read access. |
 | `littledb agents code-editing <agent> --mode off\|propose [--surface <id>]... [--tool <name>]... [--all-callable-tools] [--project <slug>]` | Use an owner's terminal sign-in to enable Propose or widen Code changes. Admins can narrow or disable it. Automatic requires browser password confirmation. Propose needs a surface. Repeat flags to replace a list, omit to preserve it, or use `--all-callable-tools` instead of `--tool` for all tools marked callable. Off clears both lists and takes no list flags. Check configured and effective JSON. A promotion resets the setting to Off. Review the new deployment before retrying a conflict. |
@@ -360,9 +387,13 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha secrets set <NAME> --all-agents` | Read a project-wide value from stdin/hidden input. |
 | `npx @little-stack/littledb@alpha secrets list --all-agents` | List project-wide names. |
 | `npx @little-stack/littledb@alpha secrets rm <NAME> --all-agents` | Remove project-wide value. |
+| `npx @little-stack/littledb@alpha datasets import <file> [--name <dataset>] [--input <column>] [--expected <column>] [--tags <column>] [--project <slug>]` | Create a dataset from a CSV or JSONL file. Columns are guessed when you leave the options out. Running the same import again adds nothing twice. Works with a terminal sign-in, a project key with `write` or a management key with `manage`. |
+| `npx @little-stack/littledb@alpha datasets export <datasetId> [--format jsonl\|csv] [--out <path>] [--project <slug>]` | Save every test case, archived ones too. An existing file is never overwritten. |
+| `npx @little-stack/littledb@alpha traces export [filters] [--out <path>] [--project <slug>]` | Save the matching runs as JSONL, with the same filters as `traces list`. Hidden text stays hidden. An existing file is never overwritten. |
 | `npx @little-stack/littledb@alpha settings show <agent> [--branch <branch>]` | Print connection `memoryKeys` and `memoryRoles`, the agent's attachment settings, and `users`, `allowedOrigins` and `limits` when available. For memory roles, `null` means no override and `[]` fixes zero roles. |
+| `npx @little-stack/littledb@alpha settings set <agent> --save-automatic-requests on\|off [--project <slug>]` | Save what automatic runs were asked, so they can become test cases. Off by default. Answers are never saved by this setting. A terminal sign-in needs the owner or admin role. |
 | `npx @little-stack/littledb@alpha settings set <agent> --memory-keys '<json>' [--branch <branch>]` | Replace fixed memory keys for production or the selected branch. Use `'{}'` to clear them. A fixed value takes precedence over the same signed token key. |
-| `npx @little-stack/littledb@alpha settings set <agent> --users signed --allowed-origins '["https://app.example"]' --limits '{"maxSteps":20}'` | Set any of these agent access fields through the production settings route. Requires project `write` permission. Browser-approved terminal sign-in alone cannot write this route. |
+| `npx @little-stack/littledb@alpha settings set <agent> --users signed --allowed-origins '["https://app.example"]' --limits '{"maxSteps":20}'` | Set any of these agent access fields through the production settings route. Requires project `write` permission. A terminal sign-in needs the owner or admin role. |
 | `npx @little-stack/littledb@alpha settings set <agent> [--documents-for-model auto\|pages\|text] [--image-edge 2048\|originals] [--max-file-bytes <positive integer>\|model] [--earlier-files send\|omit]` | Update the supplied production attachment settings with project `write` permission. Use `model` to restore the model's upload limit and `send` to resume sending earlier files. |
 | `npx @little-stack/littledb@alpha test-user <agent> [--branch <branch>] [--keys '<json>'] [--name <name>]` | Print a ten-minute tester token as JSON for production or the selected branch. The token is a chat credential. |
 | `npx @little-stack/littledb@alpha users <agent> anonymous\|signed` | Choose visitor authentication mode. |
@@ -373,6 +404,7 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha chat <agent-or-url> [--branch <branch>] [--chat <id>] [--context <json>] [--file <path> ...]` | Read stdin or open an interactive terminal. An agent name uses the existing developer tester credential for the selected connection, including on a private agent. A raw URL uses an anonymous identity. Repeat `--file` for initial PNG, JPEG, WebP, GIF, PDF, Word, Excel, OpenDocument, PowerPoint, CSV, Markdown, or plain text attachments, or queue one with `/file <path>`. An empty line sends queued files or exits. |
 | `npx @little-stack/littledb@alpha schedules <agent>` | Inspect production schedules. |
 | `npx @little-stack/littledb@alpha schedules run\|pause\|resume <agent> <id>` | Queue, pause or resume a production schedule. |
+| `npx @little-stack/littledb@alpha triggers [--failing] [--project <slug>] [--json]` | List every production schedule and trigger in the project, or only the failing ones. Needs a terminal sign-in. |
 | `npx @little-stack/littledb@alpha triggers <agent> [--scope <scope>]` | List triggers with owner, scope and any spend-cap reset. The production list includes schedules. |
 | `npx @little-stack/littledb@alpha triggers show <agent> <id> --owner <owner>` | Read trigger details. Add `--source` for pinned source with verified project provenance. |
 | `npx @little-stack/littledb@alpha triggers logs <agent> <id> --owner <owner>` | Read retained fire, failure and cap-window deferral records. Use `--json` for status and reason codes. |
@@ -401,6 +433,22 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha credits auto --below <usd> --amount <usd>` | Configure automatic top-up. |
 | `npx @little-stack/littledb@alpha credits auto off` | Disable automatic top-up. |
 | `npx @little-stack/littledb@alpha credits compute [off\|record\|credits]` | Read/request compute mode; service policy can refuse it. |
+
+### Alerts
+
+With a saved terminal sign-in of a project admin, `littledb alerts` shows what LittleDB sends when a project needs a person, and where it goes.
+
+```sh
+littledb alerts
+littledb alerts add email
+littledb alerts add slack @slack-webhook.txt --channel "#agents"
+littledb alerts add webhook https://alerts.example.com/littledb
+littledb alerts set slack errors-jumped off
+littledb alerts test "#agents"
+littledb alerts remove "#agents"
+```
+
+The alerts are `waiting` (a fix waits for you), `rolled-back`, `model-key-failing`, `errors-jumped` and `spend-jumped`. Each is on or off for email, for Slack and for webhooks. `add email` uses the verified address of the person who signed in, on a server with email set up. A Slack incoming webhook URL is a secret, so pass it as `@file` or `-`. `add webhook` makes a signing secret and prints it once. Give your own with `--secret @file`. After five failures in a row LittleDB stops sending to a destination, and `alerts retry` starts it again. Name a destination by its ID or by the name in the list.
 
 ## Personal inbox, views and Ask
 
@@ -433,8 +481,15 @@ Use the saved `littledb login` for these commands. The approving person's curren
 - `littledb reviews coverage` reads scheduling and coverage. `littledb reviews traces --subject harness:desk [--environment production|trial|experiment|any]` searches reviewer-visible traces and defaults to production. Use `nextOffset` to continue. See `--help` for score, version and feedback filters.
 - `littledb org memory requests [--json]` follows cursors through visible waiting requests. Keep decisions in the browser.
 - `littledb installations show <subject>` reads the verified descriptor. Only use `littledb installations revoke <subject> <installation-id>` for a requested revocation with settings write permission. Never infer registration or new capabilities.
+- `littledb traces compare <a> <b> [--project <slug>] [--json]` reads two recorded runs in the selected project and aligns their steps.
+- `littledb traces rerun <trace> [--instructions <text|@file|->] [--model <provider/model>] [--reasoning <level>] [--project <slug>] [--json]` sends a run's saved message to its agent again with that change to the live version, waits, and prints the old and the new answer with their evals. It calls the model, so it costs money. Only tools that read run, and nothing goes live. Use it to check a change before you propose it. `--list` shows the tries on a run and `--stop` ends the one that is going.
 - `littledb traces flag <id> --span <span-id> --comment <text> [--expected <text>] [--selection <json>]` writes an annotation. A selection includes `quote` and optional `prefix`, `suffix` and `path`.
 - `littledb guardrails draft <text|@file|-> [--subject <ref>]` uses the reviewer model and can cost money. It leaves existing guardrails unchanged.
+- `littledb guardrails lock <path> [--subject <ref>]` keeps a file (`agent/prompt.md`), a folder (`agent/skills/`) or a setting (`agent/settings.json#model`) as it is. No automatic change can touch it. People still can. Without `--subject` it holds for every agent of the project.
+- `littledb guardrails list [--subject <ref>]` lists the rules and locks.
+- `littledb access show <agent>` lists what code that LittleDB changed may use beyond the developer's code (sites, MCP servers, a machine, triggers without approval), and what open proposals ask for.
+- `littledb access allow <agent> (--proposal <id> | --access <json|@file|->)` allows it for the agent, and starts the tests of the proposals that waited for it. This is the developer's decision: name the site and the secret, and run it only when they asked for it. `--access` takes entries such as `[{"kind":"site","host":"api.example.com","auth":{"bearer":"API_KEY"}}]`.
+- `littledb access remove <agent> <access-id>` takes it back. LittleDB refuses that while a live version, a trial or a test uses it.
 - `littledb agents create <agent> --model <provider/model> --instructions <text|@file|-> [--allowed-origins <json>]` creates the agent and publishes initial content. The command warns on stderr if the new agent allows anonymous users from any origin. Folder deployment uses the existing `deploy` command.
 - `littledb agents knowledge <agent> --expected-version <version-id> --files @files.json` publishes a complete replacement list of stored file metadata. Use the current content version ID. An empty array clears the list. On conflict, inspect the newer version before retrying.
 - `littledb test-user <agent> --memory-env <env> [--branch <branch>] [--keys <json>] [--name <name>]` requires an existing non-production memory environment. It pins the connection and deployment. Keep the returned token out of logs and messages. Never fall back to an ordinary tester after failure.
@@ -585,7 +640,8 @@ delete that history or keep it out of Git.
   processes trusted project code and imports.
 - `--rotate-tracing-key` replaces the project's tracing key and invalidates its
   old copy, possibly affecting another app. A repair hint is not permission.
-- `models use` normally proposes a change. `--now` asks for an immediate switch.
+- `models use` normally proposes a change. `--now` skips the tests, so a terminal
+  sign-in can't use it. Make that switch in the browser.
   `--branch` instead sets `LITTLEDB_MODEL` on that branch on your key; `default`
   with `--branch` removes it. Do not combine modes or assume all combinations
   are rejected by the parser.

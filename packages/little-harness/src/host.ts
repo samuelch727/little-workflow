@@ -53,4 +53,5 @@ export {
 export type { TraceContentRef, TraceErrorEnvelope, TraceFileDiff } from "./trace/types.js";
 export type { HarnessOrchestrationServices, HarnessSessionManager, PreparedTurn } from "./types.js";
 
+export type { HarnessTurnJournal, HarnessTurnRef, UnsavedFolderChanges } from "./execution/turn-journal.js";
 export type { HarnessTurnBudgetRef, HarnessTurnBudgetCaps, HarnessTurnBudgetState, HarnessTurnBudgetLedger } from "./execution/turn-budget.js";

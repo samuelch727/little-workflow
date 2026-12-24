@@ -470,6 +470,7 @@ export type HarnessAgentOptions = {
   /** Optional policy for admitted tool calls in this turn. */
   toolGate?: import("./tool-gate.js").ToolGate;
   contextPolicy?: false | import("./context-policy/types.js").ContextPolicy;
+  progressCheck?: import("./execution/progress-check-options.js").HarnessProgressCheck;
   /** A concrete model handle for local context summaries. */
   contextSummaryModel?: LanguageModel;
   /** Immutable, admitted per-turn content. Requires an owner-installed executionRegistry. */
@@ -513,9 +514,11 @@ export type HarnessTurnContext<TExtraBody = unknown> = {
   /** How the turn started; a connector's turn names the channel and the sender in `source` and `from`. */
   readonly trigger?: HarnessTrigger | undefined;
   /**
-   * Set when the turn continues a parked one: the `pin` and `metadata` the parked turn's hook
-   * returned. The continued turn runs the system prompt the parked turn saved, so a hook that
-   * decides something per turn (a version, say) should decide the same again from `pin`.
+   * Set when the turn continues a parked one, or goes on after a restart (`continueTurn`): the
+   * `pin` and `metadata` its hook returned before. The turn runs the system prompt it saved then,
+   * so a hook that decides something per turn (a version, say) should decide the same again from
+   * `pin`. `continuationId` is the parked turn's continuation, or this turn's own id when a turn
+   * that was never parked goes on after a restart.
    */
   readonly resumed?: {
     readonly continuationId: string;
@@ -708,6 +711,8 @@ export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = 
   chat?: HarnessChatOptions<TExtraBody>;
   runtime?: HarnessRuntimeOptions;
   contextPolicy?: false | import("./context-policy/types.js").ContextPolicy;
+  /** Run a background progress check during a long inline turn. Off by default. */
+  progressCheck?: import("./execution/progress-check-options.js").HarnessProgressCheck;
   /** A concrete model handle for local context summaries. */
   contextSummaryModel?: LanguageModel;
   toolResultSpooling?: HarnessToolResultSpoolingOptions;
@@ -780,6 +785,11 @@ export type HarnessOrchestrationServices = {
   /** Optional; logical-turn limits fail closed when unavailable. */
   readonly agentJournal?: import("./sub-agents/journal.js").AgentJournal;
   readonly turnBudgets?: import("./execution/turn-budget.js").HarnessTurnBudgetLedger;
+  /**
+   * Optional. With it, a turn saves each finished step until it ends, and `continueTurn` goes on
+   * with one that a restart cut off.
+   */
+  readonly turnJournal?: import("./execution/turn-journal.js").HarnessTurnJournal;
   readonly tasks: HarnessTaskLedger;
   readonly continuations: HarnessContinuationLedger;
   readonly wakeups: HarnessWakeupLedger;
@@ -878,7 +888,13 @@ export type PreparedTurn<TExtraBody = unknown> = {
   taskControlMode?: "in-turn" | "off" | undefined;
   emit(event: Omit<HarnessEvent, "timestamp" | "sessionId">): Promise<HarnessEvent>;
   stageSkills(skills: ResolvedSkill[]): Promise<void>;
-  loadPersistentDirs(options?: PersistentDirEventOptions): Promise<void>;
+  loadPersistentDirs(options?: PersistentDirLoadEventOptions): Promise<void>;
+  /**
+   * The turn's edits in its writable directories that no store has yet, with those it was given as
+   * `changes`. Undefined without a writable directory. A host without it can't keep them across a
+   * restart, so a turn with such directories isn't saved for `continueTurn` there.
+   */
+  persistentDirChanges?(): Promise<import("./execution/turn-journal.js").UnsavedFolderChanges | undefined>;
   /** Relative file order supplied by this turn's load, if the backend provides one. */
   persistentDirIndex?(harnessDir: string): readonly string[] | undefined;
   /** Run an existing file tool and surface a managed pin refusal before returning to the model. */
@@ -903,6 +919,14 @@ export type PreparedTurn<TExtraBody = unknown> = {
 
 export type PersistentDirEventOptions = {
   emit?: (event: Omit<HarnessEvent, "timestamp" | "sessionId">) => Promise<HarnessEvent | void>;
+};
+
+export type PersistentDirLoadEventOptions = PersistentDirEventOptions & {
+  /**
+   * Edits an earlier run of this turn made and no store has yet. They go on top of what the
+   * directories load now, and are committed with the turn's own.
+   */
+  changes?: import("./execution/turn-journal.js").UnsavedFolderChanges | undefined;
 };
 
 export type PersistentDirCommitOptions = PersistentDirEventOptions & {

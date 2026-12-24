@@ -18,11 +18,13 @@ vi.mock("node:readline/promises", async (importOriginal) => {
   return { ...readline, createInterface: vi.fn(readline.createInterface) };
 });
 
+const packageFixture = vi.hoisted(() => ({ managed: false, packages: vi.fn() }));
 const bundle = (folder: string, name = "support") => ({
   name,
   folder,
   bundle: "export default {}",
-  manifest: { tools: [], skills: [] },
+  manifest: { tools: [], skills: [], ...(packageFixture.managed ? { managed: true } : {}) },
+  packages: packageFixture.packages,
   warnings: [],
   inputs: [],
   traversals: [],
@@ -655,6 +657,28 @@ test("settings show displays reported agent access and selected connection memor
   await main(["settings", "show", "demo", "--branch", "preview"]);
   expect(JSON.parse(stdout())).toEqual({ memoryKeys: {}, memoryRoles: [], users: "signed", allowedOrigins: [], limits: { maxSteps: 25 }, ...defaultAttachmentLabels });
   expect(requests).toEqual([{ method: "GET", path: "/v1/agents/demo/settings?branch=preview", body: undefined }]);
+});
+
+test("automatic request saving sends and reports only its per-agent boolean", async () => {
+  let enabled = false;
+  const { url, requests } = await service((_path, body, method) => {
+    if (method === "PATCH") {
+      enabled = (body as { saveAutomaticRequests: boolean }).saveAutomaticRequests;
+      return { body: { settings: { saveAutomaticRequests: enabled } } };
+    }
+    return { body: { agent: { name: "demo", saveAutomaticRequests: enabled }, memoryKeys: {} } };
+  });
+  vi.stubEnv("LITTLEDB_URL", url);
+  vi.stubEnv("LITTLEDB_API_KEY", "ldb_synthetic_project_write");
+  const stdout = output();
+  for (const value of ["on", "off"]) {
+    await main(["settings", "set", "demo", "--save-automatic-requests", value]);
+    stdout();
+    await main(["settings", "show", "demo"]);
+    expect(stdout()).toContain(`"saveAutomaticRequests": ${value === "on"}`);
+  }
+  expect(requests.filter(request => request.method === "PATCH").map(request => request.body))
+    .toEqual([{ saveAutomaticRequests: true }, { saveAutomaticRequests: false }]);
 });
 
 test("production access flags reject branch selection, other settings and invalid fields before requesting", async () => {
@@ -1371,6 +1395,85 @@ test("the built CLI edits stored review fields at each scope and shows effective
       policy: { ...override, review: { afterFailedRuns: 0, afterRuns: 500000, cooldownHours: 0 } } } },
   ]);
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("policy keep sends only the acknowledgment to the saved origin for the selected project", async () => {
+  const url = "https://policy.fixture.invalid";
+  await saveParityLogin(url);
+  vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", "ldbm_ambient_ignored");
+  const stdout = output();
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
+    ok: true, settings: { rulesChosenAt: 1797957000000, policy: { autonomy: { mode: "off" } } },
+  }));
+
+  await main(["policy", "keep"]);
+  await main(["policy", "keep", "--project", "fixture-project"]);
+
+  expect(fetch).toHaveBeenCalledTimes(2);
+  for (const [index, project] of ["signed-in", "fixture-project"].entries()) {
+    const [target, init] = fetch.mock.calls[index]!;
+    const headers = new Headers(init?.headers);
+    expect(String(target)).toBe(`${url}/v1/settings`);
+    expect(init).toMatchObject({ method: "PATCH", body: '{"rulesChosenAt":true}', redirect: "error" });
+    expect(headers.get("content-type")).toBe("application/json");
+    expect(headers.get("x-littledb-project")).toBe(project);
+    expect(headers.get("authorization")).toBe("Bearer ldbm_terminal_fixture");
+  }
+  expect(stdout()).toBe("Current project rules kept.\n".repeat(2));
+});
+
+test("policy keep requires a saved login and rejects extra scope or edit arguments before requesting", async () => {
+  const url = "https://policy.fixture.invalid";
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const args = ["policy", "keep"];
+  vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", "ldbm_ambient_ignored");
+  await expect(main(args)).rejects.toThrow("Run littledb login");
+  await saveParityLogin(url);
+  for (const flags of [
+    ["extra"], ["--agent", "support"], ["--trial", "off"], ["--goal", "Change rules"], ["--json"],
+    ["--project", "one", "--project", "two"],
+  ]) {
+    await expect(main([...args, ...flags])).rejects.toThrow("Usage");
+  }
+  await expect(main([...args, "--project="])).rejects.toThrow("valid project slug");
+  const stdout = output();
+  await main([...args, "--help"]);
+  expect(stdout()).toContain("policy keep [--project <slug>]");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test.each([
+  { status: 401, message: "Terminal sign-in expired." },
+  { status: 403, message: "This needs an admin." },
+  { status: 404, message: "Project not found." },
+])("policy keep propagates a $status refusal without retrying", async ({ status, message }) => {
+  await saveParityLogin("https://policy.fixture.invalid");
+  const stdout = output();
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ error: { message } }, { status }));
+
+  await expect(main(["policy", "keep"])).rejects.toThrow(`LittleDB ${status}: ${message}`);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(stdout()).toBe("");
+});
+
+test("policy keep refuses to report success without a confirmed timestamp", async () => {
+  await saveParityLogin("https://policy.fixture.invalid");
+  const stdout = output();
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const malformed = [null, true, "1797957000000", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1];
+  const responses = [
+    null,
+    { ok: true, settings: { policy: {} } },
+    { ok: false, settings: { rulesChosenAt: 1797957000000 } },
+    ...malformed.map(rulesChosenAt => ({ ok: true, settings: { rulesChosenAt } })),
+  ];
+
+  for (const reply of responses) {
+    fetch.mockResolvedValueOnce(Response.json(reply));
+    await expect(main(["policy", "keep"])).rejects.toThrow("LittleDB did not confirm that it kept the project rules.");
+  }
+  expect(fetch).toHaveBeenCalledTimes(responses.length);
+  expect(stdout()).toBe("");
+});
 
 test("review policy leaves defaults and inherited project fields out of a new override", async () => {
   const review = { afterRuns: 50, afterFailedRuns: 5, cooldownHours: 6 };
@@ -2527,6 +2630,45 @@ test.each([true, false])("deploy retains nested source and skips local state wit
   expect(requests[0]?.body.manifest).not.toHaveProperty("source");
 });
 
+test("deploy sends the packages of the build to a service that builds changed folders", async () => {
+  const folder = join(home, "support");
+  await mkdir(folder);
+  await writeFile(join(folder, "agent.ts"), "synthetic agent");
+  const pack = { format: 1, files: { "../node_modules/x/index.js": "synthetic package" } };
+  const entry = (({ path: _path, ...file }) => file)(sourceEntry("", Buffer.from(JSON.stringify(pack))));
+  packageFixture.managed = true;
+  packageFixture.packages.mockResolvedValue(pack);
+  let latest: Record<string, unknown> = { source: [] };
+  const { requests } = await service(() => ({ body: deployed(undefined) }), (_, body, method) => ({
+    body: method === "GET" ? latest : sourceEntry("unused", body),
+  }));
+  const deploy = async () => {
+    requests.length = 0;
+    await main(["deploy", folder]);
+    return { uploads: requests.filter(({ path, method }) => path.endsWith("/source") && method === "POST").map(({ body }) => String(body)),
+      packages: requests.find(({ path }) => path.endsWith("/deployments"))!.body.manifest.packages };
+  };
+  output();
+  try {
+    expect(await deploy()).toEqual({ uploads: ["synthetic agent"], packages: undefined });
+    expect(packageFixture.packages).not.toHaveBeenCalled();
+    latest = { source: [], packages: null };
+    expect(await deploy()).toEqual({ uploads: ["synthetic agent", JSON.stringify(pack)], packages: entry });
+    expect(packageFixture.packages).toHaveBeenLastCalledWith({ "agent.ts": "synthetic agent" });
+    latest = { source: [], packages: entry };
+    expect(await deploy()).toEqual({ uploads: ["synthetic agent"], packages: entry });
+    // The folder can't be built again from what the service would have.
+    packageFixture.packages.mockResolvedValue(undefined);
+    expect(await deploy()).toEqual({ uploads: ["synthetic agent"], packages: undefined });
+    packageFixture.packages.mockResolvedValue(pack);
+    packageFixture.managed = false;
+    expect(await deploy()).toEqual({ uploads: ["synthetic agent"], packages: undefined });
+  } finally {
+    packageFixture.managed = false;
+    packageFixture.packages.mockReset();
+  }
+});
+
 test("deploy honors Git's standard excludes within a nested agent in a linked worktree", async () => {
   const repo = join(home, "repo");
   const checkout = join(home, "checkout");
@@ -2646,6 +2788,26 @@ test("pull chooses production files and live instructions, and asks before repla
   const incomplete = join(home, "incomplete");
   await expect(main(["pull", "support", incomplete])).rejects.toThrow("Invalid knowledge export file");
   await expect(readFile(join(incomplete, "agent.ts"))).rejects.toHaveProperty("code", "ENOENT");
+});
+
+test("pull writes the files that LittleDB changed in the live version", async () => {
+  const folder = join(home, "pulled");
+  const files = Object.fromEntries(["agent", "price before", "price after", "new", "old"].map(text => [text, Buffer.from(text)]));
+  const own = [sourceEntry("agent.ts", files.agent!), sourceEntry("tools/price.ts", files["price before"]!), sourceEntry("lib/old.ts", files.old!)];
+  const live = [own[0]!, sourceEntry("tools/price.ts", files["price after"]!), sourceEntry("lib/new.ts", files.new!)];
+  let deployment = "dep_r_change";
+  const { requests } = await service(path => path.endsWith("/pull")
+    ? { body: { deployment: "dep_own", managed: true, source: own, change: { deployment, source: live } } }
+    : { body: Object.values(files).find(data => path.endsWith(sourceEntry("", data).sha256))! });
+  const printed = output();
+  await main(["pull", "support", folder]);
+  expect(await Promise.all(live.map(({ path }) => readFile(join(folder, path), "utf8")))).toEqual(["agent", "price after", "new"]);
+  await expect(readFile(join(folder, "lib/old.ts"))).rejects.toHaveProperty("code", "ENOENT");
+  expect(printed()).toContain("LittleDB changed tools/price.ts, lib/new.ts. Its version is live, so you get that one.\n");
+  expect(printed()).toContain("LittleDB also removed lib/old.ts. Delete that from your folder too.\n");
+  expect(requests.slice(1).every(({ path }) => path.startsWith("/v1/agents/support/deployments/dep_r_change/source/"))).toBe(true);
+  deployment = "other";
+  await expect(main(["pull", "support", folder])).rejects.toThrow("invalid production deployment");
 });
 
 test.each([".little-workflow/events.db", "tools/.Little-Workflow/artifacts/run.txt"])(
@@ -2838,6 +3000,95 @@ test.each(["new", "redeployed", "open"])("deployment access guidance for a %s ag
   expect(printed().includes("This agent is private")).toBe(kind === "new");
   expect(printed().includes(command)).toBe(kind === "new");
   expect(requests.map(({ method, path }) => [method, path])).toEqual([["POST", "/v1/agents/support/deployments"]]);
+});
+
+test("deploys code without its keys and shows what it asked for in vain", async () => {
+  const network = {
+    deployment: { id: "dep_r_fixture", number: 3, branch: "dev" }, restricted: true, withheld: ["OLD_KEY"], allowed: ["reach api.maps.example with the secret MAPS_KEY"],
+    hosts: [{ host: "api.search.example", auth: { header: "x-api-key", secret: "SEARCH_KEY" }, readOnly: true }, { host: "api.weather.example" }],
+    refused: [
+      { kind: "host", name: "api.orders.example", reason: "Add this host to `network` in agent.ts.", count: 12, lastAt: "2026-12-23T06:44:41.000Z" },
+      { kind: "method", name: "POST api.weather.example", reason: "A test with safe tools can't send POST.", count: 1, lastAt: "2026-12-23T06:40:00.000Z" },
+    ],
+  };
+  let deployment: object = { number: 3 };
+  const { requests } = await service(path => ({ body: path.includes("/network") ? network : { ...deployed(undefined), deployment } }));
+  const printed = output();
+  await expect(main(["deploy", home, "--no-source", "--branch", "dev", "--restricted"])).rejects.toThrow("so support v3 runs with its keys.");
+  deployment = { number: 3, restricted: true };
+  await main(["deploy", home, "--no-source", "--branch", "dev", "--restricted"]);
+  expect(requests.at(-1)!.body.restricted).toBe(true);
+  expect(printed()).toContain("see what it missed with littledb network support --branch dev");
+
+  await main(["network", "support", "--branch", "dev"]);
+  expect(requests.at(-1)!.path).toBe("/v1/agents/support/network?branch=dev");
+  expect(printed().split("support v3 on dev: ")[1]).toBe(`its code has no keys and reaches only the hosts below.
+Hosts in agent.ts:
+  api.search.example, gets SEARCH_KEY in x-api-key, read-only
+  api.weather.example
+Code that LittleDB changed may also: reach api.maps.example with the secret MAPS_KEY
+Secrets that no host gets: OLD_KEY
+Refused:
+  api.orders.example (12 times, last 2026-12-23 06:44): Add this host to \`network\` in agent.ts.
+  POST api.weather.example (once, last 2026-12-23 06:40): A test with safe tools can't send POST.
+A host that gets a secret: export const network = { hosts: [{ host: "api.example.com", auth: { bearer: "SECRET_NAME" } }] };
+`);
+  await expect(main(["network"])).rejects.toThrow("Usage: littledb network <agent>");
+  await expect(main(["deploy", home, "--restricted=no"])).rejects.toThrow("--restricted takes no value.");
+});
+
+const change = (state: string, files: string[] = [], proposal: object | null = null) => ({ state, files, proposal });
+test.each([
+  [change("none"), ""],
+  [change("kept", ["tools/price.ts", "lib/tax.ts"]), "  LittleDB's change to tools/price.ts, lib/tax.ts works with your new code and stays live.\n"],
+  [change("yours", ["tools/price.ts"]), "  Your code now has LittleDB's change to tools/price.ts itself.\n"],
+  [change("set_aside", ["tools/price.ts"], { id: "prop_1", title: "Fix the price" }),
+    "  You changed tools/price.ts after LittleDB did, so your version is live.\n  LittleDB offers its change again on your new code: littledb review proposal prop_1\n"],
+  [change("set_aside"), "  LittleDB's change to the code doesn't work with your new code, so only your code runs.\n"],
+])("a deploy to production says what became of LittleDB's change: $state", async (last, line) => {
+  const real = setTimeout;
+  const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) => real(run, ms === 2000 ? 0 : ms)) as typeof setTimeout);
+  let looks = 0;
+  const reply = { ...deployed(undefined), deployment: { id: "dep_next", number: 3 }, changedCode: true };
+  reply.branch.production = true;
+  const { requests } = await service((path, _body, method) => ({ body: path.endsWith("/deployments") ? reply
+    : method === "POST" ? { running: true } : looks++ ? last : change("running") }));
+  const printed = output();
+  await main(["deploy", home, "--no-source"]);
+  timer.mockRestore();
+  expect(printed().split("(main is production)\n")[1]!.split("Next: ")[0]).toBe(line);
+  expect(requests.slice(1).map(({ method, path, body }) => [method, path, body])).toEqual([
+    ["POST", "/v1/agents/support/deployed", { deployment: "dep_next" }],
+    ["GET", "/v1/agents/support/deployed", undefined], ["GET", "/v1/agents/support/deployed", undefined],
+  ]);
+});
+
+test("deploy --exact drops LittleDB's change, and says so when there is none", async () => {
+  const reply = { ...deployed(undefined), deployment: { id: "dep_next", number: 3 }, changedCode: true as boolean | undefined };
+  reply.branch.production = true;
+  let refused = false;
+  const { requests } = await service((path, _body, method) => path.endsWith("/deployments") ? { body: reply }
+    : refused ? { status: 403, body: { error: { message: "This key can't drop a change." } } }
+    : { body: method === "POST" ? { running: true } : change("dropped", ["tools/price.ts"]) });
+  const printed = output();
+  await main(["deploy", home, "--no-source", "--exact"]);
+  expect(requests[1]!.body).toEqual({ deployment: "dep_next", exact: true });
+  expect(printed()).toContain("  LittleDB's change to tools/price.ts is gone. Only your code runs.\n");
+
+  refused = true;
+  await expect(main(["deploy", home, "--no-source", "--exact"])).rejects.toThrow("This key can't drop a change.");
+  await main(["deploy", home, "--no-source"]);
+  expect(printed()).toContain("warning: Your code is deployed. LittleDB couldn't say what became of its own change to it:");
+
+  requests.length = 0;
+  reply.changedCode = undefined;
+  await main(["deploy", home, "--no-source", "--exact"]);
+  expect(printed()).toContain("LittleDB has no change to this agent's code, so there was nothing to drop.");
+  reply.branch.production = false;
+  await main(["deploy", home, "--no-source", "--branch", "dev", "--exact"]);
+  expect(printed()).toContain("LittleDB changes only the code in production. --exact did nothing on dev.");
+  expect(requests).toHaveLength(2);
+  await expect(main(["deploy", home, "--exact=yes"])).rejects.toThrow("--exact takes no value.");
 });
 
 test("a workspace rotates the project's key only on its first deployment", async () => {
@@ -3299,7 +3550,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.14 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.15 status support",
   );
 });
 
@@ -3328,6 +3579,24 @@ test("trigger commands use the LittleDB project origin and keep the owner-qualif
     })),
     { method: "DELETE", path: target + "?scope=branch%3Adev", body: undefined },
     { method: "PUT", path: "/v1/agents/support/triggers/approval?scope=branch%3Adev", body: { mode: "ask" } },
+  ]);
+});
+
+test("project trigger list uses one read and forwards the failing filter and cursor", async () => {
+  const item = { agent: "support", kind: "trigger", status: "pending", id: "example", nextAt: null };
+  const page = { items: [item], nextCursor: "next&scope=preview" };
+  const { requests } = await service(() => ({ body: page }));
+  const stdout = output();
+  await main(["triggers"]);
+  expect(stdout()).toContain("support  trigger example  pending");
+  expect(stdout()).toContain("Next cursor next&scope=preview");
+  const jsonStart = stdout().length;
+  await main(["triggers", "--failing", "--cursor", page.nextCursor, "--json"]);
+  expect(JSON.parse(stdout().slice(jsonStart))).toEqual(page);
+  await expect(main(["triggers", "support", "--failing"])).rejects.toThrow(/Unknown triggers flag/);
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/triggers", body: undefined },
+    { method: "GET", path: "/v1/triggers?cursor=next%26scope%3Dpreview&filter=failing", body: undefined },
   ]);
 });
 
@@ -3660,6 +3929,55 @@ test("terminal drafts, annotations and installation commands target only their s
   ]);
 });
 
+test("locks one path of an agent's folder once, and lists the project's rules", async () => {
+  const desk = "harness:desk", path = "agent/settings.json#contextPolicy";
+  const held = { id: "grd_1", subject: desk, status: "active", checks: { protect: { files: [path] } } };
+  let guardrails: unknown[] = [{ ...held, id: "grd_0", subject: null }, { ...held, id: "grd_2", status: "off" }];
+  const { url, requests } = await service((_path, _body, method) => method === "POST" ? { status: 201, body: { guardrail: held } } : { body: { guardrails } });
+  await saveParityLogin(url);
+  const stdout = output();
+  await main(["guardrails", "lock", path, "--subject", desk]);
+  expect(JSON.parse(stdout())).toEqual({ id: "grd_1" });
+  guardrails = [held];
+  await main(["guardrails", "lock", path, "--subject", desk]);
+  await main(["guardrails", "lock", "agent/skills/"]);
+  await main(["guardrails", "list", "--subject", desk]);
+  await expect(main(["guardrails", "lock", "prompt.md"])).rejects.toThrow("such as agent/prompt.md");
+  await expect(main(["guardrails", "lock"])).rejects.toThrow("Usage");
+  const read = { method: "GET", path: "/v1/guardrails?runs=false", body: undefined };
+  const lock = (file: string) => ({ method: "POST", path: "/v1/guardrails",
+    body: { text: `${file}: never changed by LittleDB.`, checks: { protect: { files: [file] } }, status: "active" } });
+  expect(requests).toEqual([
+    read, { ...lock(path), body: { ...lock(path).body, subject: desk } }, read, read, lock("agent/skills/"),
+    { ...read, path: "/v1/guardrails?runs=false&subject=harness%3Adesk" },
+  ]);
+});
+
+test("access allows what a proposal's code asks for, and says why something is refused", async () => {
+  const allowed = [{ id: "acc_1", text: "reach api.maps.example with the secret MAPS_KEY", secret: "MAPS_KEY" }];
+  let refused = false;
+  const { url, requests } = await service((_path, _body, method) => refused ? { status: 409, body: { error: { code: "conflict", message: "Version 7 is live and uses it. Make another version live first." } } }
+    : { body: method === "GET" ? { allowed, asked: [] } : method === "PUT" ? { configured: true, allowed, started: ["prp_1"] } : { configured: true, ok: true } });
+  await saveParityLogin(url);
+  const stdout = output(), stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  await main(["access", "allow", "desk", "--proposal", "prp_1"]);
+  expect(JSON.parse(stdout())).toEqual({ allowed, started: ["prp_1"] });
+  expect(stderr.mock.calls.join("")).toContain("Code that LittleDB changes in desk may reach api.maps.example with the secret MAPS_KEY.");
+  const access = [{ kind: "site", host: "api.maps.example", auth: { bearer: "MAPS_KEY" } }];
+  await main(["access", "allow", "desk", "--access", JSON.stringify(access)]);
+  await main(["access", "show", "desk"]);
+  await main(["access", "remove", "desk", "acc_1"]);
+  const path = "/v1/agents/desk/access";
+  expect(requests).toEqual([
+    { method: "PUT", path, body: { proposalId: "prp_1" } }, { method: "PUT", path, body: { access } },
+    { method: "GET", path, body: undefined }, { method: "DELETE", path: `${path}/acc_1`, body: undefined },
+  ]);
+  refused = true;
+  await expect(main(["access", "remove", "desk", "acc_1"])).rejects.toThrow("Version 7 is live and uses it.");
+  for (const wrong of [["allow", "desk"], ["allow", "desk", "--proposal", "prp_1", "--access", "[]"], ["remove", "desk"]]) await expect(main(["access", ...wrong])).rejects.toThrow("Usage");
+  await expect(main(["access", "allow", "desk", "--access", "maps"])).rejects.toThrow("--access");
+});
+
 test("the built CLI creates an agent and saves stored knowledge with the supplied version", async () => {
   const { url, requests } = await service((path, _body, _method, headers) => {
     fixtureProject(headers, "signed-in");
@@ -3754,3 +4072,37 @@ test("a rejected write omits service diagnostics and never retries", async () =>
   expect(stdout()).toBe("");
   expect(requests).toHaveLength(1);
 });
+
+test("the built gates CLI uses one saved project, redacts the sign-in and previews without a write", async () => {
+  const gate = { key: "example", name: "Speed", group: "cost", kind: "max", limit: 1.2, unit: "x",
+    does: "Compare speed.", setting: "gates.maxLatencyRatio", source: { type: "policy" }, mode: "stops",
+    set_by: "people", agent: null, own: [] };
+  const policyVersion = "f".repeat(64);
+  const { url, requests } = await service((path, _body, method, headers) => {
+    fixtureProject(headers, "fixture-project");
+    if (path === "/v1/gates") return { body: { gates: [gate], agents: [], nextCursor: null, changes: [
+      { title: "Shorten the reply", version: 4, agent: "harness:desk", at: gate.key, by_hand: false, state: "stopped",
+        results: [{ key: gate.key, detail: "Stored ratio", verdict: "fail", measure: { kind: "max", value: 1.4 } }] },
+      { title: "Earlier reply", version: 3, agent: "harness:desk", at: null, by_hand: false, state: "waiting",
+        results: [{ key: gate.key, detail: "ldbm_terminal_fixture", verdict: "insufficient" }] },
+    ] } };
+    if (method === "GET") return { body: { settings: {}, effectivePolicy: {}, policyVersion } };
+    return { status: 409, body: { error: { message: "Policy changed." } } };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url);
+  const project = ["--project", "fixture-project"];
+  expect((await cli("help")).stdout).toContain("gates show <gate>");
+  expect((await cli("gates", "--help")).stdout).toContain("--use-shared");
+  expect(requests).toHaveLength(0);
+  const show = await cli("gates", "show", gate.name, ...project);
+  expect(show.stdout).toContain("Didn't pass · 1.4×");
+  expect(show.stdout).toContain("Not enough data yet · [redacted]");
+  expect(show.stdout).not.toContain("ldbm_terminal_fixture");
+  const set = ["gates", "set", gate.key, "1.4", ...project];
+  expect((await cli(...set, "--dry-run")).stdout).toContain("Shorten the reply");
+  expect(requests.every(r => r.method === "GET")).toBe(true);
+  await expect(cli(...set)).rejects.toMatchObject({ stderr: expect.stringContaining("LittleDB 409: Policy changed.") });
+  expect(requests.filter(r => r.method === "PATCH")).toEqual([{ path: "/v1/settings", method: "PATCH",
+    body: { policy: { gates: { maxLatencyRatio: 1.4 } }, expectedPolicyVersion: policyVersion } }]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);

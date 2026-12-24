@@ -749,7 +749,7 @@ Limits with explicit turn or workflow-run scopes. Omitted fields keep their defa
 | `queueDeadlineMs` | unset | Workflow-run admission queue deadline only. |
 | `maxConcurrentWorkflowRuns` | `10` | Workflow-tool runs in flight at once per session; extra calls wait (FIFO). |
 | `maxQueuedWorkflowRuns` | `100` | Calls allowed to wait; past this a call fails with `causeCode: "max_queued_workflow_runs"`. |
-| `maxModelSteps` | `20` | Per-turn model-step cap even with caller `stopWhen`; explicit `turnLimits.maxSteps` takes precedence. |
+| `maxModelSteps` | `20` | Per-turn model-step cap even with caller `stopWhen`. Inline turns reserve the last step of caps of 2 or more for a closing reply. Explicit `turnLimits.maxSteps` takes precedence. The default is omitted on inline turns with `progressCheck` enabled. |
 
 ```ts
 workflowBudgets: { maxConcurrentWorkflowRuns: 2, maxModelSteps: 12 }
@@ -769,6 +769,65 @@ Workflow-run concurrency and queue settings do not impose custom-tool limits.
 Policy warnings are deduplicated per policy per turn. SDK/step and turn abort signals
 remain parents of the tool gate signal, with or without a deadline.
 
+### `progressCheck`
+
+`HarnessProgressCheck` is off by default. Use `true` to start checking at step 30,
+or configure the first checkpoint and the checker. `generateHarness`,
+`streamHarness`, and `turnOptions` can override the setup for a turn.
+
+```ts
+progressCheck: { firstAtStep: 30, agent: { model: "inherit" } }
+```
+
+`firstAtStep` is a positive integer. The optional `agent` fields are `instructions`,
+`model`, and `effort`. The model can be an installed role, exact installed model
+ID, concrete model handle, or `"inherit"` (the default). An unknown name raises a
+`HarnessInputError` with the installed roles and model IDs. Custom instructions
+replace how the checker judges progress. The decision contract still specifies
+the three choices, data-handling rules, and the JSON response.
+
+The checker uses virtual bash and a read-only copy of
+the run. Under `/persistent/run`, `task.md` holds the current request and inbox
+updates labeled by their arrival step. `earlier.md` contains the earlier
+user and assistant text in order. The directory also includes the worker's
+instructions, tool descriptions, and completed steps. The checker gets a
+prompt such as “The agent has taken 30 steps. Check on it.”
+
+Four consecutive calls with identical arguments and results can trigger an
+early check. A scheduled `continue` doubles the wait. An early repeat or a
+failed check preserves the scheduled checkpoint or waits one more unchanged
+interval if that checkpoint has passed. A `steer` resets the interval and
+adds a labeled hint to the next step. A `stop` uses that step to write a
+closing reply with tool calls disabled.
+
+An in-flight check is cancelled when the turn finishes or parks. The turn's
+`harness.progress_check.completed` event reports the outcome and usage. The
+decision's reason and note follow model-message trace capture settings. The
+LittleDB tracer records a Progress check span under the turn. It prices model
+usage through the same path as worker calls and records skipped checks as
+events without usage.
+
+Checks run in the background except on logical turns with `maxCostUsd`. On those
+turns the next worker step waits for the check. Each checker call needs a
+trusted `subAgentMaxCostUsd` bound for that exact request and a ledger with
+`agents.boundedChecks`. Missing or unusable bounds produce `unavailable-price`.
+A bound above half the remaining allowance produces `cost-cap`.
+
+The ledger counts the bound immediately. It replaces the bound with the
+known `price`, or zero for a host-attested refusal. An unknown charge keeps
+the bound, including after restart. An unknown charge or a price above the
+bound disables further checks for that logical turn. Worker steps and
+ordinary sub-agent reservations keep their existing rules.
+
+Under run accounting, known checker spend uses the worker's `price` callback
+and counts toward `maxCostUsd`. A failed check sends no guidance and leaves
+the worker running under its existing limits.
+
+The default 20-step cap is omitted with the checker on. An explicit
+`workflowBudgets.maxModelSteps` still applies. Inline step caps of two or
+more use the final allowed step for a closing reply. Installed snapshot
+policies retain their own limits.
+
 ### `turnLimits`
 
 `HarnessTurnLimits`
@@ -778,10 +837,11 @@ Limits on every turn, unless a call or `turnOptions` passes its own:
 | Field | Effect |
 |---|---|
 | `accounting` | `"run"` (default) starts step/cost counts again on continuation. `"logical-turn"` persists actual provider attempts and known cost across parks, resumes and process restarts. |
-| `maxSteps` | The most model steps a run may take (actual provider invocations in logical-turn mode). A run whose last allowed step still calls tools stops with `StepLimitExceeded`; one that answers on it completes. |
+| `maxSteps` | An inline run with a cap of two or more uses its last allowed step for a closing reply and reports `stopReason: "step-limit"`. In logical-turn mode, the turn prepares its closing reply when the ledger shows exactly one provider attempt left. A cap of 1 can still run a tool. If retries exhaust the ledger, admission still returns `StepLimitExceeded`. |
 | `maxCostUsd` | The most a run's model calls may cost, in US dollars, by `price`. Checked after each step, so the step that crosses it finishes; then `CostLimitExceeded`. |
 | `deadlineMs` | Optional developer setting for how long a run may take. When it expires, the model call and tools are aborted and the run stops with `Interrupted`. |
 | `price` | `({ model, usage }) => number`: what one model call cost. Little Harness has no price table, so a cost limit needs one. |
+| `subAgentMaxCostUsd` | Trusted upper cost in dollars for one exact child or checker request, including all billable usage. |
 | `refusedBeforeEffect` | Logical-turn mode only. `(error, { provider, modelId }) => boolean`: the host's word that a provider call it rejected had no effect and costs nothing. Unset by default. |
 
 ```ts
@@ -792,8 +852,8 @@ An installed snapshot `turnLimits` hook may tighten `maxSteps` and `maxCostUsd`.
 Harness ignores legacy `deadlineMs` fields returned by these hooks.
 The developer sets any deadline in the installed registry's `turnLimits`.
 
-A run stopped by a limit throws `HarnessTurnLimitError` (for `streamHarness`,
-`finished` rejects with it). Its `reason` is also its `name`, and the turn's
+An interrupted run, an exhausted logical-turn allowance, and a cost-limited run still throw
+`HarnessTurnLimitError` (for `streamHarness`, `finished` rejects with it). Its `reason` is also its `name`, and the turn's
 `harness.session.failed` event carries it as `reason`. That holds for a limit reached on a call
 AI SDK retried, too: the turn throws the limit's error, not AI SDK's `RetryError` around it. Default `accounting: "run"` preserves per-run counts.
 
@@ -814,9 +874,9 @@ keep their unknown usage; they are never settled as free calls.
 
 With a cost ceiling, a retry sharing the same ledger instance waits for a priced
 response already being recorded for that turn. This includes a write that outlives
-a cancelled stream. The ledger then checks the updated balance. Missing usage,
-unknown pricing or an interrupted reservation without that write still stops
-the turn with `BudgetStateUnavailable`. HTTP status codes and `isRetryable` do not establish
+a cancelled stream. The ledger then checks the updated balance. For workers
+and ordinary sub-agents, missing usage, unknown pricing or an interrupted
+reservation without that write still stops the turn with `BudgetStateUnavailable`. HTTP status codes and `isRetryable` do not establish
 zero usage, including after transport errors, aborts or partial streams. Missing or
 corrupt required accounting stops both step-only and cost-limited budgets. Completed approved tools may
 replay at an exhausted budget, but another provider invocation is refused. The cost
@@ -1071,6 +1131,14 @@ cryptographic attestation of arbitrary JavaScript closures. Numeric owner ceilin
 are additionally bound into the runtime pin. Pass the same ceilings in
 `createHarness`, or let the registry supply them.
 
+Only a registry with `stepPolicy: "explicit"` can install `progressCheck`.
+Pass `true` or a checker configuration using the pinned worker model
+(`"inherit"`) or a concrete checker handle. The runtime pin covers the first
+checkpoint, instructions, effort and model identity. Enabled snapshots use
+their final allowed step for a closing reply when `maxSteps` is at least two.
+Omitting the option or setting it to `false` keeps existing pins and behavior.
+Harness and call-level settings cannot change the installed policy.
+
 ```ts
 import { createHarness, createHarnessSnapshotRegistry, generateHarness, localHost } from "@little-stack/harness";
 
@@ -1097,13 +1165,12 @@ const harness = createHarness({
 await generateHarness({ harness, session: "returns", prompt: "Help", executionSnapshot });
 ```
 
-The first qualified route requires a concrete model and `bash:false`. Inline
-skill files use a mandatory immutable `load_skill`; root references open from
-exact pinned bundle bytes, without arbitrary filesystem reads or truncation.
+The first qualified route requires a concrete model and `bash:false`. Versions
+with inline skills offer the immutable `load_skill` tool. Root references open
+from exact pinned bundle bytes, without arbitrary filesystem reads or truncation.
 On format 1 and 2 model turns, an unknown skill error can repeat names from the
-turn's skill catalog, subject to the installed disclosure policy. When an
-authorized format 1 model turn has no skills, the loader asks the model to
-answer without it.
+turn's skill catalog, subject to the installed disclosure policy. A parked turn
+can continue with any skill lookup results already saved in its conversation.
 Generate and stream get independent per-turn tools, descriptions, files and hook
 parameters. Selected `prepareStep` and `compaction` handlers may prune an ordered
 subset of existing messages and restrict optional tools; they cannot change the

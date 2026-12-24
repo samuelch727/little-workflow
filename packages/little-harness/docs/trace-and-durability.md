@@ -91,6 +91,7 @@ Generic harness events include:
 - `harness.session.started`
 - `harness.session.completed`
 - `harness.session.failed`
+- `harness.turn.continued`
 - `harness.model.called`
 - `harness.model.responded`
 - `harness.model.failed`
@@ -176,6 +177,25 @@ createHarness({
 ```
 
 Default redaction metadata keys include `apiKey`, `authorization`, `cookie`, `set-cookie`, `token`, `password`, and `secret`.
+
+## Continuing A Turn After A Restart
+
+A host with durable services saves a running turn's progress, so that a restart doesn't end the turn.
+`unfinishedTurns({ harness })` lists the turns that never ended, and `generateHarness` or `streamHarness`
+with `{ harness, session, continueTurn: turnId }` goes on with one from its last finished step: same
+`turnId`, `runId`, budget and trace. No session log is needed.
+
+- A saved model answer or tool result is used again. The model is asked again only for an answer that never came.
+- An unfinished `read` tool, or one marked `repeatable(tool)`, runs again with the same `toolCallId` and `invocationId`.
+- Any other unfinished tool doesn't run. The model reads that the call may or may not have taken effect.
+- One run at a time has a turn. `HarnessTurnNotContinuableError` has the `reason`: `not_found`, `running`,
+  `no_progress` (three continuations without a finished step or call) or `unsupported`.
+- `discardTurn({ harness, sessionId, turnId })` forgets a turn that you don't want to continue.
+
+The progress is the host's `durable.turnJournal`; `localHost` keeps it in `turn-journals/` in its data dir until
+the turn ends. It holds the conversation, also when `trace.content` hides it, and never reaches an event or an
+error message. The guide is
+[Continuing After A Restart](https://little-stack.dev/docs/harness/v0.1.0-alpha/build-agents/continuing-after-a-restart).
 
 ## Durability Replay
 

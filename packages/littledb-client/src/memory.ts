@@ -3,6 +3,7 @@ import { posix } from "node:path";
 import { z } from "zod";
 import type { LittleDBErrorHandler } from "./exporter.js";
 import { LittleDBError, type Transport } from "./http.js";
+import { createMemoryManager, type MemoryManageOptions, type MemoryManager } from "./memory-manage.js";
 import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "./memory-environment.js";
 import { parseMemoryRoles } from "./memory-roles.js";
 import { clipText, memoryTurnKey, sha256Hex } from "./util.js";
@@ -196,6 +197,11 @@ export type ManagedMemory = {
    * `purgePending` means its history is still being removed.
    */
   forgetUser(options: { readonly user: string; readonly org?: string | undefined }): Promise<MemoryForgetResult>;
+  /**
+   * Every memory layer, for a page your app builds: list layers, read, save and remove notes, people's
+   * own notes included. Server only. The project key needs the `memory` permission.
+   */
+  manage(options?: MemoryManageOptions): MemoryManager;
 };
 
 // --- What the tracer and the memory share -------------------------------------------------------
@@ -1099,6 +1105,8 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       const query = new URLSearchParams({ user: checkKey(options.user, "user"), ...(options.org === undefined ? {} : { org: options.org }) });
       return await deps.transport.request<MemoryForgetResult>("DELETE", `/memory/person?${query}`);
     },
+
+    manage: ({ by, environment = deps.memoryEnvironment } = {}) => createMemoryManager(deps.transport, { by, environment }),
   };
 
 }

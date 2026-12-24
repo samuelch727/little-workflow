@@ -26,9 +26,10 @@ export function createMemoryFileTools(
   configs: readonly ResolvedHarnessMemoryConfig[],
   searchOnly = false,
   readOnly = false,
+  scopeDescription?: string,
 ): ToolSet {
   const dirs = configs.map((config) => config.harnessDir);
-  const where = dirs.join(", ");
+  const where = scopeDescription ?? dirs.join(", ");
   const pathSchema = z.string().min(1).describe(`An absolute path inside ${where}.`);
 
   const search = {

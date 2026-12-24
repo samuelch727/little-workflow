@@ -17,6 +17,11 @@ export type DurableJsonStore = {
   withLock<T>(scope: unknown, fn: () => Promise<T>): Promise<T>;
 };
 
+/** `withLock` gave up waiting because another process holds the lock. */
+export class DurableLockTimeoutError extends Error {
+  override readonly name = "DurableLockTimeoutError";
+}
+
 /** Stable content-addressed key for lock scopes and record file names. */
 export function recordKey(value: unknown): string {
   return stableHash({ kind: "record", value }, { format: "base32hex" });

@@ -28,7 +28,7 @@ export type HarnessCompletedResult<TOutput = string> = {
   /** Validated owner-declared output selected by the installed filler. */
   declaredOutput?: FilledCodeOutput;
   /** A soft stop completed while calling tools: harness step cap or caller condition. */
-  stopReason?: "step-limit" | "stop-condition";
+  stopReason?: "step-limit" | "stop-condition" | "progress-check";
   /** The trusted installed tool-call budget that ended the snapshot loop. */
   snapshotToolCallLimit?: number;
   text: string;
@@ -52,7 +52,7 @@ export type StreamHarnessCompletedResult = {
   /** Validated owner-declared output selected by the installed filler. */
   declaredOutput?: FilledCodeOutput;
   /** A soft stop completed while calling tools: harness step cap or caller condition. */
-  stopReason?: "step-limit" | "stop-condition";
+  stopReason?: "step-limit" | "stop-condition" | "progress-check";
   /** The number of model steps completed when the trusted format 1 host stop fired. */
   snapshotSettingsStepLimit?: number;
   /** The trusted installed tool-call budget that ended the snapshot loop. */

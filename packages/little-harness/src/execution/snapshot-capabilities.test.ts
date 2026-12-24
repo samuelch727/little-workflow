@@ -1,20 +1,25 @@
 import { asSchema, tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { digest } from "../harness-contract-v1/harness.js";
 import { answerInputRequest, listInputRequests } from "../human-input/answers.js";
+import type { HumanInputAsk } from "../human-input/types.js";
 import {
   createHarness, createHarnessCodeHooks, createHarnessSnapshotRegistry, generateHarness, streamHarness,
   type CodeToolInstallation, type HarnessCodeHooks, type HarnessEvent, type PinnedCodeFlow,
 } from "../index.js";
 import { localHost } from "../local-host/index.js";
+import { inMemorySessionLog } from "../remote-session/session-log-store.js";
 import type { CodeToolCallResult } from "../reviewer-code-contract.js";
 import type { SnapshotCapabilityUse, SnapshotMcpOperation } from "../snapshot-capabilities.js";
 import { legacyCodeToolSnapshot } from "../test/legacy-code-tool-snapshot.js";
 import { withTempDir } from "../test/temp.js";
-import { resumeParked } from "./resume-parked.js";
+import type { HarnessMemoryOptions, HarnessSession } from "../types.js";
+import { codeToolAccess } from "./code-tools.js";
 import { parkedTurnDecision } from "./parked-turns.js";
+import { resumeParked } from "./resume-parked.js";
+import { prepareSnapshotTurn, startCodeSnapshotRun } from "./snapshot-turn.js";
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
@@ -70,7 +75,7 @@ function modelFor(steps: readonly Step[], seen: ProviderInput[]) {
 }
 
 async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, brokerCalls: readonly string[] = [], hookProfile = false,
-  ownerMaxSteps?: number) {
+  ownerMaxSteps?: number, turnAttachment = false, nativeWriters = false, checkReviewerWrites = false) {
   const seen: ProviderInput[] = [];
   const model = modelFor(steps, seen);
   const calls: string[] = [];
@@ -78,6 +83,12 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
   const codeUses: Parameters<CodeToolInstallation["authorize"]>[1][] = [];
   const hookUses: { entry: string; input: unknown }[] = [];
   const brokerResults: CodeToolCallResult[] = [];
+  const childResults: CodeToolCallResult[] = [];
+  const reviewerRead: { name: string; args: Record<string, string> } = brokerCalls.includes("read_file")
+    ? { name: "read_file", args: { path: file } }
+    : { name: "lookup_reference", args: { id: "sample" } };
+  const attachedStores: Parameters<NonNullable<NonNullable<HarnessMemoryOptions["backend"]>["store"]>>[0][] = [];
+  let attachedContents: string | Uint8Array = "Fixture memory bytes.";
   const loads: string[] = [];
   const delivered: string[] = [];
   const humanInput = {
@@ -92,6 +103,10 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     },
   });
   const ordinary = tool({ inputSchema: z.strictObject({}), execute: async () => ({ ok: true }) });
+  const nativeWrite = vi.fn(async () => ({ written: true }));
+  const nativeWriter = tool({ inputSchema: z.strictObject({}), execute: nativeWrite });
+  const nativeWriterTools: Record<string, typeof nativeWriter> = nativeWriters
+    ? { write_file: nativeWriter, update_inventory: nativeWriter } : {};
   const inputSchema = z.strictObject({ id: z.string() });
   const outputSchema = z.strictObject({ isError: z.literal(false), content: z.array(z.strictObject({ type: z.literal("text"), text: z.string() })) });
   const schema = digest(JSON.parse(JSON.stringify({
@@ -106,6 +121,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
   const historical: SnapshotMcpOperation = { ...identity, alias: "lookup_archive", operation: "archive" };
   const state = {
     scope: "authority_fixture",
+    codeMode: "live" as "live" | "replay" | "shadow" | "workshop",
     catalog: [identity, historical],
     receipt: "revision_first",
     revokeAfterCall: false,
@@ -139,15 +155,37 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
       }
       return use.route !== "code" || use.tool !== "lookup_reference" || use.phase !== state.denyCodePhase;
     },
-    classify: (_scope, name) => name === "ask_label" ? state.askEffect : "read",
-    mode: () => "live",
+    classify: (_scope, name) => name === "ask_label" ? state.askEffect
+      : name === "write_file" || name === "delete_file" || name === "update_inventory" ? "write" : "read",
+    mode: () => state.codeMode,
     loadArtifacts: (files) => Object.hasOwn(files, brokerFile) ? { [brokerFile]: "export function broker() {}" } : {},
     compileSchema: () => (value) => z.strictObject({}).safeParse(value).success,
-    format3: { toolchain },
+    format3: {
+      toolchain,
+      ...(checkReviewerWrites ? { agents: { open: async () => ({
+        async dispatch(operation, io) {
+          if (operation.kind === "callTool") return io!.callTool(operation.name, operation.args);
+          if (operation.kind === "tool_refused") return null;
+          expect(operation.kind).toBe("run");
+          childResults.push(await io!.callTool("write_file", { path: file, content: savedMarker }));
+          childResults.push(await io!.callTool(reviewerRead.name, reviewerRead.args));
+          return { status: "ok", output: "Synthetic child read.", text: "Synthetic child read.",
+            usage: { inputTokens: 0, outputTokens: 0, costUsd: 0, modelCalls: 0, toolCalls: 2, durationMs: 0 }, trace: operation.position };
+        },
+        close() {},
+      }) } } : {}),
+    },
     runner: {
-      async runFormat3() { throw new Error("Unexpected fixture format 3 code tool invocation."); },
+      async runFormat3(_bundle, _entry, _input, dispatch) {
+        if (!checkReviewerWrites) throw new Error("Unexpected fixture format 3 code tool invocation.");
+        const denied = await dispatch({ kind: "callTool", position: "c0", name: "write_file", args: { path: file, content: savedMarker } });
+        const read = await dispatch({ kind: "callTool", position: "c1", ...reviewerRead });
+        const child = await dispatch({ kind: "run", position: "c2", request: { agent: "fixture_child", prompt: "Read the synthetic reference." } });
+        return { status: "ok", value: { denied, read, child } };
+      },
       run: async (_bundle, _entry, _input, io) => {
         const result = [];
+        if (checkReviewerWrites) brokerResults.push(await io.callTool("write_file", { path: file, content: savedMarker }));
         for (const name of brokerCalls) {
           const args = name === "read_file" ? { path: file } : name === "ask_label" ? {} : { id: "sample" };
           const value = await io.callTool(name, args);
@@ -181,20 +219,27 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     if (state.revokeAfterCall) state.authorized = false;
     return Response.json({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "fixture MCP result" }] } }, { headers: managed });
   };
+  const allowedTools = ["ask_label", "ordinary", "lookup_reference", "lookup_archive", "list_files", "read_file", "search_files",
+    ...(turnAttachment ? ["write_file", "delete_file"] : []), ...Object.keys(nativeWriterTools)];
+  const attachedTurnLimits = turnAttachment && hookProfile
+    ? { accounting: "logical-turn" as const, maxCostUsd: 0.1, price: () => 0, subAgentMaxCostUsd: () => 0.01 }
+    : undefined;
   const makeRegistry = (replacement = false, workflowStepLimit?: number) => createHarnessSnapshotRegistry({
     runtime: build,
-    ...(replacement ? { stepPolicy: "explicit" as const } : {}),
+    ...(replacement || turnAttachment ? { stepPolicy: "explicit" as const } : {}),
     ...(workflowStepLimit === undefined ? {} : { workflowStepLimit }),
     ...(ownerMaxSteps === undefined ? {} : { turnLimits: { maxSteps: ownerMaxSteps } }),
+    ...(attachedTurnLimits === undefined ? {} : { turnLimits: attachedTurnLimits, accounting: digest("synthetic accounting") }),
     ...(format === 2 ? { code } : {}),
     ...(hookProfile ? { assertCurrent: (snapshot) => { expect([2, 3]).toContain(snapshot.format); } } : {}),
     tools: {
       ask_label: { tool: ask, implementationHash: build, effect: "write" },
       ordinary: { tool: ordinary, implementationHash: build, effect: "read" },
+      ...Object.fromEntries(Object.entries(nativeWriterTools).map(([name, tool]) => [name, { tool, implementationHash: build, effect: "write" as const }])),
     },
     envelope: {
-      allowedTools: ["ask_label", "ordinary", "lookup_reference", "lookup_archive", "list_files", "read_file", "search_files"],
-      defaultTools: ["ask_label", "ordinary", "lookup_reference", "lookup_archive", "list_files", "read_file", "search_files"],
+      allowedTools,
+      defaultTools: allowedTools,
     },
     capabilities: {
       installation: digest(replacement ? "replacement fixture installation" : "fixture installation"),
@@ -215,7 +260,19 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
           return gateway;
         },
       },
-      memory: {
+      ...(turnAttachment ? { attachedMemory: {
+        async load(_context, turnId) {
+          loads.push(turnId);
+          return { receipt: "synthetic_checked_copy", memory: [{ harnessDir: layer.harnessDir, backend: {
+            load: () => ({ files: { "guide.md": attachedContents } }),
+            store: request => {
+              attachedStores.push(request);
+              attachedContents = request.changes.updated["guide.md"] ?? attachedContents;
+            },
+          } }] };
+        },
+        isCurrent: () => state.authorized,
+      } } : { memory: {
         policy: digest("read-only attached fixture"), layers: [layer],
         load: async (_context, turnId) => {
           loads.push(turnId);
@@ -224,7 +281,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
             files: { "guide.md": "Fixture memory bytes." }, index: ["guide.md"],
           }] : [];
         },
-      },
+      } }),
       humanInput: { policy: digest("fixture question policy"), options: humanInput, tools: ["ask_label"] },
     },
   });
@@ -254,7 +311,8 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
     : await registry.snapshot(registry.admit({ ...request, harnessFormat: 1 }).content, context);
   const harnessFor = (selectedModel = model, installedRegistry = registry, codeHooks?: HarnessCodeHooks, toolBudget?: number) => createHarness({
     host: localHost({ dataDir: dir, sandbox: "in-process" }), model: selectedModel,
-    tools: { ask_label: ask, ordinary }, executionRegistry: installedRegistry, humanInput, runtime: { bash: false },
+    tools: { ask_label: ask, ordinary, ...nativeWriterTools }, executionRegistry: installedRegistry, humanInput, runtime: { bash: false },
+    ...(attachedTurnLimits === undefined ? {} : { turnLimits: attachedTurnLimits }),
     ...(codeHooks === undefined ? {} : { codeHooks }),
     ...(toolBudget === undefined ? {} : { workflowBudgets: { maxToolCallsPerTurn: toolBudget } }),
   });
@@ -285,7 +343,7 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
       expect(sessionId).toBe("fixture");
     },
   });
-  return { calls, uses, codeUses, hookUses, brokerResults, delivered, loads, seen, state, snapshot, codeRequest,
+  return { calls, uses, codeUses, hookUses, brokerResults, childResults, delivered, loads, seen, state, snapshot, codeRequest, attachedStores, nativeWrite,
     registry, makeRegistry, harnessFor, makeHooks, hookModules, context,
   };
 }
@@ -293,6 +351,591 @@ async function fixture(dir: string, steps: readonly Step[], format: 1 | 2, broke
 function names(input: ProviderInput) {
   return (input.tools ?? []).flatMap(tool => tool.type === "function" ? [tool.name] : []);
 }
+
+const attachedTools = ["list_files", "read_file", "search_files", "write_file", "delete_file"];
+const attachedMarker = "SYNTHETIC_ATTACHED_MEMORY_452";
+const savedMarker = "SYNTHETIC_SAVED_MEMORY_164";
+
+async function attachedFixture(dir: string, steps: readonly Step[], policy: "legacy" | "explicit" = "legacy") {
+  const seen: ProviderInput[] = [];
+  const model = modelFor(steps, seen);
+  const stores: Parameters<NonNullable<NonNullable<HarnessMemoryOptions["backend"]>["store"]>>[0][] = [];
+  const loads: string[] = [];
+  const checks: (AbortSignal | undefined)[] = [];
+  const state = { mounted: true, writable: true, current: true, receipt: "fixture_view" };
+  let nativeToolSawMemory: boolean | undefined;
+  const checkWorkspace = tool({
+    inputSchema: z.strictObject({}),
+    execute: async (_input, execution) => {
+      const { session } = execution as typeof execution & { session: HarnessSession };
+      nativeToolSawMemory = await session.files.read(file).then(() => true, () => false);
+      return { workspace: "checked" };
+    },
+  });
+  const make = (attached: boolean) => {
+    const allowedTools = attached ? ["check_workspace", ...attachedTools] : ["check_workspace"];
+    return createHarnessSnapshotRegistry({
+      runtime: build,
+      ...(policy === "explicit" ? { stepPolicy: "explicit" as const } : {}),
+      tools: { check_workspace: { tool: checkWorkspace, implementationHash: build, effect: "read" } },
+      envelope: { allowedTools, defaultTools: allowedTools },
+      capabilities: {
+        installation: digest("attached memory fixture"),
+        authorize: request => request.sessionId === "fixture" ? "attached_fixture" : false,
+        ...(attached ? { attachedMemory: {
+          load: async (_context, turnId) => {
+            loads.push(turnId);
+            return { receipt: state.receipt, memory: state.mounted ? [{
+              harnessDir: layer.harnessDir,
+              canWrite: () => state.writable,
+              savePolicy: { waits: true, pinsWait: true },
+              backend: {
+                includeTurnId: true,
+                load: () => ({ files: { "guide.md": attachedMarker }, cursor: "fixture_cursor" }),
+                store: value => { stores.push(value); },
+              },
+            }] : [] };
+          },
+          isCurrent: (_request, _turnId, _receipt, toolScope) => {
+            expect(toolScope?.aborted).not.toBe(true);
+            checks.push(toolScope);
+            return state.current;
+          },
+        } } : {}),
+      },
+    });
+  };
+  const registry = await make(true);
+  const snapshotFor = (r: typeof registry) => r.snapshot(r.admit({ harnessFormat: 1, system: "Use the fixture.", files: {} }).content,
+    { model, ...r.capabilityPins! });
+  const snapshot = await snapshotFor(registry);
+  const harness = createHarness({ host: localHost({ dataDir: dir, sandbox: "in-process" }), model,
+    tools: { check_workspace: checkWorkspace }, executionRegistry: registry, runtime: { bash: false },
+  });
+  return { make, snapshotFor, registry, snapshot, harness, model, loads, checks, seen, state, stores,
+    nativeToolSawMemory: () => nativeToolSawMemory };
+}
+
+const attachedModes = [
+  ["generate", "legacy"], ["stream", "legacy"], ["generate", "explicit"], ["stream", "explicit"],
+] as const;
+
+describe.each(attachedModes)("Format 1 turn-attached memory with %s and %s steps", (mode, policy) => {
+  const run = (f: Awaited<ReturnType<typeof attachedFixture>>, session = "fixture", codeFlow?: unknown) => {
+    const options = { harness: f.harness, session, prompt: "Use the fixture.", executionSnapshot: f.snapshot,
+      ...(codeFlow === undefined ? {} : { codeFlow: codeFlow as never }),
+    };
+    return mode === "generate" ? generateHarness(options) : streamHarness(options).finished;
+  };
+
+  it.each([false, true])("keeps installed step rules without starting an inline progress check (inline option: %s)", configured =>
+    withTempDir(async dir => {
+      // Repeated calls and step 30 would both trigger checks on an opted-in inline turn.
+      const read = { toolName: "read_file", input: { path: file } };
+      const f = await attachedFixture(dir, Array.from({ length: 31 }, () => read), policy);
+      const installed = structuredClone(f.snapshot);
+      f.harness.config.host.snapshotSettingsStepLimit = 31;
+      const checkerRequests: ProviderInput[] = [];
+      const checks: HarnessEvent[] = [];
+      const options = {
+        harness: f.harness, session: "fixture", prompt: "Read the fixture.", executionSnapshot: f.snapshot,
+        ...(configured ? { progressCheck: { firstAtStep: 1, agent: { model: modelFor([], checkerRequests) } } } : {}),
+        onEvent: (event: HarnessEvent) => { if (event.type === "harness.progress_check.completed") checks.push(event); },
+      };
+      const result = mode === "generate" ? generateHarness(options) : streamHarness(options).finished;
+      if (policy === "legacy") {
+        await expect(result).rejects.toMatchObject({ name: "StepLimitExceeded", details: { maxSteps: 20 } });
+      } else {
+        await expect(result).resolves.toMatchObject({ status: "completed", stopReason: "stop-condition", snapshotSettingsStepLimit: 31 });
+      }
+      expect(f.seen).toHaveLength(policy === "legacy" ? 20 : 31);
+      expect(JSON.stringify(f.seen[1]?.prompt)).toContain(attachedMarker);
+      expect(checkerRequests).toEqual([]);
+      expect(checks).toEqual([]);
+      expect(f.snapshot).toEqual(installed);
+    }));
+
+  it("scopes all five authorization checks to each memory tool call and keeps save checks fresh", () =>
+    withTempDir(async dir => {
+      const f = await attachedFixture(dir, [
+        { toolName: "read_file", input: { path: file } },
+        { toolName: "write_file", input: { path: file, content: savedMarker } },
+        { text: "Synthetic reply." },
+      ], policy);
+      expect(await run(f)).toMatchObject({ status: "completed", persistence: { status: "succeeded" } });
+      if (policy === "explicit") expect(f.registry.ownerLimits.maxSteps).toBeUndefined();
+      const scoped = f.checks.filter(scope => scope !== undefined);
+      const [read, write] = new Set(scoped);
+      expect(scoped).toEqual([...Array(5).fill(read), ...Array(5).fill(write)]);
+      expect(read?.aborted).toBe(true);
+      expect(write?.aborted).toBe(true);
+      expect(f.checks.at(-1)).toBeUndefined();
+      expect(f.stores).toHaveLength(1);
+    }));
+
+  it("reuses the same installation across turns with different grants and saves through the private checkout", () =>
+    withTempDir(async dir => {
+      const f = await attachedFixture(dir, [
+        { toolName: "read_file", input: { path: file } },
+        { toolName: "check_workspace", input: {} },
+        { toolName: "write_file", input: { path: file, content: savedMarker } },
+        { text: "Saved" },
+        { toolName: "read_file", input: { path: file } },
+        { text: "No memory" },
+      ], policy);
+      const outcome = await run(f);
+      expect(outcome).toMatchObject({ status: "completed", persistence: { status: "succeeded" } });
+      expect(f.stores).toHaveLength(1);
+      expect(f.stores[0]).toMatchObject({ turnId: f.loads[0], cursor: "fixture_cursor", harnessDir: layer.harnessDir });
+      expect(f.stores[0]?.changes.updated["guide.md"]).toEqual(new TextEncoder().encode(savedMarker));
+      expect(f.nativeToolSawMemory()).toBe(false);
+      expect(JSON.stringify(f.seen[2]?.prompt)).toContain(attachedMarker);
+      await expect(outcome.session.files.read(file)).rejects.toMatchObject({ code: "ENOENT" });
+
+      f.state.mounted = false;
+      f.state.receipt = "fixture_empty_view";
+      const empty = await run(f);
+      expect(empty).toMatchObject({ status: "completed", persistence: { status: "not-configured" } });
+      expect(f.stores).toHaveLength(1);
+      expect(f.loads[1]).not.toBe(f.loads[0]);
+      expect(names(f.seen[4]!)).toEqual(names(f.seen[0]!));
+      expect(JSON.stringify(f.seen[5]?.prompt)).not.toContain(attachedMarker);
+      expect(JSON.stringify(f.seen[5]?.prompt)).toContain("This turn has no attached memory.");
+      expect(JSON.stringify(f.snapshot)).not.toMatch(/fixture_empty_view|fixture_view|persistent\/reference/);
+      expect(await f.snapshotFor(await f.make(true))).toEqual(f.snapshot);
+    }));
+
+  it("respects a read-only grant and refuses other sessions, code flow, and revoked views", () =>
+    withTempDir(async dir => {
+      const f = await attachedFixture(dir, [
+        { toolName: "write_file", input: { path: file, content: savedMarker } },
+        { text: "Done" },
+      ], policy);
+      await expect(run(f, "other")).rejects.toThrow(/authorization was refused/);
+      await expect(run(f, "fixture", {})).rejects.toThrow(/Pinned code flow requires a fresh inline turn/);
+      expect(f.loads).toEqual([]);
+      f.state.current = false;
+      await expect(run(f)).rejects.toThrow(/no longer authorized/);
+      expect(f.seen).toEqual([]);
+      f.state.current = true;
+      f.state.writable = false;
+      expect(await run(f)).toMatchObject({ persistence: { status: "succeeded", commits: [{ status: "skipped" }] } });
+      expect(f.stores).toEqual([]);
+      expect(JSON.stringify(f.seen.at(-1)?.prompt)).toContain("read-only in this conversation");
+    }));
+
+  it("reports a refused final save and retains the authorized reply", () =>
+    withTempDir(async dir => {
+      const f = await attachedFixture(dir, [
+        { toolName: "write_file", input: { path: file, content: savedMarker } },
+        { text: "Done" },
+      ], policy);
+      const onPersistenceError = vi.fn();
+      const events: HarnessEvent[] = [];
+      const options = { harness: f.harness, session: "fixture", prompt: "Use the fixture.", executionSnapshot: f.snapshot, onPersistenceError,
+        onEvent: (event: HarnessEvent) => {
+          events.push(event);
+          if (event.type === "harness.model.responded" && f.seen.length === 2) f.state.current = false;
+        },
+      };
+      const streamed = mode === "stream" ? streamHarness(options) : undefined;
+      const outcome = await (streamed?.finished ?? generateHarness(options));
+      const failed = { harnessDir: layer.harnessDir, status: "failed", error: { message: expect.stringContaining("no longer authorized") } };
+      expect(outcome).toMatchObject({ status: "completed", persistence: { status: "failed", failedCommits: [failed] } });
+      expect(streamed ? await streamed.text : "text" in outcome && outcome.text).toBe("Done");
+      expect(onPersistenceError).toHaveBeenCalledOnce();
+      expect(onPersistenceError.mock.calls[0]?.[0]).toMatchObject({ failedCommits: [failed] });
+      expect(events.map(event => event.type)).toContain("harness.persistent_dir.commit.failed");
+      expect(events.map(event => event.type)).not.toContain("harness.persistent_dir.commit.succeeded");
+      expect(JSON.stringify(f.seen[1]?.prompt)).toContain('"ok":true');
+      expect(f.stores).toEqual([]);
+    }));
+});
+
+it("checks the parked grant and keeps legacy installations on their original pins", () =>
+  withTempDir(async dir => {
+    const f = await attachedFixture(dir, []);
+    const legacy = await f.make(false);
+    const old = await f.snapshotFor(legacy);
+    expect(legacy.capabilityPins).toEqual({
+      toolState: digest({ installation: digest("attached memory fixture"), mcp: [], humanInput: null }),
+      memorySnapshot: digest({ installation: digest("attached memory fixture"), policy: null, layers: [] }),
+    });
+    expect(await (await f.make(false)).verify(old, f.model)).toMatchObject({ snapshot: old });
+    await expect(f.registry.verify(old, f.model)).rejects.toThrow(/pinned snapshot/);
+    const context = { snapshot: f.snapshot, sessionId: "fixture" };
+    const first = f.registry.prepareCapabilities(context, undefined, undefined)!;
+    await first.mountMemory("turn_fixture", async () => {});
+    const receipts = first.receipts();
+    const resumedContext = { ...context, continuationId: "fixture_continuation" };
+    expect(() => f.registry.prepareCapabilities(resumedContext, undefined, { scope: receipts.scope, memory: {} }))
+      .toThrow(/snapshotReceipts\/attachedMemory/);
+    expect(() => f.registry.prepareCapabilities(resumedContext, undefined, { ...receipts,
+      attachedMemory: { mode: receipts.attachedMemory?.mode, view: receipts.attachedMemory?.grant },
+    })).toThrow(/snapshotReceipts\/attachedMemory/);
+    const resumed = f.registry.prepareCapabilities(resumedContext, undefined, receipts)!;
+    await expect(resumed.mountMemory("turn_fixture", async () => {})).resolves.toBeUndefined();
+    f.state.receipt = "changed_fixture_view";
+    const stale = f.registry.prepareCapabilities(resumedContext, undefined, receipts)!;
+    await expect(stale.mountMemory("turn_fixture", async () => {})).rejects.toThrow(/parked attached memory grant/);
+    for (const format of [2, 3]) {
+      await expect(f.registry.verifyCode({ format }, f.model, "fixture")).rejects.toThrow(/Invalid snapshot warnings/);
+    }
+  }));
+
+it("does not open another attached-memory tool scope after a failed check in the turn", () =>
+  withTempDir(async dir => {
+    const f = await attachedFixture(dir, []);
+    const capabilities = f.registry.prepareCapabilities({ snapshot: f.snapshot, sessionId: "fixture" }, undefined, undefined)!;
+    await capabilities.mountMemory("turn_fixture", async () => {});
+    const check = () => capabilities.withMemoryToolInvocation!("read_file", undefined, () => capabilities.discloseTool());
+    f.state.current = false;
+    await expect(check()).rejects.toThrow(/attached memory is no longer authorized/);
+    f.state.current = true;
+    const checks = f.checks.length;
+    await expect(check()).rejects.toThrow(/attached memory is no longer authorized/);
+    expect(f.checks).toHaveLength(checks);
+  }));
+
+it.each([2, 3] as const)("keeps a Format %i named-memory snapshot on its signed catalog", format =>
+  withTempDir(async dir => {
+    const legacy = await fixture(dir, [
+      { toolName: "read_file", input: { path: file } },
+      { text: "Synthetic answer." },
+    ], 2, [], format === 3);
+    const snapshot = format === 2 ? legacy.snapshot : await legacy.registry.codeSnapshot(
+      await legacy.registry.admitCode({ ...legacy.codeRequest, harnessFormat: 3 }), legacy.context);
+    const stored = JSON.parse(JSON.stringify(snapshot)) as typeof snapshot;
+    // Rebuilding the registry must preserve the exact execution and memory pins of a stored snapshot.
+    const reopened = await legacy.makeRegistry();
+    expect((await reopened.verifyCode(stored, legacy.context.model, "fixture")).snapshot).toEqual(stored);
+
+    const attached = await attachedFixture(dir, []);
+    await expect(attached.registry.verifyCode(stored, legacy.context.model, "fixture")).rejects.toThrow(/pinned snapshot installation or owner policy/);
+    expect(attached.loads).toEqual([]);
+    expect(attached.stores).toEqual([]);
+
+    const result = await generateHarness({ harness: legacy.harnessFor(legacy.context.model, reopened),
+      session: "fixture", prompt: "Read the pinned synthetic layer.", executionSnapshot: stored });
+    expect(result).toMatchObject({ status: "completed", text: "Synthetic answer." });
+    expect(names(legacy.seen[0]!)).toContain("read_file");
+    expect(names(legacy.seen[0]!)).not.toContain("write_file");
+    expect(JSON.stringify(legacy.seen[1]?.prompt)).toContain("Fixture memory bytes.");
+  }));
+
+it.each([2, 3] as const)("keeps Format %i fallback and replay outside a writable memory checkout", format =>
+  withTempDir(async dir => {
+    const f = await fixture(dir, [], 2, [], format === 3);
+    const snapshot = format === 2 ? f.snapshot : await f.registry.codeSnapshot(
+      await f.registry.admitCode({ ...f.codeRequest, harnessFormat: 3 }), f.context);
+    const { installation, scope } = await f.registry.verifyCode(snapshot, f.context.model, "fixture");
+    const write = vi.fn();
+    for (const mode of ["live", "shadow", "replay", "workshop"] as const) {
+      // Without the attached capability, even an approving model route cannot run this write.
+      const guard = codeToolAccess({ ...installation, mode: () => mode, classify: () => "write", authorize: () => true }, scope).rawGuard;
+      await expect(guard.dispatch("write_file", { path: file, content: "Synthetic edit" }, "write",
+        { toolCallId: "synthetic-model-write", context: undefined, messages: [] }, false, false, write, vi.fn()))
+        .rejects.toThrow(/qualified effect adapter/);
+      if (mode !== "live") {
+        await expect(guard.dispatch("write_file", { path: file, content: "Synthetic edit" }, "write",
+          { toolCallId: "synthetic-model-write", context: undefined, messages: [] }, false, true, write, vi.fn()))
+          .rejects.toThrow(/qualified effect adapter/);
+      }
+    }
+    const conflicts = [
+      { installed: "read", declared: "write" }, { installed: "write", declared: "read" },
+    ] as const;
+    for (const { installed, declared } of conflicts) {
+      const guard = codeToolAccess({ ...installation, mode: () => "live", classify: () => declared, authorize: () => true }, scope).rawGuard;
+      await expect(guard.dispatch("write_file", {}, installed,
+        { toolCallId: "synthetic-model-write", context: undefined, messages: [] }, false, true, write, vi.fn()))
+        .rejects.toThrow(/qualified effect adapter/);
+    }
+    const denied = codeToolAccess({ ...installation, mode: () => "live", classify: () => "write", authorize: () => false }, scope).rawGuard;
+    await expect(denied.dispatch("write_file", {}, "write",
+      { toolCallId: "synthetic-model-write", context: undefined, messages: [] }, false, true, write, vi.fn()))
+      .rejects.toThrow(/Current authority refused/);
+    const harness = f.harnessFor();
+    const session = await harness.config.host.sessions.getOrCreate({ id: "fixture" });
+    const prepared = await prepareSnapshotTurn({ harness, executionSnapshot: snapshot }, session);
+    expect(() => startCodeSnapshotRun(prepared, undefined, true, { turnId: "synthetic-turn", runId: "synthetic-run" }))
+      .toThrow(/qualified result and effect receipt adapter/);
+    expect(write).not.toHaveBeenCalled();
+    expect(f.loads).toEqual([]);
+  }));
+
+describe.each([2, 3] as const)("unattached native writers in Format %i", format => {
+  it.each(["live", "workshop", "shadow", "replay"] as const)("keeps normal and memory-named writers fenced in %s", mode =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, [
+        { toolName: "write_file", input: {} }, { toolName: "update_inventory", input: {} }, { text: "Finished." },
+      ], 2, [], format === 3, undefined, false, true);
+      f.state.codeMode = mode;
+      const snapshot = format === 3 ? await f.registry.codeSnapshot(
+        await f.registry.admitCode({ ...f.codeRequest, harnessFormat: 3 }), f.context) : f.snapshot;
+      expect(await generateHarness({ harness: f.harnessFor(), session: "fixture", prompt: "Synthetic write request.", executionSnapshot: snapshot }))
+        .toMatchObject({ status: "completed", text: "Finished." });
+      expect(names(f.seen[0]!)).toEqual(expect.arrayContaining(["write_file", "update_inventory"]));
+      expect(f.nativeWrite).not.toHaveBeenCalled();
+      expect(f.attachedStores).toEqual([]);
+    }));
+});
+
+it.each([2, 3] as const)("keeps Format %i reviewer calls within the read grant beside attached memory", format =>
+  withTempDir(async dir => {
+    const f = await fixture(dir, [{ toolName: "broker", input: {} }, { text: "Finished." }],
+      2, ["lookup_reference"], format === 3, undefined, true, false, true);
+    const snapshot = format === 2 ? f.snapshot : await f.registry.codeSnapshot(await f.registry.admitCode({
+      ...f.codeRequest, harnessFormat: 3,
+      code: { ...f.codeRequest.code,
+        tools: f.codeRequest.code.tools.map(tool => ({ ...tool, spawns: ["fixture_child"] })),
+        agents: { fixture_child: { instructions: "Read the reference.", tools: ["lookup_reference"], output: { mode: "text" } } },
+      },
+    }), f.context);
+    expect(await generateHarness({ harness: f.harnessFor(), session: "fixture", prompt: "Review the fixture.", executionSnapshot: snapshot }))
+      .toMatchObject({ status: "completed", text: "Finished." });
+    const refused = { status: "error", reason: "denied" };
+    const read = expect.objectContaining({ status: "ok" });
+    if (format === 2) expect(f.brokerResults).toEqual([refused, read]);
+    else expect(f.childResults).toEqual([refused, read]);
+    expect(f.calls).toHaveLength(format === 3 ? 2 : 1);
+    const brokerReply = JSON.stringify(f.seen[1]?.prompt);
+    expect(brokerReply).toContain("fixture MCP result");
+    if (format === 3) expect(brokerReply).toContain(JSON.stringify(refused));
+    expect(f.codeUses).toContainEqual(expect.objectContaining({ route: "code", phase: "invoke", tool: "lookup_reference" }));
+    expect(f.codeUses).not.toContainEqual(expect.objectContaining({ route: "model", phase: "invoke", tool: "write_file" }));
+    expect(f.attachedStores.flatMap(store => Object.keys(store.changes.updated))).toEqual([]);
+  }));
+
+describe.each([2, 3] as const)("private memory tools in Format %i", format => {
+  it.each([false, true])("preserves named-layer broker reads and reserves attached tools for the model (attached: %s)", attached =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, [
+        { toolName: "broker", input: {} }, { toolName: "read_file", input: { path: file } }, { text: "Finished." },
+      ], 2, ["read_file"], format === 3, undefined, attached, false, true);
+      const snapshot = format === 2 ? f.snapshot : await f.registry.codeSnapshot(await f.registry.admitCode({
+        ...f.codeRequest, harnessFormat: 3,
+        code: { ...f.codeRequest.code,
+          tools: f.codeRequest.code.tools.map(tool => ({ ...tool, spawns: ["fixture_child"] })),
+          agents: { fixture_child: { instructions: "Read the reference.", tools: ["read_file"], output: { mode: "text" } } },
+        },
+      }), f.context);
+      expect(await generateHarness({ harness: f.harnessFor(), session: "fixture", prompt: "Review the fixture.", executionSnapshot: snapshot }))
+        .toMatchObject({ status: "completed", text: "Finished." });
+      const codePrompt = JSON.stringify(f.seen[1]?.prompt.filter(message => message.role === "tool"));
+      if (attached) {
+        expect(codePrompt).not.toContain("Fixture memory bytes.");
+        const calls = format === 3 ? f.childResults : f.brokerResults;
+        expect(calls.at(-1)).toEqual({ status: "error", reason: "denied" });
+      } else {
+        expect(codePrompt).toContain("Fixture memory bytes.");
+      }
+      expect(JSON.stringify(f.seen[2]?.prompt.filter(message => message.role === "tool"))).toContain("Fixture memory bytes.");
+    }));
+});
+
+it.each([2, 3] as const)("does not reopen a recorded cold resume of a Format %i model turn", format =>
+  withTempDir(async dir => {
+    const f = await fixture(dir, [{ toolName: "ask_label", input: {} }], 2, [], format === 3);
+    const snapshot = format === 2 ? f.snapshot : await f.registry.codeSnapshot(await f.registry.admitCode({
+      ...f.codeRequest, harnessFormat: 3,
+      tools: { ...f.codeRequest.tools, ask_label: { enabled: true } },
+    }), f.context);
+    const host = f.harnessFor();
+    const parked = await generateHarness({ harness: host, session: "fixture", prompt: "Synthetic question.", executionSnapshot: snapshot });
+    expect(parked.status).toBe("parked");
+    const [request] = await listInputRequests({ harness: host });
+    await answerInputRequest({ harness: host, sessionId: "fixture", requestId: request!.requestId, answer: { text: "Blue" } });
+
+    const log = inMemorySessionLog();
+    const interrupted = new MockLanguageModelV3({ provider: f.context.model.provider, modelId: f.context.model.modelId, doGenerate: async () => {
+      throw new Error("Synthetic interrupted resume.");
+    } });
+    const first = await resumeParked({ harness: f.harnessFor(interrupted, await f.makeRegistry()), sessionLog: () => log, retryDelayMs: 0 });
+    expect(first.failed[0]).toMatchObject({ error: expect.objectContaining({ message: "Synthetic interrupted resume." }), willRetry: true });
+    expect(log.events.length).toBeGreaterThan(0);
+
+    const seen: ProviderInput[] = [];
+    const loads = f.loads.length;
+    const cold = f.harnessFor(modelFor([{ text: "Continued" }], seen), await f.makeRegistry());
+    const replay = await resumeParked({ harness: cold, sessionLog: () => log, retryDelayMs: 0 });
+    expect(replay.failed).toEqual([expect.objectContaining({ error: expect.objectContaining({
+      message: "Durable replay of code snapshots requires a qualified result and effect receipt adapter.",
+    }), willRetry: false })]);
+    expect(seen).toEqual([]);
+    expect(f.loads).toHaveLength(loads);
+  }));
+
+it.each([1, 2, 3] as const)("measures the served Format %i model's attached-memory update", format =>
+  withTempDir(async dir => {
+    const f = await fixture(dir, [
+      { toolName: "read_file", input: { path: file } },
+      { toolName: "write_file", input: { path: file, content: savedMarker } },
+      { text: "Authorized synthetic reply." },
+    ], format === 1 ? 1 : 2, ["lookup_reference"], format === 3, undefined, true);
+    expect(f.registry.stepPolicy).toBe("explicit");
+    expect(f.registry.ownerLimits.maxSteps).toBeUndefined();
+    const snapshot = format === 3 ? await f.registry.codeSnapshot(
+      await f.registry.admitCode({ ...f.codeRequest, harnessFormat: 3 }), f.context) : f.snapshot;
+    const events: HarnessEvent[] = [];
+    const run = streamHarness({ harness: f.harnessFor(), session: "fixture", prompt: "Read and update the checked copy.",
+      executionSnapshot: snapshot, onEvent: event => { events.push(event); } });
+    expect(await run.finished).toMatchObject({ status: "completed" });
+    expect(await run.text).toBe("Authorized synthetic reply.");
+    expect(JSON.stringify(f.seen[1]?.prompt)).toContain("Fixture memory bytes.");
+    expect(f.attachedStores).toHaveLength(1);
+    const update = events.filter(event => event.type === "harness.snapshot.tool_effect" && event.metadata?.tool === "write_file");
+    expect(f.attachedStores[0]).toMatchObject({ changes: { updated: { "guide.md": new TextEncoder().encode(savedMarker) } } });
+    expect(update).toContainEqual(expect.objectContaining({ metadata: expect.objectContaining({ outcome: "completed" }) }));
+  }));
+
+describe.each([1, 2, 3] as const)("recorded recovery of a Format %i attached turn", format => {
+  it.each(["before commit", "after commit"] as const)("keeps the store fenced on a cold retry %s", stage =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, [], format === 1 ? 1 : 2, [], format === 3, undefined, true);
+      const snapshot = format === 3 ? await f.registry.codeSnapshot(
+        await f.registry.admitCode({ ...f.codeRequest, harnessFormat: 3 }), f.context) : f.snapshot;
+      const reply = { text: "Authorized synthetic reply." };
+      const script: Step[] = [{ toolName: "write_file", input: { path: file, content: savedMarker } }];
+      if (stage === "after commit") script.push(reply);
+      const log = inMemorySessionLog();
+      const sessionLog = {
+        priorEvents: log.priorEvents,
+        append: async (event: Parameters<typeof log.append>[0]) => {
+          if (stage === "after commit" && event.type === "harness.session.completed")
+            throw new Error("Synthetic lost terminal acknowledgment.");
+          return log.append(event);
+        },
+      };
+      const options = { session: "fixture", runId: "synthetic-resumable-write", prompt: "Update the checked copy.", executionSnapshot: snapshot };
+      const first = f.harnessFor(modelFor(script, []));
+      await expect(generateHarness({ ...options, harness: first, sessionLog })).rejects.toThrow();
+      expect(log.events.some(event => event.type === "harness.tool_call.succeeded")).toBe(true);
+      const saves = () => f.attachedStores.filter(store => Object.hasOwn(store.changes.updated, "guide.md"));
+      const knownSaves = stage === "after commit" ? 1 : 0;
+      expect(saves()).toHaveLength(knownSaves);
+      const knownLoads = f.loads.length;
+
+      const seen: ProviderInput[] = [];
+      const reopened = f.harnessFor(modelFor([reply], seen), await f.makeRegistry());
+      const retry = generateHarness({ ...options, harness: reopened, sessionLog: log });
+      if (format === 1) {
+        await expect(retry).resolves.toMatchObject({ status: "completed", text: reply.text });
+      } else {
+        await expect(retry).rejects.toThrow("Durable replay of code snapshots requires a qualified result and effect receipt adapter.");
+        expect(seen).toEqual([]);
+        expect(f.loads).toHaveLength(knownLoads);
+      }
+      expect(saves()).toHaveLength(knownSaves);
+    }));
+});
+
+describe.each(attachedModes)("Format 1 attached memory pause with %s and %s steps", (mode, policy) => {
+  it("saves once when parked and uses a fresh checkout of the same authorized copy on resume", () =>
+    withTempDir(async dir => {
+      const updatedMarker = "SYNTHETIC_INTERVENING_MEMORY_781";
+      const events: { kind: "load" | "save"; session: string; revision: number }[] = [];
+      const grants = new Map(["parked", "other"].map(session => [session, {
+        actor: session, role: "writer", layer: "fixture_layer", copy: "shared_copy", environment: "production",
+      }]));
+      let revision = 1;
+      let contents = attachedMarker;
+      const ask = tool({ inputSchema: z.strictObject({}), execute: async (_, execution) => {
+        const { ask } = execution as typeof execution & { ask: HumanInputAsk };
+        const outcome = await ask({ question: "Which synthetic label?" }, { key: "fixture-pause", wait: true });
+        return outcome.status === "parked" ? outcome.output : { answer: outcome.answer?.text ?? "" };
+      } });
+      const humanInput = { tool: false as const };
+      const tools = ["ask_label", ...attachedTools];
+      const make = async (steps: readonly Step[]) => {
+        const seen: ProviderInput[] = [];
+        const model = modelFor(steps, seen);
+        const registry = await createHarnessSnapshotRegistry({
+          runtime: build,
+          ...(policy === "explicit" ? { stepPolicy: "explicit" as const } : {}),
+          tools: { ask_label: { tool: ask, implementationHash: build, effect: "write" } },
+          envelope: { allowedTools: tools, defaultTools: tools },
+          capabilities: {
+            installation: digest("paused attached memory fixture"),
+            authorize: ({ sessionId }) => grants.has(sessionId) ? `scope_${sessionId}` : false,
+            humanInput: { policy: digest("paused question fixture"), options: humanInput, tools: ["ask_label"] },
+            attachedMemory: {
+              load: async ({ sessionId }) => {
+                const grant = grants.get(sessionId);
+                if (!grant) throw new Error("Missing fixture grant");
+                const receipt = digest(grant).slice(7);
+                return { receipt, memory: [{ harnessDir: layer.harnessDir, pins: [{ path: "guide.md" }], backend: {
+                  load: () => {
+                    events.push({ kind: "load", session: sessionId, revision });
+                    return { files: { "guide.md": contents }, cursor: revision };
+                  },
+                  store: ({ cursor, changes }) => {
+                    const change = changes.updated["guide.md"];
+                    if (change === undefined) return;
+                    if (cursor !== revision) throw new Error("Stale fixture revision");
+                    contents = typeof change === "string" ? change : new TextDecoder().decode(change);
+                    events.push({ kind: "save", session: sessionId, revision: ++revision });
+                  },
+                } }] };
+              },
+              isCurrent: ({ sessionId }, _turnId, receipt) => {
+                const grant = grants.get(sessionId);
+                return grant !== undefined && digest(grant).slice(7) === receipt;
+              },
+            },
+          },
+        });
+        const snapshot = await registry.snapshot(registry.admit({ harnessFormat: 1, system: "Use the fixture.", files: {} }).content,
+          { model, ...registry.capabilityPins! });
+        const harness = createHarness({ host: localHost({ dataDir: dir, sandbox: "in-process" }), model,
+          tools: { ask_label: ask }, executionRegistry: registry, humanInput, runtime: { bash: false } });
+        return { registry, snapshot, harness, seen };
+      };
+      const first = await make([{ toolName: "write_file", input: { path: file, content: savedMarker } },
+        { toolName: "ask_label", input: {} }]);
+      if (policy === "explicit") expect(first.registry.ownerLimits.maxSteps).toBeUndefined();
+      const options = { harness: first.harness, session: "parked", executionSnapshot: first.snapshot, prompt: "Synthetic pause" };
+      const parked = await (mode === "generate" ? generateHarness(options) : streamHarness(options).finished);
+      if (parked.status !== "parked") throw new Error("The synthetic turn did not park.");
+      expect(events).toEqual([{ kind: "load", session: "parked", revision: 1 }, { kind: "save", session: "parked", revision: 2 }]);
+      expect(contents).toBe(savedMarker);
+
+      const other = await make([{ toolName: "write_file", input: { path: file, content: updatedMarker } }, { text: "Changed" }]);
+      expect(await generateHarness({ harness: other.harness, session: "other", executionSnapshot: other.snapshot, prompt: "Synthetic update" }))
+        .toMatchObject({ status: "completed", persistence: { status: "succeeded" } });
+      expect(contents).toBe(updatedMarker);
+      const { snapshotReceipts } = await parkedTurnDecision({ services: first.harness.config.host.durable,
+        session: parked.session, continuationId: parked.continuationId });
+      const grant = grants.get("parked")!;
+      for (const changed of [{ actor: "different_actor" }, { role: "reader" }, { layer: "different_layer" },
+        { copy: "other_copy" }, { environment: "staging" }]) {
+        grants.set("parked", { ...grant, ...changed });
+        const candidate = await make([]);
+        const binding = candidate.registry.prepareCapabilities({ sessionId: "parked", snapshot: candidate.snapshot,
+          continuationId: parked.continuationId }, humanInput, snapshotReceipts)!;
+        await expect(binding.mountMemory("refused_fixture_turn", async () => {})).rejects.toThrow(/parked attached memory grant/);
+        expect(candidate.seen).toEqual([]);
+      }
+      grants.set("parked", grant);
+      const request = (await listInputRequests({ harness: first.harness }))[0]!;
+      await answerInputRequest({ harness: first.harness, sessionId: "parked", requestId: request.requestId, answer: { text: "Blue" } });
+      const resumed = await make([{ toolName: "read_file", input: { path: file } }, { text: "Continued" }]);
+      expect(resumed.snapshot.executionHash).toBe(first.snapshot.executionHash);
+      const result = await resumeParked({ harness: resumed.harness, retryDelayMs: 0 });
+      expect(result.failed).toEqual([]);
+      expect(result.resumed[0]?.result).toMatchObject({ status: "completed", text: "Continued" });
+      expect(events).toEqual([
+        { kind: "load", session: "parked", revision: 1 }, { kind: "save", session: "parked", revision: 2 },
+        { kind: "load", session: "other", revision: 2 }, { kind: "save", session: "other", revision: 3 },
+        { kind: "load", session: "parked", revision: 3 },
+      ]);
+      const resumeSystem = JSON.stringify(resumed.seen[0]?.prompt.filter(message => message.role === "system"));
+      expect(resumeSystem).toContain(updatedMarker);
+      expect(resumeSystem).not.toContain(attachedMarker);
+      expect(resumeSystem).not.toContain(savedMarker);
+      expect(JSON.stringify(resumed.seen[1]?.prompt.filter(message => message.role === "tool"))).toContain(updatedMarker);
+    }));
+});
 
 it.each([false, true])("applies a lower host step limit to format 1 with a natural answer: %s", answer =>
   withTempDir(async dir => {
@@ -418,7 +1061,7 @@ describe.each(routes)("format %s snapshot capabilities with %s", (format, mode) 
       expect(f.loads).toHaveLength(1);
       expect(f.uses).toContainEqual(expect.objectContaining({ kind: "mcp", phase: "dispatch", args: { id: "sample" }, operation: expect.objectContaining({ operation: "lookup" }) }));
       for (const input of f.seen) {
-        expect(names(input).sort()).toEqual(["ask_label", "list_files", "load_skill", "lookup_reference", "read_file", "search_files"]);
+        expect(names(input).sort()).toEqual(["ask_label", "list_files", "lookup_reference", "read_file", "search_files"]);
       }
       expect(JSON.stringify(f.seen)).toContain("fixture MCP result");
       expect(JSON.stringify(f.seen)).toContain("guide.md");
@@ -697,12 +1340,13 @@ describe.each(["generate", "stream"] as const)("inline pinned flow with %s", (mo
 });
 
 describe.each(["generate", "stream"] as const)("managed code hooks with %s", (mode) => {
-  async function hookFixture(dir: string) {
+  async function hookFixture(dir: string, attached = false) {
     const f = await fixture(dir, [
       { toolName: "lookup_reference", input: { id: "sample" } },
       { toolName: "read_file", input: { path: file } },
+      ...(attached ? [{ toolName: "write_file", input: { path: file, content: savedMarker } }] : []),
       { text: "Fixture draft" },
-    ], 2, [], true);
+    ], 2, [], true, undefined, attached);
     const codeHooks = f.makeHooks();
     const content: Parameters<HarnessCodeHooks["snapshot"]>[0] = {
       ...f.snapshot.content, harnessFormat: 3,
@@ -737,12 +1381,27 @@ describe.each(["generate", "stream"] as const)("managed code hooks with %s", (mo
         { entry: "shape", input: { tool: "lookup_reference", result: { label: "projected fixture" } } },
         { entry: "fill", input: { draftReply: { text: "Fixture draft" } } },
       ]);
-      expect(names(f.seen[0]!).sort()).toEqual(["list_files", "load_skill", "lookup_reference", "read_file", "search_files"]);
+      expect(names(f.seen[0]!).sort()).toEqual(["list_files", "lookup_reference", "read_file", "search_files"]);
       expect(JSON.stringify(f.seen[1])).toContain("shaped fixture");
       expect(JSON.stringify(f.seen[2])).toContain("Fixture memory bytes.");
       expect(JSON.stringify(f.seen)).not.toContain("fixture MCP result");
       expect(f.codeUses).toContainEqual(expect.objectContaining({ route: "model", phase: "disclose", tool: "lookup_reference", value: { label: "shaped fixture" } }));
       expect(f.uses).toContainEqual(expect.objectContaining({ kind: "mcp", phase: "result", args: { id: "sample" } }));
+    }));
+
+  it("saves through the model's attached capability with a shaper and reply filler installed", () =>
+    withTempDir(async dir => {
+      const f = await hookFixture(dir, true);
+      expect(await run(f)).toMatchObject({ status: "completed", declaredOutput: {
+        name: "reference", kind: "card", value: { label: "filled fixture" },
+      } });
+      expect(f.attachedStores).toEqual([expect.objectContaining({ changes: expect.objectContaining({
+        updated: { "guide.md": new TextEncoder().encode(savedMarker) },
+      }) })]);
+      expect(f.hookUses).toEqual([
+        { entry: "shape", input: { tool: "lookup_reference", result: { label: "projected fixture" } } },
+        { entry: "fill", input: { draftReply: { text: "Fixture draft" } } },
+      ]);
     }));
 
   it("requires the installed managed pins before dispatch", () =>

@@ -19,6 +19,9 @@ let calls = 0;
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } };
 const model = new MockLanguageModelV3({ provider: "test", modelId: "priced", doGenerate: async options => {
   calls++;
+  if (options.toolChoice?.type === "none") {
+    return { content: [{ type: "text", text: "closing reply" }], finishReason: { unified: "stop", raw: "stop" }, usage, warnings: [] };
+  }
   const previous = options.prompt.flatMap(message => Array.isArray(message.content) ? message.content : []).filter(part => part.type === "tool-call" && part.toolName === "approve").length;
   return { content: [{ type: "tool-call", toolCallId: `approve_${previous + 1}`, toolName: "approve", input: JSON.stringify({ key: `card_${previous + 1}` }) }], finishReason: { unified: "tool-calls", raw: "tool-calls" }, usage, warnings: [] };
 } });
@@ -30,9 +33,16 @@ const harness = createHarness({ host: localHost({ dataDir: directory, sandbox: "
 if (stage === "start") {
   const result = await generateHarness({ harness, session: "s", runId: "root", prompt: "Go" });
   console.log(JSON.stringify({ status: result.status, calls }));
+} else if (stage === "after-limit") {
+  try {
+    const result = await generateHarness({ harness, session: "s", runId: "root", prompt: "Go" });
+    console.log(JSON.stringify({ status: result.status, calls }));
+  } catch (error) {
+    console.log(JSON.stringify({ status: "failed", reason: error.reason, calls }));
+  }
 } else {
   const [request] = await listInputRequests({ harness, sessionId: "s" });
   await answerInputRequest({ harness, sessionId: "s", requestId: request.requestId, answer: { option: "yes" } });
   const result = await resumeParked({ harness, maxAttempts: 1 });
-  console.log(JSON.stringify({ status: result.resumed[0]?.result.status ?? "failed", reason: result.failed[0]?.error.reason, calls }));
+  console.log(JSON.stringify({ status: result.resumed[0]?.result.status ?? "failed", reason: result.failed[0]?.error.reason ?? result.resumed[0]?.result.stopReason, calls }));
 }

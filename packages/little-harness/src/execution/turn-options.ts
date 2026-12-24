@@ -30,6 +30,7 @@ const OVERRIDE_KEYS = [
   "stopWhen",
   "prepareStep",
   "contextPolicy",
+  "progressCheck",
   "contextSummaryModel",
   "toolChoice",
   "activeTools",

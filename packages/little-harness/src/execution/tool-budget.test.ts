@@ -23,9 +23,9 @@ const usage = {
 /** A model that calls `ping` until it has called it `answerAfter` times, then answers. */
 function pingModel(answerAfter = Number.POSITIVE_INFINITY, parallel = 1, toolName = "ping", input = "{}") {
   let calls = 0;
-  const respond = () => {
+  const respond = ({ toolChoice }: Parameters<MockLanguageModelV3["doGenerate"]>[0]) => {
     calls += 1;
-    return calls > answerAfter
+    return calls > answerAfter || toolChoice?.type === "none"
       ? { content: [{ type: "text" as const, text: "done" }], finishReason: { unified: "stop" as const, raw: "stop" } }
       : {
           content: Array.from({ length: parallel }, (_, i) => ({ type: "tool-call" as const, toolCallId: `call_${calls}_${i}`, toolName, input })),
@@ -35,9 +35,9 @@ function pingModel(answerAfter = Number.POSITIVE_INFINITY, parallel = 1, toolNam
   const model = new MockLanguageModelV3({
     provider: "test",
     modelId: "priced-model",
-    doGenerate: async () => ({ ...respond(), usage, warnings: [] }),
-    doStream: async () => {
-      const response = respond();
+    doGenerate: async request => ({ ...respond(request), usage, warnings: [] }),
+    doStream: async request => {
+      const response = respond(request);
       return {
         stream: new ReadableStream({
           start(controller) {
@@ -85,10 +85,11 @@ for (const hostKind of ["virtual", "local"] as const) for (const mode of ["gener
         const turn = mode === "generate" ? await generateHarness({ harness, prompt: "go", stopWhen }) : await streamHarness({ harness, prompt: "go", stopWhen });
         if ("finished" in turn) {
           for await (const _ of turn.toUIMessageStream()) {}
-          await turn.finished;
         }
+        const finished = "finished" in turn ? await turn.finished : turn;
+        expect(finished).toMatchObject({ status: "completed", stopReason: "step-limit" });
         expect(script.calls()).toBe(2);
-        expect(executed).toBe(2);
+        expect(executed).toBe(1);
       });
     });
     it("counts bash plus nested bridge calls without a one-slot deadlock", async () => {

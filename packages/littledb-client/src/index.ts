@@ -37,6 +37,9 @@ export {
   type PersonMemory,
   type WorkflowMemory,
 } from "./memory.js";
+export type {
+  MemoryCopyInfo, MemoryKeyValues, MemoryLayerInfo, MemoryManageOptions, MemoryManager, MemoryNote, PersonMemoryNotes,
+} from "./memory-manage.js";
 export {
   feedbackId,
   type FeedbackAnswer,

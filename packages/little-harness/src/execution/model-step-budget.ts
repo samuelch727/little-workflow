@@ -1,6 +1,32 @@
 import { isStepCount, type StopCondition } from "ai";
 import { parkedThisStep } from "./park-resume.js";
 
+const CLOSING_REPLY = "Write a closing reply now. Explain what you completed, what remains, and why the turn stopped.";
+export const STEP_LIMIT_CLOSING_NOTE = `[Harness step limit reached]\n${CLOSING_REPLY}`;
+
+/** Why a turn writes its closing reply. */
+export type ClosingReason = "step-limit" | "progress-check";
+
+export function closingModelStep(maxSteps: number | undefined, logicalStepDue?: () => Promise<boolean>) {
+  let reason: ClosingReason | undefined;
+  return {
+    reason: () => reason,
+    /** A run that continues a cut-off turn keeps the decision the turn made. */
+    restore(saved: ClosingReason) { reason = saved; },
+    async prepare(stepNumber: number, progress?: { decision: "continue" | "steer" | "stop"; reason: string; note: string }) {
+      if (progress?.decision === "stop") {
+        reason = "progress-check";
+        return `[Automatic progress check: stop]\n${CLOSING_REPLY}\nChecker's reason: ${progress.reason}${progress.note ? `\nChecker's note: ${progress.note}` : ""}`;
+      }
+      if ((maxSteps !== undefined && maxSteps > 1 && stepNumber === maxSteps - 1) || await logicalStepDue?.()) {
+        reason = "step-limit";
+        return progress?.decision === "steer" ? `${STEP_LIMIT_CLOSING_NOTE}\n[Automatic progress check: suggestion]\n${progress.note}` : STEP_LIMIT_CLOSING_NOTE;
+      }
+      if (progress?.decision === "steer") return `[Automatic progress check: suggestion]\n${progress.note}`;
+    },
+  };
+}
+
 export function appendStopCondition(current: StopCondition<any> | StopCondition<any>[] | undefined, extra: StopCondition<any> | undefined) {
   return extra === undefined ? current : [...(Array.isArray(current) ? current : current ? [current] : []), extra];
 }

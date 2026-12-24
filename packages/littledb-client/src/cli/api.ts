@@ -93,6 +93,9 @@ async function jsonBody(data: string): Promise<string> {
   return body;
 }
 
+/** LittleDB's answer when a saved sign-in asks for something only a person may do there. */
+const browserOnly = "Do this in LittleDB in your browser. A terminal sign-in can't.";
+
 // Match public REST errors by status, code, and exact message. The server
 // may also return these codes with messages that contain request values.
 const publicErrors: readonly { status: number; code: string; message: string; copy?: string }[] = [
@@ -107,6 +110,7 @@ const publicErrors: readonly { status: number; code: string; message: string; co
   { status: 400, code: "bad_request", message: "Personal layers cannot learn from past chats." },
   { status: 401, code: "invalid_api_key", message: "Management key is invalid, expired or revoked." },
   { status: 403, code: "forbidden", message: "This needs an admin." },
+  { status: 403, code: "forbidden", message: browserOnly },
   { status: 409, code: "conflict", message: "Respond to pending actions in the app first." },
   ...["read", "write", "ingest", "feedback", "admin"].map((scope) => ({
     status: 403, code: "forbidden", message: `This needs the "${scope}" permission.`,
@@ -218,7 +222,7 @@ export async function requestApi(
       } catch { /* Invalid JSON. */ }
       hint = canRequest
         ? " This action needs a person's approval. Use api --approve to request browser review."
-        : " The saved sign-in lacks permission for this request.";
+        : diagnostic?.message === browserOnly ? "" : " The saved sign-in lacks permission for this request.";
     }
     throw new CliError(message + hint);
   }

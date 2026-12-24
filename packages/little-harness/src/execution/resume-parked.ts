@@ -2,6 +2,7 @@ import { HarnessInputError } from "../errors.js";
 import type { HarnessSessionLog } from "../events/occurrence.js";
 import type { HarnessResumeQueueRecord } from "../tasks/ledger.js";
 import type { Harness, HarnessEvent, HarnessTurnStart } from "../types.js";
+import { unfinishedResume } from "./continue-turn.js";
 import { createDeadlineSweeper } from "./deadline-sweeper.js";
 import { runGenerateHarness } from "./generate-harness.js";
 import type { HarnessInbox } from "./inbox.js";
@@ -44,7 +45,8 @@ export type ResumeParkedOptions<TExtraBody = unknown> = {
    * continued turn runs as the run `resumeId`, so a try after a failure or a restart replays the
    * steps and tool calls that finished instead of running them again, and runs a call that
    * started and never finished again with the same `toolCallId`. Default: the harness's
-   * `sessionLog`. Without either, every try runs every step again.
+   * `sessionLog`. Without either, a try after a restart goes on as `continueTurn` does, and a try
+   * after a failure runs every step again.
    */
   sessionLog?: (queued: HarnessResumeQueueRecord) => HarnessSessionLog | undefined;
   abortSignal?: AbortSignal;
@@ -133,11 +135,18 @@ export async function resumeParked<TExtraBody = unknown>(
         if (session === undefined) {
           throw new HarnessInputError(`No session ${queued.sessionId}.`, { sessionId: queued.sessionId });
         }
+        // A restart can cut off the turn that continued this one. It goes on instead of starting over,
+        // unless a session log replays it: that one decides what runs again, so the progress goes.
+        const cutOff = await unfinishedResume(options.harness.config.host, queued.sessionId, queued.continuationId);
+        const replays = (sessionLog ?? options.harness.config.sessionLog) !== undefined;
+        if (cutOff !== undefined && replays) await durable.turnJournal!.remove(cutOff);
+        const continueTurn = replays ? undefined : cutOff?.turnId;
         result = await runGenerateHarness(
           {
             harness: options.harness,
             session,
             runId: queued.resumeId,
+            ...(continueTurn === undefined ? {} : { continueTurn }),
             ...(sessionLog === undefined ? {} : { sessionLog }),
             ...(options.extraBody === undefined ? {} : { extraBody: options.extraBody }),
             ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
@@ -146,7 +155,7 @@ export async function resumeParked<TExtraBody = unknown>(
             ...(options.onEvent === undefined ? {} : { onEvent: (event: HarnessEvent) => options.onEvent!(event, turn) }),
             ...(options.onTurnStart === undefined ? {} : { onTurnStart: (start: HarnessTurnStart) => options.onTurnStart!(start, turn) }),
           },
-          { continuationId: queued.continuationId },
+          continueTurn === undefined ? { continuationId: queued.continuationId } : undefined,
         );
       } catch (error) {
         // A turn that can never continue (no saved conversation, already continued) leaves the

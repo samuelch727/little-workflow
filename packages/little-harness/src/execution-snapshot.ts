@@ -5,6 +5,7 @@ import { installSnapshotCapabilities, type SnapshotCapabilityContext, type Snaps
 import { HarnessInputError, SnapshotSkillLookupError } from "./errors.js";
 import type { HumanInputAsk, HumanInputOptions } from "./human-input/types.js";
 import { isParkedToolOutput } from "./execution/park-resume.js";
+import { DEFAULT_JUDGMENT, progressCheckOptions, type HarnessProgressCheck } from "./execution/progress-check-options.js";
 import type { HarnessTurnLimits } from "./execution/turn-limits.js";
 import type { CodeHookHostIO, RunCodeHookHostPhase } from "./execution/code-hook-host-phase.js";
 import type { Format3CodeExecutionSnapshot } from "./reviewer-code-contract.js";
@@ -159,6 +160,8 @@ export async function createHarnessSnapshotRegistry(options: {
   turnLimits?: HarnessTurnLimits;
   /** Select the versioned step policy. Omission preserves legacy installations. */
   stepPolicy?: "explicit";
+  /** Owner-installed only. Use the pinned worker model or a concrete checker handle. */
+  progressCheck?: HarnessProgressCheck;
   workflowStepLimit?: number;
   exactCounter?: (
     parts: Record<string, contract.StaticPart>,
@@ -171,6 +174,16 @@ export async function createHarnessSnapshotRegistry(options: {
   const exactCounter = options.exactCounter;
   const assertCurrent = options.assertCurrent;
   const explicitSteps = options.stepPolicy === "explicit";
+  if (!explicitSteps && options.progressCheck !== undefined)
+    fail('An installed progressCheck requires stepPolicy: "explicit".');
+  const progressCheck = progressCheckOptions(options.progressCheck, undefined);
+  if (progressCheck) {
+    // Copy and freeze the policy, leaving the provider's model handle under its owner's control.
+    if (typeof progressCheck.agent.effort === "object") Object.freeze(progressCheck.agent.effort);
+    Object.freeze(progressCheck.agent);
+    Object.freeze(progressCheck);
+  }
+  const checkerIdentity = progressCheck?.model && snapshotModelIdentity(progressCheck.model);
   const workflowStepLimit = explicitSteps ? options.workflowStepLimit : undefined;
   if (workflowStepLimit !== undefined && (!Number.isSafeInteger(workflowStepLimit) || workflowStepLimit < 1))
     fail("The installed workflow step limit must be a positive safe integer.");
@@ -184,6 +197,7 @@ export async function createHarnessSnapshotRegistry(options: {
       .map((key) => [key, ownerLimits[key as keyof HarnessTurnLimits]]),
   );
   const capabilities = options.capabilities === undefined ? undefined : installSnapshotCapabilities(options.capabilities, options.runtime);
+  const hasAttachedMemory = options.capabilities?.attachedMemory !== undefined;
   const builtIns = capabilities?.definitions ?? {};
   for (const name of Object.keys(builtIns))
     if (Object.hasOwn(options.tools, name) || name === "load_skill")
@@ -405,6 +419,12 @@ export async function createHarnessSnapshotRegistry(options: {
       route: "inline-no-bash-json-v1",
       limits: numericLimits,
       ...(explicitSteps ? { stepPolicy: "explicit-v1", ...(workflowStepLimit === undefined ? {} : { workflowStepLimit }) } : {}),
+      ...(progressCheck === undefined ? {} : { progressCheck: {
+        firstAtStep: progressCheck.firstAtStep,
+        instructions: progressCheck.agent.instructions ?? DEFAULT_JUDGMENT,
+        effort: progressCheck.agent.effort ?? "default",
+        model: checkerIdentity ?? "inherit",
+      } }),
     }),
     renderer:
       options.renderer ??
@@ -452,6 +472,8 @@ export async function createHarnessSnapshotRegistry(options: {
     memorySnapshot: contract.hash(context.memorySnapshot, "/pins/memorySnapshot"),
   });
   const verifyFixed = (snapshot: InstalledSnapshot, model: LanguageModel) => {
+    if (progressCheck?.model && contract.digest(snapshotModelIdentity(progressCheck.model)) !== contract.digest(checkerIdentity))
+      fail("Snapshot progress check model pin mismatch.");
     if (snapshot.registryHash !== owner.registryHash || snapshot.envelopeHash !== owner.envelopeHash)
       fail("The pinned snapshot installation or owner policy is unavailable.");
     for (const key of ["runtime", "renderer", "accounting"] as const)
@@ -484,7 +506,7 @@ export async function createHarnessSnapshotRegistry(options: {
     return builtIn ?? tools[name];
   };
   const nativeBoundaryAuthority = options.capabilities !== undefined && options.capabilities.mcp === undefined &&
-    options.capabilities.memory === undefined && options.capabilities.humanInput === undefined &&
+    !hasAttachedMemory && options.capabilities.memory === undefined && options.capabilities.humanInput === undefined &&
     assertCurrent === undefined && handlers.size === 0 && ownerLimits.accounting !== "logical-turn" &&
     [...native.values()].every(tool => !tool.approvalRef);
   const managedToolAuthority = nativeBoundaryAuthority && Object.keys(codeInstallation?.fallbackTools ?? {}).length === 0
@@ -493,6 +515,7 @@ export async function createHarnessSnapshotRegistry(options: {
       typeof managedToolAuthority.prepareRun !== "function")) fail("Invalid managed code tool authority.");
   const api = {
     assertNativeCodeRegistry,
+    hasAttachedMemory,
     hasCodeToolInstallation: codeInstallation !== undefined,
     codeHookSchemaCompiler: codeInstallation?.compileSchema.bind(codeInstallation),
     codeHookToolPolicyHash: currentCode?.installationPins.policyHash,
@@ -523,6 +546,7 @@ export async function createHarnessSnapshotRegistry(options: {
     ownerLimits,
     supportsSnapshotSettingsStepLimit: true as const,
     stepPolicy: explicitSteps ? "explicit" as const : "legacy" as const,
+    progressCheck,
     workflowStepLimit,
     current: async (snapshot: InstalledSnapshot, io?: CodeHookHostIO) => {
       if (io) await assertCurrent?.(snapshot, io);
@@ -809,20 +833,22 @@ export async function createHarnessSnapshotRegistry(options: {
       rawGuard?: ReturnType<typeof codeToolAccess>["rawGuard"],
       delivery?: CodeHookToolDelivery,
       managedTools = false,
-      hintEmptySkillCatalog = false,
     ): Promise<ToolSet> {
       if (snapshot.format !== 1 && !rawGuard && !delivery)
         fail("Code snapshot raw tools require an installed guard.");
       await api.assertTools(tools);
       if (capabilities && turnCapabilities === undefined) fail("Snapshot capability tools require an authorized turn.");
+      const files = contract.parseHarnessFiles(snapshot.content.files);
       const out: ToolSet = {};
       for (const name of owner.envelope.allowedTools) {
         const selection = snapshot.content.tools[name]!;
         if (!selection.enabled) continue;
+        if (name === "load_skill" && files.skills.length === 0) continue;
         const registered = native.get(name)!;
         const canonical = owner.registry.tools[name]!;
         const protectedResult = delivery?.protectsTool(name) === true;
-        if (delivery && canonical.effect !== "read")
+        const attachedMemoryTool = capabilities?.isAttachedMemoryTool(name) === true;
+        if (delivery && canonical.effect !== "read" && !attachedMemoryTool)
           fail("Code hook turns require tools with an installed read-only effect classification.");
         if (rawGuard && registered.outputRendererRef)
           fail(`The code snapshot route cannot qualify the installed output renderer for ${name}.`);
@@ -834,7 +860,7 @@ export async function createHarnessSnapshotRegistry(options: {
           canonical.parameterDescriptionPaths,
         );
         const original = name === "load_skill"
-          ? snapshotLoader(snapshot, emit, hintEmptySkillCatalog)
+          ? snapshotLoader(snapshot, emit, files)
           : installedTool(tools, name)!;
         const receipts = new Map<unknown, string>();
         const outputReceipts = new Map<unknown, { hash: string; count: number }>();
@@ -920,6 +946,12 @@ export async function createHarnessSnapshotRegistry(options: {
               const invoke = (checkAccess?: () => Promise<void>) => {
                 if (isMcpTool)
                   return turnCapabilities!.executeMcp(name, input, () => { dispatched = true; }, context.abortSignal, checkAccess);
+                if (attachedMemoryTool) {
+                  if (rawGuard && !rawGuard.isModelCall(context))
+                    fail("Turn-attached memory tools require the answering model's call.");
+                  dispatched = true;
+                  return turnCapabilities!.executeAttachedMemory(name, input, context);
+                }
                 let installedAsk = canAsk ? ask : undefined;
                 if (liveHumanInput && checkAccess) {
                   installedAsk = async (...args) => {
@@ -938,7 +970,7 @@ export async function createHarnessSnapshotRegistry(options: {
                 return execute(input, executionContext);
               };
               const result = rawGuard
-                ? await rawGuard.dispatch(name, input, canonical.effect, context, liveHumanInput, invoke, (actual, usedStub) => {
+                ? await rawGuard.dispatch(name, input, canonical.effect, context, liveHumanInput, attachedMemoryTool, invoke, (actual, usedStub) => {
                   effect = actual;
                   stubbed = usedStub;
                 })
@@ -1049,9 +1081,8 @@ export type HarnessSnapshotRegistry = Awaited<ReturnType<typeof createHarnessSna
 function snapshotLoader(
   snapshot: InstalledSnapshot,
   emit: SnapshotEmitter,
-  hintEmptySkillCatalog: boolean,
+  parsed: ReturnType<typeof contract.parseHarnessFiles>,
 ): ToolSet[string] {
-  const parsed = contract.parseHarnessFiles(snapshot.content.files);
   return tool({
     description: loadDescription,
     inputSchema: zodSchema(loadSchema),
@@ -1059,7 +1090,7 @@ function snapshotLoader(
       const skill = parsed.skills.find((s) => s.name === name);
       if (!skill) {
         // The snapshot prompt already presents these same admitted names.
-        if ((snapshot.format !== 3 && parsed.skills.length) || (snapshot.format === 1 && hintEmptySkillCatalog))
+        if (snapshot.format !== 3)
           throw new SnapshotSkillLookupError(parsed.skills.map((entry) => entry.name));
         fail(SnapshotSkillLookupError.genericMessage);
       }

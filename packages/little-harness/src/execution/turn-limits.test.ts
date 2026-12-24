@@ -19,9 +19,9 @@ const usage = {
 /** A model that calls `ping` until it has called it `answerAfter` times, then answers. */
 function pingModel(answerAfter = Number.POSITIVE_INFINITY) {
   let calls = 0;
-  const respond = () => {
+  const respond = ({ toolChoice }: Parameters<MockLanguageModelV3["doGenerate"]>[0]) => {
     calls += 1;
-    return calls > answerAfter
+    return calls > answerAfter || toolChoice?.type === "none"
       ? { content: [{ type: "text" as const, text: "done" }], finishReason: { unified: "stop" as const, raw: "stop" } }
       : {
           content: [{ type: "tool-call" as const, toolCallId: `call_${calls}`, toolName: "ping", input: "{}" }],
@@ -31,9 +31,9 @@ function pingModel(answerAfter = Number.POSITIVE_INFINITY) {
   const model = new MockLanguageModelV3({
     provider: "test",
     modelId: "priced-model",
-    doGenerate: async () => ({ ...respond(), usage, warnings: [] }),
-    doStream: async () => {
-      const response = respond();
+    doGenerate: async request => ({ ...respond(request), usage, warnings: [] }),
+    doStream: async request => {
+      const response = respond(request);
       return {
         stream: new ReadableStream({
           start(controller) {
@@ -85,20 +85,17 @@ async function failure(promise: Promise<unknown>): Promise<unknown> {
 }
 
 describe("turnLimits", () => {
-  it("stops a turn that still wants tools at maxSteps, with StepLimitExceeded in the error and the failed event", async () => {
+  it("writes a closing reply at maxSteps and completes the session", async () => {
     await withTempDir(async (dir) => {
       const scripted = pingModel();
       const events: HarnessEvent[] = [];
       const harness = createHarness({ host: localHost({ dataDir: dir }), model: scripted.model, tools: { ping: ping() } });
-      const error = await failure(
-        generateHarness({ harness, prompt: "Go", turnLimits: { maxSteps: 3 }, onEvent: (event) => void events.push(event) }),
-      );
-      expect(error).toBeInstanceOf(HarnessTurnLimitError);
-      expect((error as HarnessTurnLimitError).reason).toBe("StepLimitExceeded");
-      expect((error as Error).name).toBe("StepLimitExceeded");
+      const result = await generateHarness({
+        harness, prompt: "Go", turnLimits: { maxSteps: 3 }, onEvent: event => void events.push(event),
+      });
+      expect(result).toMatchObject({ status: "completed", text: "done", stopReason: "step-limit" });
       expect(scripted.calls()).toBe(3);
-      const failed = events.find((event) => event.type === "harness.session.failed");
-      expect(failed?.metadata?.reason).toBe("StepLimitExceeded");
+      expect(events.at(-1)?.type).toBe("harness.session.completed");
     });
   });
 
@@ -147,7 +144,7 @@ describe("turnLimits", () => {
     });
   });
 
-  it("applies to streamed turns: finished rejects with the reason", async () => {
+  it("streams the closing reply and resolves finished with the stop reason", async () => {
     await withTempDir(async (dir) => {
       const scripted = pingModel();
       const harness = createHarness({ host: localHost({ dataDir: dir }), model: scripted.model, tools: { ping: ping() } });
@@ -156,8 +153,7 @@ describe("turnLimits", () => {
       while (!(await reader.read()).done) {
         // Drain the stream.
       }
-      const error = await failure(turn.finished);
-      expect((error as HarnessTurnLimitError).reason).toBe("StepLimitExceeded");
+      await expect(turn.finished).resolves.toMatchObject({ status: "completed", stopReason: "step-limit" });
       expect(scripted.calls()).toBe(2);
     });
   });
@@ -172,9 +168,9 @@ describe("turnLimits", () => {
         turnLimits: { maxSteps: 4 },
         turnOptions: ({ sessionId }) => (sessionId === "short" ? { turnLimits: { maxSteps: 1 } } : undefined),
       });
-      await failure(generateHarness({ harness, prompt: "Go", session: "long" }));
+      await expect(generateHarness({ harness, prompt: "Go", session: "long" })).resolves.toMatchObject({ stopReason: "step-limit" });
       expect(scripted.calls()).toBe(4);
-      await failure(generateHarness({ harness, prompt: "Go", session: "short" }));
+      await expect(generateHarness({ harness, prompt: "Go", session: "short" })).rejects.toMatchObject({ reason: "StepLimitExceeded" });
       expect(scripted.calls()).toBe(5);
     });
   });

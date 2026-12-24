@@ -20,6 +20,9 @@ export type AgentEntry = {
   instructions: string;
 };
 
+/** What esbuild calls the generated entry. */
+export const ENTRY_FILE = "little-agent-entry.js";
+
 /** Generate the entry from discovered sources without importing any of the agent's code. */
 export async function agentEntry(
   sources: AgentEntry, readText: (file: string) => Promise<string | undefined>,
@@ -35,7 +38,7 @@ export async function agentEntry(
   const skills = sources.skills.map((skill, index) => "module" in skill ? add(`skill_${index}`, skill.module) : JSON.stringify(skill));
   const instructions = await readText(sources.instructions);
   const entry = `${imports.join("\n")}\n` +
-    `export default { harness: agent_module.default, managed: agent_module.managed, sandbox: agent_module.sandbox, tools: { ${tools.join(", ")} }, skills: [${skills.join(", ")}], workflows: [${workflows.join(", ")}], schedules: { ${schedules.join(", ")} }` +
+    `export default { harness: agent_module.default, managed: agent_module.managed, sandbox: agent_module.sandbox, network: agent_module.network, tools: { ${tools.join(", ")} }, skills: [${skills.join(", ")}], workflows: [${workflows.join(", ")}], schedules: { ${schedules.join(", ")} }` +
     `${sources.triggers === undefined ? "" : `, triggers: ${JSON.stringify(sources.triggers)}`}` +
     `${instructions === undefined ? "" : `, instructions: ${JSON.stringify(instructions)}`} };\n`;
   return { entry, instructions };
@@ -53,7 +56,7 @@ export function compileAgentBundle(
     // Tool code can use function and class names at runtime.
     keepNames: true,
     metafile: true,
-    stdin: { contents: entry, resolveDir: directory, loader: "js", sourcefile: "little-agent-entry.js" },
+    stdin: { contents: entry, resolveDir: directory, loader: "js", sourcefile: ENTRY_FILE },
     write: false,
     outfile: "agent.js",
     plugins: [

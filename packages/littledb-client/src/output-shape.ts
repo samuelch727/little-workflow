@@ -328,10 +328,12 @@ export async function harnessOutputShape(output: Output.Output | z.ZodType): Pro
   };
 }
 
+export type WorkflowSchemas = Pick<typeof import("@little-stack/workflow/internals"), "authoredWorkflowOutputSchema" | "normalizeSchema">;
+
 /** Extract the schemas declared by a Harness or a workflow without running it. */
 export async function declaredShapes(
   thing: HarnessShapeSource | WorkflowShapeSource,
-  loadWorkflow = () => import("@little-stack/workflow/internals"),
+  loadWorkflow: () => Promise<WorkflowSchemas> = () => import("@little-stack/workflow/internals"),
 ): Promise<DeclaredShapes> {
   if ("config" in thing) {
     const result: Record<ShapeKey, ShapeSides> = Object.create(null);

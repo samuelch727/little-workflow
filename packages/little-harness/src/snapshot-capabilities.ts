@@ -1,14 +1,18 @@
 import { createMCPClient } from "@ai-sdk/mcp";
 import { tool, type ToolSet } from "ai";
 import { InMemoryFs } from "just-bash";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { HarnessInputError } from "./errors.js";
 import type { RunCodeHookHostPhase } from "./execution/code-hook-host-phase.js";
+import type { UnsavedFolderChanges } from "./execution/turn-journal.js";
 import type { CodeToolSnapshot, HarnessExecutionSnapshot, SnapshotDigest, SnapshotToolDefinition } from "./execution-snapshot.js";
 import { digest, hash, json, object } from "./harness-contract-v1/harness.js";
 import { createFsFileWriter } from "./files/fs-file-writer.js";
 import type { HumanInputOptions, HumanInputQuestion } from "./human-input/types.js";
 import { createMemoryFileTools } from "./memory/file-tools.js";
 import { buildMemorySystemContext, canonicalizePersistentHarnessDir } from "./memory/memory.js";
+import { ATTACHED_MEMORY_MODE, attachedMemoryToolDefinitions, mountSnapshotAttachedMemory,
+  type SnapshotAttachedMemoryInstallation } from "./memory/snapshot-attached-memory.js";
 import type { HarnessEventInput, ResolvedHarnessMemoryConfig } from "./types.js";
 
 export type SnapshotCapabilityContext = Readonly<{
@@ -97,6 +101,7 @@ export type SnapshotManagedCapabilities = Readonly<{
   authorize(context: SnapshotCapabilityContext, use: SnapshotCapabilityUse): string | false | Promise<string | false>;
   mcp?: SnapshotMcpInstallation;
   memory?: SnapshotMemoryInstallation;
+  attachedMemory?: SnapshotAttachedMemoryInstallation;
   humanInput?: SnapshotHumanInputInstallation;
 }>;
 
@@ -172,6 +177,9 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
   const gatewayFetch = mcp?.gatewayFetch;
 
   const memory = options.memory;
+  const attached = options.attachedMemory === undefined ? undefined : Object.freeze({ ...options.attachedMemory });
+  if (attached && (memory || typeof attached.load !== "function" || typeof attached.isCurrent !== "function"))
+    fail("Turn-attached memory requires a distinct installed host binding.");
   const layers = (memory?.layers ?? []).map(layer => {
     object(layer, "/memory/layer", ["id", "harnessDir", "maxIndexBytes", "instructions"]);
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(layer.id) ||
@@ -192,10 +200,12 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
   const memoryConfig = layers.map(({ harnessDir, maxIndexBytes, instructions }): ResolvedHarnessMemoryConfig =>
     Object.freeze({ harnessDir, maxIndexBytes, commit: "read-only", skill: false,
       ...(instructions === undefined ? {} : { instructions }) }));
-  const memoryTools = memory === undefined ? {} : createMemoryFileTools(memoryConfig, false, true);
+  const attachedTools = attached === undefined ? {} : attachedMemoryToolDefinitions();
+  const memoryTools = memory === undefined ? attachedTools : createMemoryFileTools(memoryConfig, false, true);
   for (const [name, memoryTool] of Object.entries(memoryTools)) {
     if (operations.has(name)) fail("Snapshot MCP and memory tool names collide.");
-    definitions[name] = { tool: memoryTool, effect: "read", implementationHash: runtime };
+    const effect = name === "write_file" || name === "delete_file" ? "write" : "read";
+    definitions[name] = { tool: memoryTool, effect, implementationHash: runtime };
   }
 
   const humanInput = options.humanInput;
@@ -209,6 +219,7 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
   const toolState = digest({
     installation,
     mcp: catalog,
+    ...(attached === undefined ? {} : { memory: { mode: ATTACHED_MEMORY_MODE, tools: Object.keys(attachedTools).sort() } }),
     humanInput: humanInput === undefined ? null : {
       policy: hash(humanInput.policy, "/humanInput/policy"), delivery: deliver !== undefined, tools: [...humanInputTools].sort(),
     },
@@ -217,11 +228,13 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
     installation,
     policy: memory === undefined ? null : hash(memory.policy, "/memory/policy"),
     layers,
+    ...(attached === undefined ? {} : { mode: ATTACHED_MEMORY_MODE }),
   });
 
   return {
     definitions,
     expectedSchemas,
+    isAttachedMemoryTool: (name: string) => Object.hasOwn(attachedTools, name),
     humanInputTools: [...humanInputTools],
     canAsk: (name: string) => humanInputTools.has(name),
     pins: Object.freeze({ toolState, memorySnapshot }),
@@ -240,13 +253,24 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
       const memoryReceipts: Record<string, string> = Object.create(null);
       let scope: string | undefined;
       let priorMemoryReceipts: Record<string, unknown> | undefined;
+      let priorAttachedGrant: string | undefined;
+      let checkout: { turnId: string; receipt: string; mount: Awaited<ReturnType<typeof mountSnapshotAttachedMemory>> } | undefined;
+      const toolScopes = attached === undefined ? undefined : new AsyncLocalStorage<AbortSignal | undefined>();
+      let attachmentRefused = false;
       if (context.continuationId !== undefined) {
-        const saved = object(savedReceipts, "/continuation/snapshotReceipts", ["scope", "memory"]);
+        const saved = object(savedReceipts, "/continuation/snapshotReceipts", attached === undefined
+          ? ["scope", "memory"] : ["scope", "memory", "attachedMemory"]);
         if (!validReceipt(saved.scope)) fail("The parked snapshot authority is missing.");
         scope = saved.scope;
         priorMemoryReceipts = object(saved.memory, "/continuation/snapshotReceipts/memory", layers.map(layer => layer.id));
         if (layers.some(layer => !validReceipt(priorMemoryReceipts?.[layer.id])))
           fail("The parked snapshot memory receipts are missing.");
+        if (attached) {
+          const receipt = object(saved.attachedMemory, "/continuation/snapshotReceipts/attachedMemory", ["mode", "grant"]);
+          if (receipt.mode !== ATTACHED_MEMORY_MODE || !validReceipt(receipt.grant))
+            fail("The parked snapshot attached memory receipt is missing.");
+          priorAttachedGrant = receipt.grant;
+        }
       }
       const checkUse = async (use: SnapshotCapabilityUse, request = context) => {
         const current = await withAuthority(request, bound => authorize(bound, use));
@@ -255,12 +279,30 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
       };
       const enabledOperations = catalog.filter(operation => context.snapshot.content.tools[operation.alias]?.enabled);
       const canDiscloseHumanInput = [...humanInputTools].some(name => context.snapshot.content.tools[name]?.enabled);
-      const checkCurrent = async (signal?: AbortSignal) => {
+      const checkCurrent = async (signal?: AbortSignal, reuseWithinTool = true) => {
         const request = signal ? { ...context, signal } : context;
-        await checkUse({ kind: "turn" }, request);
-        for (const layer of layers) await checkUse({ kind: "memory", layer, phase: "disclose" }, request);
-        for (const operation of enabledOperations) await checkUse({ kind: "mcp", operation, phase: "disclose" }, request);
-        if (canDiscloseHumanInput) await checkUse({ kind: "human-input", phase: "disclose" }, request);
+        try {
+          await checkUse({ kind: "turn" }, request);
+          for (const layer of layers) await checkUse({ kind: "memory", layer, phase: "disclose" }, request);
+          for (const operation of enabledOperations) await checkUse({ kind: "mcp", operation, phase: "disclose" }, request);
+          if (canDiscloseHumanInput) await checkUse({ kind: "human-input", phase: "disclose" }, request);
+          if (checkout && attached) await checkAttached(request, checkout.turnId, checkout.receipt,
+            reuseWithinTool ? toolScopes?.getStore() : undefined);
+        } catch (error) {
+          if (checkout && attached) attachmentRefused = true;
+          throw error;
+        }
+      };
+      const checkAttached = async (request: SnapshotCapabilityContext, turnId: string, receipt: string, toolScope?: AbortSignal) => {
+        if (attachmentRefused) fail("The turn's attached memory is no longer authorized.");
+        request.signal?.throwIfAborted();
+        toolScope?.throwIfAborted();
+        let current: boolean;
+        try { current = await attached!.isCurrent(request, turnId, receipt, toolScope); }
+        catch { fail("The turn's attached memory is no longer authorized."); }
+        if (current !== true) fail("The turn's attached memory is no longer authorized.");
+        request.signal?.throwIfAborted();
+        toolScope?.throwIfAborted();
       };
       const checkCatalog = async (request: SnapshotCapabilityContext) => {
         if (currentCatalog === undefined) return;
@@ -295,7 +337,20 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
       const files = createFsFileWriter(fs, { getReadOnlyPersistentDirs: () => readOnlyDirs });
       const indexes = new Map<string, readonly string[]>();
       let mountedConfig = memoryConfig;
-      const mountMemory = async (turnId: string, emit: (event: HarnessEventInput) => Promise<unknown>) => {
+      const mountMemory = async (turnId: string, emit: (event: HarnessEventInput) => Promise<unknown>, unsaved?: UnsavedFolderChanges) => {
+        if (attached) {
+          await checkUse({ kind: "turn" });
+          let view: Awaited<ReturnType<SnapshotAttachedMemoryInstallation["load"]>>;
+          try { view = await attached.load(context, turnId); }
+          catch { fail("The authorized turn's attached memory is unavailable."); }
+          if (!validReceipt(view.receipt) || (priorAttachedGrant !== undefined && view.receipt !== priorAttachedGrant))
+            fail("The authorized parked attached memory grant is unavailable or changed.");
+          await checkAttached(context, turnId, view.receipt);
+          const mount = await mountSnapshotAttachedMemory(context, turnId, view.memory, emit, () => checkCurrent(undefined, false), unsaved);
+          await checkAttached(context, turnId, view.receipt);
+          checkout = { turnId, receipt: view.receipt, mount };
+          return;
+        }
         if (loadMemory === undefined) return;
         await checkUse({ kind: "turn" });
         for (const layer of layers) await checkUse({ kind: "memory", layer, phase: "load" });
@@ -337,8 +392,31 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
       return {
         mountMemory,
         files,
+        withMemoryToolInvocation: toolScopes === undefined ? undefined :
+          (name: string, signal: AbortSignal | undefined, run: () => Promise<unknown>) => {
+            if (!Object.hasOwn(attachedTools, name)) return toolScopes.run(undefined, run);
+            const lifetime = new AbortController();
+            const scope = signal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, signal]);
+            return toolScopes.run(scope, async () => {
+              try { return await run(); }
+              finally { lifetime.abort(); }
+            });
+          },
+        commitAttachedMemory: attached === undefined ? undefined : () => {
+          if (!checkout) fail("The turn's attached memory is unavailable.");
+          return checkout.mount.commit();
+        },
+        /** Edits in the turn's attached memory that wait for its end. */
+        unsavedMemory: async () => checkout?.mount.changes(),
+        releaseAttachedMemory() { checkout = undefined; },
+        async executeAttachedMemory(name: string, input: unknown, call: Parameters<NonNullable<ToolSet[string]["execute"]>>[1]) {
+          if (!checkout || !Object.hasOwn(attachedTools, name)) fail("The turn's attached memory is unavailable.");
+          await checkCurrent(call.abortSignal);
+          return checkout.mount.execute(name, input, call);
+        },
         async renderMemory() {
           await checkCurrent();
+          if (checkout) return checkout.mount.render();
           return buildMemorySystemContext(mountedConfig, files, {
             readOnlyDirs, hasMemorySkill: false, indexFor: dir => indexes.get(dir),
           });
@@ -346,7 +424,10 @@ export function installSnapshotCapabilities(options: SnapshotManagedCapabilities
         receipts(): SnapshotContinuationReceipts {
           if (scope === undefined || layers.some(layer => !validReceipt(memoryReceipts[layer.id])))
             fail("The snapshot turn has no complete continuation receipts.");
-          return { scope, memory: { ...memoryReceipts } };
+          if (attached && !checkout) fail("The snapshot turn has no attached memory receipt.");
+          return { scope, memory: { ...memoryReceipts }, ...(checkout === undefined ? {} : {
+            attachedMemory: { mode: ATTACHED_MEMORY_MODE, grant: checkout.receipt },
+          }) };
         },
         async admit() {
           await checkCurrent();
@@ -426,6 +507,7 @@ function validReceipt(receipt: unknown): receipt is string {
 export type SnapshotContinuationReceipts = Readonly<{
   scope: string;
   memory: Record<string, string>;
+  attachedMemory?: { mode: typeof ATTACHED_MEMORY_MODE; grant: string };
 }>;
 
 export type InstalledSnapshotCapabilities = ReturnType<typeof installSnapshotCapabilities>;

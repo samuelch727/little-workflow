@@ -87,7 +87,7 @@ Review their rules before publishing and attaching them.
 | Layer | Key | `executive` | `staff` | Signed in, no role | Anyone else |
 | --- | --- | --- | --- | --- | --- |
 | Personal | `person` | write | write | write | write |
-| Team | `team` | write | suggest | read | read |
+| Team | `team` | write | write | read | read |
 | Company | `org` | write | read | read | read |
 
 Keep rules that every agent must follow in a skill. Company memory holds
@@ -515,9 +515,11 @@ still load. The trace records a warning with the layer ID and memory environment
   **Forget this person** removes everything their memory holds, in every person
   space, at once.
 
-Your app can give people the same control without your LittleDB key.
-`db.memory.handler()` is a Fetch handler for your backend: `GET` lists the
-signed-in person's memory, `DELETE ?space=me&path=prefs.md` forgets a file, and
+Your app can give people the same control without your LittleDB key. For a
+hosted agent, or a page that also shows shared layers, see
+[Show memory in your app](#show-memory-in-your-app). For an agent on your own
+backend, use `db.memory.handler()`, a Fetch handler: `GET` lists the signed-in
+person's memory, `DELETE ?space=me&path=prefs.md` forgets a file, and
 `DELETE ?all=true` forgets everything. Call `db.memory.forgetUser()` when someone
 deletes their account:
 
@@ -533,6 +535,54 @@ app.all("/api/my-memory", (c) => memoryRoute(c.req.raw));
 // When an account is deleted:
 await db.memory.forgetUser({ user: userId, org: bankId });
 ```
+
+## Show memory in your app
+
+<Callout title="Requires server support" type="info">
+  Needs a LittleDB whose project keys offer the **Memory** permission.
+</Callout>
+
+`db.memory.manage()` opens every layer to your server, so you can build your own
+memory page: what an agent knows about this person, their team and the company,
+or all of it for an admin.
+
+An owner or admin creates the key under **Settings → API keys** with **Memory**
+ticked. It opens every person's own notes too, and no other permission includes
+it. Keep the key on your server, and decide there who sees and changes what.
+LittleDB can't check that for you.
+
+```ts
+import { littleDBFromEnv } from "@little-stack/littledb";
+
+const db = littleDBFromEnv();
+
+export async function memoryFor(user: { id: string; name: string; team: string }) {
+  const memory = db.memory.manage({ by: user }); // Named in the history and the audit log.
+  const layers = await memory.layers();
+  const team = layers.find((layer) => layer.keys.join() === "team");
+  return {
+    // The user ID your server signs for a hosted agent's chats.
+    yours: await memory.personNotes({ user: user.id, agent: "assistant" }),
+    team: team ? await memory.notes(team.id, { keys: { team: user.team } }) : [],
+  };
+}
+
+// A person removes one of their own notes. Someone else's answers 404.
+export const forgetOwnNote = (user: { id: string; name: string }, noteId: string) =>
+  db.memory.manage({ by: user }).removeNote(noteId, { user: user.id });
+```
+
+| Call | What it does |
+| --- | --- |
+| `layers()` | Every published layer, with its keys and whether each person has their own copy. |
+| `layer(id)` | One layer and each copy that has notes: its keys, how many notes it holds and when one last changed. |
+| `notes(layer, { keys })` | The notes in one copy of a shared layer, with who changed each one and why. Give every key of the layer. `org` can be one of them. |
+| `personNotes({ user, agent, org })` | One person's own notes. Add `agent` for one hosted agent. Every opening is in the audit log. |
+| `saveNote({ layer, keys, path, content })` | Adds a note to a shared layer, or replaces the one at that path. A person's own notes can be removed, not written. |
+| `removeNote(id, { user })` | Removes a note from any layer. Give `user` when people remove their own. |
+
+A note's `changedBy.kind` is `agent` for a chat, `person`, `code` for your
+backend, or `littledb`. Add `environment` to `manage()` for test memory.
 
 ## Traces and sessions
 

@@ -35,16 +35,21 @@ export async function readAgentPull(connection: Config, agent: string, legacy = 
   const agentPath = `/agents/${encodeURIComponent(agent)}`;
   const snapshot = await configuredApi<{
     deployment: string; managed: boolean; source: unknown;
+    /** What production runs instead of `source`, because LittleDB changed files of it. */
+    change?: { deployment: string; source: unknown };
     content?: { version: string; instructions: string | null; knowledge: unknown } | null;
   }>(connection, "GET", `${agentPath}/pull`, undefined, undefined, legacy);
-  if (!/^dep_[A-Za-z0-9_-]+$/.test(snapshot.deployment) || typeof snapshot.managed !== "boolean")
+  const { change } = snapshot;
+  if (![snapshot, change ?? snapshot].every(({ deployment }) => /^dep_[A-Za-z0-9_-]+$/.test(deployment)) || typeof snapshot.managed !== "boolean")
     throw new CliError("LittleDB returned an invalid production deployment.");
   const deploymentPath = `${agentPath}/deployments/${snapshot.deployment}`;
   const source = snapshot.source === null ? [] : readSourceFiles(snapshot.source, "pull");
-  const files = source.map((file) => ({
+  const running = change ? readSourceFiles(change.source, "pull") : source;
+  const files = running.map((file) => ({
     ...file,
-    load: () => downloadPullFile(connection, `${deploymentPath}/source/${file.sha256}`, file.bytes),
+    load: () => downloadPullFile(connection, `${agentPath}/deployments/${(change ?? snapshot).deployment}/source/${file.sha256}`, file.bytes),
   }));
+  const own = new Map(source.map(({ path, sha256 }) => [path, sha256])), kept = new Set(running.map(({ path }) => path));
   if (snapshot.content != null) {
     const { version, instructions, knowledge } = snapshot.content;
     if (!snapshot.managed || typeof version !== "string" || !/^ver_[A-Za-z0-9_-]{1,128}$/.test(version) ||
@@ -74,7 +79,12 @@ export async function readAgentPull(connection: Config, agent: string, legacy = 
   }
   if (files.length === 0) throw new CliError("The production deployment has no retained source or instructions.");
   checkFolderPaths(files.map(({ path }) => path));
-  return { deployment: snapshot.deployment, sourceRetained: snapshot.source !== null, files };
+  return {
+    deployment: snapshot.deployment, sourceRetained: snapshot.source !== null, files,
+    /** The files that LittleDB changed or deleted in the developer's own code. */
+    changed: running.filter(({ path, sha256 }) => own.get(path) !== sha256).map(({ path }) => path),
+    deleted: source.filter(({ path }) => !kept.has(path)).map(({ path }) => path),
+  };
 }
 
 function record(value: unknown): value is Record<string, unknown> {

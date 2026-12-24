@@ -1,5 +1,6 @@
 import { prepareContext } from "./execution/generate-harness.js";
 import { validateContextPolicy } from "./context-policy/policy.js";
+import { progressCheckOptions } from "./execution/progress-check-options.js";
 import type { ToolSet } from "ai";
 import { resolveDynamicWorkflows } from "./dynamic-workflows/config.js";
 import { authoredPlansPersistentDir } from "./dynamic-workflows/authored-plans-store.js";
@@ -62,6 +63,8 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
     ...restOptions
   } = options;
   validateContextPolicy(options.contextPolicy);
+  const installedModels = modelBindings(models);
+  progressCheckOptions(options.progressCheck, installedModels);
   const userTools = (options.tools ?? {}) as TTools;
   assertSafeUserTools(userTools);
   const triggers = resolveTriggers(rawTriggers);
@@ -98,7 +101,7 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
     ...restOptions,
     tools: userTools,
     subAgents: agentDefinitions(subAgents),
-    models: modelBindings(models),
+    models: installedModels,
     skills: options.skills ?? [],
     persistentDirs,
     memory: resolvedMemory.configs,

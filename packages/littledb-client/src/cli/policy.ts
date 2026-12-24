@@ -7,6 +7,7 @@ import { commandHint } from "./messages.js";
 
 export const policyUsage = [
   "policy show [--agent <agent>] [--project <slug>] [--json]",
+  "policy keep [--project <slug>]",
   "policy set [--agent <agent>] [--project <slug>] [--goal <text> | --clear-goal]",
   "           [--review-after-runs <n>] [--review-after-failed-runs <n>] [--review-cooldown-hours <h>]",
   "           [--deciding-score <name> | --clear-deciding-score] [--instructions <text|@file|-> | --clear-instructions]",
@@ -15,7 +16,7 @@ export const policyUsage = [
 ];
 
 type Policy = Record<string, unknown>;
-type Request = <T>(flags: Record<string, string>, method: string, path: string, body?: unknown) => Promise<T>;
+export type Request = <T>(flags: Record<string, string>, method: string, path: string, body?: unknown) => Promise<T>;
 type ProjectPolicy = { settings: { policy?: unknown }; effectivePolicy: unknown; policyVersion: string };
 type AgentPolicy = { subject: { id: string }; policy: unknown; policyOverride: unknown; projectPolicy: unknown; policyVersion: string };
 type Source = "default" | "project" | "agent";
@@ -27,7 +28,7 @@ const reviewFields = [
 const fields = ["goal", "deciding-score", "goal-outcome", "instructions"] as const;
 const policyObject = (value: unknown): value is Policy => value !== null && typeof value === "object" && !Array.isArray(value);
 
-function storedPolicy(value: unknown): Policy {
+export function storedPolicy(value: unknown): Policy {
   if (value == null) return {};
   if (policyObject(value)) return value;
   throw new CliError("LittleDB returned an invalid stored policy.");
@@ -77,7 +78,7 @@ function outcomeName(name: string, flag: string): string {
   return name;
 }
 
-function outcomeGate(input: string): { name: string; margin?: number } {
+export function outcomeGate(input: string): { name: string; margin?: number } {
   const separator = input.lastIndexOf("=");
   if (separator === -1) return { name: outcomeName(input, "outcome-gate") };
   const name = outcomeName(input.slice(0, separator), "outcome-gate");
@@ -95,6 +96,58 @@ function storedOutcomes(value: unknown): (Policy & { name: string })[] {
     throw new CliError("LittleDB returned invalid stored outcome gates.");
   }
   return value;
+}
+
+export function points(margin: number) {
+  const n = Number((margin * 100).toPrecision(12));
+  return `${n} ${n === 1 ? "point" : "points"}`;
+}
+
+export async function readPolicy(request: Request, flags: Record<string, string>, ref?: string) {
+  const target = ref === undefined ? "/settings" : `/subjects/${ref}`;
+
+  const agentView = ref === undefined ? undefined : await request<AgentPolicy>(flags, "GET", target);
+  const projectView = ref === undefined ? await request<ProjectPolicy>(flags, "GET", "/settings") : undefined;
+
+  const effective = agentView ? agentView.policy : projectView?.effectivePolicy;
+  return { request, flags, target, agentView, projectView, effective };
+}
+
+// Both commands must edit the stored policy and submit the version from the same read.
+export function policyEdit({ request, flags, target, agentView, projectView }: Awaited<ReturnType<typeof readPolicy>>) {
+  const version = agentView ? agentView.policyVersion : projectView?.policyVersion;
+  if (typeof version !== "string" || !/^[0-9a-f]{64}$/.test(version)) {
+    throw new CliError("This LittleDB server did not supply a policy version for a safe edit.");
+  }
+  if (agentView && agentView.policyOverride === undefined) throw new CliError("LittleDB did not return the agent override.");
+  const stored = storedPolicy(agentView ? agentView.policyOverride : projectView?.settings.policy);
+  const policy = { ...stored };
+  async function save() {
+    if (agentView && !/^sub_[a-z0-9]+$/i.test(agentView.subject?.id)) throw new CliError("LittleDB returned an invalid agent subject ID.");
+    const path = agentView ? `/subjects/${agentView.subject.id}` : target;
+    const reply = await request<{ ok?: boolean }>(flags, "PATCH", path, {
+      policy: agentView && Object.keys(policy).length === 0 ? null : policy,
+      expectedPolicyVersion: version,
+    });
+    if (reply.ok !== true) throw new CliError("LittleDB did not confirm the policy change.");
+  }
+  return { policy, save };
+}
+
+export function editOutcomes(policy: Policy, projectPolicy: unknown, addedGates: ReturnType<typeof outcomeGate>[], clearedGates = new Set<string>()) {
+  const gates = storedPolicy(policy.gates);
+  // The server merges objects but replaces arrays. Start from the inherited list if the agent has no list of its own.
+  const projectGates = gates.outcomes == null ? storedPolicy(storedPolicy(projectPolicy).gates) : {};
+  const previous = storedOutcomes(gates.outcomes ?? projectGates.outcomes);
+  const outcomes = new Map(previous.map(gate => [gate.name, gate]));
+  for (const name of clearedGates) outcomes.delete(name);
+  for (const gate of addedGates) {
+    const updated = { ...outcomes.get(gate.name), ...gate };
+    if (gate.margin === undefined) delete updated.margin;
+    outcomes.set(gate.name, updated);
+  }
+  const next = [...outcomes.values()];
+  if (!isDeepStrictEqual(previous, next)) policy.gates = { ...gates, outcomes: next };
 }
 
 export async function runPolicy(argv: string[], request: Request, write: (line: string) => void) {
@@ -117,6 +170,21 @@ export async function runPolicy(argv: string[], request: Request, write: (line: 
   const { values, positionals } = parsed;
   if (values.help) return write(help());
   const [action] = positionals;
+  if (action === "keep") {
+    const options = parsed.tokens.filter(token => token.kind === "option");
+    if (positionals.length !== 1 || options.length > 1 || options.some(option => option.name !== "project")) {
+      throw new CliError(help());
+    }
+    const flags = values.project === undefined ? {} : { project: values.project };
+    const reply = await request<unknown>(flags, "PATCH", "/settings", { rulesChosenAt: true });
+    const chosenAt = policyObject(reply) && reply.ok === true && policyObject(reply.settings)
+      ? reply.settings.rulesChosenAt
+      : undefined;
+    if (typeof chosenAt !== "number" || !Number.isSafeInteger(chosenAt) || chosenAt <= 0) {
+      throw new CliError("LittleDB did not confirm that it kept the project rules. Check the server version.");
+    }
+    return write("Current project rules kept.");
+  }
   const edits = fields.filter(field => values[field] !== undefined || values[`clear-${field}`]);
   const reviewEdits: Record<string, number> = {};
   for (const [flag, key] of reviewFields) {
@@ -165,12 +233,8 @@ export async function runPolicy(argv: string[], request: Request, write: (line: 
   if (agent !== undefined && !NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
   const flags = project === undefined ? {} : { project };
   const note = values.instructions === undefined ? undefined : await instructions(values.instructions);
-  const target = agent === undefined ? "/settings" : `/subjects/harness:${encodeURIComponent(agent)}`;
-
-  const agentView = agent === undefined ? undefined : await request<AgentPolicy>(flags, "GET", target);
-  const projectView = agent === undefined ? await request<ProjectPolicy>(flags, "GET", "/settings") : undefined;
-
-  const effective = agentView ? agentView.policy : projectView?.effectivePolicy;
+  const view = await readPolicy(request, flags, agent === undefined ? undefined : `harness:${agent}`);
+  const { agentView, projectView, effective } = view;
   if (action === "show") {
     const policy = effective;
     if (!policyObject(policy)) throw new CliError("LittleDB did not return the effective policy.");
@@ -183,24 +247,23 @@ export async function runPolicy(argv: string[], request: Request, write: (line: 
     function print(value: Policy, parent = "") {
       for (const [key, child] of Object.entries(value)) {
         const path = parent ? `${parent}.${key}` : key;
-        if (policyObject(child)) print(child, path);
+        if (path === "gates.limits" && Array.isArray(child) && child.length) {
+          for (const { score, margin } of child) {
+            write(`${path} (${sources[path]?.join(" + ")}) ${JSON.stringify(score)} = ${points(margin)}`);
+          }
+        } else if (policyObject(child)) print(child, path);
         else write(`${path} (${sources[path]?.join(" + ")}) = ${JSON.stringify(child, null, Array.isArray(child) ? 2 : 0)}`);
       }
     }
     return print(policy);
   }
 
-  const version = agentView ? agentView.policyVersion : projectView?.policyVersion;
-  if (typeof version !== "string" || !/^[0-9a-f]{64}$/.test(version)) {
-    throw new CliError("This LittleDB server did not supply a policy version for a safe edit.");
-  }
-  const stored = storedPolicy(agentView ? agentView.policyOverride : projectView?.settings.policy);
-  const policy = { ...stored };
+  const { policy, save } = policyEdit(view);
   if (editingReview) {
     if (!policyObject(effective) || !policyObject(effective.review) || (agentView && agentView.policyOverride === undefined)) {
       throw new CliError("This LittleDB server did not return a run-based review policy. Check the server version.");
     }
-    policy.review = { ...storedPolicy(stored.review), ...reviewEdits };
+    policy.review = { ...storedPolicy(policy.review), ...reviewEdits };
   }
   if (edits.includes("goal") || edits.includes("deciding-score") || edits.includes("goal-outcome")) {
     const goal = { ...storedPolicy(policy.goal) };
@@ -215,30 +278,10 @@ export async function runPolicy(argv: string[], request: Request, write: (line: 
   }
   if (values["clear-instructions"]) delete policy.instructions;
   else if (note !== undefined) policy.instructions = note;
-  if (gateEdits) {
-    const gates = storedPolicy(policy.gates);
-    // The server merges objects but replaces arrays. Start from the inherited list if the agent has no list of its own.
-    const projectGates = agentView && gates.outcomes == null ? storedPolicy(storedPolicy(agentView.projectPolicy).gates) : {};
-    const previous = storedOutcomes(gates.outcomes ?? projectGates.outcomes);
-    const outcomes = new Map(previous.map(gate => [gate.name, gate]));
-    for (const name of clearedGates) outcomes.delete(name);
-    for (const gate of addedGates) {
-      const updated = { ...outcomes.get(gate.name), ...gate };
-      if (gate.margin === undefined) delete updated.margin;
-      outcomes.set(gate.name, updated);
-    }
-    const next = [...outcomes.values()];
-    if (!isDeepStrictEqual(previous, next)) policy.gates = { ...gates, outcomes: next };
-  }
+  if (gateEdits) editOutcomes(policy, agentView?.projectPolicy, addedGates, clearedGates);
   if (trial !== undefined) policy.evaluation = { ...storedPolicy(policy.evaluation), trial: trial === "on" };
   if (trialMinRuns !== undefined) policy.trial = { ...storedPolicy(policy.trial), minRuns };
 
-  if (agentView && !/^sub_[a-z0-9]+$/i.test(agentView.subject.id)) throw new CliError("LittleDB returned an invalid agent subject ID.");
-  const path = agentView ? `/subjects/${agentView.subject.id}` : target;
-  const reply = await request<{ ok?: boolean }>(flags, "PATCH", path, {
-    policy: agentView && Object.keys(policy).length === 0 ? null : policy,
-    expectedPolicyVersion: version,
-  });
-  if (reply.ok !== true) throw new CliError("LittleDB did not confirm the policy change.");
+  await save();
   write(agent ? `Policy saved for ${agent}.` : "Project policy saved.");
 }

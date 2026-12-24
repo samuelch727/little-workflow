@@ -30,6 +30,8 @@ export type HarnessTurnBudgetReceipt = {
   readonly pricedModel?: string;
 };
 export type AgentBudgetAttempt = {
+  /** Only bounded progress checks prepay their maximum. Ordinary children omit this. */
+  readonly kind?: "check";
   readonly runId: string;
   readonly index: number;
   readonly upperUsd: number | null;
@@ -38,16 +40,26 @@ export type AgentBudgetAttempt = {
   | { readonly state: "settled"; readonly usage: LanguageModelUsage; readonly costUsd: number | null; readonly responseDigest: string }
 );
 export type AgentBudgetReceipt = Pick<Extract<AgentBudgetAttempt, { state: "settled" }>, "usage" | "costUsd" | "responseDigest">;
+
+/** Reconstruct the stop rule from receipts, including an interrupted checker. */
+export function blocksProgressCheck(attempt: AgentBudgetAttempt): boolean {
+  return attempt.kind === "check" && (attempt.state === "reserved" || attempt.state === "uncertain" ||
+    (attempt.state === "settled" && (attempt.costUsd === null ||
+      (attempt.upperUsd !== null && attempt.costUsd > attempt.upperUsd))));
+}
+
 export type AgentBudgetLedger = {
+  /** The ledger atomically reserves check bounds and keeps them across restarts. */
+  readonly boundedChecks?: true;
   available(ref: HarnessTurnBudgetRef): Promise<number | null>;
-  reserve(ref: HarnessTurnBudgetRef, identity: { runId: string; index: number; upperUsd: number | null; callUsd: number | null }): Promise<void>;
+  reserve(ref: HarnessTurnBudgetRef, identity: { kind?: "check"; runId: string; index: number; upperUsd: number | null; callUsd: number | null }): Promise<void>;
   close(ref: HarnessTurnBudgetRef, identity: { runId: string; index: number }, outcome: AgentBudgetReceipt | "refused" | "uncertain"): Promise<void>;
 };
 export type HarnessTurnBudgetState = {
   readonly ref: HarnessTurnBudgetRef;
   readonly caps: HarnessTurnBudgetCaps;
   readonly steps: number;
-  /** Settled spend, including acknowledged debits with estimated usage. */
+  /** Settled spend, including estimated debits, plus bounds for unresolved checks. */
   readonly costUsd: number;
   readonly receipts: readonly HarnessTurnBudgetReceipt[];
   readonly agentAttempts?: readonly AgentBudgetAttempt[];
@@ -65,6 +77,12 @@ export type HarnessTurnBudgetLedger = {
    * Optional; a ledger without it keeps every unknown attempt held.
    */
   refuse?(ref: HarnessTurnBudgetRef, refusal: { readonly occurrenceId: string }): Promise<void>;
+  /**
+   * Counts what a restart cut off as spent up to its proven maximum: model calls with a debit
+   * bound, and sub-agent calls with a price bound. Attempts without a bound stay unresolved. Only
+   * the run that goes on with the turn calls it, before its first model call.
+   */
+  settleInterrupted?(ref: HarnessTurnBudgetRef): Promise<void>;
   inspect(ref: HarnessTurnBudgetRef): Promise<HarnessTurnBudgetState>;
 };
 

@@ -28,6 +28,24 @@ export class HarnessConcurrencyError extends LittleHarnessError {
   }
 }
 
+/**
+ * Why a cut-off turn does not go on: `not_found` (it ended, or its host kept nothing about it),
+ * `running` (another run has it), `no_progress` (it was cut off again and again at the same step),
+ * or `unsupported` (this host, or this release, can't continue it).
+ */
+export type HarnessTurnNotContinuableReason = "not_found" | "running" | "no_progress" | "unsupported";
+
+export class HarnessTurnNotContinuableError extends LittleHarnessError {
+  constructor(
+    readonly reason: HarnessTurnNotContinuableReason,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
+    super(message, "harness_turn_not_continuable", details);
+    this.name = "HarnessTurnNotContinuableError";
+  }
+}
+
 export class HarnessPersistenceError extends LittleHarnessError {
   constructor(message: string, details?: Record<string, unknown>) {
     super(message, "harness_persistence_error", details);

@@ -55,6 +55,8 @@ export async function resolutionInputs(dir: string, metafile: esbuild.Metafile) 
     plugins: [workerdJustBash(), { name: "provenance-resolver", setup(build) { resolver = build; } }],
   });
   const routes = new Set<string>();
+  /** Files whose package marks them as having no side effects, by their metafile path. */
+  const pure = new Set<string>();
   let complete = true;
   const edges = Object.entries(metafile.inputs).flatMap(([file, input]) => input.imports
     .filter((edge) => !edge.external && existsSync(resolve(graphDir, edge.path)))
@@ -74,12 +76,15 @@ export async function resolutionInputs(dir: string, metafile: esbuild.Metafile) 
           });
           if (result.errors.length || result.external || result.namespace !== "file" ||
             realpathSync(result.path) !== realpathSync(resolve(graphDir, edge.path))) complete = false;
-          else routes.add(result.path);
+          else {
+            routes.add(result.path);
+            if (!result.sideEffects) pure.add(edge.path);
+          }
         } catch { complete = false; }
       }
     }));
   } finally { await context.dispose(); }
-  return { routes, complete };
+  return { routes, pure, complete };
 }
 
 /** Capture compiler configuration reads without enumerating or type-checking the project. */

@@ -17,7 +17,7 @@ The paths below are repository paths. An installed package has no `src/` and no 
 | Eval worker (`db.evalWorker`) | `src/worker.ts`, `src/eval-context.ts` |
 | User feedback (`feedback`, `retractFeedback`, `feedbackHandler`, selection) | `src/feedback.ts`, `src/selection.ts` |
 | Masking (`redact`, `redactStrings`, `RedactionError`) | `src/redact.ts`, `src/redact-harness.test.ts` |
-| Managed memory | `src/memory.ts` |
+| Managed memory | `src/memory.ts`; `src/memory-manage.ts` for `db.memory.manage()` |
 | The `/v1` wire contract (Zod) | `src/contract.ts`; the vendored Harness contract pin in `vendor/` |
 | The `littledb` command | `src/cli.ts` (entry), `src/cli/main.ts` (dispatch, every command), `src/cli/auth.ts` (`login`, `logout`, `whoami`, config file), `src/cli/network.ts` + `proxy.ts` (proxy restart), `src/cli/messages.ts` (help text, command hints), `src/cli/git.ts` |
 | Managed agent bundling, browser client, protocol | `src/agents/bundle/`, `src/agents/client/`, `src/agents/protocol.ts` |

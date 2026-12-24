@@ -18,6 +18,8 @@ export async function logicalTurnBudget(input: {
   readonly sessionId: string;
   readonly runId: string;
   readonly resumed?: boolean;
+  /** The turn goes on after a restart, which may have cut off a model call. */
+  readonly interrupted?: boolean;
   readonly budgetRef?: unknown;
   readonly priorEvents: readonly { readonly type: string }[];
   readonly signal?: AbortSignal;
@@ -38,6 +40,7 @@ export async function logicalTurnBudget(input: {
   await ledger.open(ref, { maxSteps: limits.maxSteps ?? null, maxCostUsd: limits.maxCostUsd ?? null }, {
     create: !input.resumed && !input.priorEvents.some(event => event.type === "harness.model.called" || event.type === "harness.model.responded"),
   });
+  if (input.interrupted) await ledger.settleInterrupted?.(ref);
   // Only the provider call's own rejection may be attested, and only by the host. An abort, an
   // error inside a stream that began, or a stream without usage never reaches the verifier.
   async function invoke<T>(occurrenceId: string, provider: { provider: string; modelId: string },
@@ -84,12 +87,12 @@ export async function logicalTurnBudget(input: {
         if (!pending.size) writes.delete(key);
       });
     pending.add(settlement);
-    return waitForBudgetWrite(settlement, signal);
+    return waitForBudgetOperation(settlement, signal);
   }
   async function waitForParentSettlement(signal?: AbortSignal): Promise<void> {
     while (writes.has(key)) {
       const pending = writes.get(key)!;
-      await waitForBudgetWrite(Promise.all(pending).then(() => undefined), signal);
+      await waitForBudgetOperation(Promise.all(pending).then(() => undefined), signal);
     }
     signal?.throwIfAborted();
   }
@@ -207,6 +210,15 @@ export async function logicalTurnBudget(input: {
     ref,
     ledger,
     waitForParentSettlement,
+    async closingStepDue(): Promise<boolean> {
+      if (limits.maxSteps === undefined || limits.maxSteps <= 1) return false;
+      if (limits.maxCostUsd !== undefined) await waitForParentSettlement(input.signal);
+      const state = await ledger.inspect(ref);
+      if (state.caps.maxSteps !== limits.maxSteps) budgetUncertain("The saved model-step limit changed before preparation.");
+      if (state.steps !== limits.maxSteps - 1) return false;
+      checkModelAdmission(state);
+      return true;
+    },
     wrapModel,
     wrapPrepareStep(prepare: PrepareStepFunction<any> | undefined): PrepareStepFunction<any> {
       return async context => {
@@ -218,7 +230,7 @@ export async function logicalTurnBudget(input: {
 }
 
 /** Cancellation ends the wait while the trusted write still accounts for observed spend. */
-async function waitForBudgetWrite(write: Promise<void>, signal?: AbortSignal): Promise<void> {
+export async function waitForBudgetOperation(write: Promise<void>, signal?: AbortSignal): Promise<void> {
   if (signal === undefined) return write;
   let abort!: () => void;
   try {

@@ -152,10 +152,18 @@ developer can verify what changed.
 harness.session.started
 harness.session.completed
 harness.session.failed
+harness.turn.continued
 ```
 
 Session events identify the runtime profile, root trace id, session status, and
 any app-defined `extraBody` fields allowed by the trace policy.
+
+`harness.turn.continued` says that a turn went on
+[after a restart](/docs/harness/v0.1.0-alpha/build-agents/continuing-after-a-restart),
+under the same `turnId` and `runId`. Metadata has the model `step` it went on with, how
+often the turn was continued (`continuation`), and how many tool calls had a saved
+result (`reusedCalls`), ran again (`repeatedCalls`) or may or may not have taken effect
+(`unknownCalls`). The turn has no second `harness.session.started` event.
 
 ## Model Events
 
@@ -178,7 +186,8 @@ file metadata.
 
 `harness.model.failed` includes the model, step number, duration, retry metadata when
 available, and a structured error envelope. Provider-hidden reasoning is not
-traced.
+traced. A call that a restart cut off ends with the error name `ModelCallInterrupted`
+once its turn goes on.
 
 ## Tool Events
 

@@ -264,12 +264,18 @@ export type AgentManifest = {
   readonly managedKnowledge?: true | undefined;
   /** `agent.ts`'s `sandbox` export: commands just-bash cannot run go to a container this size. */
   readonly sandbox?: SandboxSpec | undefined;
+  /** `agent.ts`'s `network` export: what the agent's own code may reach when it runs restricted. */
+  readonly network?: NetworkSpec | undefined;
+  /** `createHarness({ triggers })`: whether a trigger that the agent makes in a chat waits for approval. */
+  readonly triggerApproval?: "auto" | "ask" | undefined;
   /** The SDK versions the folder was built against. */
   readonly sdk: { readonly harness?: string | undefined; readonly ai?: string | undefined };
   /** Every source file and its hash, so a version says exactly what went in. */
   readonly files: Readonly<Record<string, string>>;
   /** Full hashes for the retained folder, when the deploy captured it. */
   readonly source?: readonly import("./source.js").SourceFile[] | undefined;
+  /** The stored `PackagePack` (bundle/pack.ts) that builds `source` into this deployment again. */
+  readonly packages?: { readonly sha256: string; readonly bytes: number } | undefined;
 };
 
 export type ManifestMcpServer = {
@@ -283,6 +289,8 @@ export type ManifestMcpServer = {
     | { readonly mode: "agent"; readonly header: string; readonly scheme?: "bearer"; readonly secret: string }
     | { readonly mode: "param"; readonly header: string; readonly scheme?: "bearer"; readonly name: string }
     | { readonly mode: "user"; readonly scopes?: readonly string[] };
+  /** Which tools only read, as the developer marked them. A test with safe tools calls no other. */
+  readonly tools?: { readonly effects?: Readonly<Record<string, "read" | "write">>; readonly trustToolAnnotations?: true };
 };
 
 /** A validation error from the MCP manifest parser. */
@@ -305,6 +313,7 @@ const manifestMcpEntryReasons = {
   bearer: "bearer auth requires the authorization header.",
   scopes: "user auth scopes must be strings.",
   mode: "has an unknown MCP auth mode.",
+  tools: "tool effects must be \"read\" or \"write\", and trustToolAnnotations true or false.",
 } as const;
 
 const manifestMcpDiagnostics = new WeakMap<object, string>();
@@ -331,14 +340,27 @@ export function parseManifestMcp(value: unknown): readonly ManifestMcpServer[] {
   const ids = new Set<string>();
   return value.map((entry: unknown, index) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw manifestMcpError("server", index);
-    const { id, description, transport, url, auth } = entry as Record<string, unknown>;
+    const { id, description, transport, url, auth, tools } = entry as Record<string, unknown>;
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id) || ids.has(id)) throw manifestMcpError("id", index);
     ids.add(id);
     if (typeof description !== "string" || description.trim() === "") throw manifestMcpError("description", index);
     if (transport !== "http" && transport !== "sse") throw manifestMcpError("transport", index);
     const endpoint = manifestMcpUrl(url, index);
-    return { id, description, transport, url: endpoint, auth: parseManifestMcpAuth(auth, index) };
+    return { id, description, transport, url: endpoint, auth: parseManifestMcpAuth(auth, index), ...parseManifestMcpTools(tools, index) };
   });
+}
+
+function parseManifestMcpTools(value: unknown, index: number): Pick<ManifestMcpServer, "tools"> {
+  if (value === undefined) return {};
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw manifestMcpError("tools", index);
+  const { effects = {}, trustToolAnnotations = false } = value as Record<string, unknown>;
+  if (typeof trustToolAnnotations !== "boolean" || effects === null || typeof effects !== "object" || Array.isArray(effects)) throw manifestMcpError("tools", index);
+  const marks = Object.entries(effects).map(([name, effect]) => {
+    if (effect !== "read" && effect !== "write") throw manifestMcpError("tools", index);
+    return [name, effect] as const;
+  });
+  if (!marks.length && !trustToolAnnotations) return {};
+  return { tools: { ...(marks.length ? { effects: Object.fromEntries(marks) } : {}), ...(trustToolAnnotations ? { trustToolAnnotations } : {}) } };
 }
 
 function manifestMcpUrl(value: unknown, index: number): string {
@@ -416,7 +438,19 @@ export type SandboxSpec = {
 };
 
 /** A host the machine may reach: a name such as `registry.npmjs.org`, or `*.example.com`. */
-export type SandboxHost = { readonly host: string; readonly auth?: SandboxHostAuth | undefined };
+export type SandboxHost = {
+  readonly host: string;
+  readonly auth?: SandboxHostAuth | undefined;
+  /** No request to this host changes anything there, so a test with safe tools may send any method. */
+  readonly readOnly?: true | undefined;
+};
+
+/**
+ * The hosts the agent's own code may call, over HTTPS and by exact name, each with the secret the
+ * service adds. It applies to a version whose code LittleDB's reviewer changed, and to a branch the
+ * developer restricted. Other versions reach any host.
+ */
+export type NetworkSpec = { readonly hosts: readonly SandboxHost[] };
 
 /**
  * One of the agent's secrets, which the service adds to the machine's HTTPS requests to a host on
@@ -451,15 +485,8 @@ export function parseSandboxSpec(value: unknown): SandboxSpec {
   if (snapshots !== undefined && typeof snapshots !== "boolean") throw new Error("snapshots must be true or false.");
   if (internet !== undefined && typeof internet !== "boolean") throw new Error("internet must be true or false.");
   if (browser !== undefined && typeof browser !== "boolean") throw new Error("browser must be true or false.");
-  let parsed: SandboxHost[] | undefined;
-  if (hosts !== undefined) {
-    if (!Array.isArray(hosts)) throw new Error("hosts must be a list, such as [\"registry.npmjs.org\"].");
-    if (hosts.length > SANDBOX_MAX_HOSTS) throw new Error(`hosts can name ${SANDBOX_MAX_HOSTS} hosts at most.`);
-    parsed = hosts.map((entry, index) => parseSandboxHost(entry, `hosts[${index}]`));
-    const names = parsed.map((entry) => entry.host);
-    const repeated = names.find((name, index) => names.indexOf(name) !== index);
-    if (repeated !== undefined) throw new Error(`hosts names ${repeated} twice.`);
-  }
+  const parsed = hosts === undefined ? undefined : parseHosts(hosts);
+  if (parsed !== undefined && parsed.length > SANDBOX_MAX_HOSTS) throw new Error(`hosts can name ${SANDBOX_MAX_HOSTS} hosts at most.`);
   return {
     instanceType: instanceType as SandboxInstanceType,
     ...(snapshots === true ? { snapshots } : {}),
@@ -469,15 +496,40 @@ export function parseSandboxSpec(value: unknown): SandboxSpec {
   };
 }
 
+/** A `network` export or manifest entry, checked and in manifest form (see {@link parseSandboxSpec}). */
+export function parseNetworkSpec(value: unknown): NetworkSpec {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("it must be an object such as { hosts: [\"api.example.com\"] }.");
+  const { hosts = [], ...rest } = value as Record<string, unknown>;
+  const unknown = Object.keys(rest);
+  if (unknown.length > 0) throw new Error(`it has ${unknown.map((key) => JSON.stringify(key)).join(", ")}, which it doesn't know: it takes hosts.`);
+  const parsed = parseHosts(hosts);
+  const wildcard = parsed.findIndex((entry) => entry.host.startsWith("*."));
+  if (wildcard >= 0) throw new Error(`hosts[${wildcard}] must be one exact host name: ${parsed[wildcard]!.host} works for a sandbox only.`);
+  return { hosts: parsed };
+}
+
+function parseHosts(hosts: unknown): SandboxHost[] {
+  if (!Array.isArray(hosts)) throw new Error("hosts must be a list, such as [\"registry.npmjs.org\"].");
+  const parsed = hosts.map((entry, index) => parseSandboxHost(entry, `hosts[${index}]`));
+  const names = parsed.map((entry) => entry.host);
+  const repeated = names.find((name, index) => names.indexOf(name) !== index);
+  if (repeated !== undefined) throw new Error(`hosts names ${repeated} twice.`);
+  return parsed;
+}
+
 function parseSandboxHost(entry: unknown, where: string): SandboxHost {
-  const { host, auth, ...rest } = (typeof entry === "string" ? { host: entry } : entry ?? {}) as Record<string, unknown>;
+  const { host, auth, readOnly, ...rest } = (typeof entry === "string" ? { host: entry } : entry ?? {}) as Record<string, unknown>;
   if (typeof entry !== "string" && (typeof entry !== "object" || Array.isArray(entry) || Object.keys(rest).length > 0)) {
-    throw new Error(`${where} must be a host name, or { host, auth? }.`);
+    throw new Error(`${where} must be a host name, or { host, auth?, readOnly? }.`);
   }
   const name = typeof host === "string" ? host.toLowerCase() : "";
   if (!HOST_NAME.test(name)) throw new Error(`${where} must be a host name such as "registry.npmjs.org" or "*.example.com", without a scheme, port or path.`);
-  if (auth === undefined) return { host: name };
-  return { host: name, auth: parseHostAuth(auth, `${where}.auth`) };
+  if (readOnly !== undefined && typeof readOnly !== "boolean") throw new Error(`${where}.readOnly must be true or false.`);
+  return {
+    host: name,
+    ...(auth === undefined ? {} : { auth: parseHostAuth(auth, `${where}.auth`) }),
+    ...(readOnly === true ? { readOnly } : {}),
+  };
 }
 
 function parseHostAuth(auth: unknown, where: string): SandboxHostAuth {

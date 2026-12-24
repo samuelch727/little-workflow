@@ -659,6 +659,43 @@ export function createHarnessTracer(
         }]);
         return;
       }
+      case "harness.progress_check.completed": {
+        const occurrenceId = stringValue(event.occurrenceId);
+        if (context?.traceDisabled || !event.turnId || !occurrenceId) return;
+        const turn = turns.get(`${event.sessionId}\u0000${event.turnId}`);
+        if (turn === undefined) return;
+
+        const { status, trigger, lookedAtStep, appliedAtStep, decision, durationMs } = metadata;
+        if (status !== "answered" && status !== "failed" && status !== "cancelled" && status !== "skipped") return;
+        if (trigger !== "schedule" && trigger !== "repeat") return;
+        if (decision !== "continue" && decision !== "steer" && decision !== "stop") return;
+        if (typeof lookedAtStep !== "number" || !Number.isSafeInteger(lookedAtStep) || lookedAtStep < 1) return;
+        if (appliedAtStep !== null && (typeof appliedAtStep !== "number" || !Number.isSafeInteger(appliedAtStep) || appliedAtStep < 1)) return;
+        if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) return;
+        const startTime = new Date(Date.parse(event.timestamp) - durationMs);
+        if (!Number.isFinite(startTime.getTime())) return;
+        const model = stringValue(metadata.model);
+        const usage = status === "skipped" ? undefined : toLittleDBUsage(metadata.usage);
+        const knownSkipReason = (status === "skipped" || status === "failed") &&
+          (metadata.reason === "logical-turn-cost-cap" || metadata.reason === "unavailable-price");
+        const reason = capture || knownSkipReason ? stringValue(metadata.reason) : undefined;
+        const note = capture && typeof metadata.note === "string" ? metadata.note : undefined;
+
+        // The checker is advisory. Its span carries usage without changing the worker's reply or status.
+        send([], [{
+          traceId: turn.traceId, id: boundedId("progress-check", turn.turnId, occurrenceId), parentId: turn.spanId,
+          name: "Progress check", type: status === "skipped" ? "event" : "llm", status: "ok",
+          startTime: startTime.toISOString(), endTime: event.timestamp,
+          ...(model === undefined ? {} : { model: clipText(model, 200) }),
+          ...(usage === undefined ? {} : { usage }),
+          attributes: { progressCheck: {
+            trigger, lookedAtStep, appliedAtStep, status, decision,
+            ...(reason === undefined ? {} : { reason: clipText(reason, 2000) }),
+            ...(note === undefined ? {} : { note: clipText(note, 2000) }),
+          } },
+        }]);
+        return;
+      }
       case "harness.snapshot.catalog_presented":
       case "harness.snapshot.file_opened":
       case "harness.snapshot.tool_effect":

@@ -71,6 +71,11 @@ export async function prepareSnapshotTurn<T extends Turn>(
   if (turn.toolGate !== undefined) fail("toolGate requires the standard Harness tool dispatcher. Execution snapshots use separate policy.");
   const registry = config.executionRegistry;
   assertSnapshotRegistry(registry);
+  if (registry.hasAttachedMemory) {
+    const { codeFlow, output, inbox } = turn as Turn & { codeFlow?: unknown; output?: unknown; inbox?: unknown };
+    if (codeFlow || output || inbox)
+      fail("Turn-attached memory requires the model loop without external flow, output, or inbox routes.");
+  }
   const model = turn.model ?? config.model;
   if (!model || typeof model === "string")
     fail("Snapshots require a concrete installed model handle.");
@@ -226,31 +231,34 @@ export async function prepareSnapshotTurn<T extends Turn>(
     state.runFlow = catalog.runFlow;
     checkCodeCurrent = catalog.checkCurrent;
   } else {
-    // Hook-only turns can assemble their native tools using a format 1 base.
-    // Only the original format 1 model route opts in to the empty-catalog hint.
-    state.tools = await registry.tools(snapshot, emit, config.tools, capabilities, undefined, undefined, false, true);
+    state.tools = await registry.tools(snapshot, emit, config.tools, capabilities);
   }
   const enabled = Object.keys(state.tools);
+  // A version without skills still records the loader in its installed envelope.
+  const omitSkillLoader = !Object.hasOwn(state.tools, "load_skill") &&
+    parseHarnessFiles(snapshot.content.files).skills.length === 0;
+  const keepTool = (name: unknown) => !omitSkillLoader || name !== "load_skill";
+  const required = registry.requiredTools.filter(keepTool);
   // Own the list so host capabilities can join after prepareTurn without changing caller options.
   const active = state.activeTools;
-  active.push(...(turn.activeTools ?? enabled));
+  active.push(...(turn.activeTools ?? enabled).filter(keepTool));
   if (active.length !== enabled.length || new Set(active).size !== enabled.length)
     fail("Select optional tools in the admitted snapshot before hashing it.");
   if (
     active.some((name) => !enabled.includes(name)) ||
-    registry.requiredTools.some((name) => !active.includes(name))
+    required.some((name) => !active.includes(name))
   )
     fail("Active tools must remain inside the snapshot and include all owner-required tools.");
-  const required = registry.requiredTools;
   const checkedStep = (value: unknown, messages: unknown) => {
     if (value === undefined) return {};
     const raw = object(value, "/prepareStep", ["activeTools", "messages", "toolChoice"]);
+    const stepTools = Array.isArray(raw.activeTools) ? raw.activeTools.filter(keepTool) : raw.activeTools;
     if (
       raw.toolChoice !== undefined &&
       !["auto", "none", "required"].includes(raw.toolChoice as string)
     ) {
       const choice = object(raw.toolChoice, "/prepareStep/toolChoice", ["type", "toolName"]);
-      const scope = raw.activeTools ?? active;
+      const scope = stepTools ?? active;
       if (
         choice.type !== "tool" ||
         typeof choice.toolName !== "string" ||
@@ -260,10 +268,10 @@ export async function prepareSnapshotTurn<T extends Turn>(
         fail("Hook tool choice is outside the current snapshot scope.");
     }
     if (
-      raw.activeTools !== undefined &&
-      (!Array.isArray(raw.activeTools) ||
-        raw.activeTools.some((name) => typeof name !== "string" || !active.includes(name)) ||
-        required.some((name) => !(raw.activeTools as string[]).includes(name)))
+      stepTools !== undefined &&
+      (!Array.isArray(stepTools) ||
+        stepTools.some((name) => typeof name !== "string" || !active.includes(name)) ||
+        required.some((name) => !stepTools.includes(name)))
     )
       fail("Hook removed required tools or selected a tool outside caller scope.");
     if (raw.messages !== undefined) {
@@ -279,7 +287,7 @@ export async function prepareSnapshotTurn<T extends Turn>(
         cursor++;
       }
     }
-    return raw;
+    return stepTools === undefined ? raw : { ...raw, activeTools: stepTools };
   };
   const hookLimits = await registry.hook(snapshot, "turnLimits", {}, emit, undefined, checkCodeCurrent) as
     Pick<HarnessTurnLimits, "maxSteps" | "maxCostUsd"> | undefined;
@@ -358,6 +366,8 @@ export function assertSnapshotCatalog(state: State | undefined, actual: ToolSet)
 export async function bindSnapshotEvents(
   turn: unknown,
   emit: (event: HarnessEventInput) => Promise<unknown>,
+  /** The turn goes on after a restart, so it already told which catalog it runs with. */
+  presented = false,
 ): Promise<void> {
   const state = snapshotState(turn);
   if (!state) return;
@@ -365,6 +375,10 @@ export async function bindSnapshotEvents(
     await emit(event);
   };
   for (const event of state.pending.splice(0)) await state.emit(event);
+  if (presented) {
+    if (state.boundaryAuthority) await state.capabilities!.checkCurrent();
+    return;
+  }
   for (const warning of state.snapshot.warnings)
     await state.emit({
       type: "harness.snapshot.warning",

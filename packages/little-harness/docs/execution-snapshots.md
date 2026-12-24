@@ -43,13 +43,12 @@ const harness = createHarness({
 await generateHarness({ harness, session: "returns", prompt: "Help", executionSnapshot });
 ```
 
-The first qualified route requires a concrete model and `bash:false`. Inline
-skill files use a mandatory immutable `load_skill`; root references open from
-exact pinned bundle bytes, without arbitrary filesystem reads or truncation.
+The first qualified route requires a concrete model and `bash:false`. Versions
+with inline skills offer the immutable `load_skill` tool. Root references open
+from exact pinned bundle bytes, without arbitrary filesystem reads or truncation.
 On format 1 and 2 model turns, an unknown skill error can repeat names from the
-turn's skill catalog, subject to the installed disclosure policy. When an
-authorized format 1 model turn has no skills, the loader asks the model to
-answer without it.
+turn's skill catalog, subject to the installed disclosure policy. A parked turn
+can continue with any skill lookup results already saved in its conversation.
 Generate and stream get independent per-turn tools, descriptions, files and hook
 parameters. Selected `prepareStep` and `compaction` handlers may prune an ordered
 subset of existing messages and restrict optional tools; they cannot change the

@@ -1,4 +1,4 @@
-import { wrapLanguageModel } from "ai";
+import { wrapLanguageModel, type LanguageModelUsage } from "ai";
 import { sha256Digest } from "../events/durability.js";
 import { knownUsage } from "../execution/logical-turn-budget.js";
 import type { HarnessTurnBudgetLedger, HarnessTurnBudgetRef } from "../execution/turn-budget.js";
@@ -17,13 +17,15 @@ export class AgentBoundaryError extends Error {
 }
 
 export function childModel(options: {
+  kind?: "check";
   model: AgentRunnerIO["model"];
-  run: ResolvedAgentRun;
+  run: Pick<ResolvedAgentRun, "runId" | "budgetUsd" | "tools" | "effort"> & { model: Pick<ResolvedAgentRun["model"], "id"> };
   limits: HarnessTurnLimits | undefined;
   budget: SharedAgentBudget | undefined;
   usage: AgentUsage;
   signal: AbortSignal;
   assertCurrent(): Promise<void>;
+  onResponseUsage?(usage: LanguageModelUsage | undefined, costUsd: number | null): void;
 }): AgentRunnerIO["model"] {
   const { model, run, limits, budget, usage, signal, assertCurrent } = options;
   const capped = run.budgetUsd !== null || limits?.maxCostUsd !== undefined;
@@ -38,7 +40,8 @@ export function childModel(options: {
         const identity = { runId: run.runId, index };
         let upperUsd: number | null = null;
         if (capped) {
-          if (!ledger || !ref || !limits?.subAgentMaxCostUsd || !limits.price) {
+          if (!ledger || !ref || !limits?.subAgentMaxCostUsd || !limits.price ||
+              (options.kind === "check" && !ledger.boundedChecks)) {
             throw new AgentBoundaryError("budget_authority_unavailable");
           }
           try {
@@ -60,7 +63,8 @@ export function childModel(options: {
               await budget.waitForParentSettlement(signal);
               await assertCurrent();
             }
-            await ledger.reserve(budget.ref, { ...identity, upperUsd, callUsd: run.budgetUsd });
+            await ledger.reserve(budget.ref, { ...identity, upperUsd, callUsd: run.budgetUsd,
+              ...(options.kind === "check" ? { kind: "check" } : {}) });
           } catch (error) {
             if (error instanceof HarnessTurnLimitError && error.reason === "BudgetStateUnavailable") {
               throw new AgentBoundaryError("budget_authority_unavailable");
@@ -103,7 +107,8 @@ export function childModel(options: {
           usage.outputTokens += observed.outputTokens!;
         }
         usage.costUsd = usage.costUsd === null || cost === null ? null : usage.costUsd + cost;
-        const uncertain = !observed || (upperUsd !== null && (cost === null || cost > upperUsd));
+        const overBound = upperUsd !== null && cost !== null && cost > upperUsd;
+        const uncertain = !observed || (upperUsd !== null && cost === null) || (overBound && options.kind !== "check");
         if (ledger && ref) {
           await ledger.close(ref, identity, !uncertain && observed ? {
             usage: observed, costUsd: cost,
@@ -113,7 +118,8 @@ export function childModel(options: {
             }))),
           } : "uncertain");
         }
-        if (uncertain && capped) throw new AgentBoundaryError("usage_unavailable");
+        if ((uncertain || overBound) && capped) throw new AgentBoundaryError("usage_unavailable");
+        options.onResponseUsage?.(observed, cost);
         if (typeof run.effort.level === "object" && !applied) throw new AgentBoundaryError("effort_unavailable");
         await assertCurrent();
         if (response.content.some(part => part.type === "tool-call" && !run.tools.includes(part.toolName))) {

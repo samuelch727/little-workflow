@@ -22,7 +22,7 @@ async function fixture(
   dir: string,
   hook?: { slot: "prepareStep" | "compaction" | "turnLimits" | "stopWhen"; output: unknown },
   ownerLimits = { maxSteps: 4 } as NonNullable<HarnessAgentOptions["turnLimits"]>,
-  script?: { explicit?: boolean; answerAt?: number; batch?: number; toolLimit?: number; workflowStepLimit?: number;
+  script?: { explicit?: boolean; progressCheck?: HarnessAgentOptions["progressCheck"]; answerAt?: number; batch?: number; toolLimit?: number; workflowStepLimit?: number;
     matchingError?: boolean; beforeDispatch?: () => Promise<unknown> },
 ) {
   const seen: unknown[] = [];
@@ -79,6 +79,7 @@ async function fixture(
   const registry = await createHarnessSnapshotRegistry({
     runtime: hash,
     turnLimits: ownerLimits,
+    ...(script?.progressCheck === undefined ? {} : { progressCheck: script.progressCheck }),
     ...(script?.explicit ? { stepPolicy: "explicit", ...(script.workflowStepLimit === undefined ? {} : { workflowStepLimit: script.workflowStepLimit }) } : {}),
     ...(ownerLimits.price === undefined ? {} : { accounting: digest("fixture price") }),
     tools: { read: { tool: read, implementationHash: hash, effect: "read" } },
@@ -202,6 +203,9 @@ describe("snapshot execution boundary", () => {
       const fresh = await fixture(dir, undefined, {}, { explicit: true, answerAt: 23 });
       const a = await legacy.snapshot("policy");
       const b = await fresh.snapshot("policy");
+      // Serialized on feat/alpha-sdk 0de2753e with no progressCheck option.
+      expect(digest(JSON.stringify(a))).toBe("sha256:97447c196e38c837bbd49d29d832b1f7635798bd4ad67d5516dde918e38240a7");
+      expect(digest(JSON.stringify(b))).toBe("sha256:0dd45cedf639fdc5fe3f6f1edf4af56ecff8fc65bdd5ac41baf05c475fb89b20");
       expect(legacy.registry.ownerLimits.maxSteps).toBe(20);
       expect(fresh.registry.ownerLimits.maxSteps).toBeUndefined();
       expect(a.pins.runtime).not.toBe(b.pins.runtime);
@@ -218,6 +222,67 @@ describe("snapshot execution boundary", () => {
       await expect(streamHarness({ harness: standalone.harness, session: "standalone", prompt: "Hi" }).finished)
         .resolves.toMatchObject({ status: "completed", stopReason: "step-limit" });
       expect(standalone.seen).toHaveLength(20);
+    }));
+
+  it("pins only the installed, resolved checker and rejects a legacy installation", () =>
+    withTempDir(async dir => {
+      await expect(fixture(dir, undefined, {}, { progressCheck: true })).rejects.toThrow(/stepPolicy/);
+      const install = (progressCheck?: HarnessAgentOptions["progressCheck"]) =>
+        fixture(dir, undefined, {}, { explicit: true, progressCheck });
+      const omitted = await install();
+      expect((await install(false)).registry.fixedPins).toEqual(omitted.registry.fixedPins);
+      const defaults = await install(true);
+      const same = await install({ firstAtStep: 30, agent: { model: "inherit", effort: "default" } });
+      expect(same.registry.fixedPins).toEqual(defaults.registry.fixedPins);
+      const base = await defaults.snapshot("policy");
+      await expect(omitted.registry.verify(base, omitted.model)).rejects.toThrow(/pin/i);
+      const runtime = new Set([omitted.registry.fixedPins.runtime, defaults.registry.fixedPins.runtime]);
+      const choices = [
+        { firstAtStep: 7 }, { agent: { instructions: "Use the synthetic labels." } },
+        { agent: { effort: "low" as const } },
+        ...["first", "second"].map(provider => ({ agent: { model: new MockLanguageModelV3({ provider, modelId: "checker" }) } })),
+        { agent: { model: new MockLanguageModelV3({ provider: "first", modelId: "other" }) } },
+      ];
+      for (const choice of choices) {
+        const installed = await install(choice);
+        runtime.add(installed.registry.fixedPins.runtime);
+        await expect(installed.registry.verify(base, installed.model)).rejects.toThrow(/pin/i);
+      }
+      expect(runtime.size).toBe(choices.length + 2);
+    }));
+
+  it.each(["generate", "stream"] as const)("uses only the pinned check and closes on the installed last attempt in %s", mode =>
+    withTempDir(async dir => {
+      const checker = new MockLanguageModelV3({ modelId: "checker", doGenerate: {
+        content: [{ type: "text", text: JSON.stringify({ decision: "steer", note: "Read label B.", reason: "Step 1" }) }],
+        finishReason: { unified: "stop", raw: "stop" }, usage, warnings: [],
+      } });
+      const agent = { model: checker, instructions: "Check synthetic labels only." };
+      const limits = { accounting: "logical-turn" as const, maxCostUsd: 1, maxSteps: 2,
+        price: () => 0.125, subAgentMaxCostUsd: () => 0.25 };
+      const f = await fixture(dir, undefined, limits, { explicit: true, answerAt: 2, progressCheck: { firstAtStep: 1, agent } });
+      agent.instructions = "Changed after installation.";
+      const run = { harness: f.harness, session: "installed", runId: "root", prompt: "Hi",
+        executionSnapshot: await f.snapshot("policy"), progressCheck: false };
+      await expect(mode === "stream" ? streamHarness(run).finished : generateHarness(run))
+        .resolves.toMatchObject({ status: "completed", stopReason: "step-limit" });
+      expect(checker.doGenerateCalls).toHaveLength(1);
+      expect(JSON.stringify(checker.doGenerateCalls[0]?.prompt)).toContain("Check synthetic labels only.");
+      expect(f.seen).toHaveLength(2);
+      expect(f.seen[1]).toMatchObject({ toolChoice: { type: "none" } });
+      expect(JSON.stringify(f.seen[1])).toContain("Read label B.");
+      expect(f.effects).toHaveLength(1);
+      expect(await f.harness.config.host.durable!.turnBudgets!.inspect({
+        version: "lh.turn-budget.v1", sessionId: "installed", originRunId: "root",
+      })).toMatchObject({ steps: 2, costUsd: 0.375, agentAttempts: [{ kind: "check", costUsd: 0.125 }] });
+
+      const off = await fixture(dir, undefined, limits, { explicit: true, answerAt: 2 });
+      const unpinned = { ...run, harness: off.harness, session: "omitted", executionSnapshot: await off.snapshot("policy"),
+        progressCheck: { firstAtStep: 1, agent } };
+      await expect(mode === "stream" ? streamHarness(unpinned).finished : generateHarness(unpinned))
+        .resolves.toMatchObject({ status: "completed" });
+      expect(off.seen[1]).toMatchObject({ toolChoice: { type: "auto" } });
+      expect(checker.doGenerateCalls).toHaveLength(1);
     }));
 
   it("preserves an explicit developer hard ceiling above the inherited default", () =>

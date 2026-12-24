@@ -225,8 +225,10 @@ open, and a later answer is recorded as usual. Time-outs are checked when
   Send its reply from `onResult`.
 - The continued turn does not keep the first turn's `extraBody` or `output`. Pass
   `extraBody` to `resumeParked`; an Input Type's `output` is used again.
-- If the process stops while `resumeParked` is continuing a turn, that turn is
-  not tried again. Through the agent server's resume route it can be: see
+- If the process stops while `resumeParked` is continuing a turn, the next
+  `resumeParked` doesn't pick that turn up. Go on with it when your server starts:
+  see [Continuing After A Restart](/docs/harness/v0.1.0-alpha/build-agents/continuing-after-a-restart).
+  Through the agent server's resume route, send its `resumeId` again: see
   [Continuing Turns From Your App](/docs/harness/v0.1.0-alpha/build-agents/serving-agents#continuing-turns-from-your-app).
 - `answerInputRequest` takes the question's `requestId`, or the `key` a tool
   asked it with. The same answer twice succeeds once and changes nothing, so a

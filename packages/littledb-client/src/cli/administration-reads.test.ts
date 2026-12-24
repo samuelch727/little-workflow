@@ -142,3 +142,36 @@ test("fails closed on redirects, denied reads, and credentials in retained outpu
   expect(result.stderr).not.toContain(key);
   expect(calls).toEqual([get("/api/org"), get("/api/org"), get("/api/org")]);
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("audit reads filtered project changes as sentences and keeps JSON metadata redacted", async () => {
+  const event = { at: "2026-12-18T10:56:00.000Z", action: "key_created", targetType: "api_key" };
+  const managementKey = { ...event, action: "management_key_created", targetType: "management_key" };
+  const issue = { ...event, action: "issue.create", targetType: "issue" };
+  response = { events: [{ ...event, sentence: "made an API key", actor: marker, targetId: marker, data: { name: marker } }, managementKey, issue], nextCursor: "next_page" };
+  const args = ["audit", "--project", "selected", "--about", "keys", "--since", "2026-12-01"];
+  expect(await run(args)).toEqual({ code: 0, stderr: "", stdout: `${event.at}\tMade an API key\tapi key\n${event.at}\tMade a management key\tmanagement key\nNext page with --cursor next_page\n` });
+  expect(JSON.parse((await run([...args, "--json"])).stdout)).toEqual({ events: [event, managementKey], nextCursor: "next_page" });
+  expect(calls).toEqual(Array(2).fill(get("/v1/audit?history=true")));
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("audit lists the allowed groups in help and on an invalid --about without a request", async () => {
+  const groups = "anything, agents, versions, proposals, issues, evals, memory, models, keys, settings, deleted, reads";
+  expect(await run(["audit", "--help"])).toMatchObject({ code: 0, stdout: expect.stringContaining(groups), stderr: "" });
+  const error = await run(["audit", "--about", marker]);
+  expect(error).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining(groups) });
+  expect(error.stderr).not.toContain(marker);
+  expect(calls).toEqual([]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("audit filters its existing redacted pages without changing the REST request", async () => {
+  const event = { at: "2026-12-18T10:56:00.000Z", action: "memory.layer.open", targetType: "memory_space" };
+  response = { events: [{ ...event, sentence: "opened a memory layer" }], nextCursor: null };
+  expect(await run(["audit", "--about", "reads", "--since", "2026-12-01"])).toMatchObject({ code: 0, stdout: `${event.at}\tOpened a memory layer\tmemory space\n` });
+  expect(calls[0]?.url).toBe("/v1/org/audit");
+  response = { events: [event], nextCursor: "older_page" };
+  expect(JSON.parse((await run(["audit", "--since", "2026-12-20", "--json"])).stdout)).toEqual({ events: [], nextCursor: null });
+  for (const args of [["--since", "0d"], ["--by", "someone"], ["--about", "api_key"], ["--about", "bad value"]]) {
+    expect(await run(["audit", ...args])).toMatchObject({ code: 1, stdout: "" });
+  }
+  expect(calls).toHaveLength(2);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);

@@ -1,9 +1,11 @@
 import { readFile } from "node:fs/promises";
-import { tool, type ToolSet } from "ai";
+import { tool, type ModelMessage, type ToolSet } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { digest } from "../harness-contract-v1/harness.js";
+import { answerInputRequest } from "../human-input/answers.js";
+import type { HumanInputAsk } from "../human-input/types.js";
 import {
   createHarness, createHarnessCodeHooks, createHarnessSnapshotRegistry, generateHarness, safeToolGate, streamHarness, toolEffect,
   type HarnessEvent, type HarnessExecutionSnapshot,
@@ -14,6 +16,7 @@ import { legacyCodeToolSnapshot } from "../test/legacy-code-tool-snapshot.js";
 import { withTempDir } from "../test/temp.js";
 import type { HarnessTriggerStore } from "../triggers/contract.js";
 import type { PreparedTurn } from "../types.js";
+import { resumeParked } from "./resume-parked.js";
 import { assertSnapshotCatalog, snapshotState } from "./snapshot-turn.js";
 import { withTurnOptions } from "./turn-options.js";
 import { prepareTurnTriggers } from "./turn-tools.js";
@@ -40,6 +43,10 @@ type Options = {
   calls?: Record<string, unknown>;
   files?: Record<string, string>;
   denySkillDisclosure?: boolean;
+  denySkillExposure?: boolean;
+  onlyLoader?: boolean;
+  prepareStep?: { activeTools: string[]; toolChoice?: { type: "tool"; toolName: string } };
+  park?: boolean;
 };
 
 async function fixture(dir: string, format: 1 | 2 | 3, options: Options = {}) {
@@ -54,7 +61,6 @@ async function fixture(dir: string, format: 1 | 2 | 3, options: Options = {}) {
     })),
     list: vi.fn<HarnessTriggerStore["list"]>(async () => []),
   };
-  const host = localHost({ dataDir: dir });
   let sandboxTools: ToolSet = {};
   const calls = Object.entries(options.calls ?? { list_triggers: {} }).map(([toolName, input]) => ({
     type: "tool-call" as const, toolCallId: toolName + "_1", toolName, input: JSON.stringify(input),
@@ -79,15 +85,44 @@ async function fixture(dir: string, format: 1 | 2 | 3, options: Options = {}) {
       ]) };
     },
   });
-  const read = tool({ inputSchema: z.strictObject({}), execute: async () => "sample" });
+  const humanInput = { tool: false as const, deliver: async () => {} };
+  const read = tool({
+    inputSchema: z.strictObject({}),
+    execute: async (_input, context) => {
+      if (!options.park) return "sample";
+      const ask = (context as typeof context & { ask: HumanInputAsk }).ask;
+      const result = await ask({ question: "Which label?" }, { key: "label", wait: true });
+      return result.status === "parked" ? result.output : result.answer?.text;
+    },
+  });
+  const tools = options.onlyLoader ? {} : { read };
+  const readNames = Object.keys(tools);
+  const readEffect = options.park ? "write" : "read";
   const nested: unknown[] = [];
   const policy = { capabilityPolicyHash: hash, fallbackPolicyHash: hash, flowPolicyHash: hash, limitsPolicyHash: hash };
   const limits = { cpuMs: 100, memoryBytes: 1_048_576, outputBytes: 4096 };
   const registry = await createHarnessSnapshotRegistry({
     runtime: hash, turnLimits: { maxSteps: 3 },
-    tools: { read: { tool: read, effect: "read", implementationHash: hash } },
-    envelope: { allowedTools: ["read"], defaultTools: ["read"] },
-    capabilities: { installation: hash, authorize: () => authorized && "sample_session" },
+    tools: options.onlyLoader ? {} : { read: { tool: read, effect: readEffect, implementationHash: hash } },
+    envelope: {
+      allowedTools: readNames,
+      defaultTools: readNames,
+      ...(options.prepareStep === undefined ? {} : {
+        requiredTools: readNames,
+        allowedHooks: { prepareStep: ["catalog"] },
+        defaultHooks: { prepareStep: { profile: "catalog" } },
+      }),
+    },
+    ...(options.prepareStep === undefined ? {} : {
+      hooks: { prepareStep: { catalog: {
+        implementationHash: hash, parameters: {}, defaults: {}, order: 0, staticHints: "",
+        handler: () => options.prepareStep,
+      } } },
+    }),
+    capabilities: {
+      installation: hash, authorize: () => authorized && "sample_session",
+      ...(options.park ? { humanInput: { policy: hash, options: humanInput, tools: ["read"] } } : {}),
+    },
     code: {
       toolchain, format3: { toolchain },
       policy, limits,
@@ -96,16 +131,16 @@ async function fixture(dir: string, format: 1 | 2 | 3, options: Options = {}) {
         return "checked";
       }),
       loadArtifacts: files => files, compileSchema: () => () => true,
-      callableTools: ["read"], assertCurrent() {},
-      authorize: (_scope, access) => !(options.denySkillDisclosure &&
-        access.tool === "load_skill" && access.phase === "disclose"),
-      classify: () => "read", mode: () => options.shadow ? "shadow" : "live",
+      callableTools: options.park ? [] : readNames, assertCurrent() {},
+      authorize: (_scope, access) => access.tool !== "load_skill" ||
+        !(access.phase === "disclose" && options.denySkillDisclosure || access.phase === "expose" && options.denySkillExposure),
+      classify: () => readEffect, mode: () => options.shadow ? "shadow" : "live",
     },
   });
   const context = { model, ...registry.capabilityPins! };
   const code = {
     files: { "review.ts": "export function review() { return 'checked'; }" },
-    tools: [{ name: "review", file: "review.ts", export: "review", description: "Check the sample.", inputSchema: {}, calls: ["read"] }],
+    tools: [{ name: "review", file: "review.ts", export: "review", description: "Check the sample.", inputSchema: {}, calls: options.park ? [] : ["read"] }],
     shapers: [], outputs: [],
   } as const;
   const codeHooks = options.hooks ? createHarnessCodeHooks(registry, {
@@ -120,27 +155,32 @@ async function fixture(dir: string, format: 1 | 2 | 3, options: Options = {}) {
     ? await codeHooks.snapshot({ ...base, harnessFormat: 3, code: { files: {}, tools: [], shapers: [], outputs: [] } }, context, {})
     : format === 1 ? await registry.snapshot(base, context)
     : format === 2 ? await legacyCodeToolSnapshot(registry, context, { code, files })
-    : await registry.codeSnapshot(await registry.admitCode({ harnessFormat: 3, files: {}, code }), context);
-  const harness = createHarness({
-    ...(codeHooks ? { codeHooks } : {}),
-    model, executionRegistry: registry, runtime: { bash: false }, tools: { read }, triggers: options.enabled ?? true,
-    host: {
-      ...host,
-      async prepareTurn(args) {
-        const prepared = await host.prepareTurn(args);
-        return {
-          ...prepared, ...options.prepared, ...(options.store === false ? {} : { triggerStore: store }),
-          createSandbox(request) {
-            sandboxTools = request.tools!;
-            return prepared.createSandbox(request);
-          },
-        };
+    : await registry.codeSnapshot(await registry.admitCode({ harnessFormat: 3, files, code }), context);
+  const harnessFor = (selectedModel = model) => {
+    const host = localHost({ dataDir: dir });
+    return createHarness({
+      ...(codeHooks ? { codeHooks } : {}),
+      model: selectedModel, executionRegistry: registry, runtime: { bash: false }, tools, triggers: options.enabled ?? true,
+      ...(options.park ? { humanInput } : {}),
+      host: {
+        ...host,
+        async prepareTurn(args) {
+          const prepared = await host.prepareTurn(args);
+          return {
+            ...prepared, ...options.prepared, ...(options.store === false ? {} : { triggerStore: store }),
+            createSandbox(request) {
+              sandboxTools = request.tools!;
+              return prepared.createSandbox(request);
+            },
+          };
+        },
       },
-    },
-    onEvent(event) { events.push(event); },
-  });
+      onEvent(event) { events.push(event); },
+    });
+  };
+  const harness = harnessFor();
   const turn = { harness, executionSnapshot, session: "sample", prompt: "Check the fixture." };
-  return { turn, events, model, store, nested, sandboxTools: () => sandboxTools, revoke: () => { authorized = false; } };
+  return { turn, events, model, store, nested, harnessFor, registry, sandboxTools: () => sandboxTools, revoke: () => { authorized = false; } };
 }
 
 describe.each(["generate", "stream"] as const)("%s snapshot triggers", api => {
@@ -154,7 +194,7 @@ describe.each(["generate", "stream"] as const)("%s snapshot triggers", api => {
     withTempDir(async dir => {
       const f = await fixture(dir, format);
       const seen = await run(f);
-      const expected = ["load_skill", "read", ...(format === 1 ? [] : ["review"]), ...names].sort();
+      const expected = ["read", ...(format === 1 ? [] : ["review"]), ...names].sort();
       expect(seen).toHaveLength(2);
       for (const request of seen) expect(request.tools?.map(t => t.name).sort()).toEqual(expected);
       const catalog = f.events.find(e => e.type === "harness.snapshot.catalog_presented");
@@ -170,8 +210,8 @@ describe.each(["generate", "stream"] as const)("%s snapshot triggers", api => {
     withTempDir(async dir => {
       const f = await fixture(dir, 1, { ...options, calls: {} });
       const seen = await run(f);
-      expect(seen[0]?.tools?.map(t => t.name)).toEqual(["load_skill", "read"]);
-      expect(f.events.find(e => e.type === "harness.snapshot.catalog_presented")?.metadata?.tools).toEqual(["load_skill", "read"]);
+      expect(seen[0]?.tools?.map(t => t.name)).toEqual(["read"]);
+      expect(f.events.find(e => e.type === "harness.snapshot.catalog_presented")?.metadata?.tools).toEqual(["read"]);
     }));
 
   it.each([
@@ -207,18 +247,19 @@ describe.each(["generate", "stream"] as const)("%s snapshot skill lookup", api =
     "references/guide.md": "Synthetic guide.",
   };
 
-  it("answers after one empty format 1 lookup and preserves the stored installation", () =>
+  it("opens the stored format 1 snapshot with the same content and pins", () =>
     withTempDir(async dir => {
-      const f = await fixture(dir, 1, {
-        enabled: false,
-        calls: { load_skill: { name: "guess" } },
-      });
+      const f = await fixture(dir, 1, { enabled: false, calls: {} });
       // This installation was saved before the loader's error response changed.
       const stored = JSON.parse(await readFile(new URL("./fixtures/empty-format1-skill-catalog.json", import.meta.url), "utf8")) as HarnessExecutionSnapshot;
       expect(f.turn.executionSnapshot).toEqual(stored);
       expect(stored.content.tools.load_skill?.enabled).toBe(true);
+      expect(f.registry.descriptor).toMatchObject({ tools: { load_skill: {
+        implementationHash: stored.content.tools.load_skill?.implementationHash,
+      } } });
+      expect(f.registry.requiredTools).toContain("load_skill");
 
-      const turn = { ...f.turn, executionSnapshot: stored };
+      const turn = { ...f.turn, executionSnapshot: stored, activeTools: ["load_skill", "read"] };
       if (api === "generate") {
         await expect(generateHarness(turn)).resolves.toMatchObject({ status: "completed", text: "done" });
       } else {
@@ -227,43 +268,131 @@ describe.each(["generate", "stream"] as const)("%s snapshot skill lookup", api =
         await expect(streamed.text).resolves.toBe("done");
       }
       const calls = api === "generate" ? f.model.doGenerateCalls : f.model.doStreamCalls;
-      expect(calls).toHaveLength(2);
-      for (const call of calls) expect(call.tools?.map(tool => tool.name)).toEqual(["load_skill", "read"]);
-      const errors = calls[1]?.prompt.flatMap(message => message.role === "tool" ? message.content : []);
-      expect(errors).toEqual([expect.objectContaining({
-        toolName: "load_skill",
-        output: {
-          type: "error-text",
-          value: "SnapshotSkillLookupError: This agent has no skills, so load_skill can't open anything. Answer without it.",
-        },
-      })]);
-      const attempts = f.events.filter(event => event.type === "harness.snapshot.tool_effect" &&
-        event.metadata?.tool === "load_skill" && event.metadata?.outcome === "attempted");
-      expect(attempts).toHaveLength(1);
-      expect(f.events.find(event => event.type === "harness.tool_call.failed")?.metadata?.error).toMatchObject({
-        message: "Unknown snapshot skill.",
-      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.tools?.map(tool => tool.name)).toEqual(["read"]);
+      expect(turn.activeTools).toEqual(["load_skill", "read"]);
       expect(f.events.find(event => event.type === "harness.snapshot.catalog_presented")?.metadata).toMatchObject({
         executionHash: stored.executionHash,
         registryHash: stored.registryHash,
         envelopeHash: stored.envelopeHash,
         pins: stored.pins,
-        tools: ["load_skill", "read"],
+        contentHash: digest(stored.content),
+        tools: ["read"],
         files: [],
       });
     }));
 
-  it("keeps the empty format 2 lookup error generic", () =>
+  it.each([1, 2, 3] as const)("normalizes caller and hook lists with no skills in format %i", format =>
     withTempDir(async dir => {
-      const f = await fixture(dir, 2, { enabled: false, calls: { load_skill: { name: "guess" } } });
-      const run = await (api === "generate" ? generateHarness(f.turn) : streamHarness(f.turn).finished);
-      expect(run.status).toBe("completed");
+      const prepareStep = { activeTools: ["load_skill", "read"] };
+      const f = await fixture(dir, format, { enabled: false, calls: {}, prepareStep });
+      const enabled = format === 1 ? ["read"] : ["read", "review"];
+      const run = (activeTools: string[]) => api === "generate" ? generateHarness({ ...f.turn, activeTools })
+        : streamHarness({ ...f.turn, activeTools }).finished;
+      for (const invalid of [[], ["load_skill"], [...enabled, "unlisted"], [...enabled.slice(1), "unlisted"], [...enabled, "read"]]) {
+        await expect(run(invalid)).rejects.toThrow(/active tools|select optional tools/i);
+      }
+      await expect(run(["load_skill", ...enabled])).resolves.toMatchObject({ status: "completed" });
       const calls = api === "generate" ? f.model.doGenerateCalls : f.model.doStreamCalls;
-      const errors = calls[1]?.prompt.flatMap(message => message.role === "tool" ? message.content : []);
-      expect(errors).toEqual([expect.objectContaining({
-        toolName: "load_skill",
-        output: { type: "error-text", value: "HarnessInputError: The installed code snapshot tool was unavailable or unauthorized." },
-      })]);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.tools?.map(tool => tool.name)).toEqual(["read"]);
+      expect(f.events.find(e => e.type === "harness.snapshot.catalog_presented")?.metadata?.tools).toEqual(enabled);
+      expect(prepareStep.activeTools).toEqual(["load_skill", "read"]);
+    }));
+
+  it.each([
+    { activeTools: ["load_skill"] },
+    { activeTools: ["read", "unlisted"] },
+    { activeTools: ["read", "load_skill"], toolChoice: { type: "tool", toolName: "load_skill" } },
+  ] as const)("refuses a hook that removes a required tool or exceeds its scope (%o)", prepareStep =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, 1, { enabled: false, calls: {}, prepareStep: { ...prepareStep, activeTools: [...prepareStep.activeTools] } });
+      await expect(api === "generate" ? generateHarness(f.turn) : streamHarness(f.turn).finished)
+        .rejects.toThrow(/hook removed required tools|hook tool choice/i);
+      expect(f.model.doGenerateCalls.concat(f.model.doStreamCalls)).toHaveLength(0);
+    }));
+
+  it("answers when the loader was the only installed tool", () =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, 1, { enabled: false, calls: {}, onlyLoader: true });
+      const turn = { ...f.turn, activeTools: ["load_skill"] };
+      await expect(api === "generate" ? generateHarness(turn) : streamHarness(turn).finished)
+        .resolves.toMatchObject({ status: "completed" });
+      const calls = api === "generate" ? f.model.doGenerateCalls : f.model.doStreamCalls;
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.tools ?? []).toEqual([]);
+      expect(f.events.find(e => e.type === "harness.snapshot.catalog_presented")?.metadata?.tools).toEqual([]);
+    }));
+
+  it.each([1, 2, 3] as const)("opens the only skill with its pinned text in format %i", format =>
+    withTempDir(async dir => {
+      const skill = files["skills/one/SKILL.md"];
+      const f = await fixture(dir, format, {
+        enabled: false, calls: { load_skill: { name: "one" } },
+        files: { "skills/one/SKILL.md": skill, "references/guide.md": files["references/guide.md"] },
+      });
+      await expect(api === "generate" ? generateHarness(f.turn) : streamHarness(f.turn).finished)
+        .resolves.toMatchObject({ status: "completed" });
+      const calls = api === "generate" ? f.model.doGenerateCalls : f.model.doStreamCalls;
+      expect(calls[0]?.tools?.map(tool => tool.name)).toContain("load_skill");
+      expect(calls[0]?.prompt).toContainEqual(expect.objectContaining({ role: "system", content: expect.stringContaining('"name":"one"') }));
+      expect(calls[1]?.prompt.flatMap(message => message.role === "tool" ? message.content : [])).toContainEqual(expect.objectContaining({
+        toolName: "load_skill", output: { type: "json", value: { name: "one", file: "skills/one/SKILL.md", content: skill, otherFiles: ["references/guide.md"] } },
+      }));
+    }));
+
+  it("still refuses an authorized catalog that lacks the required loader for a version with skills", () =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, 2, { enabled: false, calls: {}, files, denySkillExposure: true });
+      await expect(api === "generate" ? generateHarness(f.turn) : streamHarness(f.turn).finished)
+        .rejects.toThrow(/include all owner-required tools/i);
+      expect(f.model.doGenerateCalls.concat(f.model.doStreamCalls)).toHaveLength(0);
+    }));
+
+  it.each([1, 2, 3] as const)("cold-resumes a parked format %i turn without offering the loader", format =>
+    withTempDir(async dir => {
+      const f = await fixture(dir, format, { enabled: false, calls: { read: {} }, park: true });
+      const turn = { ...f.turn, activeTools: format === 1 ? ["read", "load_skill"] : ["read", "review", "load_skill"] };
+      const oldError = "SnapshotSkillLookupError: This agent has no skills, so load_skill can't open anything. Answer without it.";
+      if (format === 1) {
+        // Seed the result an older Format 1 run would have saved before it parked.
+        const history: ModelMessage[] = [
+          { role: "assistant", content: [{ type: "tool-call", toolCallId: "old_load", toolName: "load_skill", input: { name: "guess" } }] },
+          { role: "tool", content: [{ type: "tool-result", toolCallId: "old_load", toolName: "load_skill", output: { type: "error-text", value: oldError } }] },
+        ];
+        const results = turn.harness.config.host.durable!.results;
+        const commit = results.commit.bind(results);
+        vi.spyOn(results, "commit").mockImplementation((key, value, patch) => {
+          const parked = value as { continuationId?: string; messages?: ModelMessage[] } | undefined;
+          if (!parked?.continuationId || !parked.messages) return commit(key, value, patch);
+          const [user, ...tail] = parked.messages;
+          return commit(key, { ...parked, messages: [user, ...history, ...tail] }, patch);
+        });
+      }
+      const parked = await (api === "generate" ? generateHarness(turn) : streamHarness(turn).finished);
+      if (parked.status !== "parked") throw new Error("Expected the fixture to park.");
+      const model = new MockLanguageModelV3({ doGenerate: [{
+        content: [{ type: "text", text: "Continued" }], finishReason: { unified: "stop", raw: "stop" }, usage, warnings: [],
+      }] });
+      const harness = f.harnessFor(model);
+      await answerInputRequest({ harness, sessionId: parked.session.id, key: "label", answer: { text: "Blue" } });
+      const result = await resumeParked({ harness });
+      expect(result.failed).toEqual([]);
+      expect(result.resumed[0]?.result).toMatchObject({ status: "completed", text: "Continued" });
+      expect(model.doGenerateCalls).toHaveLength(1);
+      const request = model.doGenerateCalls[0]!;
+      expect(request.tools?.map(tool => tool.name)).toEqual(format === 1 ? ["read"] : ["read", "review"]);
+      expect(JSON.stringify(request.prompt)).toContain("Blue");
+      if (format === 1) expect(request.prompt.flatMap(message => message.role === "tool" ? message.content : [])).toContainEqual({
+        type: "tool-result", toolCallId: "old_load", toolName: "load_skill", output: { type: "error-text", value: oldError },
+      });
+      expect(f.events.filter(e => e.type === "harness.snapshot.tool_effect" && e.metadata?.tool === "load_skill")).toEqual([]);
+      const catalogs = f.events.filter(e => e.type === "harness.snapshot.catalog_presented");
+      expect(catalogs).toHaveLength(2);
+      for (const event of catalogs) expect(event.metadata).toMatchObject({
+        executionHash: turn.executionSnapshot.executionHash,
+        tools: format === 1 ? ["read"] : ["read", "review"],
+      });
     }));
 
   it.each([

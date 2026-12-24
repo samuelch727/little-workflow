@@ -24,7 +24,7 @@ export type {
 } from "./checkpoints/types.js";
 // Workflow and plan steps get the same tool once per session and input.
 export { once, type OnceOptions } from "./runtime/step-tools.js";
-export { toolEffect, withEffect, type ToolEffect } from "./tool-effects.js";
+export { repeatable, toolEffect, withEffect, type ToolEffect } from "./tool-effects.js";
 export { safeToolGate, type SafeToolGateOptions, type ToolGate, type ToolGateCall, type ToolGateDecision, type ToolGateOrigin } from "./tool-gate.js";
 export {
   harnessToolContext,
@@ -73,9 +73,14 @@ export {
   HarnessPathError,
   HarnessPersistenceError,
   HarnessTerminalStageError,
+  HarnessTurnNotContinuableError,
   LittleHarnessError,
   type HarnessTerminalStage,
+  type HarnessTurnNotContinuableReason,
 } from "./errors.js";
+// Turns that a restart cut off: list them, go on with one (`continueTurn`) or drop it.
+export { discardTurn, unfinishedTurns } from "./execution/continue-turn.js";
+export type { HarnessTurnRef } from "./execution/turn-journal.js";
 export { generateHarness, type GenerateHarnessOptions } from "./execution/generate-harness.js";
 export type { HarnessInbox } from "./execution/inbox.js";
 export {
@@ -392,6 +397,7 @@ export type {
   SnapshotMemoryLayer,
   SnapshotMemoryView,
 } from "./snapshot-capabilities.js";
+export type { SnapshotAttachedMemoryInstallation } from "./memory/snapshot-attached-memory.js";
 
 export { createHarnessCodeHooks, HarnessCodeHookError } from "./reviewer-code-hooks.js";
 export type {
@@ -408,3 +414,4 @@ export type {
   DeclaredOutputKind,
   FilledCodeOutput,
 } from "./reviewer-code-contract.js";
+export type { HarnessProgressCheck, HarnessProgressCheckAgent } from "./execution/progress-check-options.js";

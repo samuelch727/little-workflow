@@ -90,9 +90,16 @@ describe("offline retained trigger compilation", () => {
     }
   });
 
-  it("explains the same optional case file and recording shape in both trigger tools", () => {
+  it("explains Python checks and saved cases in both trigger tools", () => {
     const tools = createTriggerTools({} as HarnessTriggerStore, false);
     for (const { description } of [tools.set_trigger, tools.test_trigger]) {
+      expect(description).toContain("Python checks use `def check(ctx)`.");
+      expect(description).toContain("`ctx.args`, `ctx.event` (`None` if absent), `ctx.now` (ISO time), `ctx.log` for logging");
+      expect(description).toContain("previous state in `ctx.state` (initially `None`)");
+      expect(description).toContain("Each read-only tool in `ctx.tools` accepts its documented named arguments and returns a result.");
+      expect(description).toContain("Return `True`, `False` or a dict with `fire` and optional `data` and `state`");
+      expect(description).toContain('{"fire": False, "state": {"count": 1}}');
+      expect(description).toContain("Hosted LittleDB skips Python case files.");
       expect(description).toContain("A cases file is optional.");
       expect(description).toContain("one {tool, input?, output} per tool call, in call order");
       expect(description).toContain("`expect` is {fire, data?, state?}");

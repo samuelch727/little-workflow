@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { tool, type LanguageModel } from "ai";
+import { APICallError, tool, type LanguageModel } from "ai";
 import { MockLanguageModelV3, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -24,17 +24,19 @@ import type { Harness } from "../types.js";
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } };
 function scripted(parks = 2) {
   let calls = 0;
-  const next = () => {
+  const requests: Parameters<MockLanguageModelV3["doGenerate"]>[0][] = [];
+  const next = (request: typeof requests[number]) => {
     calls++;
-    return calls <= parks
+    requests.push(request);
+    return calls <= parks && request.toolChoice?.type !== "none"
       ? { content: [{ type: "tool-call" as const, toolCallId: `call_${calls}`, toolName: "approve", input: JSON.stringify({ key: `card_${calls}` }) }], finishReason: { unified: "tool-calls" as const, raw: "tool-calls" } }
       : { content: [{ type: "text" as const, text: "done" }], finishReason: { unified: "stop" as const, raw: "stop" } };
   };
   const model = new MockLanguageModelV3({
     provider: "test", modelId: "priced",
-    doGenerate: async () => ({ ...next(), usage, warnings: [] }),
-    doStream: async () => {
-      const response = next();
+    doGenerate: async request => ({ ...next(request), usage, warnings: [] }),
+    doStream: async request => {
+      const response = next(request);
       return { stream: new ReadableStream({ start(controller) {
         controller.enqueue({ type: "stream-start", warnings: [] });
         for (const part of response.content) if (part.type === "text") {
@@ -44,7 +46,7 @@ function scripted(parks = 2) {
       } }) };
     },
   });
-  return { model, calls: () => calls };
+  return { model, requests, calls: () => calls };
 }
 const approve = tool({ description: "Ask for approval.", inputSchema: z.object({ key: z.string() }), execute: async ({ key }, options) => {
   const result = await harnessToolContext(options).ask!({ question: key, options: [{ id: "yes", label: "Yes" }] }, { key, wait: true });
@@ -67,22 +69,80 @@ describe("logical turn model budgets", () => {
       harness = create(); await answer(harness);
       expect((await resumeParked({ harness })).resumed[0]!.result.status).toBe("parked");
       harness = create(); await answer(harness);
-      expect((await resumeParked({ harness })).resumed[0]!.result.status).toBe("completed");
+      expect((await resumeParked({ harness })).resumed[0]!.result).toMatchObject({ status: "completed", text: "done", stopReason: "step-limit" });
       expect(model.calls()).toBe(3);
+      expect(model.requests.map(request => request.toolChoice?.type)).toEqual(["auto", "auto", "none"]);
+      expect(JSON.stringify(model.requests[2]?.prompt)).toContain("Write a closing reply");
       const state = await harness.config.host.durable!.turnBudgets!.inspect({ version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" });
       expect(state.steps).toBe(3); expect(state.costUsd).toBeCloseTo(.3);
     });
   });
-  it("does not grant a third call after two approval parks exhaust two calls", async () => {
-    await withTempDir(async dir => {
-      const model = scripted();
-      const harness = createHarness({ host: localHost({ dataDir: dir, sandbox: "in-process" }), model: model.model, tools: { approve }, humanInput: { tool: false }, runtime: { bash: false }, turnLimits: { accounting: "logical-turn", maxSteps: 2 } });
-      await generateHarness({ harness, session: "s", runId: "root", prompt: "Go" });
-      await answer(harness); await resumeParked({ harness }); await answer(harness);
-      const result = await resumeParked({ harness, maxAttempts: 1 });
-      expect(result.failed[0]!.error).toMatchObject({ reason: "StepLimitExceeded" });
-      expect(model.calls()).toBe(2);
-    });
+  it.each(["generate", "stream"] as const)("still refuses after a retry exhausts the final attempt (%s)", async mode => {
+    const requestChoices: Array<string | undefined> = [];
+    const decline = async (request: Parameters<MockLanguageModelV3["doGenerate"]>[0]) => {
+      requestChoices.push(request.toolChoice?.type);
+      throw new APICallError({
+        message: "Synthetic retryable refusal", url: "https://example.invalid",
+        requestBodyValues: {}, statusCode: 429, responseHeaders: { "retry-after-ms": "1" },
+      });
+    };
+    const model = new MockLanguageModelV3({ doGenerate: decline, doStream: decline });
+    const host = virtualHost();
+    const harness = createHarness({ host, model, runtime: { bash: false }, turnLimits: {
+      accounting: "logical-turn", maxSteps: 2, refusedBeforeEffect: () => true,
+    } });
+    const options = { harness, session: "s", runId: "root", prompt: "Go", maxRetries: 2 };
+    await expect(mode === "generate" ? generateHarness(options) : streamHarness(options).finished)
+      .rejects.toMatchObject({ reason: "StepLimitExceeded" });
+    expect(requestChoices).toEqual(["auto", "auto"]);
+    const state = await host.durable!.turnBudgets!.inspect({ version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" });
+    expect(state).toMatchObject({ steps: 2, receipts: [{ state: "refused" }, { state: "refused" }] });
+  });
+
+  it.each(["generate", "stream"] as const)("refuses the closing attempt when the priced ledger has an unsettled hold (%s)", async mode => {
+    const worker = scripted(0);
+    const host = virtualHost();
+    const ledger = host.durable!.turnBudgets!;
+    const ref = { version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" } as const;
+    await ledger.open(ref, { maxSteps: 2, maxCostUsd: 1 }, { create: true });
+    await ledger.reserve(ref, { runId: "root", model: "test/priced" });
+    const harness = createHarness({ host, model: worker.model, runtime: { bash: false }, turnLimits: {
+      accounting: "logical-turn", maxSteps: 2, maxCostUsd: 1, price: () => .1,
+    } });
+    const options = { harness, session: "s", runId: "root", prompt: "Go" };
+    await expect(mode === "generate" ? generateHarness(options) : streamHarness(options).finished)
+      .rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+    expect(worker.calls()).toBe(0);
+    expect(await ledger.inspect(ref)).toMatchObject({ steps: 1, receipts: [{ state: "reserved" }] });
+  });
+
+  it("keeps a one-attempt turn's tool behavior", async () => {
+    const worker = scripted();
+    const harness = createHarness({ host: virtualHost(), model: worker.model, tools: { approve },
+      humanInput: { tool: false }, runtime: { bash: false }, turnLimits: { accounting: "logical-turn", maxSteps: 1 } });
+    expect((await generateHarness({ harness, session: "s", runId: "root", prompt: "Go" })).status).toBe("parked");
+    await answer(harness);
+    const result = await resumeParked({ harness, maxAttempts: 1 });
+    expect(result.failed[0]!.error).toMatchObject({ reason: "StepLimitExceeded" });
+    expect(worker.requests.map(request => request.toolChoice?.type)).toEqual(["auto"]);
+  });
+
+  it.each(["generate", "stream"] as const)("replays a first-step closing reply from an exhausted logical turn (%s)", async mode => {
+    const worker = scripted(0);
+    const host = virtualHost();
+    const ledger = host.durable!.turnBudgets!;
+    const ref = { version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" } as const;
+    await ledger.open(ref, { maxSteps: 2, maxCostUsd: null }, { create: true });
+    const occurrenceId = await ledger.reserve(ref, { runId: "earlier", model: "test/priced" });
+    await ledger.refuse!(ref, { occurrenceId });
+    const harness = createHarness({ host, model: worker.model, sessionLog: inMemorySessionLog(), runtime: { bash: false },
+      turnLimits: { accounting: "logical-turn", maxSteps: 2 } });
+    const options = { harness, session: "s", runId: "root", prompt: "Go" };
+    const run = () => mode === "generate" ? generateHarness(options) : streamHarness(options).finished;
+    await expect(run()).resolves.toMatchObject({ status: "completed", stopReason: "step-limit" });
+    await expect(run()).resolves.toMatchObject({ status: "completed", stopReason: "step-limit" });
+    expect(worker.requests.map(request => request.toolChoice?.type)).toEqual(["none"]);
+    expect(await ledger.inspect(ref)).toMatchObject({ steps: 2 });
   });
   it("keeps an ack-lost reservation held without reporting paid usage", async () => {
     await withTempDir(async dir => {
@@ -113,8 +173,13 @@ it.each(["steps", "cost"] as const)("keeps cumulative %s through two parks in th
       return JSON.parse(result.stdout.trim());
     };
     expect(await child("start")).toEqual({ status: "parked", calls: 1 });
-    expect(await child("resume")).toEqual({ status: "parked", calls: 1 });
-    expect(await child("resume")).toEqual({ status: "failed", reason: cap === "cost" ? "CostLimitExceeded" : "StepLimitExceeded", calls: 0 });
+    if (cap === "steps") {
+      expect(await child("resume")).toEqual({ status: "completed", reason: "step-limit", calls: 1 });
+      expect(await child("after-limit")).toEqual({ status: "failed", reason: "StepLimitExceeded", calls: 0 });
+    } else {
+      expect(await child("resume")).toEqual({ status: "parked", calls: 1 });
+      expect(await child("resume")).toEqual({ status: "failed", reason: "CostLimitExceeded", calls: 0 });
+    }
   });
 });
 
@@ -273,6 +338,49 @@ it("charges delayed usage once and rejects a conflicting receipt without grantin
   expect(await services.turnBudgets!.inspect(ref)).toMatchObject({ steps: 2, costUsd: .5 });
 });
 
+it.each(["reserved", "uncertain", "settled"] as const)("includes a %s checker exactly once in the next micro-dollar hold after restart", async state => {
+  const store = createInMemoryDurableStore();
+  const ledger = createInMemoryOrchestrationServices({ store }).turnBudgets!;
+  const ref = { version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" } as const;
+  const caps = { maxSteps: 3, maxCostUsd: 1 };
+  await ledger.open(ref, caps, { create: true });
+  const model = { runId: "root", model: "test/worker", upperMicros: 500_000 };
+  const occurrenceId = await ledger.reserve(ref, model);
+  const receipt = { responseDigest: sha256Digest("synthetic"), usage: {
+    inputTokens: 1, outputTokens: 1, totalTokens: 2,
+    inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    outputTokenDetails: { textTokens: 1, reasoningTokens: 0 },
+  } };
+  await ledger.settle(ref, { ...receipt, occurrenceId, pricedModel: "worker", debitMicros: 500_000, costUsd: 0.5 });
+  const check = { kind: "check", runId: "checker", index: 0, upperUsd: 0.25, callUsd: null } as const;
+  await ledger.agents!.reserve(ref, check);
+  if (state === "uncertain") await ledger.agents!.close(ref, check, "uncertain");
+  if (state === "settled") await ledger.agents!.close(ref, check, { ...receipt, costUsd: 0.2500001 });
+  const cold = createInMemoryOrchestrationServices({ store }).turnBudgets!;
+  await cold.open(ref, caps, { create: false });
+  const remaining = state === "settled" ? 249_999 : 250_000;
+  expect(await cold.inspect(ref)).toMatchObject({ steps: 1, agentAttempts: [{ state, kind: "check" }] });
+  await expect(cold.agents!.reserve(ref, { ...check, index: 1, upperUsd: 0.01 })).rejects.toMatchObject({ reason: "CostLimitExceeded" });
+  await expect(cold.reserve(ref, { ...model, upperMicros: remaining + 1 })).rejects.toMatchObject({ reason: "CostLimitExceeded" });
+  await expect(cold.reserve(ref, { ...model, upperMicros: remaining })).resolves.toBe("root:model:2");
+});
+
+it("subtracts live child holds before halving the remainder and still blocks uncertain child spend", async () => {
+  const ledger = createInMemoryOrchestrationServices().turnBudgets!;
+  const ref = { version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" } as const;
+  await ledger.open(ref, { maxSteps: 3, maxCostUsd: 1 }, { create: true });
+  const child = { runId: "child", index: 0, upperUsd: 0.5, callUsd: null };
+  const check = { ...child, kind: "check", runId: "checker", upperUsd: 0.25 } as const;
+  await ledger.agents!.reserve(ref, child);
+  await expect(ledger.agents!.reserve(ref, { ...check, upperUsd: 0.250001 })).rejects.toMatchObject({ reason: "CostLimitExceeded" });
+  await ledger.agents!.reserve(ref, check);
+  expect(await ledger.agents!.available(ref)).toBe(0.25);
+  await ledger.agents!.close(ref, check, "uncertain");
+  await ledger.agents!.close(ref, child, "uncertain");
+  await expect(ledger.reserve(ref, { runId: "root", model: "test/worker" })).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+  expect(await ledger.inspect(ref)).toMatchObject({ steps: 0, costUsd: 0.25 });
+});
+
 it("counts live child bounds against the cap but never treats uncertain spend as a safe bound", async () => {
   const ledger = createInMemoryOrchestrationServices().turnBudgets!;
   const ref = { version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" } as const;
@@ -293,6 +401,36 @@ it("counts live child bounds against the cap but never treats uncertain spend as
   expect(await ledger.inspect(ref)).toMatchObject({
     steps: 0, costUsd: 0, agentAttempts: [{ state: "uncertain", upperUsd: .75 }, { state: "refused" }],
   });
+});
+
+it("counts what a restart cut off up to its bound, once, and leaves attempts without a bound unresolved", async () => {
+  const store = createInMemoryDurableStore();
+  const ref = { version: "lh.turn-budget.v1", sessionId: "s", originRunId: "root" } as const;
+  const caps = { maxSteps: 5, maxCostUsd: 1 };
+  const before = createInMemoryOrchestrationServices({ store }).turnBudgets!;
+  await before.open(ref, caps, { create: true });
+  await before.agents!.reserve(ref, { runId: "child", index: 0, upperUsd: 0.25, callUsd: null });
+  // A sub-agent that this very process still runs settles its own hold.
+  await before.settleInterrupted!(ref);
+  expect(await before.inspect(ref)).toMatchObject({ costUsd: 0, agentAttempts: [{ state: "reserved" }] });
+
+  const after = createInMemoryOrchestrationServices({ store }).turnBudgets!;
+  await expect(after.agents!.available(ref)).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
+  await after.settleInterrupted!(ref);
+  expect(await after.inspect(ref)).toMatchObject({ costUsd: 0.25, agentAttempts: [{ state: "settled", costUsd: 0.25 }] });
+  const model = { runId: "root", model: "test/worker", upperMicros: 300_000 };
+  await after.reserve(ref, model);
+  await after.settleInterrupted!(ref);
+  await after.settleInterrupted!(ref);
+  expect(await after.inspect(ref)).toMatchObject({ steps: 1, costUsd: 0.55, receipts: [{ state: "settled", estimated: true }] });
+  await expect(after.reserve(ref, { ...model, upperMicros: 450_001 })).rejects.toMatchObject({ reason: "CostLimitExceeded" });
+  await expect(after.reserve(ref, { ...model, upperMicros: 450_000 })).resolves.toBe("root:model:2");
+
+  const unbounded = { ...ref, originRunId: "unbounded" };
+  await after.open(unbounded, caps, { create: true });
+  await after.reserve(unbounded, { runId: "unbounded", model: "test/worker" });
+  await after.settleInterrupted!(unbounded);
+  await expect(after.reserve(unbounded, { runId: "unbounded", model: "test/worker" })).rejects.toMatchObject({ reason: "BudgetStateUnavailable" });
 });
 
 

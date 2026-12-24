@@ -7,7 +7,10 @@ import { normalizeTriggerThen, normalizeTriggerWhen, TRIGGER_ID, triggerPreferen
 
 export const TRIGGER_TOOL_NAMES = ["set_trigger", "test_trigger", "list_triggers", "remove_trigger"] as const;
 
-const savedCaseHelp =
+const checkHelp =
+  "Python checks use `def check(ctx)`. The context includes `ctx.args`, `ctx.event` (`None` if absent), `ctx.now` (ISO time), `ctx.log` for logging and previous state in `ctx.state` (initially `None`). " +
+  "Each read-only tool in `ctx.tools` accepts its documented named arguments and returns a result. " +
+  "Return `True`, `False` or a dict with `fire` and optional `data` and `state`, for example `{\"fire\": False, \"state\": {\"count\": 1}}`. " +
   "A cases file is optional. Save it beside the script (check.ts or check.py → check.cases.json) as a JSON array of {name, args?, state?, event?, tools, expect} with unique names. " +
   "The `tools` array has one {tool, input?, output} per tool call, in call order. `expect` is {fire, data?, state?}. " +
   "Hosted LittleDB skips Python case files. " +
@@ -58,7 +61,7 @@ export function createTriggerTools(
 ): Record<(typeof TRIGGER_TOOL_NAMES)[number], Tool<any, any>> {
   return {
     set_trigger: withEffect(tool({
-      description: `Arm or replace a trigger for this session and owner. A check is an existing script file. Saved cases must pass. ${savedCaseHelp}`,
+      description: `Arm or replace a trigger for this session and owner. A check is an existing script file. Saved cases must pass. ${checkHelp}`,
       inputSchema: setTriggerSchema,
       async execute(input): Promise<SetTriggerResult> {
         if (testOnly) return { status: "refused", reason: "test_run", message: "Trigger changes are disabled in test runs." };
@@ -82,7 +85,7 @@ export function createTriggerTools(
       },
     }), "write"),
     test_trigger: withEffect(tool({
-      description: `Check a script without arming or waking anything. Pass a saved case name to replay it. Test runs require a case. ${savedCaseHelp}`,
+      description: `Check a script without arming or waking anything. Pass a saved case name to replay it. Test runs require a case. ${checkHelp}`,
       inputSchema: testTriggerSchema,
       async execute(input) {
         const checked = testTriggerSchema.safeParse(input);

@@ -37,6 +37,8 @@ export class LittleDBError extends Error {
 export type RequestOptions = {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  /** Sent beside the key and the content type, which they can't replace. */
+  readonly headers?: Readonly<Record<string, string>>;
 };
 
 /** Runs before HTTP fallback errors can include an untrusted response body. */
@@ -148,6 +150,7 @@ export function createTransport(options: {
         response = await doFetch(`${baseUrl}${path}`, {
           method,
           headers: {
+            ...requestOptions.headers,
             authorization,
             ...(body === undefined ? {} : { "content-type": "application/json" }),
           },

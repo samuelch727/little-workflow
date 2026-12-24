@@ -6,8 +6,17 @@ import type { ModelMessage, PrepareStepFunction } from "ai";
  */
 type InboxEntry = string | { readonly messageId: string; readonly text: string; readonly at?: number };
 type InboxStep = { readonly stepNumber: number; readonly at: number };
+/** A message put in front of a model step, as the turn's journal keeps it. */
+export type SavedArrival = {
+  readonly step: number;
+  readonly at: number;
+  readonly text: string;
+  readonly messageId?: string;
+  /** A note the harness wrote itself, such as a progress check's. */
+  readonly automatic?: true;
+};
 export type HarnessInbox = {
-  /** Returns the messages that arrived since the last call, and forgets them. */
+  /** Returns new messages. Entries with a messageId may be returned again and are deduplicated by id. */
   take(context?: InboxStep): readonly InboxEntry[] | Promise<readonly InboxEntry[]>;
   /** Restore only already-claimed arrivals before a completed first-response replay probe. */
   replay?(context: InboxStep): readonly InboxEntry[] | Promise<readonly InboxEntry[]>;
@@ -18,37 +27,87 @@ export type HarnessInbox = {
 };
 
 /**
- * Wraps a turn's prepareStep so each step's messages include what arrived in the inbox, at the
- * place in the conversation where it arrived. AI SDK rebuilds each step's messages from the
- * turn's own, so arrivals are placed again on every step, and `withArrived` places them in the
- * conversation a parked turn saves.
+ * Adds inbox arrivals to the first eligible model step. AI SDK carries that step's messages
+ * forward. `withArrived` reconstructs the conversation from messages without inbox entries,
+ * for a replay probe or a parked turn. Automatic notes share this placement without claiming
+ * messages from the caller's inbox.
  */
 export function inboxPrepareStep<T extends PrepareStepFunction<any>>(
   prepareStep: T,
   inbox: HarnessInbox | undefined,
-): { readonly prepareStep: T; readonly withArrived: (messages: ModelMessage[]) => ModelMessage[]; readonly restore: (step: InboxStep) => Promise<void> } {
-  if (inbox === undefined) return { prepareStep, withArrived: (messages) => messages, restore: async () => undefined };
-  const arrived: Array<{ readonly at: number; readonly message: ModelMessage }> = [];
+  automatic?: (stepNumber: number) => string | undefined | Promise<string | undefined>,
+  onArrival?: (stepNumber: number, text: string) => void,
+): {
+  readonly prepareStep: T;
+  readonly withArrived: (messages: ModelMessage[]) => ModelMessage[];
+  readonly restore: (step: InboxStep) => Promise<void>;
+  /** What was put in front of one step. */
+  readonly arrivals: (stepNumber: number) => readonly SavedArrival[];
+  /**
+   * Takes over what an earlier run of this turn put in front of its steps. The step it was cut off
+   * at gets the same messages and the same automatic note again.
+   */
+  readonly takeOver: (saved: readonly SavedArrival[], cutOffAt: number | undefined) => void;
+} {
+  if (inbox === undefined && automatic === undefined) {
+    return { prepareStep, withArrived: (messages) => messages, restore: async () => undefined, arrivals: () => [], takeOver: () => undefined };
+  }
+  const arrived: Array<SavedArrival & { readonly message: ModelMessage }> = [];
   const identified = new Set<string>();
-  const withArrived = (messages: ModelMessage[]) => {
+  let nextArrival = 0;
+  const placeArrivals = (messages: ModelMessage[], start: number) => {
     const out = [...messages];
-    // From the last to the first, so earlier places stay put; same-place arrivals keep their order.
-    for (const { at, message } of [...arrived].reverse()) out.splice(Math.min(at, out.length), 0, message);
+    let nextPosition = 0;
+    // Each position already accounts for earlier steps' arrivals. Entries claimed together
+    // share a position, so insert each one after the preceding entry.
+    for (const { at, message } of arrived.slice(start)) {
+      const position = Math.min(Math.max(at, nextPosition), out.length);
+      out.splice(position, 0, message);
+      nextPosition = position + 1;
+    }
     return out;
   };
-  const add = (entries: readonly InboxEntry[], at: number) => {
+  const put = (arrival: SavedArrival) => {
+    arrived.push({ ...arrival, message: { role: "user", content: arrival.text } });
+    if (arrival.automatic === undefined) onArrival?.(arrival.step, arrival.text);
+  };
+  const add = (entries: readonly InboxEntry[], step: InboxStep, automatic = false) => {
     for (const item of entries) {
       const text = typeof item === "string" ? item : item.text;
       if (typeof item !== "string") { if (identified.has(item.messageId)) continue; identified.add(item.messageId); }
-      if (text.trim().length > 0) arrived.push({ at: typeof item === "string" ? at : item.at ?? at, message: { role: "user", content: text } });
+      if (text.trim().length === 0) continue;
+      put({
+        step: step.stepNumber, at: typeof item === "string" ? step.at : item.at ?? step.at, text,
+        ...(typeof item === "string" ? {} : { messageId: item.messageId }),
+        ...(automatic ? { automatic: true } : {}),
+      });
     }
   };
-  const restore = async (step: InboxStep) => add(await inbox.replay?.(step) ?? [], step.at);
+  const restore = async (step: InboxStep) => add(await inbox?.replay?.(step) ?? [], step);
   const wrapped = (async (event: Parameters<T>[0]) => {
+    const stepNumber = event.stepNumber ?? 0;
+    const note = await automatic?.(stepNumber);
     const result = await prepareStep(event);
-    add(await inbox.take({ stepNumber: event.stepNumber ?? 0, at: event.messages.length }), event.messages.length);
-    if (arrived.length === 0) return result;
-    return { ...result, messages: withArrived(result?.messages ?? event.messages) };
+    const step = { stepNumber, at: event.messages.length };
+    add(await inbox?.take(step) ?? [], step);
+    if (note !== undefined) add([note], step, true);
+    if (nextArrival === arrived.length) return result;
+    const messages = placeArrivals(result?.messages ?? event.messages, nextArrival);
+    nextArrival = arrived.length;
+    return { ...result, messages };
   }) as unknown as T;
-  return { prepareStep: wrapped, withArrived, restore };
+  return {
+    prepareStep: wrapped,
+    withArrived: (messages) => placeArrivals(messages, 0),
+    restore,
+    arrivals: (stepNumber) => arrived.filter(({ step }) => step === stepNumber).map(({ message: _message, ...arrival }) => arrival),
+    takeOver(saved, cutOffAt) {
+      for (const arrival of saved) {
+        if (arrival.messageId !== undefined) identified.add(arrival.messageId);
+        put(arrival);
+      }
+      const live = arrived.findIndex(({ step }) => step === cutOffAt);
+      nextArrival = live < 0 ? arrived.length : live;
+    },
+  };
 }

@@ -112,6 +112,7 @@ type RawGuard = {
     effect: Effect,
     context: ScopedContext,
     liveHumanInput: boolean,
+    attachedMemorySave: boolean,
     execute: (checkAccess: () => Promise<void>) => unknown,
     recordEffect: (effect: Effect, stubbed: boolean) => void,
   ): Promise<unknown>;
@@ -166,7 +167,7 @@ export function codeToolAccess(
   }
   const rawGuard: RawGuard = {
     isModelCall: (context) => context[RAW_CALL] === undefined,
-    async dispatch(name, input, installedEffect, context, liveHumanInput, execute, recordEffect) {
+    async dispatch(name, input, installedEffect, context, liveHumanInput, attachedMemorySave, execute, recordEffect) {
       const value = contract.json(input);
       const access = { ...callAccess(name, context), phase: "invoke" as const, input: value };
       const checkAccess = async () => {
@@ -194,9 +195,10 @@ export function codeToolAccess(
           : undefined;
       await checkAccess();
       recordEffect(effect, stub !== undefined);
-      // Only a direct call with the installed ask binding may run this live write-effect tool.
+      // Attached memory writes belong to the answering model's private checkout.
+      const liveWrite = mode === "live" && installedEffect === "write" && declared === "write";
       if (effect === "read" ||
-          (liveHumanInput && mode === "live" && installedEffect === "write" && declared === "write"))
+          (liveWrite && (liveHumanInput || (attachedMemorySave && context[RAW_CALL] === undefined))))
         return execute(checkAccess);
       if (!stub) codeSnapshotError("The installed code tool route requires a qualified effect adapter.");
       return stub(scope, name, value, context.abortSignal);

@@ -81,6 +81,8 @@ export type TurnLimiter = {
   exceeded(): HarnessTurnLimitError | undefined;
   /** What the run's model calls cost so far, when there is a `price`. */
   costUsd(): number | undefined;
+  /** Adds known checker response cost to the run's existing cost threshold. */
+  readonly addCheckerCost?: (costUsd: number) => void;
   dispose(): void;
 };
 
@@ -102,28 +104,30 @@ export function createTurnLimiter(
     };
   }
   check(limits);
-  const { maxSteps, maxCostUsd, deadlineMs, price } = limits;
+  const { accounting, maxSteps, maxCostUsd, deadlineMs, price } = limits;
   let reason: HarnessTurnLimitError | undefined;
   let spent: number | undefined;
+  let checkerSpent = 0;
   const deadline = deadlineMs === undefined ? undefined : new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let deadlineAtMs: number | undefined;
   const stopAtStep = maxSteps === undefined ? undefined : isStepCount(maxSteps);
+  const costCappedRun = accounting !== "logical-turn" && maxCostUsd !== undefined;
+  const totalSpent = () => spent === undefined ? undefined : spent + checkerSpent;
 
   const stopWhen: StopCondition<any> = async (options) => {
     const { steps } = options;
-    if (price !== undefined && limits.accounting !== "logical-turn") {
+    if (price !== undefined && accounting !== "logical-turn") {
       spent = steps.reduce((sum, step) => sum + price({ model: step.response?.modelId ?? defaultModel, usage: step.usage }), 0);
     }
     // A step that ended the turn on its own (an answer, or a park) is not stopped by a limit.
     const wantsMore = (steps.at(-1)?.toolCalls.length ?? 0) > 0 && !parkedThisStep(options);
     if (!wantsMore) return false;
-    if (limits.accounting !== "logical-turn" && maxCostUsd !== undefined && spent !== undefined && spent >= maxCostUsd) {
-      reason ??= new HarnessTurnLimitError(
-        "CostLimitExceeded",
-        `The turn reached its cost limit of $${maxCostUsd} (it spent $${spent.toFixed(4)}).`,
-        { maxCostUsd, costUsd: spent, steps: steps.length },
-      );
+    const costUsd = totalSpent();
+    if (costCappedRun && costUsd !== undefined && costUsd >= maxCostUsd) {
+      reason ??= new HarnessTurnLimitError("CostLimitExceeded",
+        `The turn reached its cost limit of $${maxCostUsd} (it spent $${costUsd.toFixed(4)}).`,
+        { maxCostUsd, costUsd, steps: steps.length });
       return true;
     }
     if (stopAtStep !== undefined && (await stopAtStep(options))) {
@@ -154,7 +158,8 @@ export function createTurnLimiter(
     },
     deadlineAtMs: () => deadlineAtMs,
     exceeded: () => reason,
-    costUsd: () => spent,
+    costUsd: totalSpent,
+    ...(costCappedRun ? { addCheckerCost(costUsd: number) { checkerSpent += costUsd; } } : {}),
     dispose() {
       clearTimeout(timer);
     },

@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { HarnessInputError } from "../errors.js";
 import { HARNESS_FAILURE_CAUSE_CODES } from "../workflows.js";
@@ -17,7 +19,8 @@ import type { HarnessOrchestrationServices } from "../types.js";
 import { stableHash } from "../utils/canonical-hash.js";
 import { createAgentJournal } from "../sub-agents/journal.js";
 import { createTurnBudgetLedger } from "./turn-budget-ledger.js";
-import { recordKey, type DurableJsonStore } from "./durable-store.js";
+import { createTurnJournal } from "./turn-journal.js";
+import { DurableLockTimeoutError, recordKey, type DurableJsonStore } from "./durable-store.js";
 import {
   agentGroupJoinBeginOperationIdentity,
   agentGroupJoinBeginReservationInputFromBinding,
@@ -110,9 +113,15 @@ export type LocalHarnessDurableServicesFaultPoint =
 const LOCK_TIMEOUT_MS = 10_000;
 const LOCK_STALE_MS = 30_000;
 const LOCK_HEARTBEAT_MS = 5_000;
+/** Locks a restarted process needs at once, to go on with the turn it was running. */
+const RECOVERED_AT_ONCE = new Set(["logical-turn-budget", "sub-agent-journal", "turn-journal"]);
 
 type FileLockOwner = {
   readonly pid: number;
+  /** The machine or container the pid belongs to. */
+  readonly host?: string;
+  /** When the process started. After a restart a container gives the new process the same pid. */
+  readonly processStart?: string;
   readonly token: string;
   readonly acquiredAt: string;
   readonly updatedAt: string;
@@ -411,6 +420,7 @@ export function createDurableOrchestrationServices(
 
   return {
     turnBudgets: createTurnBudgetLedger(store, rootDir),
+    turnJournal: createTurnJournal(store, rootDir),
     agentJournal: createAgentJournal(store, rootDir),
     tasks,
     continuations: createContinuationLedger(store, rootDir),
@@ -6728,8 +6738,9 @@ async function withFileLock<T>(rootDir: string, scope: unknown, fn: () => Promis
   const lockPath = join(rootDir, ".locks", `${recordKey(scope)}.lock`);
   await mkdir(dirname(lockPath), { recursive: true });
   const owner = createLockOwner();
-  // Budget restarts must not wait beyond the acquisition timeout for a proven-dead owner.
-  const recoverDeadOwner = typeof scope === "object" && scope !== null && "kind" in scope && (scope.kind === "logical-turn-budget" || scope.kind === "sub-agent-journal");
+  // A restart must not wait beyond the acquisition timeout for a proven-dead owner.
+  const recoverDeadOwner = typeof scope === "object" && scope !== null && "kind" in scope &&
+    typeof scope.kind === "string" && RECOVERED_AT_ONCE.has(scope.kind);
   await acquireLock(lockPath, owner, recoverDeadOwner);
   const stopHeartbeat = startLockHeartbeat(lockPath, owner);
   try {
@@ -6751,27 +6762,47 @@ async function acquireLock(lockPath: string, owner: FileLockOwner, recoverDeadOw
       if (!isNodeError(error) || error.code !== "EEXIST") {
         throw error;
       }
-      if (await isStaleLock(lockPath, recoverDeadOwner)) {
-        await rm(lockPath, { recursive: true, force: true });
-        continue;
-      }
+      if (await isStaleLock(lockPath, recoverDeadOwner)) await removeStaleLock(lockPath, recoverDeadOwner);
       if (Date.now() - startedAt > LOCK_TIMEOUT_MS) {
-        throw new Error(`Timed out acquiring durable lock: ${lockPath}`);
+        throw new DurableLockTimeoutError(`Timed out acquiring durable lock: ${lockPath}`);
       }
       await sleep(5);
     }
   }
 }
 
+/**
+ * Removes a dead owner's lock. One process at a time: without that, a second one that also saw the
+ * dead owner would remove the lock the first one had just taken.
+ */
+async function removeStaleLock(lockPath: string, recoverDeadOwner: boolean): Promise<void> {
+  const recovery = `${lockPath}.recovery`;
+  try {
+    await mkdir(recovery);
+  } catch (error) {
+    if (!isNodeError(error) || error.code !== "EEXIST") throw error;
+    // Another process is at it. If that one died too, its mark goes once it is old.
+    const mark = await stat(recovery).catch(() => undefined);
+    if (mark !== undefined && Date.now() - mark.mtimeMs > LOCK_STALE_MS) await rm(recovery, { recursive: true, force: true });
+    return;
+  }
+  try {
+    if (await isStaleLock(lockPath, recoverDeadOwner)) await rm(lockPath, { recursive: true, force: true });
+  } finally {
+    await rm(recovery, { recursive: true, force: true });
+  }
+}
+
 async function isStaleLock(lockPath: string, recoverDeadOwner = false): Promise<boolean> {
   try {
     const ownerState = await readLockOwner(lockPath);
-    if (recoverDeadOwner && ownerState.owner !== undefined && !isProcessAlive(ownerState.owner.pid)) return true;
+    if (recoverDeadOwner && ownerState.owner !== undefined && isOwnerGone(ownerState.owner)) return true;
     const info = ownerState.hasOwnerFile ? await stat(lockOwnerPath(lockPath)) : await stat(lockPath);
     if (Date.now() - info.mtimeMs <= LOCK_STALE_MS) {
       return false;
     }
-    return ownerState.owner === undefined || !isProcessAlive(ownerState.owner.pid);
+    // A pid says nothing about another machine. There, only its heartbeat does.
+    return ownerState.owner === undefined || isOnAnotherHost(ownerState.owner) || isOwnerGone(ownerState.owner);
   } catch (error) {
     if (isNodeError(error) && error.code === "ENOENT") {
       return false;
@@ -6782,8 +6813,11 @@ async function isStaleLock(lockPath: string, recoverDeadOwner = false): Promise<
 
 function createLockOwner(): FileLockOwner {
   const now = new Date().toISOString();
+  const processStart = processStartOf(process.pid);
   return {
     pid: process.pid,
+    host: hostname(),
+    ...(processStart === undefined ? {} : { processStart }),
     token: `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`,
     acquiredAt: now,
     updatedAt: now,
@@ -6826,6 +6860,29 @@ async function readLockOwner(lockPath: string): Promise<{
       return { hasOwnerFile: true };
     }
     throw error;
+  }
+}
+
+function isOnAnotherHost(owner: FileLockOwner): boolean {
+  return owner.host !== undefined && owner.host !== hostname();
+}
+
+/** Whether the process that took the lock is known to have ended. */
+function isOwnerGone(owner: FileLockOwner): boolean {
+  if (isOnAnotherHost(owner)) return false;
+  if (!isProcessAlive(owner.pid)) return true;
+  const running = owner.processStart === undefined ? undefined : processStartOf(owner.pid);
+  return running !== undefined && running !== owner.processStart;
+}
+
+/** When a process started, in clock ticks since boot. Only Linux tells. */
+function processStartOf(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // The command name before the last parenthesis can hold spaces. The start is field 22.
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return undefined;
   }
 }
 

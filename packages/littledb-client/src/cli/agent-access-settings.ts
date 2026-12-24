@@ -3,8 +3,8 @@ import { z } from "zod";
 import { CliError, type Flags } from "./auth.js";
 import { ApiError } from "./service-api.js";
 
-export const agentAccessFlags = ["users", "allowed-origins", "limits"] as const;
-export const agentAccessUsage = "settings set <agent> [--users signed|anonymous] [--allowed-origins <json>] [--limits <json>] [--project <slug>]";
+export const agentAccessFlags = ["users", "allowed-origins", "limits", "save-automatic-requests"] as const;
+export const agentAccessUsage = "settings set <agent> [--users signed|anonymous] [--allowed-origins <json>] [--limits <json>] [--save-automatic-requests on|off] [--project <slug>]";
 
 const users = z.enum(["signed", "anonymous"]);
 const origins = z.array(z.string().max(2000)).max(100);
@@ -21,6 +21,7 @@ const limits = {
 };
 const readableSettings = z.object({
   users: users.optional(),
+  saveAutomaticRequests: z.boolean().optional(),
   allowedOrigins: origins.optional(),
   limits: z.object({ ...limits, computeSecondsPerUserPerDay: z.number().min(0).max(Number.MAX_SAFE_INTEGER).optional() }).nullable().optional(),
 });
@@ -32,6 +33,7 @@ const writableOrigins = origins.refine(entries => entries.every(entry => {
 const writableLimits = z.strictObject({ ...limits, maxSteps: limits.maxSteps.nullable() }).refine(value => Object.keys(value).length > 0);
 type Patch = {
   users?: z.infer<typeof users>;
+  saveAutomaticRequests?: boolean;
   allowedOrigins?: z.infer<typeof writableOrigins>;
   limits?: z.infer<typeof writableLimits>;
 };
@@ -50,6 +52,11 @@ function readJson<T extends z.ZodType>(schema: T, input: string, error: string):
 
 export function agentAccessPatch(flags: Flags): Patch {
   const patch: Patch = {};
+  const automaticRequests = flags["save-automatic-requests"];
+  if (automaticRequests !== undefined) {
+    if (automaticRequests !== "on" && automaticRequests !== "off") throw new CliError("Use --save-automatic-requests on or off.");
+    patch.saveAutomaticRequests = automaticRequests === "on";
+  }
   if (flags.users !== undefined) {
     const result = users.safeParse(flags.users);
     if (!result.success) throw new CliError("Use --users signed or --users anonymous.");
@@ -80,6 +87,7 @@ export function confirmAgentAccess(value: unknown, patch: Patch) {
   if (!reply.success) throw new CliError(unconfirmed);
   const { settings } = reply.data;
   if ((patch.users !== undefined && settings.users !== patch.users) ||
+      (patch.saveAutomaticRequests !== undefined && settings.saveAutomaticRequests !== patch.saveAutomaticRequests) ||
       (patch.allowedOrigins !== undefined && !isDeepStrictEqual(settings.allowedOrigins, patch.allowedOrigins)) ||
       (patch.limits !== undefined && !Object.entries(patch.limits).every(([name, amount]) =>
         settings.limits?.[name as keyof typeof patch.limits] === (amount ?? undefined)))) {

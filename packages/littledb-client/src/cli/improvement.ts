@@ -5,6 +5,7 @@ import { z } from "zod";
 import { NAME_PATTERN } from "../agents/protocol.js";
 import { CliError, type Flags } from "./auth.js";
 import { commandHint, privateAgentOpening } from "./messages.js";
+import { guardrailRows, lockedFiles, lockPath } from "./locks.js";
 import { ApiError } from "./service-api.js";
 
 const search = ["subject", "status", "score-name", "min-score", "max-score", "since-hours", "version-id", "environment", "feedback", "limit", "offset"];
@@ -16,6 +17,11 @@ const commands = {
   "reviews coverage": ["", []],
   "reviews traces": [`--subject <ref> [--status <status>] [--score-name <name>] [--min-score <n>] [--max-score <n>] [--version-id <id>] [--since-hours <n>] [--environment ${environmentChoices}] [--feedback <value>] [--limit <n>] [--offset <n>]`, search],
   "guardrails draft": ["<text|@file|-> [--subject <ref>]", ["subject"]],
+  "guardrails list": ["[--subject <ref>]", ["subject"]],
+  "guardrails lock": ["<path> [--subject <ref>]", ["subject"]],
+  "access show": ["<agent>", []],
+  "access allow": ["<agent> (--proposal <id> | --access <json|@file|->)", ["proposal", "access"]],
+  "access remove": ["<agent> <access-id>", []],
   "installations show": ["<subject>", []],
   "installations revoke": ["<subject> <installation-id>", []],
   "traces flag": ["<trace-id> --span <id> --comment <text> [--expected <text>] [--selection <json>]", ["span", "comment", "expected", "selection"]],
@@ -56,7 +62,8 @@ function checked<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
   return result.data;
 }
 
-async function source(input: string) {
+/** A flag that takes its text itself, @file or - for stdin. */
+export async function readTextArgument(input: string) {
   if (input === "-" && process.stdin.isTTY) throw new CliError("Pipe input on stdin or use @file.");
   try {
     if (input === "-") return await text(process.stdin);
@@ -95,7 +102,7 @@ function options(name: Command, argv: string[]) {
     flags[key] = value[0];
   }
   const args = parsed.positionals;
-  const count = ["queue", "reviews coverage", "reviews traces"].includes(name) ? 0 : name === "installations revoke" ? 2 : 1;
+  const count = ["queue", "reviews coverage", "reviews traces", "guardrails list"].includes(name) ? 0 : name === "installations revoke" || name === "access remove" ? 2 : 1;
   if (args.length !== count || args.some(arg => !arg.trim())) throw invalid();
   const required = (key: string) => {
     if (!flags[key]) throw invalid();
@@ -118,6 +125,8 @@ export async function runImprovement(name: Command, argv: string[], request: Req
         if (error instanceof CliError) throw error;
         throw new CliError("Could not confirm the LittleDB response.");
       }
+      // Its reasons name a site, a version or a proposal, and never hold a prompt or a token.
+      if (name.startsWith("access ")) throw error;
       const advice = error.status === 409 ? " Reload the current version or deployment before retrying."
         : error.status === 403 ? " Check your current role and terminal sign-in."
           : error.status === 404 ? notFound : "";
@@ -164,10 +173,42 @@ export async function runImprovement(name: Command, argv: string[], request: Req
       return;
     }
     case "guardrails draft": {
-      const rule = (await source(first)).trim();
+      const rule = (await readTextArgument(first)).trim();
       if (rule.length < 3 || rule.length > 4000) throw invalid();
       return show(await send("POST", "/guardrails/compile", { text: rule, subject: flags.subject }));
     }
+    case "guardrails list": return show(await get("/guardrails?" + new URLSearchParams({
+      runs: "false", ...(flags.subject && { subject: flags.subject }),
+    })));
+    case "guardrails lock": {
+      const path = lockPath(first);
+      const { guardrails } = checked(guardrailRows, await get("/guardrails?runs=false"));
+      const where = flags.subject ?? "every agent of the project";
+      const held = guardrails.find(row => row.status === "active" && row.subject === (flags.subject ?? null) && lockedFiles(row).includes(path));
+      if (held) {
+        hint(`${path} is already locked on ${where}.`);
+        return show({ id: held.id });
+      }
+      const rule = { text: `${path}: never changed by LittleDB.`, subject: flags.subject, checks: { protect: { files: [path] } }, status: "active" };
+      const { guardrail } = checked(z.object({ guardrail: z.object({ id: nonempty }) }), await send("POST", "/guardrails", rule));
+      hint(`Locked ${path} on ${where}. LittleDB can't change it. You still can.`);
+      return show(guardrail);
+    }
+    case "access show": return show(await get(`/agents/${segment(first)}/access`));
+    case "access allow": {
+      if (!!flags.proposal === !!flags.access) throw invalid();
+      const body = flags.proposal ? { proposalId: flags.proposal } : { access: json(z.array(z.looseObject({ kind: nonempty })), await readTextArgument(flags.access!), "access") };
+      const { allowed, started } = checked(z.object({
+        allowed: z.array(z.object({ id: nonempty, text: nonempty, secret: z.string().nullable() })), started: z.array(z.string()),
+      }), await send("PUT", `/agents/${segment(first)}/access`, body));
+      for (const { text, secret } of allowed) {
+        hint(`Code that LittleDB changes in ${first} may ${text}.${secret ? ` Set the secret if ${first} doesn't have it: ${commandHint(`secrets set ${first} ${secret}`)}` : ""}`);
+      }
+      if (started.length) hint(`Testing now: ${started.join(", ")}.`);
+      return show({ allowed, started });
+    }
+    case "access remove": return show(checked(z.object({ ok: z.literal(true) }),
+      await send("DELETE", `/agents/${segment(first)}/access/${segment(args[1]!)}`)));
     case "installations show": {
       const installation = z.object({ installationId: nonempty, hash: nonempty, config: z.record(z.string(), z.unknown()) });
       return show(checked(z.object({ installation: installation.nullable() }), await get(`/subjects/${segment(first)}/installation`)));
@@ -192,7 +233,7 @@ export async function runImprovement(name: Command, argv: string[], request: Req
     case "agents create": {
       if (!NAME_PATTERN.test(first)) throw invalid();
       const model = required("model");
-      const instructions = await source(required("instructions"));
+      const instructions = await readTextArgument(required("instructions"));
       if (!instructions.trim()) throw invalid();
       const allowedOrigins = flags["allowed-origins"] && json(z.array(z.string()), flags["allowed-origins"], "allowed-origins");
       const result = await send("POST", "/agents", { name: first, model, instructions, allowedOrigins });
@@ -218,7 +259,7 @@ export async function runImprovement(name: Command, argv: string[], request: Req
       const file = z.strictObject({ ...blob.shape, path: nonempty, type: nonempty, text: z.strictObject({
         ...blob.shape, by: z.enum(["as-is", "cloudflare-tomarkdown", "model", "person"]), model: nonempty.optional(),
       }).nullable() });
-      const files = json(z.array(file), await source(required("files")), "files");
+      const files = json(z.array(file), await readTextArgument(required("files")), "files");
       return show(checked(z.object({ versionId: nonempty, number: z.int() }),
         await send("PUT", `/agents/${first}/knowledge`, { expectedVersionId, files })));
     }

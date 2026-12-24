@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { CliError, openBrowser, safeMessage, savedApiConnection } from "./auth.js";
+import { guardrailRows, lockPath, unlockAction } from "./locks.js";
 import { commandHint } from "./messages.js";
 
 const options = "[--reason <text>] [--no-wait] [--project <slug>]";
@@ -34,8 +35,9 @@ type JudgmentCommand = keyof typeof judgmentCommands;
 export function isApprovalCommand(group?: string, command?: string) {
   const name = `${group} ${command}`;
   return name === "proposals approve" || name === "labels add" || name === "approvals status" || name === "memory decide" ||
-    name === "guardrails request-edit" || name === "guardrails request-remove" ||
+    name === "guardrails request-edit" || name === "guardrails request-remove" || name === "guardrails unlock" ||
     name === "settings request-outcomes" || name === "settings request-reviewer-format-3" ||
+    name === "model-watch request-details" || name === "model-watch request-import" || name === "model-watch request-reassess" ||
     name === "keys request-revoke" || Object.hasOwn(judgmentCommands, name);
 }
 
@@ -45,8 +47,12 @@ export const approvalUsage = [
   `labels add --batch <json-array> ${options}`,
   `guardrails request-edit <id> <json> ${options}`,
   `guardrails request-remove <id> ${options}`,
+  `guardrails unlock <path> [--subject <ref>] ${options}`,
   `settings request-outcomes <json|null> ${options}`,
   `settings request-reviewer-format-3 <on|off> ${options}`,
+  `model-watch request-details ${options}`,
+  `model-watch request-import <json> ${options}`,
+  `model-watch request-reassess <event...> ${options}`,
   "keys request-revoke <key-id> [--no-wait] [--project <slug>]",
   ...Object.entries(judgmentCommands).flatMap(([command, spec]) => [
     `${command} ${spec.suffix} ${options}`,
@@ -121,6 +127,35 @@ const outcome = z.strictObject({
 const outcomeDefinitions = z.strictObject({ outcomes: z.record(
   plain(200).min(1).refine(name => name.trim() === name), outcome,
 ).nullable() });
+const catalogEventId = z.string().regex(/^mce_[0-9a-hjkmnp-tv-z]{26}$/);
+const eventPrice = z.strictObject({
+  input: z.number(), output: z.number(), cacheRead: z.number().optional(), cacheWrite: z.number().optional(),
+});
+const catalogEvent = z.strictObject({
+  kind: z.enum(["added", "cheaper", "deprecated", "removed"]),
+  provider: bounded(200), model: bounded(200), modelId: bounded(200),
+  facts: z.strictObject({
+    provider: bounded(200), id: bounded(200), model: bounded(200), family: plain(200).optional(), releaseDate: plain(200).optional(),
+    toolCall: z.boolean().optional(), structuredOutput: z.boolean().optional(), attachment: z.boolean().optional(),
+    input: z.array(plain(200)).optional(), status: z.enum(["deprecated", "beta"]).optional(), aliasOf: plain(200).optional(),
+    context: z.number().optional(), output: z.number().optional(),
+  }),
+  price: eventPrice.optional(), previousPrice: eventPrice.optional(), catalogRevision: bounded(200),
+});
+const reassessment = z.strictObject({
+  eventIds: z.array(catalogEventId).min(1).refine(ids => new Set(ids).size === ids.length),
+});
+// Names in the details come from people. Drop characters that can change how a terminal shows a line.
+const shown = z.string().transform(text => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ""));
+const modelWatchDetails = z.strictObject({
+  model: shown, project: shown, release: shown.nullable(), bundle: shown.nullable(), target: shown.nullable(),
+  enrolled: z.boolean(), ready: z.boolean(), canStage: z.boolean(),
+  payer: z.strictObject({
+    id: shown, version: z.number(), label: shown, scope: z.enum(["project", "organization"]), terms: shown,
+    price: z.looseObject({ input: z.number(), output: z.number() }), maxUsd: z.number(),
+  }).nullable(),
+  events: z.array(z.strictObject({ id: catalogEventId, model: shown, kind: shown, traceId: shown.nullable() })),
+});
 const reviewedChanges = z.enum(["guardrailEdit", "guardrailRemove", "outcomeDefinitions", "reviewerFormat3", "managementKeyRevoke"]);
 
 const versionId = z.string().regex(/^ver_[0-9a-hjkmnp-tv-z]{26}$/);
@@ -155,6 +190,9 @@ const routes = [
   { kind: "guardrailRemove", method: "DELETE", path: guardrailPath, body: z.strictObject({}) },
   { kind: "outcomeDefinitions", method: "PATCH", path: settingsPath, body: outcomeDefinitions },
   { kind: "reviewerFormat3", method: "PATCH", path: settingsPath, body: z.strictObject({ reviewerCodeFormat3: z.boolean() }) },
+  { kind: "modelWatchDetails", method: "POST", path: /^\/v1\/model-watch\/details$/, body: z.strictObject({}) },
+  { kind: "modelWatchRetain", method: "POST", path: /^\/v1\/model-watch\/events$/, body: catalogEvent },
+  { kind: "modelWatchReassess", method: "POST", path: /^\/v1\/model-watch\/reassess$/, body: reassessment },
   { kind: "managementKeyRevoke", method: "POST", path: /^\/v1\/org\/management-keys\/(mkey_[0-9a-hjkmnp-tv-z]{26})\/revoke$/,
     body: z.strictObject({}) },
 ] as const;
@@ -189,6 +227,9 @@ const approvalErrorMessages = new Map([
     "The action body is not allowed.",
     "Request one action or up to ten distinct targets of the same batchable kind.",
     "Duplicate approval target.",
+    "Catalog event identity must match its facts.",
+    "Model watch does not follow this provider.",
+    "A selected catalog event no longer exists.",
   ])],
   ["401:invalid_api_key", new Set(["Management key is invalid, expired or revoked.", "API key is invalid or revoked."])],
   ["401:unauthenticated", new Set(["Sign in or send an API key."])],
@@ -197,6 +238,7 @@ const approvalErrorMessages = new Map([
     "This needs project write permission.",
     "This needs permission to manage the reviewer code rollout.",
     "This needs an admin.",
+    "This needs the installation owner.",
     "Reviewer code format 3 is disabled for this cell.",
     "A signed-in organization owner must approve this revocation.",
     "Revoke terminal sign-ins directly in the browser.",
@@ -211,7 +253,7 @@ const approvalErrorMessages = new Map([
     ...rolloutConflictMessages,
   ])],
   ["404:not_found", new Set(["Approval not found", "Project not found", "Version not found",
-    "Reviewer code lifecycle not found"])],
+    "Reviewer code lifecycle not found", "This project has no model watch."])],
   ["409:conflict", new Set([
     "A format 3 trial requires the current baseline and an empty rollout.",
     "Stop the current rollout before starting a shadow.",
@@ -224,6 +266,7 @@ const approvalErrorMessages = new Map([
     "This reply cannot be added as an example.",
     "Too many recent approval requests.",
     "The approval changed or was already used.",
+    "Model watch is not ready. Enroll it and approve its payer in the browser first.",
     ...rolloutConflictMessages,
   ])],
 ]);
@@ -349,6 +392,9 @@ const receipt = z.strictObject({
     z.strictObject({ scoreId: z.string().max(200).regex(/^scr_h_[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u), verdict }),
     z.strictObject({ phase: z.literal("automatic") }),
     z.strictObject({ change: reviewedChanges }),
+    z.strictObject({ change: z.literal("modelWatchDetails"), details: modelWatchDetails }),
+    z.strictObject({ change: z.literal("modelWatchRetain"), event: catalogEventId }),
+    z.strictObject({ change: z.literal("modelWatchReassess"), queued: z.boolean() }),
     z.strictObject({ phase: z.literal("stop") }),
     z.strictObject({ phase: z.enum(["shadow", "trial"]), id: rolloutId }),
     z.strictObject({ applied: z.literal(true) }),
@@ -408,7 +454,7 @@ async function status(connection: Connection, id: string, write: Write, requests
         kind !== "humanScore" && kind !== "memoryDecide") throw invalid();
     if ("change" in json && target && kind !== json.change) throw invalid();
   }
-  write(JSON.stringify(result));
+  write(safeMessage(JSON.stringify(result), [connection.key]));
   if (result.uncertain || result.results.some(r => r.status >= 500 || ("error" in r.json && r.json.error.code === "execution_uncertain"))) {
     throw new CliError("Execution is uncertain. Check the recorded changes or score settlement. Do not retry.");
   }
@@ -563,6 +609,7 @@ export async function runApprovalCommand(argv: string[], write: Write) {
       project: { type: "string" }, help: { type: "boolean" }, verbose: { type: "boolean" },
       reason: { type: "string" }, "no-wait": { type: "boolean" }, note: { type: "string" },
       version: { type: "string" }, batch: { type: "string" }, env: { type: "string" },
+      subject: { type: "string" },
     } });
   } catch { throw invalid(); }
   const { values, positionals, tokens } = parsed;
@@ -574,7 +621,7 @@ export async function runApprovalCommand(argv: string[], write: Write) {
     seen.add(token.name);
   }
   const [command, action, id, traceId, verdict] = positionals;
-  const { project, reason, note, version, batch, env, "no-wait": noWait } = values;
+  const { project, reason, note, version, batch, env, subject, "no-wait": noWait } = values;
   const flags = { project, write, noWait };
   if (command === "memory" && action === "decide") {
     if (!id || !env || (traceId !== "approve" && traceId !== "reject") || positionals.length !== 4 ||
@@ -583,6 +630,15 @@ export async function runApprovalCommand(argv: string[], write: Write) {
       body: { action: traceId } }]);
   }
   if (env !== undefined) throw invalid();
+  if (command === "guardrails" && action === "unlock") {
+    if (!id || positionals.length !== 3 || subject === "" || [note, version, batch].some(value => value !== undefined)) throw invalid();
+    const locked = lockPath(id);
+    const connection = await savedApiConnection(project, { approval: true });
+    const rows = guardrailRows.safeParse(await exchange(connection, "/v1/guardrails?runs=false"));
+    if (!rows.success) throw new CliError("LittleDB returned an unexpected response.");
+    return requestApproval(flags, [unlockAction(rows.data.guardrails, locked, subject)], reason, connection);
+  }
+  if (subject !== undefined) throw invalid();
   if (command === "approvals" && action === "status" && id && positionals.length === 3) {
     if ([reason, note, version, batch, noWait].some(value => value !== undefined)) throw invalid();
     await status(await savedApiConnection(project, { approval: true }), id, write);
@@ -611,6 +667,24 @@ export async function runApprovalCommand(argv: string[], write: Write) {
     if (command === "settings" && action === "request-reviewer-format-3" && positionals.length === 3 && (id === "on" || id === "off")) {
       return requestApproval(flags, [{ method: "PATCH", path: "/v1/settings", body: { reviewerCodeFormat3: id === "on" } }], reason);
     }
+  }
+  if (command === "model-watch") {
+    if ([note, version, batch].some(value => value !== undefined)) throw invalid();
+    const request = (path: string, body: unknown) => requestApproval(flags, [{ method: "POST", path: `/v1/model-watch/${path}`, body }], reason);
+    if (action === "request-details" && positionals.length === 2) return request("details", {});
+    if (action === "request-import" && id && positionals.length === 3) {
+      const event = parseApprovalJson(id);
+      if (!catalogEvent.safeParse(event).success) {
+        throw new CliError("Provide one catalog event with kind, provider, model, modelId, catalogRevision and facts, and no other fields.");
+      }
+      return request("events", event);
+    }
+    if (action === "request-reassess" && id) {
+      const eventIds = positionals.slice(2);
+      if (!reassessment.safeParse({ eventIds }).success) throw new CliError("Provide distinct catalog event IDs from the model watch details.");
+      return request("reassess", { eventIds });
+    }
+    throw invalid();
   }
   const judgment = `${command} ${action}` as JudgmentCommand;
   if (Object.hasOwn(judgmentCommands, judgment)) {

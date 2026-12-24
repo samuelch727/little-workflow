@@ -61,11 +61,13 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   const [shown, setShown] = useState(page);
   const { id } = chat;
   const closed = isClosed(state, id);
-  const busy = status === "submitted" || status === "streaming";
+  const busy = state.working.includes(id);
   const entries = entriesOf(messages, { away, asked: call => call in state.questions });
   const asking = entries.some(({ kind }) => kind === "ask");
   const doing = busy && !asking ? doingNow(messages) : undefined;
   const lastReply = entries.findLast(({ kind }) => kind === "assistant")?.id;
+  // A question that ran out of time says so itself, and offers to ask again.
+  const expired = entries.at(-1)?.kind === "expired";
   const lastAsked = entries.findLastIndex(({ kind }) => kind === "you");
   // The one row the page moves to. A mark on older rows makes the scroller jump back to them.
   const anchor = entries.findLast(({ kind }) => kind === "you" || kind === "away")?.id;
@@ -92,7 +94,7 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
           <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-5 px-4 py-6">
             {earlier && shown >= entries.length && <Fresh earlier={earlier} />}
             {entries.slice(-shown).map(entry => <MessageScrollerItem key={entry.id} messageId={entry.id} scrollAnchor={entry.id === anchor} className="[content-visibility:visible]">
-              <Row entry={entry} chat={id} newest={!busy && entry.id === lastReply} onAsk={closed || entries.indexOf(entry) < lastAsked ? undefined : text => void send(text)} />
+              <Row entry={entry} chat={id} newest={!busy && entry.id === lastReply} onAsk={closed || busy || entries.indexOf(entry) < lastAsked ? undefined : text => void send(text)} />
             </MessageScrollerItem>)}
             {doing && <MessageScrollerItem messageId="doing">
               <Marker role="status"><MarkerIcon className="size-5"><AssistantMark presence="working" className="size-5!" /></MarkerIcon><MarkerContent className="shimmer">{doing}</MarkerContent></Marker>
@@ -103,9 +105,9 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
       </MessageScroller>
     </MessageScrollerProvider>}
     <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-2.5 px-4 pb-4">
-      {!closed && !busy && !empty && (error
+      {!closed && !busy && !empty && !expired && (error
         ? <Again onAgain={() => void regenerate()} serious>{name} couldn't answer. Your message is still here.</Again>
-        : cutOff(messages) && !asking && entries.at(-1)?.kind !== "expired" && <Again onAgain={() => void regenerate()}>The answer was cut off.</Again>)}
+        : cutOff(messages) && !asking && <Again onAgain={() => void regenerate()}>The answer was cut off.</Again>)}
       <Foot closed={closed} unsent={unsent} busy={busy} onSend={send} onStop={() => void stop()} onLeave={() => { if (unsent) setMessages(messages.slice(0, -1)); }} />
     </div>
   </>;

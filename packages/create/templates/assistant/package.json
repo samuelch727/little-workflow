@@ -8,6 +8,7 @@
     "build": "next build",
     "start": "next start",
     "db:generate": "drizzle-kit generate",
+    "practice": "node --env-file-if-exists=.env.local practice/run.ts",
     "test": "node --test tests/*.check.ts"
   },
   "dependencies": {

@@ -3555,7 +3555,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.18 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.19 status support",
   );
 });
 

@@ -1,6 +1,6 @@
 import { Chat } from "@ai-sdk/react";
 import { littleAgent, LittleAgentError, type AgentTrigger, type ChatSummary, type LittleAgent } from "@little-stack/littledb/agents/client";
-import type { UIMessage } from "ai";
+import { isToolUIPart, type UIMessage } from "ai";
 import type { Mine } from "./chats.ts";
 import { send } from "./send.ts";
 
@@ -68,7 +68,7 @@ export class Assistant {
     for (const listener of this.#listeners) listener();
   }
 
-  /** A new token after five minutes, so a new role or team counts soon. */
+  /** The person's token for LittleDB. Each message they send gets a new one. */
   #userToken() {
     if (!this.#token || Date.now() > this.#token.until) {
       const value = send<{ token: string }>("POST", "/api/agent-token").then(({ token }) => token);
@@ -85,8 +85,6 @@ export class Assistant {
   async refresh({ back = false } = {}) {
     const [mine, chats, watches] = await Promise.allSettled([ownChats(), everyChat(this.#agent), everyWatch(this.#agent)]);
     if (mine.status === "fulfilled") {
-      // The old token still names the old notes, and a conversation keeps the notes it starts with.
-      if (mine.value.main.length !== this.#state.main.length) this.#token = undefined;
       const seen = { ...mine.value.seen };
       for (const [chat, turns] of Object.entries(this.#state.seen)) seen[chat] = Math.max(turns, seen[chat] ?? 0);
       this.#set({ ...mine.value, seen });
@@ -111,7 +109,8 @@ export class Assistant {
       opened.chat.messages = messages;
       const watchedLive = this.#looking === id && document.visibilityState === "visible" && !back;
       const first = messages.find(message => message.role === "assistant" && !known.has(message.id));
-      if (first && !watchedLive) return this.#change(id, { changed: updatedAt, away: first.id });
+      if (first && !watchedLive) this.#change(id, { away: first.id });
+      void this.#goOn(id);
     }
     this.#change(id, { changed: updatedAt });
   }
@@ -141,34 +140,55 @@ export class Assistant {
     const news = (summary?.turns ?? 0) - (this.#state.seen[id] ?? 0);
     const answers = messages.filter(({ role }) => role === "assistant");
     const away = news > 0 ? answers.at(-news)?.id ?? answers[0]?.id : undefined;
-    const ended = async () => {
-      this.#finished.add(id);
-      this.#set({ working: this.#state.working.filter(each => each !== id) });
-      await this.refresh();
-    };
     const transport = this.#agent.transport({ tools: { add_order_note: (_input, { toolCallId, signal }) => this.#ask(id, toolCallId, signal) } });
-    const begins = () => this.#set({ working: [...this.#state.working, id] });
+    let turns = 0;
+    const begins = () => {
+      turns = this.#turns(id);
+      this.#works(id, true);
+    };
     const chat = new Chat<UIMessage>({
       id, messages,
       transport: {
         sendMessages: options => {
           begins();
+          // So a new role or team counts from the next message.
+          this.#token = undefined;
           return transport.sendMessages(options);
         },
         reconnectToStream: async options => {
-          const stream = await transport.reconnectToStream(options);
+          // The person asked for nothing here, so a call that fails is not theirs to see.
+          const stream = await transport.reconnectToStream(options).catch(() => null);
           if (stream) begins();
+          else this.#works(id, false);
           return stream;
         },
       },
-      onFinish: () => void ended(),
+      onFinish: ({ isAbort, isError }) => {
+        this.#finished.add(id);
+        this.#works(id, false);
+        // The new count comes with the list, and the person can be gone before that.
+        if (!isAbort && !isError) this.#markSeen(id, turns + 1);
+        void this.refresh();
+      },
       onError: error => {
         if (error instanceof LittleAgentError && error.status === 409) this.#change(id, { closed: true });
       },
     });
     this.#set({ opened: { ...this.#state.opened, [id]: { chat, changed: summary?.updatedAt, away } } });
-    // The page may have been closed in the middle of an answer. LittleDB can still have it.
-    if (cutOff(messages)) await chat.resumeStream();
+    void this.#goOn(id);
+  }
+
+  /** Shows the rest of an answer that LittleDB is still writing. The page was closed in the middle of it, or a watch began it. */
+  async #goOn(id: string) {
+    const { chat } = this.#state.opened[id]!;
+    // It looks as if the answer goes on until LittleDB says that it does not.
+    if (cutOff(chat.messages)) this.#works(id, true);
+    await chat.resumeStream();
+  }
+
+  #works(id: string, works: boolean) {
+    const others = this.#state.working.filter(each => each !== id);
+    this.#set({ working: works ? [...others, id] : others });
   }
 
   /** Waits until the person answers. When they don't, the assistant hears it from LittleDB and not from here. */
@@ -192,10 +212,12 @@ export class Assistant {
     this.#markSeen();
   }
 
-  #markSeen() {
-    const chat = this.#looking;
-    const turns = this.#state.chats.find(({ id }) => id === chat)?.turns ?? 0;
-    if (!chat || !this.#state.opened[chat] || document.visibilityState !== "visible" || turns <= (this.#state.seen[chat] ?? 0)) return;
+  #turns(chat?: string) {
+    return this.#state.chats.find(({ id }) => id === chat)?.turns ?? 0;
+  }
+
+  #markSeen(chat = this.#looking, turns = this.#turns(chat)) {
+    if (!chat || chat !== this.#looking || !this.#state.opened[chat] || document.visibilityState !== "visible" || turns <= (this.#state.seen[chat] ?? 0)) return;
     this.#set({ seen: { ...this.#state.seen, [chat]: turns } });
     void send("POST", "/api/chats", { chat, turns }).catch(() => {});
   }
@@ -209,12 +231,13 @@ export class Assistant {
   }
 }
 
-/** True when nobody answered the last message, or an answer stopped halfway. */
+/** True when the person's last message has no answer, or one that stopped halfway. A finished answer ends with words. */
 export function cutOff(messages: UIMessage[]) {
-  const last = messages.at(-1);
-  if (!last) return false;
-  if (last.role === "user") return !startedBy(last);
-  return last.parts.some(part => "state" in part && (part.state === "streaming" || part.state === "input-streaming" || part.state === "input-available"));
+  const asked = messages.findLast(({ role }) => role === "user");
+  if (!asked || startedBy(asked)) return false;
+  const last = messages.at(-1)!;
+  const end = last.parts.findLast(part => part.type === "text" || part.type === "step-start" || isToolUIPart(part));
+  return last === asked || end?.type !== "text" || end.state === "streaming";
 }
 
 /** What made the assistant write when it was not the person. */

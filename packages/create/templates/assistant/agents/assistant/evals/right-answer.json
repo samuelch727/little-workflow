@@ -1,0 +1,7 @@
+{
+  "name": "Right answer",
+  "kind": "code",
+  "role": "gate",
+  "sampleRate": 0,
+  "config": { "check": "equals_expected" }
+}

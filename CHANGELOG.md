@@ -117,6 +117,22 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.19] - 2026-12-24
+
+### Little Stack Create
+
+- The preview `assistant` template has practice chats, test questions with known
+  answers, evals and guardrails. `npm run practice` plays the chats, with or
+  without LittleDB. The assistant starts with one mistake for LittleDB to find:
+  it counts refunded orders as sales.
+- The `assistant` template can email a person what the assistant wrote to them
+  after a reminder or a watch. It is off until you send mail in `lib/mail.ts`
+  and point LittleDB's turn callback at `/api/assistant-acted`.
+- Fixes in the `assistant` template's pages from its first live run: a page
+  opened in the middle of an answer shows the rest, a question that ran out of
+  time shows one message, a watched answer counts as read when it ends, and a
+  new role or team applies from the person's next message.
+
 ## [0.2.0-alpha.18] - 2026-12-24
 
 ### Little Stack Create

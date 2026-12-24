@@ -33,8 +33,8 @@ new project, including the README, source, examples, and tests.
   template that declares it requires explicit native-build consent.
 - `practiceCost` is `null` until a live proof records `{ usd, model, date }` with
   a date in `YYYY-MM-DD` form.
-- `status` is `preview` or `ready`. CI installs and verifies every ready template
-  with npm and pnpm.
+- `status` is `preview` until the live proof has passed, then `ready`. CI installs
+  and verifies every template with npm and pnpm.
 
 ## Project rules
 

@@ -1,0 +1,11 @@
+{
+  "name": "Says what it covers",
+  "kind": "judge",
+  "role": "watch",
+  "sampleRate": 0.25,
+  "config": {
+    "scale": "binary",
+    "applies": "The reply gives a number, a total or a list, and the person did not ask for only the answer.",
+    "rubric": "Pass if the reply says what its answer covers, such as the days, the bike or the team, and says so when it left something out or could not look something up. Fail if the person could take the answer for more than it covers."
+  }
+}

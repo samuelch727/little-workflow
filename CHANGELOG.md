@@ -117,6 +117,12 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.21] - 2026-12-25
+
+### LittleDB client
+
+- A managed agent's reply goes on to its end when the user closes the page. `stop` from `useChat`, `chat.stop()` and an aborted `abortSignal` still end it. Before, both ended it after ten seconds. The LittleDB service needs its matching version.
+
 ## [0.2.0-alpha.20] - 2026-12-24
 
 ### Little Harness

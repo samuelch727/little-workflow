@@ -203,6 +203,13 @@ export function connectPage(connectionUrl: string, token: () => Promise<string>)
 List conversations with `agent.chats({})`. It returns `{ chats, cursor }`. Pass
 `{ cursor }` from the previous page to fetch more chats.
 
+A reply goes on after its page is closed, and is in `agent.history(chatId)`
+afterwards. `stop` from `useChat`, `chat.stop()` and an aborted `abortSignal` end
+it. `useChat({ id, transport })` also stops it when its component unmounts. To let
+it go on while the user is on another page of the app, hold
+`new Chat({ id, transport })` outside the component and pass `useChat({ chat })`.
+`resume: true` follows a reply that is still being written when a page opens.
+
 For an agent with `triggers: true`, `agent.triggers` is what it watches for the
 signed-in user: `list({ cursor? })` returns `{ enabled, triggers, nextCursor }`,
 `get(id)` adds the last `checks`, and `pause(id)`, `resume(id)` and `remove(id)`

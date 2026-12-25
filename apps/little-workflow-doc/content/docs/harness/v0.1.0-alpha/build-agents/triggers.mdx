@@ -86,6 +86,8 @@ A session gets the trigger tools when its harness declares `triggers: true` and 
 | `list_triggers` | Read | Show the session’s triggers and their last check and fire. |
 | `remove_trigger` | Write | Remove one trigger owned by this session. |
 
+On managed LittleDB agents, only a chat with a signed user token can set triggers. Test chats can't. The triggered turn [reads that person's memory and never saves](/docs/littledb/memory#runs-without-a-person-in-the-chat).
+
 Setting a trigger pins its check and relative imports. Failing saved cases prevent arming. The first live timed check initializes state without waking a turn. Experiments, shadows, and test replays can run saved or host-recorded cases. In a live trial the verified host can set the prepared turn's `triggerMode: "live"` and let its tool gate decide whether writes run. Resuming an ordinary live turn keeps its live policy.
 
 Pinned check files require Linux with procfs or macOS 11 or later. Python checks require the machine runner. The built-in local host refuses live tool calls when `turnOptions` or `executionRegistry` supplies per-turn policy it cannot reconstruct.

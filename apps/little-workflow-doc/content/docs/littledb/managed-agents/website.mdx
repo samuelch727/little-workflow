@@ -461,7 +461,41 @@ document.querySelector("form")?.addEventListener("submit", async (event) => {
 
 `littleAgent` takes the same `user` option here, and `agent.chat` takes the same
 `context` and `tools`. Call `await chat.load()` after a reload to bring back the
-chat's messages, and `chat.stop()` to stop reading the current reply.
+chat's messages, and `chat.stop()` to end the current reply.
+
+## When the page is closed
+
+A reply goes on after its page is closed. The person finds the whole reply in the
+chat when they come back. `stop` from `useChat`, `chat.stop()` and an aborted
+`abortSignal` end it.
+
+To show the chat again, load its messages and let `useChat` follow a reply that is
+still being written:
+
+```tsx
+const messages = await agent.history(chatId);
+
+const chat = useChat({ id: chatId, messages, transport, resume: true });
+```
+
+`useChat({ id, transport })` also stops the reply when its component leaves the
+page, for example when the person opens another page of your app. To let the reply go
+on there, keep the chat outside the component:
+
+```tsx
+import { Chat, useChat } from "@ai-sdk/react";
+
+const chat = new Chat({ id: chatId, transport });
+
+export function SupportChat() {
+  const { messages, sendMessage, stop } = useChat({ chat });
+  // ...
+}
+```
+
+The agent's work ends ten seconds after a stop, so a person who comes back at once
+still gets the rest. A new message in the chat also ends an earlier reply that no page
+shows. A page tool can't run while no page is open, and the agent is told so.
 
 ## Earlier chats
 

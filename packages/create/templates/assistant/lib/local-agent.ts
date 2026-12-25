@@ -26,6 +26,8 @@ export async function localAgent(request: Request, person: Person, [part, id, ac
     answerTool(toolCallId, error === undefined ? output : { error });
     return Response.json({ delivered: true });
   }
+  // Here the closed stream has stopped the answer already.
+  if (call === "POST /chats/id/stop") return new Response(null, { status: 204 });
   // LittleDB can give a page the answer it lost. Here an answer ends with its page.
   if (call === "GET /chats/id/stream") return new Response(null, { status: 204 });
   throw new Refused(404, "Not found.");

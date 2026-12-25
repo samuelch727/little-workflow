@@ -217,10 +217,11 @@ Use distinct names matching `[a-z0-9][a-z0-9._-]{0,62}`. Never derive roles from
 browser input, chat text or a model's claims.
 
 Use `littledb memory layer set <layer> --learn off|daily|weekly` with a shared
-layer ID and project admin access. The default is `off`. Production chat
-findings wait for a person to approve them. With `--finds save` they save
-themselves, and learning also corrects or removes memories that later chats
-show to be wrong. `memory learn list <layer>` shows what each run did.
+layer ID and project admin access. A shared layer made in LittleDB starts with
+`daily` and `--finds save`: findings save themselves, and learning also corrects
+or removes memories that later chats show to be wrong. With `--finds wait` they
+wait for a person to approve them and nothing is corrected. Older layers and
+layers that code declares start with `off` and `wait`. `memory learn list <layer>` shows what each run did.
 `memory learn undo <layer> <run>` takes one run back. Undo the newest run first.
 
 Use `littledb agents sub-agents <agent>` for named definitions, workflows, and

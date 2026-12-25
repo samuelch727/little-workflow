@@ -349,6 +349,103 @@ describe("managed chat reconnect", () => {
   });
 });
 
+describe("telling the service about Stop", () => {
+  type Call = { method: string; path: string; user: string | null; keepalive: boolean; body: unknown };
+  /** A service whose reply says one thing and goes on until its request is aborted. */
+  function openReply(stop: () => Response | Promise<Response> = () => new Response(null, { status: 204 })) {
+    const calls: Call[] = [];
+    const tokens = ["token-1", "token-2"];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname.replace("/c/lc_test", "");
+      calls.push({ method: request.method, path, user: request.headers.get("x-little-user"), keepalive: init?.keepalive === true,
+        body: request.method === "POST" ? await request.json() : undefined });
+      if (path.endsWith("/stop")) return stop();
+      return createUIMessageStreamResponse({ stream: new ReadableStream<UIMessageChunk>({ start(controller) {
+        for (const chunk of [{ type: "start" }, { type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "One" }] as const) controller.enqueue(chunk);
+        init?.signal?.addEventListener("abort", () => controller.error(init.signal!.reason), { once: true });
+      } }) });
+    });
+    return { agent: littleAgent(connection, { user: async () => tokens.length > 1 ? tokens.shift()! : tokens[0]!, fetch }), calls };
+  }
+  const stops = (calls: readonly Call[]) => calls.filter(({ path }) => path.endsWith("/stop"));
+  const message = () => ({ id: "message-1", role: "user" as const, parts: [{ type: "text" as const, text: "Hello" }] });
+
+  it("says with each message that it will, and names the message when chat.stop() is called", async () => {
+    const { agent, calls } = openReply();
+    const chat = agent.chat({ id: "chat:one" });
+    const sending = chat.send("Hello");
+    await vi.waitFor(() => expect(chat.messages.at(-1)?.role).toBe("assistant"));
+    expect(calls).toMatchObject([{ path: "/chat", user: "token-1", body: { explicitStop: true } }]);
+    chat.stop();
+    await sending;
+    await vi.waitFor(() => expect(stops(calls)).toEqual([
+      { method: "POST", path: "/chats/chat%3Aone/stop", user: "token-2", keepalive: true, body: { messageId: chat.messages[0]!.id } },
+    ]));
+  });
+
+  it("does it for a transport, and names no message after a reconnect", async () => {
+    for (const resumed of [false, true]) {
+      const { agent, calls } = openReply();
+      const controller = new AbortController();
+      const abortSignal = controller.signal;
+      const stream = resumed ? await agent.transport().reconnectToStream({ chatId: "chat-1", abortSignal })
+        : await agent.transport().sendMessages({ chatId: "chat-1", trigger: "submit-message", messageId: undefined, abortSignal, messages: [message()] });
+      const reader = stream!.getReader();
+      await reader.read();
+      controller.abort();
+      await vi.waitFor(() => expect(stops(calls).map(({ body }) => body)).toEqual([resumed ? {} : { messageId: "message-1" }]));
+    }
+  });
+
+  it("stops a message whose answer hasn't begun, and says nothing about one that never left", async () => {
+    const calls: string[] = [];
+    const controller = new AbortController();
+    const { agent } = fakeAgent((request) => {
+      calls.push(new URL(request.url).pathname);
+      return calls.length === 1 ? new Promise<Response>((_, reject) => controller.signal.addEventListener("abort", () => reject(controller.signal.reason))) : new Response(null, { status: 204 });
+    });
+    const send = () => agent.transport().sendMessages({ chatId: "chat-1", trigger: "submit-message", messageId: undefined, abortSignal: controller.signal, messages: [message()] });
+    const sent = send();
+    await vi.waitFor(() => expect(calls).toEqual(["/c/lc_test/chat"]));
+    controller.abort();
+    await expect(sent).rejects.toBe(controller.signal.reason);
+    await vi.waitFor(() => expect(calls).toEqual(["/c/lc_test/chat", "/c/lc_test/chats/chat-1/stop"]));
+    calls.length = 1;
+    await send().catch(() => undefined);
+    expect(calls.filter(path => path.endsWith("/stop"))).toEqual([]);
+  });
+
+  it("says nothing when the reply has ended or there was none", async () => {
+    const paths: string[] = [];
+    const { agent } = fakeAgent((request) => {
+      paths.push(new URL(request.url).pathname);
+      return request.method === "GET" ? new Response(null, { status: 204 })
+        : createUIMessageStreamResponse({ stream: new ReadableStream<UIMessageChunk>({ start(controller) { controller.enqueue({ type: "finish" }); controller.close(); } }) });
+    });
+    const controller = new AbortController();
+    const abortSignal = controller.signal;
+    await readAssistant(await agent.transport().sendMessages({ chatId: "chat-1", trigger: "submit-message", messageId: undefined, abortSignal, messages: [message()] }));
+    await expect(agent.transport().reconnectToStream({ chatId: "chat-1", abortSignal })).resolves.toBeNull();
+    controller.abort();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(paths).toEqual(["/c/lc_test/chat", "/c/lc_test/chats/chat-1/stream"]);
+  });
+
+  it.each([
+    ["doesn't know the route", () => Response.json({ error: "Not found." }, { status: 404 })],
+    ["can't be reached", () => Promise.reject(new TypeError("fetch failed"))],
+  ])("also stops reading when the service %s", async (_what, stop) => {
+    const { agent, calls } = openReply(stop);
+    const chat = agent.chat({ id: "chat-1" });
+    const sending = chat.send("Hello");
+    await vi.waitFor(() => expect(chat.messages.at(-1)?.role).toBe("assistant"));
+    chat.stop();
+    await sending;
+    await vi.waitFor(() => expect(stops(calls)).toHaveLength(1));
+  });
+});
+
 describe("managed chat listing and updates", () => {
   const newest = {
     id: "newest", title: "Notes", createdAt: "2026-11-21T12:00:00Z", updatedAt: "2026-11-21T12:05:00Z", turns: 1,

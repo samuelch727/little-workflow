@@ -23,7 +23,7 @@ import type { ChatTransport, JSONValue, UIMessage, UIMessageChunk as AIUIMessage
 import {
   PARAMS_REFRESH_CHUNK_TYPE, type ChatRequestBody, type ChatSummary as StoredChatSummary,
   type ConnectionInfo, type JsonSchema, type PageToolSpec, type ParamsRefreshBody, type ParamsRefreshResponse,
-  type UploadFileResponse, type WireFilePart, type WireUIMessage,
+  type StopBody, type UploadFileResponse, type WireFilePart, type WireUIMessage,
 } from "../protocol.js";
 import {
   attachmentHash, decodeFileDataUrl, fitAttachment, isAttachmentUrl, prepareAttachment, prepareMessageAttachments, uploadBlob,
@@ -238,6 +238,7 @@ export type LittleChat = {
   send(message: string | { readonly text?: string; readonly files?: readonly AgentUploadFile[] }): Promise<void>;
   /** Loads the chat's earlier messages from the service. */
   load(): Promise<void>;
+  /** Ends the reply. A page that is only closed doesn't: its reply goes on, and `load` shows it later. */
   stop(): void;
 };
 
@@ -431,7 +432,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
 
   function chatChunks(
     response: Response, path: string, chatId: string, signal: AbortSignal | undefined, streamUser: string,
-    onChunk?: (chunk: UIMessageChunk) => void,
+    ended: () => void, onChunk?: (chunk: UIMessageChunk) => void,
   ) {
     if (response.body === null) throw new Error("The service sent no stream.");
     const canRefresh = fromDestination(response, path);
@@ -459,7 +460,26 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
         controller.enqueue(chunk);
         onChunk?.(chunk);
       },
+      flush: ended,
     }));
+  }
+
+  /**
+   * Tells the service when the page stops a reply. A page that is only closed doesn't abort its
+   * signal, and its reply goes on. Returns what ends the listening.
+   */
+  function tellStop(chatId: string, signal: AbortSignal | undefined, owner: Session, body: StopBody): () => void {
+    const stop = async () => {
+      const { user } = await session().catch(() => owner);
+      // `keepalive`: the user can press Stop and leave at once.
+      const init: RequestInit = { method: "POST", keepalive: true, body: JSON.stringify(body) };
+      const response = await fetchResponse(`/chats/${encodeURIComponent(chatId)}/stop`, init, user, false);
+      await response.body?.cancel();
+    };
+    // A service without this route ends the reply by itself, because its last reader has left.
+    const onAbort = () => void stop().catch(() => undefined);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    return () => signal?.removeEventListener("abort", onAbort);
   }
 
   /** Posts one turn and returns its chunks, running the page's tools as their calls arrive. */
@@ -474,10 +494,12 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
         .filter(([, value]) => typeof value === "function")
         .map(([name]) => name),
       ...(context === undefined ? {} : { context }),
+      explicitStop: true,
     };
     const init: RequestInit = { method: "POST", body: JSON.stringify(body), ...(signal === undefined ? {} : { signal }) };
     if (attachmentUser !== undefined) init.redirect = "error";
     const owner = attachmentUser ?? await session();
+    const ended = tellStop(chatId, signal, owner, { messageId: message.id });
     const response = await requestForSession("/chat", init, owner, attachmentUser !== undefined, { chatId, source: "turn" });
     const runTool = async (chunk: UIMessageChunk) => {
       const toolName = String(chunk.toolName);
@@ -494,7 +516,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
       }
       await request(`/chats/${encodeURIComponent(chatId)}/tool-results`, { method: "POST", body: JSON.stringify({ toolCallId, ...result }) }, attachmentUser).catch(() => undefined);
     };
-    return chatChunks(response, "/chat", chatId, signal, owner.user, (chunk) => {
+    return chatChunks(response, "/chat", chatId, signal, owner.user, ended, (chunk) => {
       if (chunk.type === "tool-input-available" && typeof chunk.toolName === "string" && tools[chunk.toolName] !== undefined) {
         void runTool(chunk);
       }
@@ -568,10 +590,15 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
       reconnectToStream: async ({ chatId, abortSignal }) => {
         const path = `/chats/${encodeURIComponent(chatId)}/stream?cursor=0`;
         const owner = await session();
+        // A page that came back doesn't know which message the reply answers.
+        const ended = tellStop(chatId, abortSignal, owner, {});
         const response = await requestForSession(path, { method: "GET", signal: abortSignal ?? null }, owner, false);
-        if (response.status === 204) return null;
+        if (response.status === 204) {
+          ended();
+          return null;
+        }
         // A fresh page needs the full reply. Read its chunks without the send path's tool runner.
-        return chatChunks(response, path, chatId, abortSignal, owner.user) as ReadableStream<AIUIMessageChunk>;
+        return chatChunks(response, path, chatId, abortSignal, owner.user, ended) as ReadableStream<AIUIMessageChunk>;
       },
     }),
     chat: (chatOptions = {}) => {

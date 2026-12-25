@@ -577,6 +577,17 @@ export type ChatRequestBody = {
   readonly implements?: readonly string[] | undefined;
   /** Anything the agent's code reads as `extraBody` (a case id, the page the user is on). */
   readonly context?: Readonly<Record<string, unknown>> | undefined;
+  /**
+   * The page tells the service when the user presses Stop (`StopBody`). Then the reply goes on when
+   * the page is only closed. Without it, the reply ends ten seconds after its last reader has left.
+   */
+  readonly explicitStop?: boolean | undefined;
+};
+
+/** `POST <connection>/chats/<chatId>/stop`: the user pressed Stop. */
+export type StopBody = {
+  /** The user message whose reply stops. Left out, it is the reply that runs. */
+  readonly messageId?: string | undefined;
 };
 
 /** `POST <connection>/chats/<chatId>/tool-results`: what the browser's tool returned. */

@@ -93,6 +93,19 @@ Review their rules before publishing and attaching them.
 Keep rules that every agent must follow in a skill. Company memory holds
 what the company's chats learn.
 
+### Runs without a person in the chat
+
+What a managed agent's run may use depends on who set it up.
+
+| Run | Memory |
+| --- | --- |
+| A trigger that a signed-in person set in a chat | Reads that person's own notes, and shared layers as **Signed in, no role** or with the connection's fixed roles. It never saves. |
+| A schedule, webhook or trigger in the agent's code | Gets what **Anyone else** gets, or what the connection's fixed roles get. |
+
+A trigger keeps the person, not the keys and roles from their token. It gets
+no layer that needs one of those keys, such as a team's, unless the
+connection fixes the key. Each layer that a run opened is a step in its trace.
+
 ### Where roles come from
 
 Your backend looks up roles after checking the person's identity. A role
@@ -144,6 +157,26 @@ Use `littledb memory list <layer>` to find the file's ID, then run
 `littledb memory pin <file>` or `littledb memory unpin <file>`.
 Use `--env <name>` to select a test environment. When the copy is full,
 unpin a memory first or save the new memory without the marker.
+
+## The daily check
+
+A shared layer can learn by itself. Each day LittleDB rereads its new
+production chats, saves what no chat saved, and corrects or removes memories
+that the chats show to be wrong. A shared layer made in LittleDB starts with
+this on. Older layers keep the setting they have, and a layer that your app's
+code declares starts with it off.
+
+- **Learn and check** turns it off or makes it weekly. **What it finds** says
+  whether finds save themselves or wait for a person. A layer whose memories
+  wait for approval always waits.
+- It never changes a memory that a person wrote, approved, pinned or restored.
+  LittleDB shows that the memory may be wrong, and a person decides.
+- The layer's page shows what each run did, with one undo for the run. In a
+  terminal, use `littledb memory learn list <layer>` and
+  `littledb memory learn undo <layer> <run>`.
+- A run costs at most $0.05 for each layer, on the project's judge model.
+  Without new chats there is no run. Chats that don't fit wait for the next
+  run.
 
 ## Define layers in LittleDB
 

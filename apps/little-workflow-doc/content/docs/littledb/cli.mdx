@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.20` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.21` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -470,8 +470,8 @@ Make decisions in Memory → Review.
 
 | Command | Result |
 | --- | --- |
-| `littledb memory layer set <layer> --learn off\|daily\|weekly` | Sets how often LittleDB rereads new production chats for what no chat saved. The default is `off`. |
-| `littledb memory layer set <layer> --finds save\|wait` | Sets what happens to what it finds. With `wait`, the default, finds wait in Memory → Review. With `save`, they save themselves. |
+| `littledb memory layer set <layer> --learn off\|daily\|weekly` | Sets how often LittleDB rereads new production chats for what no chat saved. A new shared layer starts with `daily`. |
+| `littledb memory layer set <layer> --finds save\|wait` | Sets what happens to what it finds. With `save`, where a new shared layer starts, they save themselves and wrong memories are corrected. With `wait`, they wait in Memory → Review. |
 | `littledb memory learn list <layer>` | Lists what each run saved, corrected, removed or suggested, newest first, with the reason for each fix. |
 | `littledb memory learn undo <layer> <run>` | Takes back everything one run did, with restored and left counts. |
 

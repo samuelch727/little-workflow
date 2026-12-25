@@ -4,7 +4,7 @@ import {
 } from "@little-stack/harness";
 import { wrapLanguageModel, type LanguageModelMiddleware, type ToolExecutionOptions, type ToolSet } from "ai";
 import { calendarTool } from "./calendar.ts";
-import { instructions } from "./instructions.ts";
+import { clockOf, instructions } from "./instructions.ts";
 
 export const agentFolder = fileURLToPath(new URL(".", import.meta.url));
 
@@ -45,7 +45,8 @@ export async function localAssistant({ dataDir, model, teamNotes, askPage, onAns
   return createHarness({
     host: localHost({ dataDir }),
     model: wrapLanguageModel({ model, middleware: withoutPage(forThePage) }),
-    system: instructions,
+    // Here the person and the assistant share one computer, so also one clock.
+    system: `${instructions}\n\n${clockOf(Intl.DateTimeFormat().resolvedOptions().timeZone)}`,
     tools,
     skills: agent.config.skills,
     triggers: true,

@@ -347,6 +347,13 @@ const deployment = z.object({
   options: z.object({ tools: z.array(z.object({ name: z.string(), callable: z.boolean() })) }),
 });
 
+/** The agent takes Automatic as a mode of its settings, which a signed-in owner changes without a request. */
+export class ModeOnlyAgent extends CliError {
+  constructor(readonly project: string | undefined) {
+    super("This agent takes only a mode, with no approval request: littledb agents code-editing <agent> --mode automatic.");
+  }
+}
+
 async function automaticAction(connection: Connection, action: Automatic | Action): Promise<Action> {
   const path = "agent" in action ? `/v1/subjects/harness%3A${action.agent}/reviewer-code-rollout` : action.path;
   const route = approvalRoute("PUT", path);
@@ -364,7 +371,9 @@ async function automaticAction(connection: Connection, action: Automatic | Actio
     requested = supplied.data.operation.callableTools;
     expectedHash = supplied.data.operation.deploymentBundleHash;
   }
-  const current = deployment.safeParse(await exchange(connection, path.replace(/reviewer-code-rollout$/, "code-editing")));
+  const settings = await exchange(connection, path.replace(/reviewer-code-rollout$/, "code-editing"));
+  if (z.object({ folder: z.literal(true) }).safeParse(settings).success) throw new ModeOnlyAgent(connection.project);
+  const current = deployment.safeParse(settings);
   if (!current.success) throw new CliError("Automatic is unavailable or the deployment hash is missing. Check Code changes.");
   const { automatic: { deploymentBundleHash }, configured, options } = current.data;
   if (expectedHash !== undefined && expectedHash !== deploymentBundleHash) {

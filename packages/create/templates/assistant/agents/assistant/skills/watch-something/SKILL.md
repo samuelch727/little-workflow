@@ -47,7 +47,7 @@ First choose the kind.
 Call `set_trigger` with:
 
 - `id`: a short name, such as `low-stock`.
-- `when`: `{ "kind": "every", "every": "1h" }` unless the person said how often. Look as seldom as the person can live with.
+- `when`: `{ "kind": "every", "every": "1h" }` unless the person said how often. Look as seldom as the person can live with. A time of day is in the person's time zone: give a `cron` that zone as its `timezone`, and write an `at` with its offset, such as `2026-12-25T09:00:00+01:00`.
 - `script` and `args` of the check.
 - `description`: what is watched, in the person's words. They see it on the Watching page.
 - `then.prompt`: what to tell the person when it fires, and what the answer needs to know. Write that as plain facts. That turn can't look in Team memory, so it would doubt a fact that says "as recorded in Team memory".

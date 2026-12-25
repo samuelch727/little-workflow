@@ -877,6 +877,19 @@ test("Automatic without tool flags preserves a configured list and never default
   expect(calls()).toEqual([["GET", settings], ["POST", create], ["GET", settings]]);
 });
 
+test("Automatic is a mode without an approval request for an agent whose code changes in its folder", async () => {
+  const folder = { eligible: true, folder: true, configured: { mode: "propose" }, effective: { mode: "propose" }, canChange: true, canWiden: true };
+  const set = { configured: { mode: "automatic" }, effective: { mode: "automatic" } };
+  fetchMock.mockResolvedValueOnce(Response.json(folder)).mockResolvedValueOnce(Response.json(set));
+  await main(automatic);
+  expect(calls()).toEqual([["GET", settings], ["PUT", settings]]);
+  expect(envelope(1)).toEqual({ mode: "automatic" });
+  expect(JSON.parse(output)).toEqual(set);
+  fetchMock.mockImplementation(async () => Response.json(folder));
+  await expect(main([...automatic, "--tool", "lookup"])).rejects.toThrow("takes only a mode");
+  await expect(main(["api", "--approve", "PUT", rollout, JSON.stringify({ operation })])).rejects.toThrow("--mode automatic");
+});
+
 test("a successful proposal approval can return a proposal that is still evaluating", async () => {
   const result = { status: "approved", results: [{ index: 0, status: 200, json: { proposal: { id: proposal, status: "evaluating" } } }] };
   fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json(result));

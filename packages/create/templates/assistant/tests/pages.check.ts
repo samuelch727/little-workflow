@@ -267,6 +267,40 @@ test("a page opened in the middle of an answer shows the rest of it, and the ans
   assert(cutOff(later.state.opened["topic-late"]!.chat.messages), "LittleDB has no more of it, so the page offers to ask again");
 });
 
+test("a message sent while the page still loads is answered, and nothing calls it cut off", async t => {
+  connect(t);
+  const asked: string[] = [];
+  let nothingGoesOn: () => void = () => {}, reply: ReadableStreamDefaultController<string> | undefined;
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit = {}) => {
+    const url = new URL(input, site);
+    if (url.origin === site) return call(init.method ?? "GET", url.pathname, { cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.pathname.endsWith("/triggers")) return Response.json({ enabled: true, triggers: [], nextCursor: null });
+    if (url.pathname.endsWith("/chats")) return Response.json({ chats: [], cursor: null });
+    if (url.pathname.endsWith("/stream")) {
+      asked.push("does an answer go on?");
+      return new Promise<Response>(resolve => { nothingGoesOn = () => resolve(new Response(null, { status: 204 })); });
+    }
+    if (!url.pathname.endsWith("/chat")) return new Response(null, { status: 404 });
+    asked.push("the message");
+    return new Response(new ReadableStream<string>({ start: controller => { reply = controller; } }).pipeThrough(new TextEncoderStream()));
+  });
+  const page = await open(una, { kind: "deployed", url: "https://agents.example/c/lc_test", feedback: false });
+  await page.show("topic-early");
+  await until(() => asked.length);
+  const said = page.say("topic-early", "Who is away?");
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(asked, ["does an answer go on?"], "LittleDB would take the new answer for the earlier one");
+  assert.deepEqual(page.state.working, ["topic-early"], "it says at once that the assistant works on it");
+  nothingGoesOn();
+  await until(() => reply);
+  assert.deepEqual(asked, ["does an answer go on?", "the message"]);
+  assert.deepEqual(page.state.working, ["topic-early"]);
+  for (const chunk of [{ type: "start", messageId: "a" }, { type: "start-step" }, { type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "Only Lea." }, { type: "text-end", id: "t" }, { type: "finish-step" }, { type: "finish" }]) reply!.enqueue(`data: ${JSON.stringify(chunk)}\n\n`);
+  reply!.close();
+  assert.deepEqual(words(await said), ["Who is away?", "Only Lea."]);
+  assert.deepEqual(page.state.working, []);
+});
+
 test("an answer is cut off unless it ends with words", () => {
   const ends = (...parts: object[]) => cutOff([{ id: "q", role: "user", parts: [] }, { id: "a", role: "assistant", parts }] as never);
   const looked = { type: "tool-staff_directory", toolCallId: "look", state: "output-available", input: {}, output: {} };
@@ -313,11 +347,11 @@ test("a deployed assistant's notes come from LittleDB, with the name of the pers
     "GET /v1/memory/spaces/l_all/files": { files: [file("checked", "Checked", { kind: "tidy", by: null, note: "A later chat says 10:00." })] },
     "DELETE /v1/memory/files/own": { ok: true },
   };
-  let allowed = true;
+  let allowed = true, who = me;
   t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit = {}) => {
     const url = new URL(input);
     asked.push(`${init.method ?? "GET"} ${url.pathname}${url.search}`);
-    assert.equal(new Headers(init.headers).get("x-littledb-by"), me.id);
+    assert.equal(new Headers(init.headers).get("x-littledb-by"), who.id);
     if (!allowed) return Response.json({ error: { code: "forbidden", message: "This key cannot open memory." } }, { status: 403 });
     return Response.json(answers[`${init.method ?? "GET"} ${url.pathname}`]!);
   });
@@ -328,6 +362,11 @@ test("a deployed assistant's notes come from LittleDB, with the name of the pers
   assert.deepEqual(company.notes.map(({ corrected, why }) => [corrected, why]), [[true, "A later chat says 10:00."]]);
   assert.deepEqual(choices, ["Office"], "a member does not hear about other teams' notes");
   assert(asked.some(each => each.startsWith("GET /v1/memory/people/notes") && each.includes(`user=${me.id}`)));
+  assert(!asked.includes("GET /v1/memory/spaces/l_team"), "nor does the app ask for them");
+  who = (await personFrom(new Headers({ cookie: ada })))!;
+  assert.deepEqual((await memoryPage(who))!.choices, ["Field", "Office"], "an admin can pick another team");
+  assert.equal(asked.filter(each => each === "GET /v1/memory/layers").length, 1, "the next page does not wait for the layers again");
+  who = me;
   assert.equal(await forget(una, yours.owner, "by-tao"), 404, "a note that is not in these notes");
   assert.equal(await forget(una, yours.owner, "own"), 200);
   assert.equal(asked.at(-1), `DELETE /v1/memory/files/own?user=${me.id}`);

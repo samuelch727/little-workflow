@@ -1060,6 +1060,18 @@ test("agents code-editing stops after GET for ineligible agents, incomplete stat
   expect(requests.map(r => r.method)).toEqual(Array(7).fill("GET"));
 });
 
+test("agents code-editing sends only the mode for an agent whose code changes in its folder", async () => {
+  let state = { eligible: true, folder: true, configured: { mode: "off" }, effective: { mode: "off" }, canChange: true, canWiden: true };
+  const { requests } = await service((_path, _body, method) => method === "GET" ? { body: state }
+    : { status: 403, body: { error: { code: "owner_required", message: "Denied." } } });
+  const run = (...args: string[]) => main(["agents", "code-editing", "support", "--mode", ...args]);
+  await expect(run("propose")).rejects.toThrow(/project owner must sign in/i);
+  await expect(run("propose", "--surface", "tool")).rejects.toThrow("takes only a mode");
+  state = { ...state, canChange: false };
+  await expect(run("off")).rejects.toThrow("settings access");
+  expect(requests.map(({ method, body }) => [method, body])).toEqual([["GET", undefined], ["PUT", { mode: "propose" }], ["GET", undefined], ["GET", undefined]]);
+});
+
 test("agents code-editing reports promotion, rollout and owner refusals without retrying a write", async () => {
   const cases = [
     { status: 409, code: "conflict", message: "The managed installation changed.", expected: /promotion.*run the command again/i },
@@ -3038,6 +3050,16 @@ Refused:
   POST api.weather.example (once, last 2026-12-23 06:40): A test with safe tools can't send POST.
 A host that gets a secret: export const network = { hosts: [{ host: "api.example.com", auth: { bearer: "SECRET_NAME" } }] };
 `);
+  Object.assign(network, { deployment: { id: "dep_fixture", number: 4, branch: "main" }, restricted: false, withheld: [], refused: network.refused.slice(1) });
+  await main(["network", "support"]);
+  expect(printed().split("support v4 on main: ")[1]).toContain(`
+Refused to code that LittleDB changed:
+  POST api.weather.example (once, last 2026-12-23 06:40): A test with safe tools can't send POST.
+`);
+  expect(printed()).not.toContain("--restricted\n");
+  network.refused = [];
+  await main(["network", "support"]);
+  expect(printed()).toMatch(/To see what the code needs, deploy it to a branch: .* --restricted\n$/);
   await expect(main(["network"])).rejects.toThrow("Usage: littledb network <agent>");
   await expect(main(["deploy", home, "--restricted=no"])).rejects.toThrow("--restricted takes no value.");
 });
@@ -3555,7 +3577,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.21 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.22 status support",
   );
 });
 

@@ -117,6 +117,34 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.22] - 2026-12-25
+
+### LittleDB CLI
+
+- `littledb lab list | show | set | remove | on | off <agent>` reads and changes
+  the scripts and notes that LittleDB's reviews of an agent keep for its next
+  review. The agent never reads them.
+- `littledb cases list | add | dismiss <agent> <run>` lists runs worth adding as
+  test cases. `add` gives the right answer and makes the run a test case,
+  `dismiss` says that it is none.
+- `littledb agents code-editing <agent> --mode off|propose|automatic` sets Code
+  changes for an agent whose code LittleDB changes in its folder.
+- `littledb network <agent>` also shows what LittleDB's changes to the agent's
+  code asked for and didn't get.
+- These need a LittleDB with them. An older one answers "not found".
+
+### Little Stack Create
+
+- The assistant template is ready. Its README tells what a whole run on LittleDB
+  looked like: practice, review, experiment and the new version.
+- The assistant template tells the assistant the browser's time zone, so
+  "tomorrow at 9" means 9 where the person is. Before, it meant 9:00 UTC. When a
+  watch breaks, the assistant now says what it was watching and why it stopped.
+- The assistant template no longer says that an answer was cut off when you send
+  a message while its page still loads. A practice run that breaks off prints
+  the command that goes on with it.
+- The READMEs of the starter templates install the packages in the first command.
+
 ## [0.2.0-alpha.21] - 2026-12-25
 
 ### LittleDB client

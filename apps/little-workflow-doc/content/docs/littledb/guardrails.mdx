@@ -7,9 +7,10 @@ description: Guardrails limit what LittleDB may change when it improves your age
   LittleDB needs an account; the server is not open source. Little Harness and Little Workflow work without it.
 </Callout>
 
-LittleDB's loop proposes changes to your agent (its prompt, its model, a
-workflow's steps), tests them, and can put them live. You decide how much of
-that happens without you, and what it may never change.
+LittleDB's loop proposes changes to your agent (its prompt, its settings, its
+code, a workflow's steps), tests them, and can put them live. You decide how much
+of that happens without you, and what it may never change. See
+[what LittleDB can change](/docs/littledb/reviews).
 
 ## What goes live on its own
 
@@ -49,9 +50,10 @@ holds nothing.
 "Refunds under $20 are automatic; over $20 need a person" is two rules, and
 each belongs in a different place.
 
-**At run time, in your tool.** The loop changes prompts, models and workflow
-steps. It never changes your tool code, so a check there holds whatever any
-version of the prompt says:
+**At run time, in your tool.** A check in your tool code holds whatever any
+version of the prompt says. LittleDB changes your code only when an owner turns on
+[code changes](/docs/littledb/reviews#code). If you do, lock the tool's file too, or
+keep the check in your own service, where no agent code can reach it:
 
 ```ts
 import { harnessToolContext } from "@little-stack/harness";

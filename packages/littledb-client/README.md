@@ -772,6 +772,7 @@ Commands retain the agent tool's arguments:
 - `status <agent>` shows the production code deployment, the LittleDB prompt version live on production, any running trial, and the agent's branches and schedules.
 - `versions <agent> [--branch name]` lists code deployments and recent LittleDB versions in separate sections. `--branch` filters code deployments only. The LittleDB list marks the production live and trial versions. Both commands use LittleDB read access for prompt versions and show `none yet` for an unregistered subject or empty history. An agents-only key shows code deployments and a short availability message.
 - `agents code-editing <agent> [--project <slug>]` reads reviewer code-editing settings for the agent and prints JSON. It uses a LittleDB control API key with project read access.
+- `agents code-editing <agent> --mode off|propose|automatic` is all there is to set when LittleDB changes the code in the agent's folder (the settings say `"folder": true`). With `propose` a person allows each code change before any user gets it. With `automatic` the improvement policy decides, as for every other change. Only an owner can widen it, and a deploy keeps it. The rest of this list is for agents that declare `managed.snapshot`.
 - `agents code-editing <agent> --mode off|propose [--surface <id>]... [--tool <name>]... [--all-callable-tools] [--project <slug>]` sets Code changes for the current deployment and prints configured and effective JSON. Use an owner's terminal sign-in to enable Propose or add options. Admins can narrow or turn it off. Automatic requires password confirmation in the browser.
   For example, `littledb agents code-editing support --mode propose --surface tool --tool lookup` replaces both lists. Repeat a flag to select multiple items. Omitted lists keep their configured values in Propose. Use `--all-callable-tools` in place of `--tool` to select every callable tool. Off clears both lists and takes no list flags. Promotion resets the setting to Off. If the deployment changes during a write, review it and run the command again.
 - `promote <agent> <branch|vN> [--to branch]`, `rollback <agent> [--branch name] [--to vN]`, `production <agent> <branch>`, `branch delete <agent> <branch>`, `url <agent> [--branch name]`.
@@ -825,6 +826,14 @@ Run `littledb login` first. Project commands use the saved LittleDB origin and t
 | `littledb access show desk` | List what code that LittleDB changed in the agent may use beyond your own code, and what proposals wait for. |
 | `littledb access allow desk --proposal <id>` | Allow the sites, servers or machine that a proposal's code asks for. Its tests start then. Allow something in advance with `--access '[{"kind":"site","host":"api.example.com","auth":{"bearer":"API_KEY"}}]'`. Requires project `write` access. |
 | `littledb access remove desk <access-id>` | Take it back. Access that a live version, a trial or a test uses is refused. |
+| `littledb lab list desk` | List the scripts and notes that LittleDB's reviews of an agent keep for its next review. |
+| `littledb lab show desk <file>` | Print one of them. |
+| `littledb lab set desk <file> @notes.md` | Write or correct one. The next review reads it, the agent never does. |
+| `littledb lab remove desk <file>` | Delete one. |
+| `littledb lab off desk` | Reviews of this agent start without the files and keep nothing, until `lab on`. |
+| `littledb cases list desk` | List runs worth adding as test cases, such as a wrong answer with the right one that a review suggests. |
+| `littledb cases add desk <run> "<answer>"` | Make one a test case with the right answer. It joins the newest dataset of the agent, or `--dataset <id>`. |
+| `littledb cases dismiss desk <run>` | Say that it is no test case. It isn't suggested again. |
 | `littledb triggers [--failing] [--project <slug>] [--json]` | List every production schedule and trigger in the project, or only the failing ones. Needs a terminal sign-in. |
 | `littledb datasets import <file> [--name <dataset>] [--input <column>] [--expected <column>] [--tags <column>] [--project <slug>]` | Create a dataset from a CSV or JSONL file. Columns are guessed when you leave the options out. Running the same import again adds nothing twice. Works with a terminal sign-in, a project key with `write` or a management key with `manage`. |
 | `littledb datasets export <datasetId> [--format jsonl\|csv] [--out <path>] [--project <slug>]` | Save every test case, archived ones too. An existing file is never overwritten. |

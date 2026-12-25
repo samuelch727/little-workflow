@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.21` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.22` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -953,6 +953,7 @@ npx @little-stack/littledb@alpha url support --branch dev
 | --- | --- |
 | `agents` | Lists agents in your project with their production branches and URLs. |
 | `agents code-editing <agent> [--project <slug>]` | Reads reviewer code-editing settings and prints JSON. |
+| `agents code-editing <agent> --mode off\|propose\|automatic` | Sets [Code changes](/docs/littledb/reviews#code) for an agent whose settings say `"folder": true`. It takes nothing else. |
 | `agents code-editing <agent> --mode off\|propose [--surface <id>]... [--tool <name>]... [--all-callable-tools] [--project <slug>]` | Sets Code changes for the current deployment and prints the configured and effective settings. |
 | `status <agent>` | Shows the production code deployment, the LittleDB prompt version live on production, any running trial, user mode, origins, schedules, and branches. |
 | `versions <agent> [--branch <branch>]` | Lists code deployments and the branches serving them, followed by recent LittleDB versions with production live and trial markers. `--branch` filters code deployments only. |
@@ -979,6 +980,15 @@ support
 ```
 
 ### Set Code changes for a managed agent
+
+An agent whose settings say `"folder": true` takes only a mode. An owner's terminal
+sign-in can set each of the three, and a deploy keeps it:
+
+```bash
+npx @little-stack/littledb@alpha agents code-editing support --mode propose
+```
+
+The rest of this section is for an agent that declares `managed.snapshot`.
 
 Use a terminal sign-in approved through `littledb login`. A current owner can
 turn on Propose or add surfaces and tools. An admin can narrow the setting or
@@ -1244,6 +1254,32 @@ littledb guardrails list --subject harness:desk
 Name a file, a folder by its trailing slash or one setting after `#`. A path that doesn't exist yet is allowed. Then nothing automatic can create it. Omit `--subject` to lock it for every agent of the project. Locking needs project write permission.
 
 `guardrails unlock` loosens a rule, so a signed-in owner approves it in the browser. It takes the exact path that was locked. If the rule holds other parts too, they stay locked.
+
+### See what reviews keep and suggest
+
+A review can keep scripts and notes for the next review of the same agent. Read and correct them, or switch them off:
+
+```bash
+npx @little-stack/littledb@alpha lab list desk
+npx @little-stack/littledb@alpha lab show desk notes/tried.md
+npx @little-stack/littledb@alpha lab set desk notes/tried.md @tried.md
+npx @little-stack/littledb@alpha lab remove desk notes/tried.md
+npx @little-stack/littledb@alpha lab off desk
+```
+
+The agent never reads these files. While they are off, reviews start without them and save nothing.
+
+A review also suggests runs with a wrong answer as test cases, each with the answer it should have had. Nothing is tested against one until you give the right answer:
+
+```bash
+npx @little-stack/littledb@alpha cases list desk
+npx @little-stack/littledb@alpha cases add desk "$TRACE_ID" "Your second parcel comes on Sunday."
+npx @little-stack/littledb@alpha cases dismiss desk "$TRACE_ID"
+```
+
+`cases add` puts the case in the newest dataset of the agent. Choose another one with `--dataset <id>`. If a code check already failed the run, LittleDB adds the case by itself, because the check judges every new answer.
+
+These commands need a terminal sign-in with project write permission. The two `list` commands and `lab show` need read permission.
 
 ### Inspect an installation or change agent content
 

@@ -1,0 +1,110 @@
+---
+title: What LittleDB can change
+description: LittleDB's reviewer reads your agent's runs and edits a copy of the agent, from its prompt to its code. Every change is tested before users see it, and you decide what stays out of reach. LittleDB account required.
+---
+
+<Callout title="LittleDB account required" type="info">
+  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+</Callout>
+
+A **review** looks at what your agent did and what people said about it, finds
+the cause that matters most, and fixes it in a private copy of the agent. The
+fix becomes a **proposal**. It goes live only when it passes your project's
+[gates](/docs/littledb/guardrails#what-goes-live-on-its-own).
+
+## What a review edits
+
+The reviewer sees one agent as a folder and edits its files, as a developer would:
+
+| In the folder | What it can change |
+| --- | --- |
+| `agent/prompt.md` | The instructions |
+| `agent/settings.json` | The model, its effort, when long chats are compressed, how long a reply may be, how files reach the model and when a long run is checked |
+| `agent/agents/progress-check.md` | How the checker judges whether a long run still makes progress |
+| `agent/skills/` | The agent's skills. It can write one, split one, or take one from your organization's library |
+| `agent/files/` | Text files that the agent reads |
+| `agent/source/` | The agent's own code, when you [allow code changes](#code) |
+
+One proposal can change several of them, for example a setting and the sentence in
+the prompt that goes with it. They go live together and go back together.
+
+## What it can never change
+
+Evals and judges, sealed test cases, gates and approval rules, spending caps, your limits
+on steps and time, secrets, and new access to sites or servers. When the right fix
+needs one of them, the review files an issue that says what you would have to do.
+
+To keep something else as it is, lock it. The reviewer can still read it:
+
+```bash
+npx @little-stack/littledb@alpha guardrails lock agent/settings.json#model --subject harness:support
+npx @little-stack/littledb@alpha guardrails lock agent/source/tools/refund.ts --subject harness:support
+```
+
+See [locks](/docs/littledb/cli#lock-what-littledb-must-not-change).
+
+## Code
+
+Until an owner turns on **Code changes** for an agent, a review reads its code and changes none of
+it. A fix that needs code then becomes an issue that names the file. Turn it on in the agent's
+**Settings**, or with the CLI:
+
+```bash
+npx @little-stack/littledb@alpha agents code-editing support --mode propose
+```
+
+| Mode | What happens to a change in the code |
+| --- | --- |
+| `off` | Reviews make none |
+| `propose` | It is tested, and then waits for you before any user gets it |
+| `automatic` | Your [approval rules](/docs/littledb/guardrails#what-goes-live-on-its-own) decide, as for any other change |
+
+A deploy keeps the mode.
+
+Code that LittleDB changed runs with less power than yours:
+
+- **It never holds a secret.** It sees a placeholder, and LittleDB puts the real key into the
+  request on its way to the site that the key belongs to.
+- **It reaches only what your own code declares** in the agent's `network`, `mcp` and `sandbox`.
+  Everything else is refused, and `littledb network support` shows what was asked for in vain.
+- **Each person has their own copy of it**, so it can't carry anything from one person to another.
+
+A fix that needs a new site, server or machine asks you once. The proposal names it, and its tests
+start when you allow it:
+
+```bash
+npx @little-stack/littledb@alpha access show support
+npx @little-stack/littledb@alpha access allow support --proposal <id>
+```
+
+LittleDB installs no packages. A fix that needs one becomes an issue for you.
+
+## From a proposal to your users
+
+1. **Tests.** The changed agent runs as a private version on your dataset, next to the live one.
+   Sealed cases count, and the reviewer never sees them.
+2. **A trial**, when your policy asks for one. A share of users gets the new version. When the
+   code changed, a person stays on the same side in all their chats.
+3. **Live.** LittleDB keeps watching and goes back when it gets worse. You can go back at any
+   time. Files, memory and chats stay.
+
+Only labels from people, answers checked by code and a live trial can approve a change. An AI judge's
+opinion alone can't.
+
+## When you deploy
+
+Your deploy always wins. If LittleDB changed code and you didn't touch the same files, its change
+stays live on top of your new code. If you did, your version goes live as it is and LittleDB offers
+its change again as a proposal. `littledb deploy` says which of the two happened.
+
+`littledb pull support` brings the changed files into your checkout, so you can commit them.
+`littledb deploy --exact` drops LittleDB's change.
+
+## What reviews leave behind
+
+- **Scripts and notes.** A review can keep them for the next review of the same agent. Read, correct
+  or delete them on the agent's **Improve** tab, or switch them off.
+- **Suggested test cases.** When a run went wrong, a review suggests it as a case with the answer it
+  should have had. It counts once you confirm or correct that answer on the dataset's **Suggested** tab.
+
+Both are in the [CLI](/docs/littledb/cli#see-what-reviews-keep-and-suggest) too.

@@ -21,6 +21,7 @@ You work with one person at the Pebble Bikes head office. You know them, you rem
 
 - When the person asks you to watch, remind or report later, read the watch-something skill and set a trigger. Say in one sentence what you will check and how often.
 - A turn that a trigger starts can't see everything you know now. It can read Personal memory but not Team memory, and it saves nothing. Write what else it needs into the trigger's prompt as plain facts, such as the stock level at which the team orders more.
+- When a check has failed, say in the person's words what you were watching, that it stopped, and why. Repair the check or remove it.
 - When you have no set_trigger tool, say that triggers are not on for this project yet. Don't promise to watch.
 
 ## Changing things
@@ -28,3 +29,6 @@ You work with one person at the Pebble Bikes head office. You know them, you rem
 - You can't change an order yourself. add_order_note shows the person the exact note, and it is saved only if they allow it. Say what they decided.
 - When add_order_note is missing, the person is not here. Write what you would add and ask them. Use the tool when they answer.
 `;
+
+/** Added for a person whose time zone is known. Without it, "tomorrow at 9" would mean 9:00 in UTC. */
+export const clockOf = (timeZone: string) => `This person's time zone is ${timeZone}. The times they give you are in it. Write yours in it too.`;

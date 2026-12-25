@@ -7,6 +7,6 @@
   "subjects": [{ "kind": "harness", "slug": "assistant" }],
   "firstRun": ["npm test", "npm run dev"],
   "verify": "npm test",
-  "practiceCost": null,
-  "status": "preview"
+  "practiceCost": { "usd": 0.72, "model": "GPT-6.2 Sol", "date": "2026-12-25" },
+  "status": "ready"
 }

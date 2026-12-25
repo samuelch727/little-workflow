@@ -91,3 +91,40 @@ test("shows explicit access setup when agent creation confirms private defaults"
   expect(write).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ agent }, null, 2));
   expect(hint).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`settings set demo --users anonymous --allowed-origins '["https://app.example"]'`));
 });
+
+test("lab reads and changes what the reviews of an agent keep", async () => {
+  const lab = { available: true, enabled: true, files: [] }, file = { text: "# Tried\n", digest: "d1" }, ok = { ok: true };
+  const { run, request, write, hint } = fixture(lab, file, file, ok, ok, { enabled: false }, new ApiError(404, "private diagnostic"));
+  await run("lab", "list", "desk");
+  await run("lab", "show", "desk", "notes/tried & done.md");
+  await run("lab", "show", "desk", "tried.md", "--json");
+  await run("lab", "set", "desk", "tried.md", "Shorter prompts.");
+  await run("lab", "remove", "desk", "tried.md");
+  await run("lab", "off", "desk");
+  await expect(run("lab", "remove", "desk", "gone.md")).rejects.toThrow("LittleDB returned HTTP 404. See the files with lab list.");
+  const path = "/subjects/harness%3Adesk/lab";
+  expect(request.mock.calls.map(([, ...call]) => call)).toEqual([
+    ["GET", path, undefined], ["GET", `${path}/file?path=notes%2Ftried+%26+done.md`, undefined], ["GET", `${path}/file?path=tried.md`, undefined],
+    ["PUT", `${path}/file`, { path: "tried.md", text: "Shorter prompts." }], ["DELETE", `${path}/file?path=tried.md`, undefined],
+    ["PATCH", path, { enabled: false }], ["DELETE", `${path}/file?path=gone.md`, undefined],
+  ]);
+  expect(write.mock.calls).toEqual([[JSON.stringify(lab, null, 2)], [file.text], [JSON.stringify(file, null, 2)]]);
+  expect(hint.mock.calls.flat().at(-1)).toBe("Reviews of desk keep nothing from now on. The files stay until you delete them.");
+  for (const wrong of [["set", "desk", "tried.md"], ["list"], ["list", "harness:desk"]]) await expect(run("lab", ...wrong)).rejects.toThrow(/Usage|Name an agent/);
+});
+
+test("cases lists the runs that wait for a right answer, and adds or dismisses one", async () => {
+  const waiting = { datasetId: "dst_1", suggestions: [{ traceId: "tr_1", reason: "review", expected: "On Sunday." }] };
+  const { run, request, write, hint } = fixture(waiting, waiting, { split: "dev", filesNotKept: 0 }, { split: null, filesNotKept: 0 }, { datasetId: null, suggestions: [] });
+  await run("cases", "list", "desk");
+  await run("cases", "add", "desk", "tr_1", "On Sunday, in a second parcel.");
+  await run("cases", "dismiss", "desk", "tr_2", "--dataset", "dst_2");
+  await expect(run("cases", "dismiss", "desk", "tr_3")).rejects.toThrow("Name the dataset that this one goes to with --dataset.");
+  const listed = ["GET", "/subjects/harness%3Adesk/suggested-cases", undefined];
+  expect(request.mock.calls.map(([, ...call]) => call)).toEqual([
+    listed, listed, ["POST", "/datasets/dst_1/suggestions/tr_1", { expected: "On Sunday, in a second parcel." }],
+    ["POST", "/datasets/dst_2/suggestions/tr_2", { dismiss: true }], listed,
+  ]);
+  expect(write.mock.calls).toEqual([[JSON.stringify(waiting, null, 2)]]);
+  expect(hint.mock.calls.flat()).toEqual(["tr_1 is a dev test case now.", "tr_2 is no test case, and it isn't suggested again."]);
+});

@@ -22,6 +22,15 @@ const commands = {
   "access show": ["<agent>", []],
   "access allow": ["<agent> (--proposal <id> | --access <json|@file|->)", ["proposal", "access"]],
   "access remove": ["<agent> <access-id>", []],
+  "lab list": ["<agent>", []],
+  "lab show": ["<agent> <file>", []],
+  "lab set": ["<agent> <file> <text|@file|->", []],
+  "lab remove": ["<agent> <file>", []],
+  "lab on": ["<agent>", []],
+  "lab off": ["<agent>", []],
+  "cases list": ["<agent>", []],
+  "cases add": ["<agent> <run> <answer|@file|-> [--dataset <id>]", ["dataset"]],
+  "cases dismiss": ["<agent> <run> [--dataset <id>]", ["dataset"]],
   "installations show": ["<subject>", []],
   "installations revoke": ["<subject> <installation-id>", []],
   "traces flag": ["<trace-id> --span <id> --comment <text> [--expected <text>] [--selection <json>]", ["span", "comment", "expected", "selection"]],
@@ -84,6 +93,16 @@ function segment(value: string) {
   return encodeURIComponent(value);
 }
 
+function agentPath(agent: string) {
+  if (!NAME_PATTERN.test(agent)) throw new CliError("Name an agent of this project.");
+  return `/subjects/harness%3A${agent}`;
+}
+
+/** What the reviews of an agent keep for each other, or one file of it. */
+function labPath(agent: string, file?: string) {
+  return `${agentPath(agent)}/lab${file === undefined ? "" : `/file?${new URLSearchParams({ path: file })}`}`;
+}
+
 function options(name: Command, argv: string[]) {
   const help = commandHint(usage(name));
   const invalid = () => new CliError(`Usage: ${help}`);
@@ -102,19 +121,20 @@ function options(name: Command, argv: string[]) {
     flags[key] = value[0];
   }
   const args = parsed.positionals;
-  const count = ["queue", "reviews coverage", "reviews traces", "guardrails list"].includes(name) ? 0 : name === "installations revoke" || name === "access remove" ? 2 : 1;
+  const count = ["queue", "reviews coverage", "reviews traces", "guardrails list"].includes(name) ? 0 : ["lab set", "cases add"].includes(name) ? 3
+    : ["installations revoke", "access remove", "lab show", "lab remove", "cases dismiss"].includes(name) ? 2 : 1;
   if (args.length !== count || args.some(arg => !arg.trim())) throw invalid();
   const required = (key: string) => {
     if (!flags[key]) throw invalid();
     return flags[key];
   };
-  return { args, flags, required, invalid };
+  return { args, flags, required, invalid, asJson: parsed.values.json === true };
 }
 
 export async function runImprovement(name: Command, argv: string[], request: Request, write: Output, hint: Output) {
   const parsed = options(name, argv.slice(name.split(" ").length));
   if ("help" in parsed) return write(parsed.help!);
-  const { args, flags, required, invalid } = parsed;
+  const { args, flags, required, invalid, asJson } = parsed;
   const first = args[0]!;
   const send = async (method: string, path: string, body?: unknown, notFound = "") => {
     try {
@@ -209,6 +229,35 @@ export async function runImprovement(name: Command, argv: string[], request: Req
     }
     case "access remove": return show(checked(z.object({ ok: z.literal(true) }),
       await send("DELETE", `/agents/${segment(first)}/access/${segment(args[1]!)}`)));
+    case "lab list": return show(await get(labPath(first), " Check the agent name and project."));
+    case "lab show": {
+      const file = checked(z.object({ text: z.string(), digest: nonempty }), await get(labPath(first, args[1]), " See the files with lab list."));
+      return asJson ? show(file) : write(file.text);
+    }
+    case "lab set": {
+      await send("PUT", `${labPath(first)}/file`, { path: args[1], text: await readTextArgument(args[2]!) }, " Check the agent name and project.");
+      return hint(`Saved ${args[1]}. The next review of ${first} reads it.`);
+    }
+    case "lab remove":
+      await send("DELETE", labPath(first, args[1]), undefined, " See the files with lab list.");
+      return hint(`Deleted ${args[1]}.`);
+    case "lab on":
+    case "lab off": {
+      const enabled = name === "lab on";
+      await send("PATCH", labPath(first), { enabled }, " Check the agent name and project.");
+      return hint(enabled ? `Reviews of ${first} keep files for each other.` : `Reviews of ${first} keep nothing from now on. The files stay until you delete them.`);
+    }
+    case "cases list": return show(await get(`${agentPath(first)}/suggested-cases`, " Check the agent name and project."));
+    case "cases add":
+    case "cases dismiss": {
+      const run = args[1]!, answer = name === "cases add" ? { expected: await readTextArgument(args[2]!) } : { dismiss: true };
+      const dataset = flags.dataset ?? checked(z.object({ datasetId: nonempty.nullable() }),
+        await get(`${agentPath(first)}/suggested-cases`, " Check the agent name and project.")).datasetId;
+      if (!dataset) throw new CliError(`${first} has no test cases yet. Name the dataset that this one goes to with --dataset.`);
+      const { split } = checked(z.object({ split: z.enum(["dev", "holdout"]).nullable() }),
+        await send("POST", `/datasets/${segment(dataset)}/suggestions/${segment(run)}`, answer, " See the runs with cases list."));
+      return hint(split ? `${run} is a ${split} test case now.` : `${run} is no test case, and it isn't suggested again.`);
+    }
     case "installations show": {
       const installation = z.object({ installationId: nonempty, hash: nonempty, config: z.record(z.string(), z.unknown()) });
       return show(checked(z.object({ installation: installation.nullable() }), await get(`/subjects/${segment(first)}/installation`)));

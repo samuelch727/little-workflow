@@ -21,8 +21,10 @@ if (db.offline) {
   if (!url || !userSecret || !authorizedTestUrl) {
     throw new Error("Set NEXT_PUBLIC_AGENT_URL and LITTLEDB_USER_SECRET, and put the same address in LITTLEDB_PRACTICE_URL to allow practice there.");
   }
+  const runId = process.argv[2] ?? new Date().toISOString();
+  console.log(`If this run breaks off, go on with: npm run practice -- ${runId}`);
   await runPractice({
-    db, scenarios, send: managedAgentSender({
+    db, scenarios, runId, send: managedAgentSender({
       url, authorizedTestUrl, userSecret,
       facts: ({ messages }) => ({ numbers: numbersIn(textOf(messages.at(-1)?.parts ?? [])) }),
     }),

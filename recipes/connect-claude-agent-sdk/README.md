@@ -1,7 +1,7 @@
 # Connect a Claude Agent SDK agent to LittleDB
 
 Use Node 24.2 or later. This recipe pins Claude Agent SDK `@anthropic-ai/claude-agent-sdk@0.3.353`, `zod@4.6.7`,
-and `@little-stack/littledb@0.2.0-alpha.21`.
+and `@little-stack/littledb@0.2.0-alpha.22`.
 
 ```sh
 npm install --ignore-scripts --no-audit --no-fund

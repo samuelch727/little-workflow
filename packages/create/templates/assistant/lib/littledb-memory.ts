@@ -2,13 +2,24 @@ import { littleDBFromEnv, type MemoryManager, type MemoryNote } from "@little-st
 import { noteFrom, type Note, type Notebook } from "./notes.ts";
 import type { Person } from "./people.ts";
 
+/** Every page needs the layers before it can ask for their notes. They hardly ever change, so the app asks for them once a minute. */
+let known: { layers: ReturnType<MemoryManager["layers"]>; until: number } | undefined;
+
+function layersOf(memory: MemoryManager) {
+  if (!known || Date.now() > known.until) {
+    const layers = memory.layers();
+    known = { layers, until: Date.now() + 60_000 };
+    layers.catch(() => { known = undefined; });
+  }
+  return known.layers;
+}
+
 /** The deployed assistant's notes. LittleDB keeps a record of who opened them and took one out, so every call names the person. */
 export function littleDBMemory({ id, name }: Person): Notebook {
   const memory = littleDBFromEnv().memory.manage({ by: { id, name } });
-  let layers: ReturnType<MemoryManager["layers"]> | undefined;
   /** A team's layers have the key `team`, and the company's have none. See the Memory section of the README. */
   const sharedLayers = async (kind: "team" | "company") =>
-    (await (layers ??= memory.layers())).filter(({ personal, keys }) => !personal && keys.join() === (kind === "team" ? "team" : ""));
+    (await layersOf(memory)).filter(({ personal, keys }) => !personal && keys.join() === (kind === "team" ? "team" : ""));
   return {
     async notes(owner) {
       if (owner.kind === "person") return (await memory.personNotes({ user: owner.id })).flatMap(({ notes }) => notes.map(noteOf));

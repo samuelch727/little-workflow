@@ -23,6 +23,23 @@ writing a trusted score source or expert role into an untrusted request.
 A trace preview, missing content or a judge's guess cannot establish what
 omitted text said. Keep unapproved corrections as feedback or draft examples.
 
+## What a review can change
+
+A review edits a private copy of the agent's folder: the prompt, the settings
+(model, effort, when long chats are compressed, reply length), skills, files
+and, when an owner allowed it, the code under `agent/source/`. It never changes
+evals, sealed cases, gates, spending caps, step or time limits, secrets or access
+to new sites. A fix that needs one of these becomes an issue for the developer.
+
+- Code changes start as `off`. Read them with `littledb agents code-editing <agent>`.
+  Only the user decides to widen them: ask before you run it with
+  `--mode propose` or `--mode automatic`.
+- `littledb guardrails lock <path> --subject harness:<agent>` keeps a file or a
+  setting (`agent/settings.json#model`) as it is.
+- After LittleDB changed code, `littledb pull <agent>` brings the files into the
+  checkout. Pull before you edit the same files: a deploy that touches them wins,
+  and LittleDB's change comes back as a proposal.
+
 ## Checks from files
 
 Use `littledb checks apply <folder>` for additive evaluator and dataset imports.

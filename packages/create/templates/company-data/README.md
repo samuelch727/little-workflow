@@ -9,7 +9,7 @@ same streamed query result.
 Use Node.js 22 or newer.
 
 ```sh
-npm create @little-stack@alpha my-assistant -- --template company-data
+npm create @little-stack@alpha my-assistant -- --template company-data --install
 cd my-assistant
 npm test
 npm run dev

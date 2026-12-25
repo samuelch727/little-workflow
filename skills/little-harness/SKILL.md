@@ -5,7 +5,7 @@ description: "Use when working with the little-harness package: createHarness, s
 
 # Little Harness
 
-This release: `@little-stack/harness@0.2.0-alpha.21`.
+This release: `@little-stack/harness@0.2.0-alpha.22`.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/harness/skills/little-harness/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-harness/`; the package copy is made when the package is packed.
 

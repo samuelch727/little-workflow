@@ -35,6 +35,19 @@ const commands = new Map(dispatch.caseBlock.clauses
   .filter((node) => ts.isCaseClause(node) && ts.isStringLiteral(node.expression))
   .map((node) => [node.expression.text, node]));
 
+// Commands of two words, such as `guardrails lock`, with the flags they take: the table in improvement.ts.
+const improvement = ts.createSourceFile('improvement.ts',
+  await readFile(join(sourceDir, 'improvement.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+const table = improvement.statements.filter(ts.isVariableStatement).flatMap((node) => [...node.declarationList.declarations])
+  .find((decl) => decl.name.getText() === 'commands')?.initializer;
+if (!table || !ts.isAsExpression(table) || !ts.isObjectLiteralExpression(table.expression)) {
+  throw new Error('The command table in improvement.ts changed; update the source reader.');
+}
+const pairs = new Map(table.expression.properties.filter((node) => ts.isPropertyAssignment(node) && ts.isStringLiteral(node.name))
+  .map((node) => [node.name.text, node.initializer.elements[1]])
+  .filter(([, flags]) => ts.isArrayLiteralExpression(flags))
+  .map(([name, flags]) => [name, new Set([...flags.elements.map((flag) => flag.text), 'project', 'json'])]));
+
 function value(node, env) {
   if (!node) return undefined;
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node)) {
@@ -255,6 +268,14 @@ export function checkBash(script) {
       } else positional.push(arg);
     }
     const [command = 'help', ...args] = positional;
+    const pair = pairs.get(`${command} ${args[0]}`);
+    if (pair) {
+      for (const name of used) if (!pair.has(name) && !globals.has(name)) {
+        throw new Error(`${command} ${args[0]} does not use --${name}. Source flags: ${[...pair].sort().join(', ')}.`);
+      }
+      checked++;
+      continue;
+    }
     const clause = commands.get(command);
     if (!clause) throw new Error(`Unknown command ${command}.`);
     const env = new Map([['flags', flags], ['args', args], ['legacy', false]]);

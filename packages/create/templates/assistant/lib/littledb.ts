@@ -24,9 +24,10 @@ export function place(): Place {
 
 /**
  * Tells LittleDB who is talking. Role and team come from this app's database, never from the browser.
- * The assistant uses them to choose which memories this person can read and change.
+ * The assistant uses them to choose which memories this person can read and change. Their time zone comes
+ * from the browser, for "remind me at 9".
  */
-export async function userToken(person: Person) {
+export async function userToken(person: Person, timeZone?: string) {
   const agent = connection();
   if (!agent) return null;
   chatsOf(person); // Notices other team notes before a conversation starts on them.
@@ -35,6 +36,7 @@ export async function userToken(person: Person) {
     connection: agent.id,
     keys: { team: notesOf(person.team) },
     roles: memoryRoles(person.role),
+    params: { timeZone },
     name: person.name.replace(/\p{Cc}/gu, " ").slice(0, 200) || undefined,
     // Long enough for a slow answer. A blocked person's last token works until it ends.
     expiresInSeconds: 3600,

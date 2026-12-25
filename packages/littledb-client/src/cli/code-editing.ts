@@ -2,10 +2,11 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { NAME_PATTERN } from "../agents/protocol.js";
 import { CliError } from "./auth.js";
-import { requestApproval } from "./approvals.js";
+import { ModeOnlyAgent, requestApproval } from "./approvals.js";
 import { ApiError } from "./service-api.js";
 
 export const codeEditingUsage =
+  "agents code-editing <agent> [--mode off|propose|automatic] [--project <slug>]\n  " +
   "agents code-editing <agent> [--mode off|propose] [--surface <id>]... [--tool <name>]... [--all-callable-tools] [--project <slug>]\n  " +
   "agents code-editing <agent> --mode automatic [--tool <name>... | --all-callable-tools] [--reason <text>] [--no-wait] [--project <slug>]";
 type Request = (flags: Record<string, string>, method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -21,6 +22,13 @@ const currentSettings = z.object({
   }),
   canChange: z.boolean(),
 });
+
+/** An agent whose code LittleDB changes in its folder takes a mode and nothing else. */
+const folderSettings = z.object({ eligible: z.literal(true), folder: z.literal(true), canChange: z.boolean() });
+
+function requireChange(canChange: boolean) {
+  if (!canChange) throw new CliError("Use littledb login with project settings access. Only an owner can widen Code changes.");
+}
 
 export async function runCodeEditing(argv: string[], request: Request, out: (line: string) => void) {
   const usage = `Usage: littledb ${codeEditingUsage}`;
@@ -47,9 +55,17 @@ export async function runCodeEditing(argv: string[], request: Request, out: (lin
     seen.add(token.name);
   }
   const { mode, surface, tool, "all-callable-tools": all, verbose: _verbose, reason, "no-wait": noWait, ...flags } = values;
+  const path = `/subjects/${encodeURIComponent(`harness:${agent}`)}/code-editing`;
+  const setFolder = async (at: Record<string, string>) => {
+    if (surface || tool || all) throw new CliError("This agent takes only a mode. Its code can use what your own code declares, so leave out surfaces and tools.");
+    out(JSON.stringify(await request(at, "PUT", path, { mode }).catch(widening), null, 2));
+  };
   if (mode === "automatic") {
     if (surface || flags.url || flags["littledb-url"] || flags.key || (all && tool)) throw new CliError(usage);
-    return requestApproval({ project: flags.project, noWait, write: out }, [{ agent, tools: all ? "all" : tool }], reason);
+    return requestApproval({ project: flags.project, noWait, write: out }, [{ agent, tools: all ? "all" : tool }], reason).catch(error => {
+      if (!(error instanceof ModeOnlyAgent)) throw error;
+      return setFolder({ ...error.project !== undefined && { project: error.project } });
+    });
   }
   if (reason !== undefined || noWait) throw new CliError(usage);
   if (mode !== undefined && mode !== "off" && mode !== "propose") throw new CliError(usage);
@@ -59,14 +75,18 @@ export async function runCodeEditing(argv: string[], request: Request, out: (lin
     throw new CliError("Choose distinct surfaces and tools.");
   }
 
-  const path = `/subjects/${encodeURIComponent(`harness:${agent}`)}/code-editing`;
   const state = await request(flags, "GET", path);
   if (mode === undefined) return out(JSON.stringify(state, null, 2));
+  const folder = folderSettings.safeParse(state).data;
+  if (folder) {
+    requireChange(folder.canChange);
+    return setFolder(flags);
+  }
 
   const current = currentSettings.safeParse(state);
   if (!current.success) throw new CliError("Choose an eligible managed agent with current deployment settings.");
   const { installationId, deploymentSequence, configured, options, canChange } = current.data;
-  if (!canChange) throw new CliError("Use littledb login with project settings access. Only an owner can widen Code changes.");
+  requireChange(canChange);
   const surfaces = mode === "off" ? [] : surface ?? configured.surfaces;
   if (mode === "propose" && !surfaces.length) throw new CliError("Choose at least one --surface for Propose.");
   if (surface?.some(id => !options.surfaces.some(s => s.id === id && s.available))) {
@@ -75,18 +95,17 @@ export async function runCodeEditing(argv: string[], request: Request, out: (lin
   const callable = options.tools.filter(t => t.callable).map(t => t.name);
   if (tool?.some(name => !callable.includes(name))) throw new CliError("Choose only tools marked callable for this agent.");
   const callableTools = mode === "off" ? [] : all ? callable : tool ?? configured.callableTools;
-  try {
-    const result = await request(flags, "PUT", path, {
-      installationId, deploymentSequence, codeEditing: { mode, surfaces, callableTools },
-    });
-    out(JSON.stringify(result, null, 2));
-  } catch (error) {
-    if (error instanceof ApiError) {
-      if (error.apiCode === "owner_required") throw new CliError("A project owner must sign in to widen Code changes.");
-      if (error.status === 409 && !/rollout/i.test(error.message)) {
-        throw new CliError(`${error.message} A promotion may have changed the deployment. Check the current settings and run the command again.`);
-      }
+  out(JSON.stringify(await request(flags, "PUT", path, {
+    installationId, deploymentSequence, codeEditing: { mode, surfaces, callableTools },
+  }).catch(widening), null, 2));
+}
+
+function widening(error: unknown): never {
+  if (error instanceof ApiError) {
+    if (error.apiCode === "owner_required") throw new CliError("A project owner must sign in to widen Code changes.");
+    if (error.status === 409 && !/rollout/i.test(error.message)) {
+      throw new CliError(`${error.message} A promotion may have changed the deployment. Check the current settings and run the command again.`);
     }
-    throw error;
   }
+  throw error;
 }

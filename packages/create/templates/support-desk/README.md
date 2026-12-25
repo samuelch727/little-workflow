@@ -7,7 +7,7 @@ Try a fictional bike shop’s support agent. Look up orders, request an exchange
 Use Node 22.18 or later.
 
 ```sh
-npm create @little-stack@alpha my-desk -- --template support-desk
+npm create @little-stack@alpha my-desk -- --template support-desk --install
 cd my-desk
 npm test
 npm run dev

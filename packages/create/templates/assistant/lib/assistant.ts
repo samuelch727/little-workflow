@@ -71,7 +71,7 @@ export class Assistant {
   /** The person's token for LittleDB. Each message they send gets a new one. */
   #userToken() {
     if (!this.#token || Date.now() > this.#token.until) {
-      const value = send<{ token: string }>("POST", "/api/agent-token").then(({ token }) => token);
+      const value = send<{ token: string }>("POST", "/api/agent-token", { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).then(({ token }) => token);
       this.#token = { value, until: Date.now() + 300_000 };
       value.catch(() => { this.#token = undefined; });
     }
@@ -142,6 +142,8 @@ export class Assistant {
     const away = news > 0 ? answers.at(-news)?.id ?? answers[0]?.id : undefined;
     const transport = this.#agent.transport({ tools: { add_order_note: (_input, { toolCallId, signal }) => this.#ask(id, toolCallId, signal) } });
     let turns = 0;
+    // The person can send a message while the page still asks whether an earlier answer goes on.
+    let looking: Promise<unknown> | undefined, sending = false;
     const begins = () => {
       turns = this.#turns(id);
       this.#works(id, true);
@@ -149,21 +151,25 @@ export class Assistant {
     const chat = new Chat<UIMessage>({
       id, messages,
       transport: {
-        sendMessages: options => {
+        sendMessages: async options => {
+          sending = true;
           begins();
+          await looking;
           // So a new role or team counts from the next message.
           this.#token = undefined;
           return transport.sendMessages(options);
         },
         reconnectToStream: async options => {
           // The person asked for nothing here, so a call that fails is not theirs to see.
-          const stream = await transport.reconnectToStream(options).catch(() => null);
+          const answer = looking = transport.reconnectToStream(options).catch(() => null);
+          const stream = await answer;
           if (stream) begins();
-          else this.#works(id, false);
+          else if (!sending) this.#works(id, false);
           return stream;
         },
       },
       onFinish: ({ isAbort, isError }) => {
+        sending = false;
         this.#finished.add(id);
         this.#works(id, false);
         // The new count comes with the list, and the person can be gone before that.

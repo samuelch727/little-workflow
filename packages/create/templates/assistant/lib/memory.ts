@@ -44,7 +44,7 @@ async function remembered(person: Person, wanted?: string): Promise<Remembered |
   const shown = wanted && may(wanted) ? wanted : own;
   // A call to LittleDB can take a second, so these go out together.
   const [yours, team, company, others] = await Promise.all([
-    part({ kind: "person", id: person.id }), part({ kind: "team", id: shown }), part({ kind: "company" }), book.teams(),
+    part({ kind: "person", id: person.id }), part({ kind: "team", id: shown }), part({ kind: "company" }), person.role === "admin" ? book.teams() : [],
   ]);
   const choices = [...new Set([own, shown, ...teams.map(({ notes }) => notes), ...others])].filter(may).sort();
   return { yours, team, company, shown, choices, ...person.role === "admin" && { teams } };

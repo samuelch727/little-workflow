@@ -8,6 +8,13 @@ with `--run-project`, ask the developer to provide the observations themselves.
 Record missing cases as pending. Never invent an answer or execute a live tool
 to produce one.
 
+If `littledb-migration/parity.jsonl` already exists, ask the developer where
+it came from before you rely on it. With trust, rerun the old agent's keyless
+path and compare its answers with the file. Keep the file as the baseline when
+they match or the developer confirms it, and add cases only to cover what it
+misses. Write down whether its tool calls cover the full exchange or only the
+final turn.
+
 Write one JSON object per line in `littledb-migration/parity.jsonl`. Give each
 case a stable nonempty `id`, an `input` string or object with a `messages` array,
 and `expected.output` as the old assistant's answer. For multi-turn cases,

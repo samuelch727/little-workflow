@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { InMemoryFs } from "just-bash";
 import { compileHarnessFolder, compileHarnessWorkspace } from "../compiler.js";
+import { createTurnToolGate, safeToolGate } from "../tool-gate.js";
 import { virtualHost } from "../virtual-host/virtual-host.js";
 import { resolveSkills } from "../skills/skill.js";
 import { loadHarness } from "./load-harness.js";
@@ -39,6 +40,42 @@ async function compiled<TContext = unknown>(dir: string, moduleDir: string) {
   const path = join(moduleDir, "generated.ts"); await writeFile(path, source);
   return importDefault<(options: CompiledHarnessOptions<TContext>) => Promise<Harness>>(path);
 }
+
+it("loads one tool with its sibling mock in Node and both compiled loaders", async () => {
+  const { dir, root, moduleDir } = await fixture();
+  await writeFile(join(dir, "tools/refund.ts"), `
+    import { withEffect, withMock } from "@little-stack/harness";
+    const tool = withEffect({ execute: () => "live" }, "write");
+    export default withMock(tool, () => "inline");
+  `);
+  await writeFile(join(dir, "tools/refund.mock.mjs"),
+    'export default (input, { world }) => ({ id: world.id, amount: input.amount });');
+  const source = await compileHarnessWorkspace(root, { moduleDir });
+  await writeFile(join(root, "registry.ts"), source + "\nexport default loadHarness;");
+  const workspace = await importDefault<(name: string, options: CompiledHarnessOptions) => Promise<Harness>>(join(root, "registry.ts"));
+  for (const harness of [
+    await loadHarness(dir, { host: host() }),
+    await (await compiled(dir, moduleDir))({ host: host() }),
+    await workspace("support", { host: host() }),
+  ]) {
+    const tools = harness.config.tools;
+    expect(Object.keys(tools).sort()).toEqual(["other", "ping", "refund"]);
+    const gate = createTurnToolGate(safeToolGate({ world: { id: "test" } }), new Map());
+    expect(await gate.decide(tools, "refund", { amount: 2 }, "test", async () => {}))
+      .toEqual({ action: "stub", result: { id: "test", amount: 2 }, reason: "write" });
+  }
+});
+
+it("names an orphaned or invalid mock in Node and compiled loaders", async () => {
+  const { dir, moduleDir } = await fixture();
+  await writeFile(join(dir, "tools/refund.mock.ts"), "export default 42;");
+  await expect(loadHarness(dir, { host: host() })).rejects.toThrow("refund.mock.ts");
+  await expect(compileHarnessFolder(dir, { moduleDir })).rejects.toThrow("refund.mock.ts");
+  await writeFile(join(dir, "tools/refund.ts"), 'export default { execute: () => "live" };');
+  await expect(loadHarness(dir, { host: host() })).rejects.toThrow("refund.mock.ts");
+  const create = await compiled(dir, moduleDir);
+  await expect(create({ host: host() })).rejects.toThrow("refund.mock.ts");
+});
 it("Node and compiled loaders preserve tools, instructions, workflows and byte-exact skill assets", async () => {
   const { dir, moduleDir } = await fixture();
   const node = await loadHarness(dir, { host: host() });

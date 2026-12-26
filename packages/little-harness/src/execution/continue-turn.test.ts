@@ -10,7 +10,7 @@ import { createHarnessSnapshotRegistry, type SnapshotDigest } from "../execution
 import { digest } from "../harness-contract-v1/harness.js";
 import { answerInputRequest, listInputRequests } from "../human-input/answers.js";
 import { localDir, localHost } from "../local-host/index.js";
-import { asTool, harnessToolContext } from "../index.js";
+import { asTool, harnessToolContext, safeToolGate, withEffect, withMock } from "../index.js";
 import { defineAgent } from "../sub-agents/definitions.js";
 import {
   atJournalWrite, createAgent, createProcess, createTools, createWorld, cutAndContinue, cutAtEveryEvent, expectWhole, filesWith,
@@ -104,6 +104,34 @@ describe.each(modes)("continuing a turn, with %s", (mode) => {
       expect((await readdir(source)).sort()).toEqual(["log.md", "one.md", "three.md", "two.md"]);
       expect(await readFile(join(source, "log.md"), "utf8")).toBe("one;two;three;");
     }));
+  });
+
+  it("reuses a completed mock result after a cut without repeating the mock or executing the tool", async () => {
+    await withTempDir(async dir => {
+      let mocked = 0, executed = 0;
+      const outcome = await cutAndContinue({
+        mode, dir, script: [() => [call("save", "one")], report],
+        build: async input => {
+          const save = tool({
+            inputSchema: z.object({ id: z.string() }),
+            execute: async () => { executed++; return "unexpected"; },
+          });
+          return { harness: createHarness({
+            host: localHost({ dataDir: input.dir, sandbox: "in-process" }),
+            model: scriptedModel(input.world, input.process, input.script, input.beforeEnd),
+            turnOptions: () => ({ toolGate: safeToolGate() }),
+            tools: { save: withMock(repeatable(withEffect(save, "write")), ({ id }) => {
+              mocked++;
+              return `mocked-${id}`;
+            }) },
+          }) };
+        },
+        cut: process => ({ beforeEnd: async step => { if (step === 1) await process.cut(); } }),
+      });
+      expect(outcome.continued!.text).toContain("mocked-one");
+      expect(mocked).toBe(1);
+      expect(executed).toBe(0);
+    });
   });
 
   it("runs a repeatable call again with the same id", async () => {

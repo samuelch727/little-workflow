@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.22` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.23` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -295,6 +295,10 @@ littledb ask ratings <session-id>
 
 Ask selects the project from `--project <slug>`, `LITTLEDB_PROJECT` or the saved project, in that order. Sending a message starts a turn and may incur normal model charges. The CLI prints the session ID and follows the current reply by polling. `--json` returns one conversation when the turn finishes or waits. Use `--no-wait` to return after submitting, `ask stream <session-id>` to follow again, and `ask stop <session-id>` to request a stop. Stopping the CLI only ends local polling.
 
+If a turn fails, the CLI exits with status 1 and prints the reason when LittleDB
+gives one. With `--json`, the reason is in `session.error`. If there is no
+reason, check the conversation in LittleDB.
+
 Use `ask create --title "Triage" --mode plan` to start an empty conversation. `ask update <session-id>` accepts `--title` and `--mode ask|plan`. Use `ask seen <session-id>` to mark it seen and `ask remove <session-id>` to delete it. If your message starts with a command name, use `ask send "list"` to send it literally.
 
 Use the reply sequence printed by `show` for a finished text reply. Choose `up` or `down`. Repeating the same thumb clears it. Pending tool decisions stay in the app. Resolve them there before sending another message, stopping or deleting that conversation.
@@ -338,10 +342,15 @@ browser.
 
 ## Browse memory
 
+For `<layer>` or `--layer`, copy the ID (`msp_…`) or exact `slug` (such as
+`shop-notes`) from `littledb memory layers` in the selected project. The CLI
+looks up a slug once and uses an ID directly. If two layers have the same slug,
+use the ID.
+
 | Command | Result |
 | --- | --- |
-| `littledb memory people [--layer <id>] [--q <text>] [--env <name>]` | Lists people with personal memory. You can select a layer and search by person ID or name. |
-| `littledb memory people open <user> [--org <org>] [--layer <id>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]` | Records the open in the audit log, then prints the person's memory. For a managed person, use their agent slug or public ID. |
+| `littledb memory people [--layer <layer>] [--q <text>] [--env <name>]` | Lists people with personal memory. You can select a layer and search by person ID or name. |
+| `littledb memory people open <user> [--org <org>] [--layer <layer>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]` | Records the open in the audit log, then prints the person's memory. For a managed person, use their agent slug or public ID. |
 | `littledb memory people forget <user> [--org <org>] [--env <name>] --yes` | Forgets the person's app memory. With `--env`, use a signed-in project admin session via `LITTLEDB_SESSION_TOKEN` and select the project. |
 | `littledb memory people forget <user> --agent <slug> [--scope <scope>] [--org <org>] [--env <name>] --yes` | Forgets the person's managed memory for that agent, scope and memory organization. |
 | `littledb memory list <layer> [--key name=value ...] [--env <name>]` | Lists one shared-layer copy. Pass each custom key separately. Use `--key org=<org>` for a specific app organization. |
@@ -421,13 +430,13 @@ These commands need project admin access, except the two that list.
 
 ```sh
 littledb memory layers starter
-littledb memory layer publish msp_team
-littledb memory layer attach msp_team --agent support
+littledb memory layer publish team
+littledb memory layer attach team --agent support
 ```
 
 | Command | Result |
 | --- | --- |
-| `littledb memory layers` | Lists the project's layers with their IDs, keys and state. |
+| `littledb memory layers` | Lists the project's layers with their IDs, slugs, keys and state. |
 | `littledb memory layers --agent <slug>` | Lists the IDs of the layers an agent uses, in the order it reads them. |
 | `littledb memory layer publish <layer>` | Publishes a draft. Its keys are fixed from then on. |
 | `littledb memory layer attach <layer> --agent <slug>` | Adds the layer after the ones the agent already uses. An agent can use up to eight. |
@@ -443,7 +452,7 @@ These commands require a LittleDB server with layer access tables.
 Use `littledb memory roles` to see role names observed in production and when each was last seen.
 Project admins can run `littledb memory layers starter` to create Personal, Team and Company as drafts.
 
-Use the layer ID to inspect the table and edit individual rows.
+Use the layer ID or slug to inspect the table and edit individual rows.
 
 ```sh
 npx @little-stack/littledb@alpha memory layer access msp_team
@@ -517,7 +526,7 @@ The CLI defaults to production. Names match
 | `littledb memory env create <name>` | Creates a test environment. |
 | `littledb memory env use <name> --agent <slug> --branch <branch>` | Assigns the agent branch to a test environment. |
 | `littledb memory env unassign --agent <slug> --branch <branch>` | Restores that branch's default environment. |
-| `littledb memory env layer <name> <layer> (--own \| --reads-production)` | Sets a mode using the layer ID. Reads from production are read-only and require access to the exact production copy. |
+| `littledb memory env layer <name> <layer> (--own \| --reads-production)` | Sets a mode using the layer ID or slug. Reads from production are read-only and require access to the exact production copy. |
 | `littledb memory env clear <name> --yes` | Clears the test environment's own copies, history and waiting changes. |
 
 Environment changes require project admin access. Select the project with

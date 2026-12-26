@@ -96,6 +96,25 @@ test("summarizes worst and latest check outcomes and the last usage of each stre
   ]);
 });
 
+const pass = { id: "parity", status: "pass", code: null, ms: 1 };
+const fail = { id: "parity", status: "fail", code: "invalid_parity", ms: 7 };
+const warn = { id: "parity", status: "warn", code: "few_cases", ms: 3 };
+const skip = { id: "parity", status: "skip", code: "no_parity", ms: 0 };
+
+test.each([
+  { order: "pass then skip", rows: [pass, skip], expected: { ...pass, runs: 1, failed: 0 } },
+  { order: "fail then pass then skip", rows: [fail, pass, skip], expected: { ...pass, runs: 2, failed: 1 } },
+  { order: "pass then skip then fail then skip", rows: [pass, skip, fail, skip], expected: { ...fail, runs: 2, failed: 1 } },
+  { order: "skip then warn then skip", rows: [skip, warn, skip], expected: { ...warn, runs: 1, failed: 0 } },
+  { order: "only skips", rows: [skip, skip], expected: { ...skip, runs: 1, failed: 0 } },
+])("reports the latest executed check or a single v1 skip for $order", async ({ rows, expected }) => {
+  await status();
+  await writeFile(join(notes, "checks.jsonl"), file(rows.map(row => ({ type: "check", rows: [row] }))), { mode: 0o600 });
+  const preview = await show();
+  expect(preview.code).toBe(0);
+  expect(JSON.parse(preview.stdout).checks).toEqual([expected]);
+});
+
 test("cleans planted private values, drops suspicious lines, and bounds the remaining gaps", async () => {
   const envSecret = "synthetic_env_sensitive_value";
   const dotenvSecret = "synthetic_dotenv_sensitive_value";

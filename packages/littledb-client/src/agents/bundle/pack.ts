@@ -30,7 +30,9 @@ export type FolderFiles = Readonly<Record<string, string>>;
 type Builder = { build: (options: BuildOptions & { metafile: true; write: false }) => Promise<BuildResult<{ metafile: true; write: false }>> };
 
 const SOURCE = /\.(ts|mts|js|mjs)$/;
-export const isSource = (path: string): boolean => SOURCE.test(path) && !/\.(test|spec)\.[^.]+$/.test(path) && !path.endsWith(".d.ts");
+const TOOL_SOURCE = /\.[cm]?[jt]s$/;
+const sourceFile = (path: string, pattern: RegExp) => pattern.test(path) && !/\.(test|spec)\.[^.]+$/.test(path) && !path.endsWith(".d.ts");
+export const isSource = (path: string): boolean => sourceFile(path, SOURCE);
 export const AGENT_ENTRY_FILES = ["agent.ts", "agent.mts", "agent.js", "agent.mjs"] as const;
 const SKILL_MODULES = ["skill.ts", "skill.mts", "skill.js", "skill.mjs"];
 const MAX_SKILL_BYTES = 2_000_000;
@@ -39,12 +41,14 @@ export type DiscoveredSkill = { name: string; module?: string; files?: Record<st
 export type DiscoveredAgent = {
   readonly agent: string;
   readonly tools: readonly string[];
+  readonly toolMocks?: readonly string[];
   readonly workflows: readonly string[];
   readonly schedules: readonly string[];
   readonly skills: readonly DiscoveredSkill[];
 };
 
 export const stem = (path: string): string => path.slice(path.lastIndexOf("/") + 1).replace(SOURCE, "");
+const toolStem = (path: string) => path.slice(path.lastIndexOf("/") + 1).replace(TOOL_SOURCE, "");
 
 /** What the folder holds, from its paths alone. `read` answers for a skill's files; one that isn't text is left out. */
 export async function discoverAgent(
@@ -53,9 +57,18 @@ export async function discoverAgent(
   const known = new Set(paths);
   const agent = AGENT_ENTRY_FILES.find((file) => known.has(file));
   if (agent === undefined) return undefined;
-  const sources = (dir: string) => [...known]
-    .filter((path) => path.startsWith(`${dir}/`) && !path.slice(dir.length + 1).includes("/") && isSource(path))
+  const sources = (dir: string, pattern = SOURCE) => [...known]
+    .filter((path) => path.startsWith(`${dir}/`) && !path.slice(dir.length + 1).includes("/") && sourceFile(path, pattern))
     .sort();
+  // Keep mock files for the compiler, outside the inventory. As on disk, include
+  // a CommonJS tool only when it has a sibling mock.
+  const candidates = sources("tools", TOOL_SOURCE);
+  const toolMocks = candidates.filter(path => toolStem(path).endsWith(".mock"));
+  const targets = new Set(toolMocks.map(path => toolStem(path).slice(0, -".mock".length)));
+  const tools = candidates.filter(path => {
+    const name = toolStem(path);
+    return !name.endsWith(".mock") && (SOURCE.test(path) || targets.has(name));
+  });
   const names = new Set([...known].flatMap((path) => /^skills\/([^/]+)\/./.exec(path)?.[1] ?? []));
   const skills: DiscoveredSkill[] = [];
   for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
@@ -81,7 +94,7 @@ export async function discoverAgent(
     }
     skills.push({ name, files });
   }
-  return { agent, tools: sources("tools"), workflows: sources("workflows"), schedules: sources("schedules"), skills };
+  return { agent, tools, ...(toolMocks.length ? { toolMocks } : {}), workflows: sources("workflows"), schedules: sources("schedules"), skills };
 }
 
 /** The compiler's entry for a discovered folder at `at("")`. */
@@ -90,7 +103,7 @@ export function discoveredEntry(
 ) {
   return agentEntry({
     agent: at(found.agent),
-    tools: found.tools.map((path) => ({ name: stem(path), file: at(path) })),
+    tools: [...found.tools, ...(found.toolMocks ?? [])].map((path) => ({ name: toolStem(path), file: at(path) })),
     workflows: found.workflows.map(at),
     schedules: found.schedules.map((path) => ({ name: stem(path), file: at(path) })),
     ...(triggers === undefined ? {} : { triggers }),

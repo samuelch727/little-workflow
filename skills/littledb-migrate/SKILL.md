@@ -2,12 +2,12 @@
 name: littledb-migrate
 description: Use when moving an existing agent built on another framework or host onto LittleDB, or connecting it while keeping its current runtime.
 metadata:
-  version: "0.2.0-alpha.22"
+  version: "0.2.0-alpha.23"
 ---
 
 # Migrate an agent to LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.22`.
+This release: `@little-stack/littledb@0.2.0-alpha.23`.
 
 You are helping a person move an agent they already have onto LittleDB. Go one stage at a time. Each stage ends with a stop for the person or a check you run. Don't start the next stage until that stop or check is done.
 
@@ -21,9 +21,9 @@ You are helping a person move an agent they already have onto LittleDB. Go one s
 - When the person has said yes, add `--run-project` to every `littledb migrate check` that should build, typecheck or run the project. Without it those checks are skipped.
 - Tools that change something (send, pay, write, delete) never run for real in a test. Use a fake.
 - If a check fails twice for the same reason, stop. Show the person the output with any secrets removed, and name the check.
-- Keep notes in `littledb-migration/`. In `status.json` record `skill` (metadata.version), `agent` (`claude`, `codex` or `other`), `source`, confirmed `route` and `stage` (last completed stop or check, initially 0). Sources are `vercel-ai-sdk`, `openai-agents-sdk`, `langgraph`, `claude-agent-sdk` or `other`.
+- Keep notes in `littledb-migration/`. In `status.json` record `skill` (metadata.version), `agent` (`claude`, `codex` or `other`), `source`, confirmed `route` and `stage` (number of the last finished section below, 0 before the survey). Sources are `vercel-ai-sdk`, `openai-agents-sdk`, `langgraph`, `claude-agent-sdk` or `other`.
 
-Use the `littledb` command already installed in the project. Run it from the project root. In the commands below, replace `agents/support` with the folder of the new agent.
+Use the project's `littledb` (`npx littledb`) once it is installed, otherwise the one on PATH. Run it from the project root. In the commands below, replace `agents/support` with the folder of the new agent.
 
 ## 1. Survey
 
@@ -67,7 +67,7 @@ Read every row, not only the exit code. A run can pass with warnings and skipped
 
 Then run each parity input through the new agent, with fakes and no real keys. Put the old and new answers side by side in `littledb-migration/report.md`, with the tool calls. Don't decide that two answers match: the person reads them and decides. If you can't run a replay, write down what it needs.
 
-**Check.** `littledb migrate check --run-project` shows no failures, or the person has accepted the ones that remain.
+**Check.** The `--run-project` commands in checks.md show no failures, or the person has accepted the ones that remain.
 
 ## 5. Hand over
 
@@ -76,7 +76,7 @@ Finish `littledb-migration/report.md`:
 - what moved, and what still runs on the old stack and why;
 - each check that passed, warned, failed or was skipped;
 - what the person still has to do, including keys, live checks, the production deploy, and switching traffic;
-- how to go back: the old agent is still in place and still running.
+- how to go back: the old agent is still in place, unchanged.
 
 Give the person the [live check commands](references/checks.md). For move or wrap, use `littledb deploy agents/support --branch migrate` followed by `littledb migrate check agents/support --live --branch migrate`. For connect, use `littledb migrate check --live --trace <id>`. The person runs the live check. Ask them to paste back the rows.
 

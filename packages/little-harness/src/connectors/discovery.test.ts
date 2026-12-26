@@ -208,6 +208,10 @@ describe("connector discovery", () => {
       join(agent, "connectors", "slack", "tools", "ignored.test.ts"),
       `throw new Error("test files should be ignored");`,
     );
+    await writeFile(
+      join(agent, "connectors", "slack", "tools", "add-reaction.mock.ts"),
+      `throw new Error("mock files should never be loaded as connector tools");`,
+    );
 
     const baseTools: ToolSet = {
       "add-reaction": await importDefault<ToolSet[string]>(join(agent, "tools", "add-reaction.ts")),

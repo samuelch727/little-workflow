@@ -24,7 +24,7 @@ export type {
 } from "./checkpoints/types.js";
 // Workflow and plan steps get the same tool once per session and input.
 export { once, type OnceOptions } from "./runtime/step-tools.js";
-export { repeatable, toolEffect, withEffect, type ToolEffect } from "./tool-effects.js";
+export { repeatable, toolEffect, withEffect, withMock, type ToolEffect, type ToolMock, type ToolMockContext } from "./tool-effects.js";
 export { safeToolGate, type SafeToolGateOptions, type ToolGate, type ToolGateCall, type ToolGateDecision, type ToolGateOrigin } from "./tool-gate.js";
 export {
   harnessToolContext,

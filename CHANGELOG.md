@@ -117,6 +117,37 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.23] - 2026-12-26
+
+### Little Harness
+
+- `withMock(tool, mock)` gives an agent tool a stand-in for safe runs.
+  `safeToolGate()` calls the mock for a write or unmarked call instead of
+  returning the generic test receipt. Reads still run. A sibling
+  `<tool>.mock.ts` in an agent folder does the same and wins over `withMock`.
+  Every mock on a gate shares one `world` object that starts empty.
+  `ToolMock`, `ToolMockContext` and `ToolGateCall.mock` are exported.
+
+### LittleDB client
+
+- `evalToolWorld(run)` from `@little-stack/littledb/harness` gives a managed
+  worker the same world the mocks see in a safe run, and `undefined` in a live
+  run. LittleDB's hosted safe experiments use the mocks once LittleDB moves to
+  this version.
+- Bundling an agent folder keeps `.mock.ts` files out of its tool list.
+
+### LittleDB CLI
+
+- `littledb memory` accepts a layer ID or its exact slug from `littledb memory layers`.
+- `littledb ask` says why a reply failed when LittleDB gives a reason. `--json` has it in `session.error`.
+- `littledb migrate report` keeps a check's last real result when a later run
+  skips it. Before, the skip replaced it.
+- The `littledb-migrate` skill that `littledb migrate` installs now covers what
+  three real migrations needed: install lines for the Harness and LittleDB
+  guides, a scripted model for parity replays, what smoke and typecheck need,
+  the two stage 4 check commands, and a fresh state for each parity case. The
+  preview branch is `migrate` everywhere.
+
 ## [0.2.0-alpha.22] - 2026-12-25
 
 ### LittleDB CLI

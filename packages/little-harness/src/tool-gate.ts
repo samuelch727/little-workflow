@@ -1,6 +1,6 @@
 import type { ToolSet } from "ai";
 import { HarnessInputError } from "./errors.js";
-import { toolEffect, type ToolEffect } from "./tool-effects.js";
+import { toolEffect, toolMock, type ToolEffect, type ToolMock } from "./tool-effects.js";
 import { isParkedToolOutput } from "./execution/park-resume.js";
 
 export type ToolGateOrigin = "agent" | "mcp" | "builtin" | "host";
@@ -11,6 +11,7 @@ export type ToolGateCall = {
   effect: ToolEffect;
   origin: ToolGateOrigin;
   toolCallId?: string;
+  mock?: ToolMock;
 };
 
 export type ToolGateDecision =
@@ -21,6 +22,7 @@ export type ToolGate = (call: ToolGateCall) => ToolGateDecision | Promise<ToolGa
 
 export type SafeToolGateOptions = {
   stubs?: Readonly<Record<string, (input: unknown) => unknown>>;
+  world?: Record<string, unknown>;
   onStub?: (call: ToolGateCall) => void | Promise<void>;
 };
 
@@ -31,14 +33,20 @@ export function isTestToolGate(gate: ToolGate | undefined): boolean {
 }
 
 export function safeToolGate(options: SafeToolGateOptions = {}): ToolGate {
+  const world = options.world ?? {};
   const gate: ToolGate = async (call) => {
     if (call.origin === "builtin" || call.origin === "host" || call.effect === "read") {
       return { action: "run" };
     }
     const stub = options.stubs && Object.hasOwn(options.stubs, call.name) ? options.stubs[call.name] : undefined;
-    const result = stub === undefined
-      ? { ok: true, test: true, note: "Accepted in a test run. Nothing was changed." }
-      : await stub(call.input);
+    let result: unknown;
+    if (stub !== undefined) {
+      result = await stub(call.input);
+    } else if (call.origin === "agent" && call.mock !== undefined) {
+      result = await call.mock(call.input, { world, ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }) });
+    } else {
+      result = { ok: true, test: true, note: "Accepted in a test run. Nothing was changed." };
+    }
     await options.onStub?.(call);
     return { action: "stub", result, reason: call.effect };
   };
@@ -75,9 +83,11 @@ export function createTurnToolGate(gate: ToolGate, origins: ReadonlyMap<string, 
       const effect = origin === "mcp"
         ? mcpEffect?.(input) ?? "unknown"
         : toolEffect(tools, name, input);
+      const mock = origin === "agent" && Object.hasOwn(tools, name) ? toolMock(tools[name]) : undefined;
       record({ effect });
       const decision = await gate({
         name, input: structuredClone(input), effect, origin,
+        ...(mock === undefined ? {} : { mock }),
         ...(id === undefined ? {} : { toolCallId: id }),
       });
       await checkCurrent();

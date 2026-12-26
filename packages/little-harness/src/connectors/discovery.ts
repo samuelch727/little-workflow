@@ -298,7 +298,7 @@ export async function loadConnectorToolExtensionsFromDir(
     if (!entry.isFile()) continue;
 
     const parsed = parse(entry.name);
-    if (!SOURCE_EXTENSIONS.has(parsed.ext) || isTestOrSpec(parsed.name)) continue;
+    if (!SOURCE_EXTENSIONS.has(parsed.ext) || isTestOrSpec(parsed.name) || parsed.name.endsWith(".mock")) continue;
 
     // Reject reserved/invalid names (e.g. `connectors/<id>/tools/bash.ts`) BEFORE resolving, so the
     // discovered tool fails fast rather than being silently overwritten by the runtime shell tool at

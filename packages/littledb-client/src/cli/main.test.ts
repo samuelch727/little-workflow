@@ -1217,6 +1217,61 @@ test("personal Ask follows a running chat to a waiting state without reading or 
     [chatPath, chatPath + "/stream", chatPath].map(path => [personalOrigin + path, "GET"]));
 });
 
+test.each([
+  { error: "The model provider refused the key. (401)", reason: "The model provider refused the key. (401)" },
+  { error: "\x1bThe model to\u009bok too long to answer.\r\n\u2028", reason: "The model took too long to answer." },
+  { error: "A reason that this version of the CLI has never seen.", reason: "A reason that this version of the CLI has never seen." },
+  { error: " \n", reason: null },
+  { error: null, reason: null },
+  { error: undefined, reason: null },
+])("personal Ask prints the reason LittleDB gives for a failed turn ($error)", async ({ error, reason }) => {
+  await saveParityLogin(personalOrigin);
+  const stdout = output();
+  const failed = { ...syntheticChat, session: { ...syntheticSession, status: "failed", error }, memoryNote: "private-marker" };
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"))
+    .mockResolvedValueOnce(Response.json(failed)).mockResolvedValueOnce(Response.json(failed));
+  const message = reason ? "The Ask turn failed: " + reason : "The Ask turn failed. Check the conversation in LittleDB.";
+  await expect(main(["ask", "Synthetic prompt"])).rejects.toMatchObject({ message });
+  expect(stdout()).toBe("chat_example\n");
+  const start = stdout().length;
+  await expect(main(["ask", "stream", "chat_example", "--json"])).rejects.toMatchObject({ message });
+  // Printing removes terminal control codes that JSON leaves unescaped.
+  expect(JSON.parse(stdout().slice(start)).session.error).toBe(error && error.replace("\u009b", ""));
+  expect(stdout()).not.toContain("private-marker");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("the built CLI publishes by slug and reports a failed Ask turn with exit code 1 offline", async () => {
+  await saveParityLogin(personalOrigin);
+  const preload = join(home, "offline.mjs");
+  const session = { ...syntheticSession, status: "failed", error: "Something went wrong in LittleDB." };
+  await writeFile(preload, `
+    let lookedUp = false;
+    globalThis.fetch = async (url, init) => {
+      if (url.origin !== "${personalOrigin}" || init.headers["x-littledb-project"] !== "signed-in") throw new Error();
+      if (url.pathname === "/v1/memory/layers" && init.method === "GET" && !lookedUp) {
+        lookedUp = true;
+        return Response.json({ layers: [{ slug: "company", id: "msp_demo" }] });
+      }
+      if (url.pathname === "/v1/memory/layers/msp_demo/publish" && init.method === "POST" && lookedUp) {
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "${chatPath}" && init.method === "GET") {
+        return Response.json({ session: ${JSON.stringify(session)}, items: [], queued: [] });
+      }
+      throw new Error("Unexpected request");
+    };
+  `);
+  const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+  const run = (...args: string[]) => promisify(execFile)(process.execPath, ["--import", preload, cli, ...args], {
+    env: { HOME: home }, timeout: 10000,
+  });
+  expect((await run("memory", "layer", "publish", "company")).stdout).toBe('{"ok":true}\n');
+  await expect(run("ask", "stream", "chat_example")).rejects.toMatchObject({
+    code: 1, stdout: "chat_example\n", stderr: expect.stringContaining("The Ask turn failed: Something went wrong in LittleDB."),
+  });
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
 test("personal Ask reports the pending decision conflict without echoing private errors or retrying", async () => {
   await saveParityLogin(personalOrigin);
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"))
@@ -3577,7 +3632,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.22 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.23 status support",
   );
 });
 

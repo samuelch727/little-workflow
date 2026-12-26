@@ -1,11 +1,12 @@
 import { generateText, tool, type ToolSet } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { InMemoryFs } from "just-bash";
-import { expect, it, vi } from "vitest";
+import { expect, expectTypeOf, it, vi } from "vitest";
 import { z } from "zod";
 import {
-  asTool, createHarness, defineAgent, generateHarness, HarnessInputError, once, toolEffect, virtualHost, withEffect,
+  asTool, createHarness, defineAgent, generateHarness, HarnessInputError, once, toolEffect, virtualHost, withEffect, withMock,
 } from "./index.js";
+import { ONCE, toolMock } from "./tool-effects.js";
 import { createInTurnShellTaskScope } from "./runtime/shell-tasks.js";
 import { withStepToolContext } from "./runtime/step-tools.js";
 import { createWorkspaceFileTools } from "./sandbox.js";
@@ -72,6 +73,36 @@ it("treats once as a write and rejects a read mark in either order", () => {
   expect(toolEffect({ plain: once(withEffect(plain, "write")) }, "plain")).toBe("write");
   expect(() => withEffect(once(plain), "read")).toThrow(HarnessInputError);
   expect(() => once(withEffect(plain, "read"))).toThrow(HarnessInputError);
+});
+
+it("preserves all three marks in any order and infers the tool input", () => {
+  const plain = tool({ inputSchema: z.object({ sku: z.string() }), execute: async () => "fixture" });
+  const copy = withMock(plain, input => {
+    expectTypeOf(input).toEqualTypeOf<{ sku: string }>();
+    return input.sku.toUpperCase();
+  });
+  expectTypeOf(copy).toEqualTypeOf(plain);
+  expect(copy).not.toBe(plain);
+  expect(toolMock(plain)).toBeUndefined();
+  expect(toolEffect({ copy }, "copy")).toBe("unknown");
+  const mock = vi.fn();
+  for (const marked of [
+    withEffect(withMock(once(plain), mock), "write"), withEffect(once(withMock(plain, mock)), "write"),
+    once(withMock(withEffect(plain, "write"), mock)), once(withEffect(withMock(plain, mock), "write")),
+    withMock(once(withEffect(plain, "write")), mock), withMock(withEffect(once(plain), "write"), mock),
+  ]) {
+    expect(Object.hasOwn(marked, ONCE)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(marked, Symbol.for("little-harness.tool-effect"))?.value).toBe("write");
+    expect(toolEffect({ marked }, "marked")).toBe("write");
+    expect(toolMock(marked)).toBe(mock);
+  }
+  expect(mock).not.toHaveBeenCalled();
+});
+
+it("refuses to attach a mock to a provider-defined tool", () => {
+  expect(() => withMock({
+    type: "provider", id: "fixture.search", args: {}, inputSchema: z.object({}), isProviderExecuted: true,
+  }, vi.fn())).toThrow(/provider-defined/);
 });
 
 it("lists every built-in effect in an assembled turn and the in-turn shell task variants", async () => {

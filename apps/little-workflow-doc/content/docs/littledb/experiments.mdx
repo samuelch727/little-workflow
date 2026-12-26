@@ -197,6 +197,47 @@ Declare MCP reads or writes by original server tool name in the server's
 tools, read-only annotations count only when `tools.trustToolAnnotations` is
 enabled.
 
+By default a write tool returns
+`{ ok: true, test: true, note: "Accepted in a test run. Nothing was changed." }`
+in a safe run. An agent tool with a [mock](/docs/harness/v0.1.0-alpha/build-agents/tools#gate-a-turns-tool-calls)
+returns its mock's answer instead. For example, `create_order` can return an
+order ID and record the order in the run's test world. Reads still execute.
+
+`evalToolWorld(run)` gives your worker the same local object that the mocks
+receive on every turn of that safe run. It starts empty and is `undefined` for
+a live run. This managed worker seeds the ID from the dataset item and scores
+whether the mock recorded the requested product. The harness uses
+`support.turnOptions` so it picks up the run's gate automatically.
+
+```ts
+import { generateHarness } from "@little-stack/harness";
+import { evalToolWorld } from "@little-stack/littledb/harness";
+
+const worker = support.evalWorker({
+  async run(run) {
+    const { prompt, sku, orderId } = run.item!.input as {
+      prompt: string; sku: string; orderId: string;
+    };
+    const world = evalToolWorld(run);
+    if (world) world.nextOrderId = orderId;
+    const result = await generateHarness({ harness, prompt, session: run.runId });
+    if (result.status !== "completed") throw new Error("Turn did not complete");
+    if (!world) return { output: result.text };
+    const order = world.order as { id: string; sku: string } | undefined;
+    const correct = order?.id === orderId && order.sku === sku;
+    return {
+      output: result.text,
+      scores: [{ name: "correct_order", value: correct ? 1 : 0 }],
+    };
+  },
+});
+```
+
+The worker sends the score and output. The world stays in the worker. Once
+LittleDB's pinned SDK includes tool mocks, safe experiments LittleDB runs for
+hosted agents will use them automatically. Each hosted run starts with an
+empty world and discards it when the run ends.
+
 Use `run.tools` in code that makes its own writes. Return `toolStubs` for the
 stand-ins it supplied. The worker adds these to the gate's count and combines
 the names of unmarked tools.

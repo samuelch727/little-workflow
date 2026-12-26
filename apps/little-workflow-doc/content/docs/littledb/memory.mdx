@@ -191,7 +191,10 @@ code declares starts with it off.
    eight layers.
 5. **Declare the keys once** in your harness, as below.
 
-In a terminal, `littledb memory layers starter` drafts Personal, Team and Company,
+In a terminal, run `littledb memory layers` to see IDs and slugs in the project.
+For `<layer>` or `--layer`, use an ID or an exact slug such as `company`.
+
+`littledb memory layers starter` drafts Personal, Team and Company,
 `littledb memory layer publish <layer>` publishes one and
 `littledb memory layer attach <layer> --agent <slug>` attaches it. The same steps
 are in the HTTP API: `POST /v1/memory/keys`,

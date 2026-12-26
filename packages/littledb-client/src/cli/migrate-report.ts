@@ -51,7 +51,10 @@ function summarizeChecks(history: ReturnType<typeof reportJson>[]): Check[] {
     }
     for (const row of worst.values()) {
       const previous = checks.get(row.id);
-      checks.set(row.id, { ...row, runs: (previous?.runs ?? 0) + 1, failed: (previous?.failed ?? 0) + Number(row.status === "fail") });
+      if (row.status === "skip" && previous && previous.status !== "skip") continue;
+      // V1 requires runs >= 1 even for an all-skip history. Never carry that placeholder forward.
+      const runs = previous?.status === "skip" ? 0 : previous?.runs ?? 0;
+      checks.set(row.id, { ...row, runs: runs + 1, failed: (previous?.failed ?? 0) + Number(row.status === "fail") });
     }
   }
   return [...checks.values()];

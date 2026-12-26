@@ -7,12 +7,14 @@ import { memoryApprovalUsage } from "./approvals.js";
 import { CliError, memoryApiConnection, savedApiConnection } from "./auth.js";
 import { accessEdits, layerAccess, waitingChanges, type LayerAccessCommand } from "./memory-access.js";
 import { attachmentsPath, changeLayerAttachment, type LayerAttachmentCommand } from "./memory-attachments.js";
-import { memoryDocumentUsage, memoryFileId, reviewDocumentUsage, runMemoryDocuments, uploadDocument, type MemoryDocumentCommand } from "./memory-documents.js";
+import { memoryDocumentUsage, memoryFileId, reviewDocumentUsage, runMemoryDocuments, uploadDocument, type MemoryDocumentCommand, type MemoryDocumentUpload } from "./memory-documents.js";
+import { checkLayer, resolveLayer } from "./memory-layer.js";
 import { showTidy, showTidyRound, tidyClaimReceipt, tidyUndoReceipt } from "./memory-tidy.js";
 
+const layerHelp = "For <layer> and --layer, use an ID or the exact slug from littledb memory layers in this project.";
 export const memoryUsage = [
-  "memory people [--layer <id>] [--q <text>] [--env <name>]",
-  "memory people open <user> [--org <org>] [--layer <id>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]",
+  "memory people [--layer <layer>] [--q <text>] [--env <name>]",
+  "memory people open <user> [--org <org>] [--layer <layer>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]",
   "memory people forget <user> [--org <org>] [--env <name>] --yes",
   "memory people forget <user> --agent <slug> [--scope <scope>] [--org <org>] [--env <name>] --yes",
   "memory list <layer> [--key name=value ...] [--env <name>]",
@@ -58,11 +60,15 @@ type MemoryRequest = {
 };
 type ManagedForget = { org: string; user: string; keys: { agent: string; scope: string }; env: string };
 type MemorySelection = { project?: string | undefined; verifyEnvironments?: boolean };
-type MemoryCommand = MemorySelection & (
+type MemoryOperation =
   | { request: MemoryRequest }
   | { access: LayerAccessCommand }
   | { attachment: LayerAttachmentCommand }
-  | { documents: MemoryDocumentCommand }
+  | { documents: Exclude<MemoryDocumentCommand, MemoryDocumentUpload> };
+type MemoryCommand = MemorySelection & (
+  | MemoryOperation
+  | { layer: string; build: (id: string) => MemoryOperation }
+  | { upload: MemoryDocumentUpload }
   | { forget: ManagedForget; confirmed: boolean }
 );
 type MemoryConnection = Awaited<ReturnType<typeof memoryApiConnection>>;
@@ -94,11 +100,6 @@ function resolveManagedMemorySelection(scope: string | undefined, env: string | 
     throw new CliError("--scope must match the selected memory environment.");
   }
   return { env: environment, scope: expectedScope, verifyEnvironments: env !== undefined && env !== "production" };
-}
-
-function checkLayer(id: string): string {
-  if (!/^msp_[A-Za-z0-9_-]+$/.test(id)) throw new CliError("Supply a layer ID from LittleDB.");
-  return id;
 }
 
 function checkAgent(agent: string | undefined): string {
@@ -178,6 +179,12 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
   }
   const [command, action, ...operands] = positionals;
   const { layer, q, org, agent, scope, key, yes, project, env, branch } = values;
+  // Validate the whole command locally. Only bind the layer ID once we have its connection.
+  const forLayer = (value: string, build: (id: string) => MemoryOperation, verifyEnvironments = env !== undefined): MemoryCommand =>
+    ({ project, layer: checkLayer(value), build, verifyEnvironments });
+  const forPeople = (build: (id?: string) => MemoryRequest, verifyEnvironments = env !== undefined): MemoryCommand =>
+    layer === undefined ? { project, verifyEnvironments, request: build() }
+      : forLayer(layer, id => ({ request: build(id) }), verifyEnvironments);
   const accepts = (flags: readonly string[]) =>
     Object.keys(values).every(flag => ["project", "verbose", ...flags].includes(flag));
 
@@ -191,19 +198,20 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     return { project, request: { method: "GET", path: agent === undefined ? "/v1/memory/layers" : attachmentsPath(checkAgent(agent)) } };
   }
   if (command === "layer" && action === "publish" && operands.length === 1 && accepts([])) {
-    return { project, request: { method: "POST", path: `/v1/memory/layers/${checkLayer(operands[0]!)}/publish` } };
+    return forLayer(operands[0]!, id => ({ request: { method: "POST", path: `/v1/memory/layers/${id}/publish` } }));
   }
   if (command === "layer" && (action === "attach" || action === "detach") && operands.length === 1 && accepts(["agent"])) {
-    return { project, attachment: { id: checkLayer(operands[0]!), agent: checkAgent(agent), attach: action === "attach" } };
+    const slug = checkAgent(agent);
+    return forLayer(operands[0]!, id => ({ attachment: { id, agent: slug, attach: action === "attach" } }));
   }
   if (command === "layer" && action === "access" && operands.length === 1 && accepts([])) {
-    return { project, access: { id: checkLayer(operands[0]!) } };
+    return forLayer(operands[0]!, id => ({ access: { id } }));
   }
   if (command === "layer" && action === "set" && operands.length === 1 &&
     accepts(["role", "remove-role", "signed-in", "anyone"])) {
     if (accepts([])) throw usage();
     const edits = accessEdits(values.role ?? [], values["remove-role"] ?? [], values["signed-in"], values.anyone);
-    return { project, access: { id: checkLayer(operands[0]!), edits } };
+    return forLayer(operands[0]!, id => ({ access: { id, edits } }));
   }
   if (command === "layer" && action === "set" && operands.length === 1 && accepts(["learn", "finds"])) {
     const { learn, finds } = values;
@@ -211,14 +219,12 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
       throw new CliError("Use --learn off, --learn daily, or --learn weekly.");
     }
     if (finds !== undefined && finds !== "save" && finds !== "wait") throw new CliError("Use --finds save or --finds wait.");
-    const path = `/v1/memory/layers/${checkLayer(operands[0]!)}`;
-    return { project, request: { method: "PATCH", path, body: { learn, finds } } };
+    return forLayer(operands[0]!, id => ({ request: { method: "PATCH", path: `/v1/memory/layers/${id}`, body: { learn, finds } } }));
   }
   if (command === "layer" && action === "set" && operands.length === 1 && accepts(["tidy"])) {
     const { tidy } = values;
     if (tidy !== "off" && tidy !== "weekly") throw new CliError("Use --tidy off or --tidy weekly.");
-    const path = `/v1/memory/layers/${checkLayer(operands[0]!)}`;
-    return { project, request: { method: "PATCH", path, body: { tidy } } };
+    return forLayer(operands[0]!, id => ({ request: { method: "PATCH", path: `/v1/memory/layers/${id}`, body: { tidy } } }));
   }
 
   if (command === "env") {
@@ -240,8 +246,10 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     if (action === "layer" && name !== undefined && layerId !== undefined && operands.length === 2 && accepts(["own", "reads-production"])) {
       const own = values.own === true;
       if (own === (values["reads-production"] === true)) throw new CliError("Choose exactly one of --own and --reads-production.");
-      const path = `${environmentsPath}/${checkEnvironment(name, true)}/layers/${checkLayer(layerId)}`;
-      return { project, request: { method: "PUT", path, body: { mode: own ? "own" : "reads-production" } } };
+      const environment = checkEnvironment(name, true);
+      return forLayer(layerId, id => ({ request: {
+        method: "PUT", path: `${environmentsPath}/${environment}/layers/${id}`, body: { mode: own ? "own" : "reads-production" },
+      } }));
     }
     if (action === "clear" && name !== undefined && operands.length === 1 && accepts(["yes"])) {
       const path = `${environmentsPath}/${checkEnvironment(name, true)}/clear`;
@@ -259,23 +267,23 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     if (id && localPath && operands.length === 2) {
       if (action === "add" && accepts(["memory-path", "summary", "key", "env", "content-type", "no-wait"])) {
         const { org, keys } = copySelector(key ?? []);
-        return { project, documents: { action, id: checkLayer(id), org, keys, env, summary, localPath, memoryPath, contentType, noWait } };
+        return { project, upload: { action, id: checkLayer(id), org, keys, env, summary, localPath, memoryPath, contentType, noWait } };
       }
       if (action === "replace" && accepts(["revision", "env", "content-type", "no-wait"])) {
         if (!memoryFileId.test(id)) throw new CliError("Supply a memory file ID from LittleDB.");
-        return { project, documents: { action, id, env, localPath, revision, contentType, noWait } };
+        return { project, upload: { action, id, env, localPath, revision, contentType, noWait } };
       }
     }
     if (!id || operands.length !== 1 || out === "") throw usage();
     if (action === "list" || action === "pull") {
       if (!accepts(action === "pull" ? ["key", "env", "out"] : ["key", "env"])) throw usage();
       const { org, keys } = copySelector(key ?? []);
-      const path = withQuery(`/v1/memory/spaces/${checkLayer(id)}/documents`, {
+      const path = (layerId: string) => withQuery(`/v1/memory/spaces/${layerId}/documents`, {
         org, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
       });
-      if (action === "list") return { project, documents: { action, path } };
+      if (action === "list") return forLayer(id, layerId => ({ documents: { action, path: path(layerId) } }));
       if (out === undefined) throw usage();
-      return { project, documents: { action, path, env, out } };
+      return forLayer(id, layerId => ({ documents: { action, path: path(layerId), env, out } }));
     }
     if ((action === "show" && accepts(["env"])) || (action === "get" && accepts(["env", "out"]))) {
       if (!memoryFileId.test(id)) throw new CliError("Supply a memory file ID from LittleDB.");
@@ -302,11 +310,11 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
   if (command === "learn") {
     const [layerId, run] = operands;
     if (!layerId || !accepts([])) throw usage();
-    const path = `/v1/memory/layers/${checkLayer(layerId)}/rounds`;
-    if (action === "list" && operands.length === 1) return { project, request: { method: "GET", path } };
+    const rounds = (id: string) => `/v1/memory/layers/${id}/rounds`;
+    if (action === "list" && operands.length === 1) return forLayer(layerId, id => ({ request: { method: "GET", path: rounds(id) } }));
     if (action === "undo" && run && operands.length === 2) {
       if (!/^[A-Za-z0-9_-]+$/.test(run)) throw new CliError("Supply a run ID from littledb memory learn list <layer>.");
-      return { project, request: { method: "POST", path: `${path}/${run}/undo` } };
+      return forLayer(layerId, id => ({ request: { method: "POST", path: `${rounds(id)}/${run}/undo` } }));
     }
     throw usage();
   }
@@ -316,10 +324,11 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     if (action === "list" && operand && operands.length === 1 && accepts(["key", "env"])) {
       const { org, keys } = copySelector(key ?? []);
       if (keys?.person !== undefined) throw new CliError("Tidy list is available for shared copies only.");
-      const path = withQuery(`/v1/memory/spaces/${checkLayer(operand)}/tidies`, {
-        org, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
-      });
-      return { project, verifyEnvironments, request: { method: "GET", path } };
+      return forLayer(operand, id => ({ request: {
+        method: "GET", path: withQuery(`/v1/memory/spaces/${id}/tidies`, {
+          org, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
+        }),
+      } }));
     }
     if ((action === "show" || action === "undo") && operand && operands.length === 1 && accepts(round ? ["round"] : ["env"])) {
       const id = checkTidyId(operand);
@@ -337,18 +346,17 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
       } };
     }
     if (action && operands.length === 0 && accepts(["person", "key", "env"])) {
-      const id = checkLayer(action);
       const { org, keys } = copySelector(key ?? []);
       if (person === "" || keys?.person !== undefined) throw new CliError("Use --person <user> to select a person's copy.");
-      return { project, verifyEnvironments, request: {
+      return forLayer(action, id => ({ request: {
         method: "POST", path: withQuery(`/v1/memory/spaces/${id}/tidy`, { env }),
         body: { org: org ?? "default", user: person, keys }, showTidyConflict: true, formatResult: tidyClaimReceipt,
-      } };
+      } }));
     }
     throw usage();
   }
   if (command === "people" && positionals.length === 1 && accepts(["layer", "q", "env"])) {
-    return { project, verifyEnvironments, request: { method: "GET", path: withQuery("/v1/memory/people", { layer, q, env }) } };
+    return forPeople(layer => ({ method: "GET", path: withQuery("/v1/memory/people", { layer, q, env }) }));
   }
   if ((command === "pin" || command === "unpin") && action && positionals.length === 2 && accepts(["env"])) {
     if (!/^mfile_[A-Za-z0-9_-]+$/.test(action)) throw new CliError("Supply a memory file ID from LittleDB.");
@@ -356,19 +364,19 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     return { project, request: { method: "POST", path, body: { pinned: command === "pin" } } };
   }
   if (command === "list" && action && positionals.length === 2 && accepts(["key", "env"])) {
-    const id = checkLayer(action);
     const { org: copyOrg, keys } = copySelector(key ?? []);
-    const path = withQuery(`/v1/memory/spaces/${id}/files`, {
-      org: copyOrg, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
-    });
-    return { project, verifyEnvironments, request: { method: "GET", path } };
+    return forLayer(action, id => ({ request: {
+      method: "GET", path: withQuery(`/v1/memory/spaces/${id}/files`, {
+        org: copyOrg, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
+      }),
+    } }));
   }
   const [user] = operands;
   if (command !== "people" || !user || operands.length !== 1) throw usage();
   if (action === "open" && accepts(["org", "layer", "agent", "scope", "env"])) {
     const request = { method: "POST", path: "/v1/memory/people/open", audited: true };
     if (agent === undefined && scope === undefined) {
-      return { project, verifyEnvironments, request: { ...request, body: { user, org, layer, env } } };
+      return forPeople(layer => ({ ...request, body: { user, org, layer, env } }));
     }
     if (!agent) throw new CliError("Supply --agent for managed People Open.");
     const managed = resolveManagedMemorySelection(scope, env);
@@ -376,10 +384,10 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     const agentLookup = !agent.startsWith("agt_") && NAME_PATTERN.test(agent)
       ? { slug: agent, scope: managed.scope }
       : undefined;
-    return { project, verifyEnvironments: managed.verifyEnvironments, request: {
+    return forPeople(layer => ({
       ...request, body: { user, org, layer, keys: { agent, scope: managed.scope }, env: managed.env },
       ...(agentLookup === undefined ? {} : { agentLookup }),
-    } };
+    }), managed.verifyEnvironments);
   }
   if (action === "forget" && accepts(["org", "agent", "scope", "yes", "env"])) {
     if (agent !== undefined) {
@@ -440,6 +448,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
     if (argv[0] === "documents") return write([
       ...memoryDocumentUsage.map(line => `littledb ${line}`),
       "",
+      layerHelp,
       "Shared copies only. Use --key org=<org> for a specific memory organization. Production is the default.",
       "Use a credential with project read access to the layer. Admins-only layer opens are audited.",
       "List and show print metadata. Get and pull save originals to disk using short-lived tickets.",
@@ -454,6 +463,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
       ...memoryUsage.map(line => `littledb ${line}`),
       `littledb ${memoryApprovalUsage}`,
       "",
+      layerHelp,
       "Memory environment names match [a-z0-9][a-z0-9._-]{0,62}. Production is the default.",
       "Environment changes require project admin access. Unassign restores the branch default.",
       "Use none, read, suggest or write. Personal layers cannot accept suggestions.",
@@ -489,19 +499,17 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
     return reportPendingPurge(json, "forget", notice);
   }
   const { project, verifyEnvironments } = parsed;
-  if ("documents" in parsed) {
-    const { documents } = parsed;
-    if (documents.action === "add" || documents.action === "replace") {
-      const saved = await uploadDocument(await savedApiConnection(project, { approval: true }), documents, notice);
-      if (saved) write(JSON.stringify(saved));
-      return;
-    }
-    return runMemoryDocuments(await memoryApiConnection(project), documents, write);
+  if ("upload" in parsed) {
+    const saved = await uploadDocument(await savedApiConnection(project, { approval: true }), parsed.upload, notice);
+    if (saved) write(JSON.stringify(saved));
+    return;
   }
   const connection = await memoryApiConnection(project);
-  if ("access" in parsed) return write(await layerAccess(connection, parsed.access, notice));
-  if ("attachment" in parsed) return write(await changeLayerAttachment(connection, parsed.attachment, notice));
-  const { request } = parsed;
+  const operation = "layer" in parsed ? parsed.build(await resolveLayer(connection, parsed.layer)) : parsed;
+  if ("documents" in operation) return runMemoryDocuments(connection, operation.documents, write);
+  if ("access" in operation) return write(await layerAccess(connection, operation.access, notice));
+  if ("attachment" in operation) return write(await changeLayerAttachment(connection, operation.attachment, notice));
+  const { request } = operation;
   const target = apiUrl(connection.url, request.path);
   if (verifyEnvironments) await requireMemoryEnvironments(connection);
   const body = request.agentLookup === undefined ? request.body : {

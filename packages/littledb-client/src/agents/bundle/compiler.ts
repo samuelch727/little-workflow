@@ -32,12 +32,32 @@ export async function agentEntry(
     imports.push(`import ${name} from ${JSON.stringify(file)};`);
     return name;
   };
-  const tools = sources.tools.map(({ name, file }, index) => `${JSON.stringify(name)}: ${add(`tool_${index}`, file)}`);
+  // Node inspection and the deployed module must see exactly the same tools.
+  const toolFiles = sources.tools.filter(({ name }) => !name.endsWith(".mock"));
+  const toolNames = new Set(toolFiles.map(tool => tool.name));
+  const mocks = new Map<string, string>();
+  for (const { name, file } of sources.tools) {
+    if (!name.endsWith(".mock")) continue;
+    const target = name.slice(0, -".mock".length);
+    if (!toolNames.has(target)) throw new Error(`No matching tool for ${file}.`);
+    mocks.set(target, file);
+  }
+  if (mocks.size > 0) imports.push('import { withMock } from "@little-stack/harness";');
+  const checks: string[] = [];
+  const tools = toolFiles.map(({ name, file }, index) => {
+    const tool = add(`tool_${index}`, file);
+    const mock = mocks.get(name);
+    if (mock === undefined) return `${JSON.stringify(name)}: ${tool}`;
+    const standIn = add(`mock_${index}`, mock);
+    const label = JSON.stringify(`Tool mock tools/${mock.split(/[\\/]/).at(-1)}`);
+    checks.push(`if (typeof ${standIn} !== "function") throw new Error(${label} + " must default-export a function.");`);
+    return `${JSON.stringify(name)}: withMock(${tool}, ${standIn})`;
+  });
   const workflows = sources.workflows.map((file, index) => add(`workflow_${index}`, file));
   const schedules = sources.schedules.map(({ name, file }, index) => `${JSON.stringify(name)}: ${add(`schedule_${index}`, file)}`);
   const skills = sources.skills.map((skill, index) => "module" in skill ? add(`skill_${index}`, skill.module) : JSON.stringify(skill));
   const instructions = await readText(sources.instructions);
-  const entry = `${imports.join("\n")}\n` +
+  const entry = `${[...imports, ...checks].join("\n")}\n` +
     `export default { harness: agent_module.default, managed: agent_module.managed, sandbox: agent_module.sandbox, network: agent_module.network, tools: { ${tools.join(", ")} }, skills: [${skills.join(", ")}], workflows: [${workflows.join(", ")}], schedules: { ${schedules.join(", ")} }` +
     `${sources.triggers === undefined ? "" : `, triggers: ${JSON.stringify(sources.triggers)}`}` +
     `${instructions === undefined ? "" : `, instructions: ${JSON.stringify(instructions)}`} };\n`;

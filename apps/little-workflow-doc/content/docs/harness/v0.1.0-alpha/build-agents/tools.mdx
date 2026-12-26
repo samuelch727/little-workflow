@@ -75,10 +75,36 @@ capture settings apply to inputs and outputs.
 | `host` | A tool supplied in `connectorTools` for this turn | Runs it under the host's controls. |
 
 Declare reads with `withEffect` only when the implementation is read-only.
-Undeclared agent and MCP tools are treated like writes. Set
-`safeToolGate({ stubs, onStub })` to supply per-tool result functions or observe
-stand-ins. Use structured-cloneable values for gate inputs and results, with
-results suitable for the tool's caller and trace capture.
+Reads run even if the tool has a mock. For a write or unmarked call that needs a
+stand-in, `safeToolGate` uses the first available answer in this order.
+
+1. A function for that name in `safeToolGate({ stubs })`.
+2. The agent tool's mock, attached with `withMock` or a sibling `.mock.ts` file.
+3. `{ ok: true, test: true, note: "Accepted in a test run. Nothing was changed." }`.
+
+For example, give the model an order ID it can use in the next step. Here
+`createOrder` is an existing tool whose input includes a `sku`.
+
+```ts
+import { withEffect, withMock } from "@little-stack/harness";
+
+const create_order = withMock(withEffect(createOrder, "write"), (input, { world }) => {
+  const id = world.nextOrderId ?? "order-test-1";
+  world.order = { id, sku: input.sku };
+  return { id };
+});
+```
+
+Register `create_order` in the harness's `tools`. Each gate starts with an empty
+world unless you pass `safeToolGate({ world })`. Every mock on that gate gets
+the same mutable object and the `toolCallId` when available. Make a new gate for
+each independent test. Keep mocks local and free of external side effects.
+
+`withMock` returns a copy and preserves the effect, permissions and `once` mark.
+It rejects provider-defined tools. Without a gate the tool runs as usual. A
+custom gate can use `call.mock` for an agent tool or ignore it. Use `onStub` to
+observe stand-ins. Gate inputs and results must be structured-cloneable and
+results must be suitable for the caller and trace capture.
 
 The gate applies to SDK-dispatched model calls, in-process sub-agent calls,
 tools inherited by workflow and plan steps, and calls through the sandbox tool bridge. Existing

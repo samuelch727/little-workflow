@@ -1,6 +1,6 @@
 # From OpenAI Agents SDK for TypeScript
 
-The SDK repository's `migration-fixtures/openai-agents-sdk/support.ts`
+This guide is tested on a small support agent that
 uses an `Agent`, a `Runner`, `tool()`, and `ScriptedModel`. It sends
 `result.history` into the next run and disables tracing. It pins
 `@openai/agents` 0.23.1.

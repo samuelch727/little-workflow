@@ -1,7 +1,7 @@
-import { sourceFiles, skillPaths, readSkillTree, fileExists, regularFile } from "./workspace/folder-layout.js";
+import { sourceFiles, toolFiles, skillPaths, readSkillTree, fileExists, regularFile } from "./workspace/folder-layout.js";
 /** Node-only build step. Emits static ESM; bundle the result with your worker entry point. */
 import { readFile } from "node:fs/promises";
-import { basename, join, parse, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { parseFrontmatter } from "./skills/frontmatter.js";
 import { loadWorkspace } from "./workspace/load-harness.js";
 import { rejectReservedDiscoveredToolNames } from "./workspace/tool-name-policy.js";
@@ -71,11 +71,19 @@ async function compileFolder(dir: string, options: CompileHarnessOptions, index:
   }
   const agent = module(join(dir, "agent.ts"));
   const tools: string[] = [];
-  for (const file of await sourceFiles(join(dir, "tools"), { strict: true })) {
-    const name = parse(file).name;
+  const mockChecks: string[] = [];
+  for (const { name, file, mock } of await toolFiles(dir, { strict: true })) {
     rejectReservedDiscoveredToolNames([name]);
+    let value = `await ${module(file)}`;
+    if (mock !== undefined) {
+      if (mockChecks.length === 0) imports.push(`import { withMock as withMock_${index} } from "@little-stack/harness";`);
+      const standIn = module(mock);
+      const message = JSON.stringify(`tools/${basename(mock)} must default-export a function.`);
+      mockChecks.push(`if (typeof ${standIn} !== "function") throw new Error(${message});`);
+      value = `withMock_${index}(${value}, ${standIn})`;
+    }
     // Computed keys preserve JS object semantics without __proto__ setters.
-    tools.push(`[${JSON.stringify(name)}]: await ${module(file)}`);
+    tools.push(`[${JSON.stringify(name)}]: ${value}`);
   }
   const workflows = (await sourceFiles(join(dir, "workflows"), { strict: true })).map(file =>
     `validateDiscoveredWorkflow(await ${module(file)}, ${JSON.stringify(`workflows/${basename(file)}`)})`);
@@ -101,7 +109,7 @@ function ${id}() {
   const instructions = await fileExists(instructionFile, { strict: true }) ? (await readFile(instructionFile, "utf8")).trim() : "";
   return { imports, declarations, hasWorkflows: workflows.length > 0, optionsType: `CompiledHarnessOptions<HarnessContext<typeof ${agent}>>`, factory: `async (options: CompiledHarnessOptions<HarnessContext<typeof ${agent}>>): Promise<Harness> => {
   if (options?.host === undefined) throw new Error("Compiled agents require a per-chat host.");
-  const base = await instantiateHarness<Awaited<typeof ${agent}>>(await ${agent}, options.host, options.context);
+  ${mockChecks.map(check => check + "\n  ").join("")}const base = await instantiateHarness<Awaited<typeof ${agent}>>(await ${agent}, options.host, options.context);
   const harness = assembleHarness(base, { tools: { ${tools.join(", ")} }, skills: [${skills.join(", ")}], workflows: [${workflows.join(", ")}]${instructions ? `, instructions: ${JSON.stringify(instructions)}` : ""} }, { host: options.host });
   assertBundledSkills(harness.config.skills);
   return harness;

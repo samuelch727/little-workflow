@@ -95,6 +95,23 @@ it("builds the same bytes from the folder's files and the packages of its deploy
   });
 });
 
+it("rebuilds sibling mocks with their tools but keeps them out of the tool inventory", async () => {
+  await write({
+    "agents/desk/tools/one.mock.ts": "export default () => 'mock-one';",
+    "agents/desk/tools/two.mock.cjs": "module.exports = () => 'mock-two';",
+    "agents/desk/tools/unrelated.cjs": "throw new Error('not a tool');",
+  });
+  const { bundle, files, pack } = await deployed();
+  expect(pack).toBeDefined();
+  const built = await buildFromPack(esbuild, files, pack!);
+  expect(built.found.tools).toEqual(["tools/one.ts", "tools/two.ts"]);
+  expect(built.bundle).toBe(bundle);
+  expect(built.bundle).toContain("mock-one");
+  expect(built.bundle).toContain("mock-two");
+  const { "tools/two.ts": _deleted, ...orphan } = files;
+  await expect(buildFromPack(esbuild, orphan, pack!)).rejects.toThrow("two.mock.cjs");
+});
+
 it("builds a changed folder as the developer's own build would", async () => {
   const { files, pack } = await deployed();
   const changes: FolderFiles = {

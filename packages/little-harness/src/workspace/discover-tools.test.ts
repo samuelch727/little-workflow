@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { createTurnToolGate, safeToolGate } from "../tool-gate.js";
 import { discoverTools } from "./discover-tools.js";
 
 const dirs: string[] = [];
@@ -36,3 +37,25 @@ it("discovers tools/*.ts keyed by filename", async () => {
 it("returns {} when there is no tools/ dir", async () => {
   expect(await discoverTools(await agentDir())).toEqual({});
 });
+
+it("discovers refund.ts with refund.mock.ts as a single tool", async () => {
+  const dir = await agentDir();
+  await mkdir(join(dir, "tools"));
+  await writeFile(join(dir, "tools/refund.ts"), toolSrc("refund"));
+  await writeFile(join(dir, "tools/refund.mock.ts"), 'export default () => ({ id: "fixture" });');
+  const tools = await discoverTools(dir);
+  expect(Object.keys(tools)).toEqual(["refund"]);
+  const gate = createTurnToolGate(safeToolGate(), new Map());
+  await expect(gate.decide(tools, "refund", {}, undefined, async () => {}))
+    .resolves.toEqual({ action: "stub", result: { id: "fixture" }, reason: "unknown" });
+});
+
+it.each(["export const named = () => 1;", "export default Promise.resolve(() => 1);"])(
+  "requires the mock's default export itself to be a function (%s)", async source => {
+    const dir = await agentDir();
+    await mkdir(join(dir, "tools"));
+    await writeFile(join(dir, "tools/refund.ts"), toolSrc("refund"));
+    await writeFile(join(dir, "tools/refund.mock.ts"), source);
+    await expect(discoverTools(dir)).rejects.toThrow("refund.mock.ts");
+  },
+);

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   asTool, createHarness, defineAgent, generateHarness, once, safeToolGate, streamHarness,
-  virtualHost, withEffect, type HarnessEvent, type ToolGate,
+  virtualHost, withEffect, withMock, type HarnessEvent, type ToolGate, type ToolMock,
 } from "../index.js";
 import { inMemorySessionLog } from "../remote-session/session-log-store.js";
 import type { HarnessWorkflow } from "../workflows.js";
@@ -56,6 +56,101 @@ function scripted(
 }
 
 const inert = (execute = vi.fn(async () => "live")) => tool({ inputSchema: z.object({}), execute });
+
+it("uses explicit stubs, tool mocks and generic receipts in order, leaving reads alone", async () => {
+  const execute = vi.fn(async () => "live");
+  const read = vi.fn(async () => "read result");
+  const unused = vi.fn(() => "unexpected");
+  const onStub = vi.fn();
+  const log = inMemorySessionLog();
+  const events: HarnessEvent[] = [];
+  const write = withEffect(inert(execute), "write");
+  const model = scripted([["order", {}], ["override", {}], ["plain", {}], ["lookup", {}]]);
+  const mock = vi.fn<ToolMock>(async () => ({ id: "test-order" }));
+  const harness = createHarness({
+    host: virtualHost(), model, sessionLog: log, runtime: { bash: false },
+    onEvent: event => { events.push(event); },
+    tools: {
+      order: withMock(write, mock), override: withMock(write, unused), plain: write,
+      lookup: withMock(withEffect(inert(read), "read"), unused),
+    },
+  });
+  await generateHarness({ harness, prompt: "Test orders.",
+    toolGate: safeToolGate({ stubs: { override: () => "explicit answer" }, onStub }),
+  });
+  expect(execute).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(unused).not.toHaveBeenCalled();
+  expect(mock).toHaveBeenCalledExactlyOnceWith({}, { world: {}, toolCallId: "call_0" });
+  expect(onStub).toHaveBeenCalledTimes(3);
+  expect(onStub).toHaveBeenCalledWith(expect.objectContaining({ name: "order", mock }));
+  const prompt = JSON.stringify(model.doGenerateCalls[1]?.prompt);
+  for (const answer of ["test-order", "explicit answer", fallback.note, "read result"]) expect(prompt).toContain(answer);
+  expect(events.find(event => event.type === "harness.tool_call.succeeded" && event.metadata?.toolName === "order"))
+    .toMatchObject({ metadata: { effect: "write", stubbed: true, stubReason: "write" } });
+  const writes = log.events.filter(event => event.type === "harness.tool_call.succeeded" && event.payload?.stubbed);
+  expect(writes.map(event => event.payload)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ toolName: "order", result: { id: "test-order" } }),
+    expect.objectContaining({ toolName: "plain", result: fallback }),
+  ]));
+});
+
+it("shares the supplied world across mocks in a turn and isolates default worlds per gate", async () => {
+  const worlds: Record<string, unknown>[] = [];
+  const priorChanges: boolean[] = [];
+  const record = (key: string): ToolMock => (_, { world }) => {
+    worlds.push(world);
+    priorChanges.push(world.created === true || world.submitted === true);
+    world[key] = true;
+    return Object.keys(world).length;
+  };
+  const harness = createHarness({
+    host: virtualHost(), model: scripted([["create", {}], ["submit", {}]]), runtime: { bash: false },
+    tools: { create: withMock(inert(), record("created")), submit: withMock(inert(), record("submitted")) },
+  });
+  const provided = { seeded: true };
+  for (const toolGate of [safeToolGate({ world: provided }), safeToolGate(), safeToolGate()]) {
+    await generateHarness({ harness, toolGate, prompt: "Submit the order." });
+  }
+  expect(provided).toEqual({ seeded: true, created: true, submitted: true });
+  expect(worlds[0]).toBe(provided);
+  expect(worlds).toHaveLength(6);
+  expect(priorChanges).toEqual([false, true, false, true, false, true]);
+  for (const i of [0, 2, 4]) expect(worlds[i]).toBe(worlds[i + 1]);
+  expect(worlds[2]).toEqual({ created: true, submitted: true });
+  expect(worlds[2]).not.toBe(worlds[4]);
+});
+
+it("executes normally without a gate and when a custom gate ignores the mock", async () => {
+  const execute = vi.fn(async () => "live");
+  const mock = vi.fn(() => "unexpected");
+  const gate = vi.fn<ToolGate>(() => ({ action: "run" }));
+  const harness = createHarness({
+    host: virtualHost(), model: scripted([["save", {}]]), runtime: { bash: false },
+    tools: { save: withMock(withEffect(inert(execute), "write"), mock) },
+  });
+  await generateHarness({ harness, prompt: "Save." });
+  await generateHarness({ harness, prompt: "Save.", toolGate: gate });
+  expect(gate).toHaveBeenCalledWith(expect.objectContaining({ name: "save", mock }));
+  expect(mock).not.toHaveBeenCalled();
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["throws", () => { throw new Error("mock failed"); }, /mock failed/],
+  ["requests a connection", () => ({ type: "little.mcp.connect" }), /cannot issue a continuation or connection request/],
+] as const)("fails the call when a mock %s", async (_name, mock, message) => {
+  const execute = vi.fn(async () => "live");
+  const sessionLog = inMemorySessionLog();
+  const harness = createHarness({
+    host: virtualHost(), model: scripted([["save", {}]]), sessionLog, runtime: { bash: false },
+    tools: { save: withMock(inert(execute), mock) },
+  });
+  await generateHarness({ harness, prompt: "Save.", toolGate: safeToolGate() });
+  expect(execute).not.toHaveBeenCalled();
+  expect(sessionLog.events.find(event => event.type === "harness.tool_call.failed")?.payload?.error)
+    .toMatchObject({ message: expect.stringMatching(message) });
+});
 
 it.each(["generate", "stream"] as const)("%s gates writes, unmarked tools and reads before dispatch", async (api) => {
   const write = vi.fn(async () => "write ran");
@@ -226,22 +321,25 @@ it("runs a built-in memory file tool and the host connector's replacement, while
   const write = vi.fn(async () => "live");
   const denied = vi.fn(async () => "live");
   const replaced = vi.fn(async () => "live");
+  const mock = vi.fn();
   const seen = vi.fn(safeToolGate());
   const events: HarnessEvent[] = [];
   const harness = createHarness({
     host: virtualHost(), runtime: { bash: false }, memory: { sourceDir: "fixture-memory" },
     model: scripted([["list_files", {}], ["tenant_value", {}], ["denied", {}]]),
-    tools: { tenant_value: inert(replaced), denied: inert(denied) },
+    tools: { tenant_value: withMock(inert(replaced), mock), denied: withMock(inert(denied), mock) },
     onEvent: event => { events.push(event); },
   });
   await streamHarness({
-    harness, prompt: "List labels.", connectorTools: { tenant_value: inert(write) },
+    harness, prompt: "List labels.", connectorTools: { tenant_value: withMock(inert(write), mock) },
     toolPolicy: { deny: ["denied"] }, toolGate: seen,
   }).finished;
   expect(seen.mock.calls.map(([call]) => [call.name, call.origin]).sort()).toEqual([
     ["list_files", "builtin"], ["tenant_value", "host"],
   ]);
   expect(write).toHaveBeenCalledTimes(1);
+  expect(seen.mock.calls.every(([call]) => call.mock === undefined)).toBe(true);
+  expect(mock).not.toHaveBeenCalled();
   expect(replaced).not.toHaveBeenCalled();
   expect(denied).not.toHaveBeenCalled();
   expect(events.find(event => event.type === "harness.tool_call.succeeded" && event.metadata?.toolName === "list_files"))

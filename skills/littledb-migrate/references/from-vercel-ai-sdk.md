@@ -1,8 +1,8 @@
 # From Vercel AI SDK
 
-The SDK repository's `migration-fixtures/vercel-ai-sdk/support.ts` uses
+This guide is tested on a small support agent that uses
 `generateText`, two AI SDK tools, and `MockLanguageModelV4`. It passes
-conversation history from one turn to the next. The source fixture pins
+conversation history from one turn to the next. That agent pins
 `ai` 7.1.3. Check the project's own pinned version before reusing a tool
 or adopting a different model interface.
 

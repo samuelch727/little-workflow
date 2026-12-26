@@ -25,6 +25,19 @@ parity check and the trusted TypeScript and smoke checks where supported.
 Ask the developer for results from project-specific checks the CLI cannot
 run. Until trust is explicit, skip project code and report the static results.
 
+These two commands are the stage 4 check for move or wrap. A bare
+`littledb migrate check --run-project` at the root fails `folder` and `build`
+there, because the agent lives in its own folder. `login` and `tracing-key`
+need the developer's sign-in and project key: record them as the developer's
+to do, and don't count them against stage 4. `smoke` needs
+`scripts/little-smoke.mts` and `tsx` installed in the project, and `typecheck`
+needs a `tsconfig.little.json` or `tsconfig.json` at the folder it checks.
+
+A check's detail hides any value that looks like a secret from the project's
+environment or `.env`, and a short value can also hide line and column numbers.
+If a detail shows `[redacted]` where they belong and you can run commands, run
+`npx tsc --noEmit -p <config>` yourself to see them.
+
 | ID | What the check reads or runs | Usual issue |
 | --- | --- | --- |
 | `folder` | Looks for a supported agent entry filename. | Wrong directory or missing `agent.ts`. |

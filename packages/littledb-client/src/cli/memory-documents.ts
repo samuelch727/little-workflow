@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import { apiUrl, fetchApi } from "./api.js";
 import { CliError, savedApiConnection } from "./auth.js";
+import { resolveLayer } from "./memory-layer.js";
 import { requestDocumentUploadApproval } from "./approvals.js";
 
 export const memoryDocumentUsage = [
@@ -28,7 +29,7 @@ export type MemoryDocumentCommand =
   | MemoryDocumentUpload
   | { action: "pull"; path: string; env: string | undefined; out: string };
 
-type MemoryDocumentUpload = { id: string; env: string | undefined; localPath: string; contentType: string | undefined; noWait: boolean } & (
+export type MemoryDocumentUpload = { id: string; env: string | undefined; localPath: string; contentType: string | undefined; noWait: boolean } & (
   | { action: "add"; memoryPath: string | undefined; org: string | undefined; keys: Record<string, string> | undefined; summary: string | undefined }
   | { action: "replace"; revision: string | undefined }
 );
@@ -192,10 +193,10 @@ export async function uploadDocument(connection: Awaited<ReturnType<typeof saved
   if (command.action === "replace" && command.revision !== undefined && (!command.revision || command.revision.length > 200)) {
     throw new CliError("Supply the current document revision with --revision.");
   }
-  const target = command.action === "add"
-    ? { kind: "add", spaceId: command.id, path: expectedPath, org: command.org, keys: command.keys, env, summary: command.summary }
-    : { kind: "replace", fileId: command.id, revision: command.revision, env };
   const data = await readUploadFile(command.localPath);
+  const target = command.action === "add"
+    ? { kind: "add", spaceId: await resolveLayer(connection, command.id), path: expectedPath, org: command.org, keys: command.keys, env, summary: command.summary }
+    : { kind: "replace", fileId: command.id, revision: command.revision, env };
   const sha256 = createHash("sha256").update(data).digest("hex");
   const id = await requestDocumentUploadApproval(connection, { target, filename, bytes: data.byteLength, sha256, mediaType }, command.noWait, notice);
   if (!id) return;

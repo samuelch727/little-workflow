@@ -1,4 +1,4 @@
-import { createHarness, generateHarness, safeToolGate, virtualHost, withEffect } from "@little-stack/harness";
+import { createHarness, generateHarness, safeToolGate, virtualHost, withEffect, withMock, type ToolMock } from "@little-stack/harness";
 import { tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { z } from "zod";
 import { createLittleDB } from "../client.js";
 import type { ClaimedRun } from "../contract.js";
 import { fakeLittleDB } from "../test/fake-littledb.js";
-import { evalToolGate } from "./index.js";
+import { evalToolGate, evalToolWorld } from "./index.js";
 
 function fixture(mode: "safe" | "live", subject: ClaimedRun["subject"] = { kind: "harness", slug: "support" }) {
   const fake = fakeLittleDB();
@@ -47,6 +47,50 @@ function fixtureTool() {
   return tool({ inputSchema: z.object({}), execute: vi.fn(async () => "ran") });
 }
 
+it.each([false, true])("shares a private world with mocks and scores it across worker runs, managed=%s", async managed => {
+  const { fake, db } = fixture("safe");
+  const claim = fake.pendingRuns.shift()!;
+  for (const id of ["first", "second"]) {
+    fake.pendingRuns.push({ ...claim, runId: id, traceId: id, item: { id, input: { sku: id } } });
+  }
+  const worlds: Record<string, unknown>[] = [];
+  const order = fixtureTool();
+  const mock = vi.fn<ToolMock>((_, { world }) => {
+    world.ordered = world.sku;
+    return { id: "test-order" };
+  });
+  const support = db.managedHarness({ slug: "support", bootstrap: { system: "Fixture" } });
+  const harness = createHarness({
+    host: virtualHost(), runtime: { bash: false }, model: scripted(["order"]),
+    tools: { order: withMock(withEffect(order, "write"), mock) },
+    ...(managed ? { turnOptions: support.turnOptions } : {}),
+  });
+  const run: Parameters<typeof support.evalWorker>[0]["run"] = async run => {
+    const world = evalToolWorld(run)!;
+    expect(world).toEqual({});
+    worlds.push(world);
+    const { sku } = run.item!.input as { sku: string };
+    world.sku = sku;
+    world.localOnly = "worker-only-marker";
+    await generateHarness({ harness, prompt: "Order.", session: run.runId,
+      ...(managed ? {} : { toolGate: evalToolGate(run)! }),
+    });
+    expect(evalToolWorld({ ...run })).toBe(world);
+    return { scores: [{ name: "ordered", value: world.ordered === sku ? 1 : 0 }] };
+  };
+  const worker = managed ? support.evalWorker({ run }) : db.evalWorker({ subjects: ["harness:support"], safeRuns: true, run });
+  for (let i = 0; i < 2; i++) {
+    expect(await worker.runOnce()).toEqual({ claimed: 1, completed: 1, failed: 0 });
+    expect(mock.mock.calls[i]?.[1].world).toBe(worlds[i]);
+    expect(fake.completions[i]?.body).toMatchObject({
+      scores: [{ name: "ordered", value: 1 }], toolStubs: { stubbedToolCalls: 1, unmarkedTools: [] },
+    });
+  }
+  expect(order.execute).not.toHaveBeenCalled();
+  expect(worlds[0]).not.toBe(worlds[1]);
+  expect(JSON.stringify(fake.requests)).not.toContain("worker-only-marker");
+});
+
 it.each([
   { mode: "safe", managed: false }, { mode: "live", managed: false },
   { mode: "safe", managed: true }, { mode: "live", managed: true },
@@ -55,14 +99,19 @@ it.each([
   const read = fixtureTool();
   const write = fixtureTool();
   const unknown = fixtureTool();
+  const unused = vi.fn();
   const model = scripted(["read", "write", "unknown"]);
   const support = db.managedHarness({ slug: "support", bootstrap: { system: "Fixture" } });
   const harness = createHarness({ host: virtualHost(), runtime: { bash: false }, model,
-    tools: { read: withEffect(read, "read"), write: withEffect(write, "write"), unknown },
+    tools: {
+      read: withMock(withEffect(read, "read"), unused),
+      write: mode === "live" ? withMock(withEffect(write, "write"), unused) : withEffect(write, "write"), unknown,
+    },
     ...(managed ? { turnOptions: support.turnOptions } : {}),
   });
   const run: Parameters<typeof support.evalWorker>[0]["run"] = async (run) => {
     const gate = managed ? undefined : evalToolGate(run);
+    if (mode === "live") expect(evalToolWorld(run)).toBeUndefined();
     if (!managed) expect(gate === undefined).toBe(mode === "live");
     const tracer = managed ? undefined : db.harnessTracer({ harness: "support", ...run.trace });
     const output = await generateHarness({ harness, prompt: "Test prompt",
@@ -74,6 +123,7 @@ it.each([
   const worker = managed ? support.evalWorker({ run }) : db.evalWorker({ subjects: ["harness:support"], safeRuns: true, run });
   expect(await worker.runOnce()).toEqual({ claimed: 1, completed: 1, failed: 0 });
   expect(read.execute).toHaveBeenCalledTimes(1);
+  expect(unused).not.toHaveBeenCalled();
   expect(write.execute).toHaveBeenCalledTimes(mode === "safe" ? 0 : 1);
   expect(unknown.execute).toHaveBeenCalledTimes(mode === "safe" ? 0 : 1);
   const stubbed = fake.spansOf("trace").filter((span) => span.type === "tool" && span.attributes?.stubbed === true);

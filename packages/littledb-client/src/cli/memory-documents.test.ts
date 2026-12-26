@@ -320,6 +320,24 @@ test("add may exit with a pending approval and resume it from the same sign-in",
   expect(output).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(saved)}\n`);
 });
 
+test("add checks the local file first, then resolves the slug with the saved approval login", async () => {
+  await savedTerminal();
+  const local = join(folder, "document.pdf");
+  await expect(run("add", "team", local)).rejects.toThrow("Could not read the local document.");
+  expect(request).not.toHaveBeenCalled();
+  await writeFile(local, bytes);
+  request.mockResolvedValueOnce(Response.json({ layers: [{ id: "msp_fixture", slug: "team" }] }));
+  documentApproval("pending");
+  await run("add", "team", local, "--no-wait");
+  expect(request).toHaveBeenNthCalledWith(1, new URL("/v1/memory/layers", origin), expect.objectContaining({
+    method: "GET", headers: expect.objectContaining({ authorization: "Bearer " + terminalKey,
+      "x-littledb-org": organization, "x-littledb-project": project }),
+  }));
+  expectIntent(2, { target: { kind: "add", spaceId: "msp_fixture", path: "document.md", env: "production" },
+    filename: "document.pdf", bytes: bytes.length, sha256: document.sha256, mediaType: "application/pdf" });
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
 test.each(["ready", "approved"])("--no-wait redeems an exact %s approval from the saved sign-in", async status => {
   await savedTerminal();
   const local = join(folder, "document.pdf");

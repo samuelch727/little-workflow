@@ -1,10 +1,13 @@
-import type { Tool, ToolSet } from "ai";
+import type { InferToolInput, Tool, ToolSet } from "ai";
 import { HarnessInputError } from "./errors.js";
 
 export type ToolEffect = "read" | "write" | "unknown";
+export type ToolMockContext = { world: Record<string, unknown>; toolCallId?: string };
+export type ToolMock<Input = unknown> = (input: Input, test: ToolMockContext) => unknown | Promise<unknown>;
 
 export const ONCE = Symbol.for("little-harness.once");
 const EFFECT = Symbol.for("little-harness.tool-effect");
+const MOCK = Symbol.for("little-harness.tool-mock");
 const REPEATABLE = Symbol.for("little-harness.repeatable");
 type EffectMark = Exclude<ToolEffect, "unknown"> | ((input: unknown) => ToolEffect);
 
@@ -14,6 +17,18 @@ export function withEffect<T extends Tool<any, any>>(tool: T, effect: "read" | "
     throw new HarnessInputError("A tool marked with once() cannot have a read effect.");
   }
   return { ...tool, [EFFECT]: effect };
+}
+
+/** Supply a stand-in for a gate without changing the tool's effect or execution. */
+export function withMock<T extends Tool<any, any>>(tool: T, mock: ToolMock<InferToolInput<T>>): T {
+  if (tool.type === "provider") {
+    throw new HarnessInputError("withMock() cannot supply a stand-in for a provider-defined tool.");
+  }
+  return { ...tool, [MOCK]: mock };
+}
+
+export function toolMock(tool: ToolSet[string] | undefined): ToolMock | undefined {
+  return tool !== undefined && Object.hasOwn(tool, MOCK) ? (tool as { [MOCK]?: ToolMock })[MOCK] : undefined;
 }
 
 /**

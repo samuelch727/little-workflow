@@ -9,7 +9,7 @@
     "worker": "node worker.ts"
   },
   "dependencies": {
-    "@little-stack/littledb": "0.2.0-alpha.22",
+    "@little-stack/littledb": "0.2.0-alpha.23",
     "ai": "7.1.3",
     "zod": "4.6.7"
   }

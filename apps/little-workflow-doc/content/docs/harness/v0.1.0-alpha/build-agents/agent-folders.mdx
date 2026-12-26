@@ -84,7 +84,7 @@ omitted, `instructions.md` becomes the system prompt.
 
 ## Tools — `tools/*.ts`
 
-Each file default-exports a normal AI SDK tool; the tool name is the filename without extension. Inline
+Each tool file default-exports an AI SDK tool. The tool name is the filename without extension. Inline
 `tools` passed to `createHarness` win on a name collision.
 
 ```ts
@@ -98,6 +98,27 @@ export default tool({
   execute: async ({ orderId }) => ({ orderId, status: "shipped" }),
 });
 ```
+
+To supply a stand-in for `tools/refund.ts`, put a default-exported function in
+`tools/refund.mock.ts`. The two files may use different supported source
+extensions. The folder loads and bundles one tool named `refund`. The sibling
+mock takes precedence over a mock attached with `withMock` in `refund.ts`.
+A missing tool or a mock without a default-exported function fails the load.
+
+```ts
+// tools/refund.mock.ts
+import type { ToolMock } from "@little-stack/harness";
+
+const refund: ToolMock<{ orderId: string }> = ({ orderId }, { world }) => {
+  world.refunded = orderId;
+  return { refundId: "refund-test-1" };
+};
+export default refund;
+```
+
+The [turn's gate](/docs/harness/v0.1.0-alpha/build-agents/tools#gate-a-turns-tool-calls)
+can use this function when it stands in for the call. Reads still run under
+`safeToolGate()`.
 
 ## Skills — `skills/<name>/`
 

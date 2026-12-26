@@ -146,7 +146,9 @@ async function packageFiles(dir: string, metafile: esbuild.Metafile, pure: Reado
 /** The paths that decide what the folder holds. Links to files count, as they do for Node. */
 async function folderPaths(dir: string): Promise<string[]> {
   const paths = (await readdir(dir).catch(() => [] as string[])).filter((name) => (AGENT_ENTRY_FILES as readonly string[]).includes(name));
-  for (const folder of ["tools", "workflows", "schedules"]) paths.push(...(await sourceFiles(dir, folder)));
+  // Let discoverAgent pair tool files across extensions exactly as it does for a saved pack.
+  for (const file of await readdir(join(dir, "tools")).catch(() => [] as string[])) paths.push(`tools/${file}`);
+  for (const folder of ["workflows", "schedules"]) paths.push(...(await sourceFiles(dir, folder)));
   const skills = await readdir(join(dir, "skills"), { withFileTypes: true }).catch(() => []);
   for (const skill of skills.filter((entry) => entry.isDirectory())) {
     const folder = join(dir, "skills", skill.name);
@@ -207,7 +209,8 @@ async function inspectFolder(
     }, warnings);
     return { ...described, schedules };
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("agent.ts")) throw error;
+    if (error instanceof Error && (error.message.startsWith("agent.ts") ||
+        error.message.startsWith("Tool mock ") || error.message.startsWith("withMock()"))) throw error;
     warnings.push(`Could not load the folder to list its tools: ${error instanceof Error ? error.message : String(error)}`);
     // Still say whether it has managed settings, so its experiments run, and which container it asks for.
     const source = await readFile(agentFile, "utf8").catch(() => "");

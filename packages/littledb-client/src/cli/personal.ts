@@ -37,7 +37,7 @@ const booleanFlag = { type: "boolean", multiple: true } as const;
 function parse(group: Group, args: string[]) {
   const help = usage[group].map(line => commandHint(line)).join("\n") +
     "\nUse a saved terminal sign-in. All commands accept --json." +
-    (group === "ask" ? " All Ask commands accept --project <slug>." : "");
+    (group === "ask" ? " All Ask commands accept --project <slug>. A failed turn says why when LittleDB gives a reason (session.error in --json)." : "");
   const invalid = () => new CliError(help);
   let parsed;
   try {
@@ -215,7 +215,7 @@ const session = z.object({
   createdAt: z.string(), updatedAt: z.string(), model: z.string().nullable(), costUsd: z.number(),
 });
 const conversation = z.object({
-  session: session.extend({ stopRequested: z.boolean(), rev: z.number(), projectId: z.string() }),
+  session: session.extend({ stopRequested: z.boolean(), rev: z.number(), projectId: z.string(), error: z.string().nullish() }),
   queued: z.array(z.object({ text: z.string(), at: z.string() })),
   items: z.array(z.object({ kind: z.enum(["assistant", "user"]), text: z.string(), at: z.string(), seq: z.number().optional(), cut: z.boolean().optional() })),
 });
@@ -284,7 +284,11 @@ async function follow(connection: Connection, initial: Conversation, json: boole
     if (current.session.status === "waiting") line("A response is needed in the LittleDB app.");
     else if (fresh && answer?.seq !== undefined) line(`Reply ${answer.seq}`);
   }
-  if (current.session.status === "failed") throw new CliError("The Ask turn failed. Check the conversation in LittleDB.");
+  if (current.session.status === "failed") {
+    // LittleDB chooses which reasons a terminal may read, so the CLI shows them as they come.
+    const reason = current.session.error?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim();
+    throw new CliError(reason ? `The Ask turn failed: ${reason}` : "The Ask turn failed. Check the conversation in LittleDB.");
+  }
 }
 
 async function ask({ args, json, flags, requireArgs, invalid }: Args) {

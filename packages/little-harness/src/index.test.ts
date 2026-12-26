@@ -70,6 +70,7 @@ describe("public exports", () => {
       "virtualHost",
       "withCustomReasoning",
       "withEffect",
+      "withMock",
     ]);
     expect(rootExports.justBashSandbox()).toBeTypeOf("function");
   });

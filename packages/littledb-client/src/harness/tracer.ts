@@ -226,7 +226,8 @@ type OpenSpan = {
 type MemoryTouch = { harnessDir: string; layer: "org" | "user"; space: string; path: string; op: "read" | "write" | "delete"; revision?: string };
 /**
  * What a tool step did with managed memory: exact for the memory file tools; for bash, read off
- * the command (and a search's output), while its writes come from the harness's file events.
+ * the command (and a search's output). Its writes also come from the harness's file events, on a
+ * host that sends them; hosted agents don't.
  */
 type MemoryAccess = { how: "tool" | "command"; files: MemoryTouch[]; listed: string[]; search: boolean };
 
@@ -240,17 +241,21 @@ const MEMORY_FILE_TOOLS: Readonly<Record<string, "read" | "list" | "write" | "de
 /** Commands whose output lines start with the paths they matched. */
 const SEARCH_COMMAND = /(?:^|[\s;|&(])(?:grep|egrep|fgrep|rg|ag|ack)\s/u;
 
+/** What the words before a path say its command does to it: `> path`, `tee path` and `sed -i … path` change it, `rm path` deletes it. */
+const WRITES_PATH = /(?:(?<![-=<])>[>|]?|(?:^|[\s;|&(])tee(?:\s+-\S+)*|(?:^|[\s;|&(])sed\s(?:[^;|&]*?\s)?-(?:[a-zA-Z]*i|-in-place)[^;|&]*)\s*['"]?$/u;
+const DELETES_PATH = /(?:^|[\s;|&(])(?:rm|unlink)\s[^;|&]*$/u;
+
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
-/** Absolute paths inside any of `dirs` named in some text (a command, a search's output), and whether a glob follows. */
-function memoryPathsIn(text: string, dirs: readonly string[]): { path: string; glob: boolean }[] {
-  const found: { path: string; glob: boolean }[] = [];
+/** Absolute paths inside any of `dirs` named in some text (a command, a search's output), whether a glob follows, and its line up to there. */
+function memoryPathsIn(text: string, dirs: readonly string[]): { path: string; glob: boolean; before: string }[] {
+  const found: { path: string; glob: boolean; before: string }[] = [];
   for (const dir of dirs) {
     const pattern = new RegExp(`${escapeRegExp(dir)}(?=$|[/\\s'"\`;|&<>():*?])(?:/[^\\s'"\`;|&<>():*?]*)?`, "gu");
     for (const match of text.matchAll(pattern)) {
       const path = match[0].replace(/\/+$/u, "");
       const glob = text[match.index + match[0].length] === "*";
-      if (!found.some((f) => f.path === path && f.glob === glob)) found.push({ path, glob });
+      found.push({ path, glob, before: text.slice(text.lastIndexOf("\n", match.index) + 1, match.index) });
     }
   }
   return found;
@@ -351,13 +356,11 @@ export function createHarnessTracer(
     const inside = (p: string) => at.path === "" || p.startsWith(`${at.path}/`);
     // A folder: listing or searching it isn't reading a file, but `cat folder/*` reads each one.
     const folder = at.path === "" || (revisions[at.path] === undefined && known.some(inside));
-    if (op === "read" && folder) {
-      if (glob) {
-        for (const p of known.filter(inside)) touchMemory(access, turn, `${at.harnessDir}/${p}`, "read");
-        return;
-      }
-      op = "list";
+    if (folder && glob) {
+      for (const p of known.filter(inside)) touchMemory(access, turn, `${at.harnessDir}/${p}`, op);
+      return;
     }
+    if (op === "read" && folder) op = "list";
     if (op === "list") {
       if (!access.listed.includes(at.link.space)) access.listed.push(at.link.space);
       return;
@@ -390,7 +393,12 @@ export function createHarnessTracer(
       const command = isRecord(input) ? stringValue(input.command) : undefined;
       if (command !== undefined) {
         access.search = SEARCH_COMMAND.test(command);
-        for (const { path, glob } of memoryPathsIn(command, loads.map((l) => l.harnessDir))) touchMemory(access, turn, path, "read", glob);
+        for (const { path, glob, before } of memoryPathsIn(command, loads.map((l) => l.harnessDir))) {
+          const op = WRITES_PATH.test(before) ? "write" : DELETES_PATH.test(before) ? "delete" : "read";
+          // A folder that this turn may only read refuses the change.
+          if (op !== "read" && memoryAt(turn, path)?.link.writable === false) continue;
+          touchMemory(access, turn, path, op, glob || op === "delete");
+        }
       }
     }
     return access;

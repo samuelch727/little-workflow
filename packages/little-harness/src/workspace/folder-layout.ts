@@ -38,6 +38,23 @@ export async function sourceFiles(dir: string, options: DiscoveryOptions = {}): 
   }
   return files;
 }
+
+/** Pair tool sources by stem, independently of extension and directory order. */
+export async function toolFiles(agentDir: string, options: DiscoveryOptions = {}) {
+  const tools: { name: string; file: string }[] = [];
+  const mocks = new Map<string, string>();
+  for (const file of await sourceFiles(join(agentDir, "tools"), options)) {
+    const { name } = parse(file);
+    if (name.endsWith(".mock")) mocks.set(name.slice(0, -".mock".length), file);
+    else tools.push({ name, file });
+  }
+  const names = new Set(tools.map(tool => tool.name));
+  for (const [name, file] of mocks) {
+    if (!names.has(name)) throw new Error(`No matching tool for ${file}.`);
+  }
+  return tools.map(tool => ({ ...tool, mock: mocks.get(tool.name) }));
+}
+
 export async function skillPaths(agentDir: string, options: DiscoveryOptions = {}) {
   const skills: { dir: string; module?: string }[] = [];
   const parent = join(agentDir, "skills");

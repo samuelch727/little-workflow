@@ -191,6 +191,10 @@ Invoke create, edit, try, or publish only as explicitly requested.
 
 Use `littledb memory pin <file>` and `littledb memory unpin <file>` with the memory file ID from `memory list`. Pass `--env <name>` for a test copy.
 
+For `<layer>` or `--layer`, use the ID or exact `slug` from `littledb memory layers`
+in the same project. For example, `littledb memory layer publish company` looks up
+`company` once. Use the ID to skip the lookup or resolve an ambiguous name.
+
 On a server with layer access support, inspect `littledb memory roles` for
 names seen in production and `littledb memory layer access <layer>` for the table.
 Project admins can create Personal, Team and Company drafts with
@@ -219,7 +223,7 @@ Use distinct names matching `[a-z0-9][a-z0-9._-]{0,62}`. Never derive roles from
 browser input, chat text or a model's claims.
 
 Use `littledb memory layer set <layer> --learn off|daily|weekly` with a shared
-layer ID and project admin access. A shared layer made in LittleDB starts with
+layer ID or slug and project admin access. A shared layer made in LittleDB starts with
 `daily` and `--finds save`: findings save themselves, and learning also corrects
 or removes memories that later chats show to be wrong. With `--finds wait` they
 wait for a person to approve them and nothing is corrected. Older layers and
@@ -347,7 +351,7 @@ the exact edit's byte count and returns `sha256Verified: false` for waiting orig
 | `littledb memory env create <name>` | Create a test environment. |
 | `littledb memory env use <name> --agent <slug> --branch <branch>` | Assign the agent branch to a test environment. |
 | `littledb memory env unassign --agent <slug> --branch <branch>` | Restore the branch's default environment. |
-| `littledb memory env layer <name> <layer> (--own \| --reads-production)` | Set a layer mode using its LittleDB layer ID. |
+| `littledb memory env layer <name> <layer> (--own \| --reads-production)` | Set a layer mode using its LittleDB layer ID or slug. |
 | `littledb memory env clear <name> --yes` | Clear the test environment's own copies, history and waiting changes. |
 
 Environment changes require project admin access. Names must match
@@ -470,7 +474,7 @@ Use the saved browser-approved terminal login at its original origin. These comm
 
 - `littledb inbox [--tab needs|updates|done] [--scope mine|all]` lists a page. Use `inbox counts` for totals. Use `inbox read|unread|archive|restore <item-id> ...` to change only the signer's marks. `inbox read-all --tab <tab>` defaults to `mine`.
 - `littledb views` lists personal and shared views. `views create <name> --filters '{"owner":"me"}'` starts private. `views update <view-id>` accepts `--name`, replacement `--filters`, `--position`, `--shared` or `--private`. `views remove <view-id>` deletes it. `views issues [<view-id>]` and inbox pages take `--limit` and `--cursor`. `views counts [--project <slug>]` returns project totals.
-- `littledb ask [<session-id>] "<message>"` submits and follows an Ask turn. Select a project with `--project <slug>`. Use `--no-wait` to return early. `ask stream <session-id>` polls again and `ask stop <session-id>` requests a stop. Use `ask list`, `create`, `show`, `update`, `seen` and `remove` for session management.
+- `littledb ask [<session-id>] "<message>"` submits and follows an Ask turn. Select a project with `--project <slug>`. Use `--no-wait` to return early. `ask stream <session-id>` polls again and `ask stop <session-id>` requests a stop. Use `ask list`, `create`, `show`, `update`, `seen` and `remove` for session management. A failed turn exits with status 1 and prints the reason when LittleDB gives one (`session.error` in `--json`).
 - Read reply sequences with `ask show <session-id>`. Use `ask ratings <session-id>` before `ask rate <session-id> <seq> up|down`. Repeating a thumb clears it. Only rate a reply at the person's request. Leave pending tool decisions to the person in the app.
 
 ## Checks from files

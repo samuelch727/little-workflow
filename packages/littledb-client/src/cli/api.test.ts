@@ -580,6 +580,91 @@ test("reports server authorization errors for environment changes", async () => 
   expect(write).not.toHaveBeenCalled();
 });
 
+describe("memory layer selectors", () => {
+  const id = "msp_demo";
+  const slug = "shop-notes";
+  const layer = { id, slug, personal: false, access: { roles: [], signedIn: "none", anyone: "none" } };
+  const other = { id: "msp_other", slug: "shop-notes-extra", name: slug };
+  const attached = "GET /attachments?subject=harness%3Adesk";
+  const getLayer = "GET /layers/msp_demo";
+  const cases: { args: string[]; calls: string[]; replies?: object[]; body?: object }[] = [
+    { args: ["layer", "publish", id], calls: ["POST /layers/msp_demo/publish"] },
+    { args: ["layer", "attach", id, "--agent", "desk"], calls: [attached, "PUT /attachments", getLayer],
+      replies: [{ layers: [] }, { layers: [id] }, { layer }] },
+    { args: ["layer", "detach", id, "--agent", "desk"], calls: [attached, "PUT /attachments"],
+      replies: [{ layers: [id] }, { layers: [] }] },
+    { args: ["layer", "access", id], calls: [getLayer], replies: [{ layer }] },
+    { args: ["layer", "set", id, "--anyone", "read"], calls: [getLayer, "PATCH /layers/msp_demo"],
+      replies: [{ layer }, { layer: { ...layer, access: { ...layer.access, anyone: "read" } } }] },
+    { args: ["layer", "set", id, "--learn", "daily"], calls: ["PATCH /layers/msp_demo"] },
+    { args: ["layer", "set", id, "--tidy", "weekly"], calls: ["PATCH /layers/msp_demo"] },
+    { args: ["list", id, "--key", "org=shop-notes"], calls: ["GET /spaces/msp_demo/files?org=shop-notes"] },
+    { args: ["documents", "list", id], calls: ["GET /spaces/msp_demo/documents"], replies: [{ documents: [] }] },
+    { args: ["tidy", id], calls: ["POST /spaces/msp_demo/tidy"], replies: [{ tidy: "tidy_example" }] },
+    { args: ["tidy", "list", id], calls: ["GET /spaces/msp_demo/tidies"] },
+    { args: ["learn", "list", id], calls: ["GET /layers/msp_demo/rounds"] },
+    { args: ["learn", "undo", id, "last"], calls: ["POST /layers/msp_demo/rounds/last/undo"] },
+    { args: ["env", "layer", "shop-notes", id, "--own"], calls: ["PUT /environments/shop-notes/layers/msp_demo"] },
+    { args: ["people", "--layer", id], calls: ["GET /people?layer=msp_demo"] },
+    { args: ["people", "open", slug, "--layer", id], calls: ["POST /people/open"], body: { user: slug, layer: id } },
+    { args: ["people", "open", slug, "--layer", id, "--agent", "agt_demo"], calls: ["POST /people/open"],
+      body: { user: slug, layer: id, keys: { agent: "agt_demo", scope: "production" }, env: "production" } },
+  ];
+  for (const selector of [slug, id]) {
+    test.each(cases)(selector + " routes $args in the chosen project", async ({ args, calls, replies, body }) => {
+      if (selector === slug) request.mockResolvedValueOnce(Response.json({ layers: [other, layer] }));
+      for (const reply of replies ?? []) request.mockResolvedValueOnce(Response.json(reply));
+      await main(["memory", ...args.map(arg => arg === id ? selector : arg), "--project", "chosen"]);
+      const expected = selector === slug ? ["GET /layers", ...calls] : calls;
+      expect(request.mock.calls.map(([url, init]) => [String(url), init?.method])).toEqual(expected.map(call => {
+        const [method, path] = call.split(" ");
+        return [origin + "/v1/memory" + path, method];
+      }));
+      for (const [, init] of request.mock.calls) {
+        expect(init?.headers).toMatchObject({ authorization: "Bearer " + key, "x-littledb-project": "chosen" });
+      }
+      if (body) expect(JSON.parse(String(request.mock.calls.at(-1)![1]?.body))).toEqual(body);
+    });
+  }
+
+  test.each(["shop_notes", "shop.notes", "shop--notes"])("takes the name an app's code gave a layer: %s", async name => {
+    request.mockResolvedValueOnce(Response.json({ layers: [other, { ...layer, slug: name }] }));
+    await main(["memory", "learn", "list", name]);
+    expect(String(request.mock.lastCall![0])).toBe(origin + "/v1/memory/layers/msp_demo/rounds");
+  });
+
+  test.each([
+    { layers: [layer], error: { message: sample } },
+    { layers: [layer], partial: true },
+    { layers: [layer, { id, slug: "other" }] },
+  ])("does not write on contradictory or incomplete catalogs", async catalog => {
+    request.mockResolvedValueOnce(Response.json(catalog));
+    await expect(main(["memory", "layer", "publish", slug])).rejects.toThrow("layer");
+    expect(write).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    { args: ["list", sample], layers: [], error: "No memory layer has that name. Run littledb memory layers to see them." },
+    { args: ["layer", "publish", slug], layers: [other], error: "No memory layer has that name." },
+    { args: ["layer", "publish", slug], layers: [layer, { id: "msp_other", slug }], error: "layer" },
+    { args: ["layer", "publish", slug], layers: [layer, { slug }], error: "layer" },
+    { args: ["layer", "publish", slug], layers: [{ slug, id: "msp_bad/path" }], error: "layer" },
+    { args: ["layer", "publish", slug], layers: undefined, error: "layer" },
+    { args: ["layer", "publish", slug], layers: [layer], status: 403, error: "HTTP 403" },
+  ])("stops after a failed lookup for $args", async ({ args, layers, status, error }) => {
+    const response = status ? { error: { message: sample } } : { layers };
+    request.mockResolvedValueOnce(Response.json(response, { status: status ?? 200 }));
+    const failure = await main(["memory", ...args]).catch((err: unknown) => err);
+    const diagnostic = formatCliError(failure, { verbose: true });
+    expect(diagnostic).toContain(error);
+    expect(diagnostic).not.toContain(sample);
+    expect(diagnostic).not.toContain(slug);
+    expect(write).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/memory/layers", origin), expect.objectContaining({ method: "GET" }));
+  });
+});
+
 describe("memory layer access", () => {
   const id = "msp_demo";
   const url = new URL(`/v1/memory/layers/${id}`, origin);
@@ -1034,7 +1119,13 @@ test.each([
   { args: ["people", "open", sample, "--layer"], error: "Use littledb memory --help" },
   { args: ["list", "msp_demo", "--key", sample], error: "Use one --key name=value" },
   { args: ["list", "msp_demo", "--key", "org=first", "--key", "org=second"], error: "Use one --key name=value" },
-  { args: ["list", sample], error: "Supply a layer ID" },
+  { args: ["list", sample + " bad"], error: "Supply a layer's ID or name. Run littledb memory layers to see them." },
+  { args: ["layer", "publish", sample + "a".repeat(64)], error: "Supply a layer's ID or name" },
+  { args: ["people", "--layer", sample + "/bad"], error: "Supply a layer's ID or name" },
+  { args: ["people", "open", sample, "--layer", "A"], error: "Supply a layer's ID or name" },
+  { args: ["list", sample, "--key", "invalid"], error: "Use one --key name=value" },
+  { args: ["env", "layer", "Bad", sample, "--own"], error: "Memory environment must match" },
+  { args: ["layer", "attach", sample], error: "Supply an agent slug" },
   { args: ["people", "--env", "Bad"], error: "Memory environment must match" },
   { args: ["people", "forget", sample, "--env", "demo.qa"], error: "Add --yes" },
   { args: ["list", "msp_demo", "--env", ""], error: "Memory environment must match" },

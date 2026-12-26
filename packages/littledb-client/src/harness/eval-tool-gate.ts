@@ -11,7 +11,7 @@ function unmarkedToolName({ name, origin, input }: ToolGateCall): string {
   return name;
 }
 
-type SafeEvalTools = { toolGate: ToolGate; observe: (event: HarnessEventLike) => void };
+type SafeEvalTools = { toolGate: ToolGate; world: Record<string, unknown>; observe: (event: HarnessEventLike) => void };
 const toolsByRun = new WeakMap<AbortSignal, SafeEvalTools>();
 
 export function safeEvalTools(run: EvalRun): SafeEvalTools {
@@ -22,8 +22,10 @@ export function safeEvalTools(run: EvalRun): SafeEvalTools {
   const unmarkedTools = new Set<string>();
   const pendingMcp = new Map<string, string[]>();
   const observedMcp = new Set<string>();
+  const world: Record<string, unknown> = {};
   const tools = {
-    toolGate: safeToolGate({ onStub(call) {
+    world,
+    toolGate: safeToolGate({ world, onStub(call) {
       stubbedToolCalls++;
       if (call.effect !== "unknown") return;
       const name = unmarkedToolName(call);
@@ -63,4 +65,9 @@ export function safeEvalTools(run: EvalRun): SafeEvalTools {
 /** Return the run's shared Harness gate for safe claims and undefined for live claims. */
 export function evalToolGate(run: EvalRun): ToolGate | undefined {
   return run.tools === "safe" ? safeEvalTools(run).toolGate : undefined;
+}
+
+/** The local object shared by this safe run's tool mocks. Live runs have no test world. */
+export function evalToolWorld(run: EvalRun): Record<string, unknown> | undefined {
+  return run.tools === "safe" ? safeEvalTools(run).world : undefined;
 }

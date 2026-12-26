@@ -866,6 +866,39 @@ describe("memory a step touched", () => {
     expect(links.takeSteps("s1", "/persistent/org/rules")).toEqual({});
   });
 
+  it("tells a note a command wrote or deleted from one it read, on a host without file events", async () => {
+    const spans: SpanInput[] = [];
+    const links = createMemoryLinks();
+    const tracer = createHarnessTracer(
+      { harness: "desk" },
+      { exporter: { enqueue: (batch: { spans: SpanInput[] }) => spans.push(...batch.spans) } as never, onError: () => {}, memoryLinks: links },
+    );
+    const team = "/persistent/memory/team", rules = "/persistent/memory/rules";
+    links.loaded("s1", team, { layer: "org", space: "team", writable: true, files: 3, revisions: { "a.md": "mrev_a", "old/b.md": "mrev_b", "old/c.md": "mrev_c" } });
+    links.loaded("s1", rules, { layer: "org", space: "rules", writable: false, files: 1, revisions: { "r.md": "mrev_r" } });
+    const touched = async (command: string) => {
+      const step = { sessionId: "s1", turnId: "t1", timestamp: "2026-10-21T08:00:00.000Z" };
+      await tracer.onEvent({ ...step, type: "harness.tool_call.started", metadata: { toolName: "bash", toolCallId: command, input: { command } } });
+      await tracer.onEvent({ ...step, type: "harness.tool_call.succeeded", metadata: { toolName: "bash", toolCallId: command, output: { stdout: "", stderr: "", exitCode: 0 } } });
+      const access = spans.filter((s) => s.type === "tool" && s.status === "ok").at(-1)?.attributes?.memoryAccess as { files: { op: string; path: string }[]; listed?: string[] } | undefined;
+      return [...(access?.files ?? []).map((f) => `${f.op} ${f.path}`), ...(access?.listed ?? []).map((l) => `list ${l}`)];
+    };
+    await tracer.onEvent({ type: "harness.session.started", sessionId: "s1", turnId: "t1", timestamp: "2026-10-21T08:00:00.000Z", metadata: {} });
+
+    expect(await touched(`cat > ${team}/new.md <<'EOF'\nThe spare trolley is behind door 3.\nEOF`)).toEqual(["write new.md"]);
+    expect(await touched(`echo hi >>"${team}/a.md"`)).toEqual(["write a.md"]);
+    expect(await touched(`cat ${team}/a.md > /session/copy.md`)).toEqual(["read a.md"]);
+    expect(await touched(`cat ${team}/a.md; echo hi | tee -a ${team}/a.md`)).toEqual(["write a.md"]);
+    expect(await touched(`sed -i 's/one/two/' ${team}/a.md && sed -n 1,5p ${team}/old/b.md`)).toEqual(["write a.md", "read old/b.md"]);
+    expect(await touched(`sed -n '/spare-bin/p' ${team}/a.md`)).toEqual(["read a.md"]);
+    expect(await touched(`rm -f ${team}/a.md ${team}/old/*`)).toEqual(["delete a.md", "delete old/b.md", "delete old/c.md"]);
+    expect(await touched(`rm -r ${team}/old; ls ${team}`)).toEqual(["delete old/b.md", "delete old/c.md", "list team"]);
+    expect(await touched(`echo "see -> ${team}/a.md"`)).toEqual(["read a.md"]);
+    // A folder the turn may only read refuses the change, so the step did neither.
+    expect(await touched(`echo hi > ${rules}/r.md`)).toEqual([]);
+    expect(await touched(`cat ${rules}/r.md`)).toEqual(["read r.md"]);
+  });
+
   // --- Refocus decision 5: the tier a turn reached and what its sandbox cost, per trace ---
 
   it("puts the harness's runtime usage on the turn's trace row, with the vCPU-seconds worked out", async () => {

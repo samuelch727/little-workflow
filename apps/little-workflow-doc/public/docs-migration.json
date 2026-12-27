@@ -103,7 +103,7 @@
       { "oldPath": "/docs/v0.1.0-alpha/build-agents/tools", "newPath": "/docs/harness/v0.1.0-alpha/build-agents/tools" },
       { "oldPath": "/docs/v0.1.0-alpha/build-agents/workflows", "newPath": "/docs/harness/v0.1.0-alpha/build-agents/workflows" },
       { "oldPath": "/docs/v0.1.0-alpha/runtime", "newPath": "/docs/harness/v0.1.0-alpha/runtime" },
-      { "oldPath": "/docs/v0.1.0-alpha/runtime/code-runner", "newPath": "/docs/harness/v0.1.0-alpha/runtime/code-runner" },
+      { "oldPath": "/docs/v0.1.0-alpha/runtime/code-runner", "newPath": "/docs/harness/v0.1.0-alpha/runtime" },
       { "oldPath": "/docs/v0.1.0-alpha/runtime/execution-environments", "newPath": "/docs/harness/v0.1.0-alpha/runtime/execution-environments" },
       { "oldPath": "/docs/v0.1.0-alpha/runtime/execution-tiers", "newPath": "/docs/harness/v0.1.0-alpha/runtime/execution-tiers" },
       { "oldPath": "/docs/v0.1.0-alpha/runtime/isolation-and-security", "newPath": "/docs/harness/v0.1.0-alpha/runtime/isolation-and-security" },

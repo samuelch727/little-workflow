@@ -12,11 +12,9 @@ export const sitesUsage = [
   "sites remove <site-id> --yes [--project <slug>] [--json]",
 ];
 
-type Request = (flags: Flags, method: string, path: string, body: unknown, options: {
-  responseError: (status: number, error: unknown) => Error;
-}) => Promise<unknown>;
+type Request = (flags: Flags, method: string, path: string, body: unknown, options: { errorDetails: boolean }) => Promise<unknown>;
 
-// Match littledb#1446 (7c8c85cd30766b9d9e988eb4ba81377ea750c738), rest/siteInput.ts.
+// Match LittleDB's rest/siteInput.ts.
 // The server owns defaults, installed-agent checks and all authorization decisions.
 function exactOrigin(value: string) {
   try {
@@ -41,7 +39,7 @@ const hosted = z.strictObject({ kind: z.literal("hosted") });
 const fields = z.strictObject({
   name: z.string().trim().min(1).max(120).regex(/^[^\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+$/u),
   origins: z.array(z.string().max(300).refine(exactOrigin)).min(1).max(16).refine(values => new Set(values).size === values.length),
-  agent: z.string().regex(NAME_PATTERN),
+  agent: z.string().regex(NAME_PATTERN).optional(),
   publishers: z.enum(["admins", "members"]),
   source: z.discriminatedUnion("kind", [github, hosted]),
 });
@@ -61,14 +59,15 @@ const removed = z.strictObject({ ok: z.literal(true) });
 function describe(value: z.infer<typeof site>) {
   const { id, name, agent, publishers, origins, source } = value;
   const repo = source.kind === "hosted" ? "hosted" : [source.repository, source.branch, source.folder, source.publish].join(" ");
-  return [id, name, origins.join(", "), agent, publishers, repo].join("  ");
+  return [id, name, origins.join(", "), ...(agent === undefined ? [] : [agent]), publishers, repo].join("  ");
 }
 
 function parseSites(args: string[]) {
   const usage = sitesUsage.map(line => commandHint(line)).join("\n") + [
     "", "List requires project read access. Changes require a project admin key or an organization key with manage access.",
     "Repeat --origin for up to 16 exact HTTPS origins or HTTP on localhost. On set this replaces all origins.",
-    "Add defaults to --agent site-editor and --publishers admins. Both add and set take --publishers admins|members.",
+    "LittleDB's own agent edits a site, unless --agent names a managed agent of this project.",
+    "Add defaults to --publishers admins. Both add and set take --publishers admins|members.",
     "On set, --repository or --hosted replaces the entire source. Include every override you want to keep.",
     "With --repository use --branch, --folder, --publish pull-request|merge, --setup, --dev, --check and --port.",
     "Defaults are main, . and pull-request. Only set accepts merge. Commands are stored as text.",
@@ -114,7 +113,7 @@ function parseSites(args: string[]) {
   const result = (adding ? create : update).safeParse({
     ...(adding || name ? { name: adding ? target : name?.[0] } : {}),
     ...(origin && { origins: origin }),
-    ...(agent || adding ? { agent: agent?.[0] ?? "site-editor" } : {}),
+    ...(agent && { agent: agent[0] }),
     ...(publishers && { publishers: publishers[0] }),
     ...(source && { source }),
   });
@@ -124,46 +123,6 @@ function parseSites(args: string[]) {
   }
   if (Buffer.byteLength(JSON.stringify(result.data)) > 16 * 1024) throw new CliError("Site settings exceed 16 KiB.");
   return { action, flags, path, json, target, method: adding ? "POST" : "PATCH", body: result.data };
-}
-
-// #1446 returns missing installations as 404. Schema failures carry the reason
-// in details, not the top-level message. Only display locally defined strings.
-const refusal = z.strictObject({
-  code: z.string(), message: z.string(),
-  details: z.tuple([z.strictObject({ path: z.string(), message: z.string() })]).optional(),
-});
-const projectReason = "Name the organization for a project slug or use the project ID.";
-const validationIssues = [
-  { path: /^origins$/, message: "Remove duplicate origins." },
-  { path: /^origins\.([0-9]|1[0-5])$/, message: "Use an exact HTTPS origin or HTTP on localhost." },
-  { path: /^$/, method: "POST", message: "New sites start with pull requests." },
-  { path: /^$/, method: "PATCH", message: "Choose a setting to change." },
-];
-
-function validationReason(method: string, status: number, error: unknown) {
-  if ((method !== "POST" && method !== "PATCH") || (status !== 400 && status !== 404)) return;
-  const parsed = refusal.safeParse(error);
-  if (!parsed.success) return;
-  const { code, message, details } = parsed.data;
-  if (status === 404 && code === "not_found" && message === "Managed agent not found" && !details) {
-    return "Managed agent not found. Use --agent to choose a managed agent installed in this project.";
-  }
-  if (status !== 400 || code !== "bad_request") return;
-  if (message === projectReason && !details) return projectReason;
-  if (message !== "Invalid request" || !details) return;
-  const [issue] = details;
-  return validationIssues.find(rule => (!rule.method || rule.method === method) &&
-    rule.path.test(issue.path) && rule.message === issue.message)?.message;
-}
-
-class SiteRequestError extends CliError {}
-
-function siteRequestError(method: string, status: number, error?: unknown) {
-  if (status === 403 && method !== "GET") {
-    return new SiteRequestError("LittleDB refused the change (403). Check the project and admin access. Terminal sign-in cannot change site settings. Nothing changed.");
-  }
-  return new SiteRequestError(validationReason(method, status, error) ??
-    "LittleDB returned HTTP " + status + " for this site request. Check the project and site settings.");
 }
 
 export async function runSites(argv: string[], request: Request, write: (line: string) => void) {
@@ -181,13 +140,10 @@ export async function runSites(argv: string[], request: Request, write: (line: s
   }
   let response;
   try {
-    response = await request(flags, method, path, body, {
-      responseError: (status, error) => siteRequestError(method, status, error),
-    });
+    response = await request(flags, method, path, body, { errorDetails: true });
   } catch (error) {
-    // Never relay arbitrary server text, try another credential or start approval.
-    if (error instanceof SiteRequestError) throw error;
-    if (error instanceof ApiError) throw siteRequestError(method, error.status);
+    // Another credential or a new sign-in is never tried.
+    if (error instanceof ApiError) throw error;
     if (error instanceof CliError) throw new CliError("Check the LittleDB origin, credential and project selection (--project).");
     throw new CliError("Could not confirm the site request. Check sites list before trying again.");
   }

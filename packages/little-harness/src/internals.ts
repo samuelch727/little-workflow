@@ -193,6 +193,6 @@ export {
 export { contextSummaryReasoning } from "./reasoning.js";
 
 // Workflow uses the same admitted JSON and sub-agent identity as the Harness host.
-export { json as agentWireJson } from "./harness-contract-v1/harness.js";
+export { json as agentWireJson } from "./json-value.js";
 export { specHash as agentSpecHash } from "./sub-agents/hashes.js";
 export { triggerCausedEvent } from "./triggers/cause-chain.js";

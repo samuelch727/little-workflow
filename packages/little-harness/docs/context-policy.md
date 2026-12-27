@@ -17,8 +17,7 @@ A percentage needs a model context window from the host or a learned limit. When
 window is unknown, use a numeric `compressAt`. A threshold above the model window is
 capped at the window. The output limit is optional and does not reduce the input budget.
 Set `maxOutputTokens` on `createHarness`, in `turnOptions`, or on the call. The call wins.
-The effective value is passed to the provider and context host. Execution snapshots reject
-unversioned overrides.
+The effective value is passed to the provider and context host.
 
 Same-kind thresholds are checked when the policy is validated. When mixed units
 convert to a prepare point at or above compression, preparation is disabled for that

@@ -3,7 +3,7 @@ import { Ajv } from "ajv";
 import { z } from "zod";
 import { tryHarnessToolContext } from "../connectors/tool-context.js";
 import { HarnessInputError } from "../errors.js";
-import { json, type Json } from "../harness-contract-v1/harness.js";
+import { json, type Json } from "../json-value.js";
 import { checkedReasoning, reasoningLevels } from "../reasoning.js";
 import type { AgentEffort, AgentModelInfo, AgentOutputSpec, AgentRunResult, AgentSpec, NamedAgent } from "./contract.js";
 

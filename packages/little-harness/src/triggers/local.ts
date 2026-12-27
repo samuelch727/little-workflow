@@ -3,7 +3,7 @@ import { watch, type FSWatcher } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { generateHarness } from "../execution/generate-harness.js";
-import type { Json } from "../harness-contract-v1/harness.js";
+import type { Json } from "../json-value.js";
 import { createFileDurableStore } from "../local-host/durable-services.js";
 import { recordKey } from "../local-host/durable-store.js";
 import { fileSessionLog } from "../remote-session/session-log-store.js";
@@ -174,10 +174,10 @@ export function createLocalTriggerRuntime(input: {
   }
 
   function checker(session: HarnessSession, signal: AbortSignal, beforeInvocation?: () => Promise<void>) {
-    // Turn hooks and execution registries can narrow authorization. The local timer has no
-    // trusted policy for re-creating those capabilities and cannot call their tools.
-    const unavailable = harness.config.turnOptions !== undefined || harness.config.executionRegistry !== undefined
-      ? "This local host cannot establish a read-tool scope when turnOptions or executionRegistry supplies per-turn policy."
+    // A turn hook can narrow what a turn may do. The local timer can't make that decision again,
+    // so it calls no tools.
+    const unavailable = harness.config.turnOptions !== undefined
+      ? "This local host cannot establish a read-tool scope when turnOptions supplies per-turn policy."
       : undefined;
     return readTriggerTools(unavailable ? {} : harness.config.tools, {
       session, files: session.files, artifacts: session.artifacts, abortSignal: signal,

@@ -1,4 +1,4 @@
-import type { HarnessTurnMemory, HarnessTurnMetadata, SnapshotCapabilityContext, SnapshotMemoryInstallation, SnapshotMemoryLayer } from "@little-stack/harness";
+import type { HarnessTurnMemory, HarnessTurnMetadata } from "@little-stack/harness";
 import { posix } from "node:path";
 import { z } from "zod";
 import type { LittleDBErrorHandler } from "./exporter.js";
@@ -89,15 +89,6 @@ export type AttachedMemoryOptions = {
   readonly onStore?: (receipt: MemoryStoreReceipt) => void | Promise<void>;
 };
 
-export type SnapshotAttachedMemoryOptions = Readonly<{
-  policy: SnapshotMemoryInstallation["policy"];
-  layers: readonly SnapshotMemoryLayer[];
-  /** Resolve authorized attachment keys on the host for this request. */
-  requestForTurn(context: SnapshotCapabilityContext): Promise<Pick<AttachedMemoryOptions, "subject" | "keys"> & {
-    managed: ManagedMemoryIdentity;
-  }>;
-}>;
-
 export type AttachedMemoryLayer = {
   readonly id: string;
   readonly slug: string;
@@ -184,8 +175,6 @@ export type ManagedMemory = {
   layers<TExtraBody = unknown>(options: LayersMemoryOptions<TExtraBody>): LayersMemory<TExtraBody>;
   /** Load the authorized attached layers for a single chat turn. */
   attached(options: AttachedMemoryOptions): Promise<AttachedMemoryResult>;
-  /** An owner-installed, online-only adapter for a snapshot's read-only attached layers. */
-  snapshotAttached(options: SnapshotAttachedMemoryOptions): SnapshotMemoryInstallation;
   /**
    * A Fetch handler for your backend, so a person sees and forgets their own memory without the
    * key: `GET` lists it, `DELETE ?space=&path=` forgets a file, `DELETE ?all=true` forgets everything.
@@ -600,7 +589,6 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
 
   async function attached(
     options: AttachedMemoryOptions,
-    pinnedLayers?: readonly SnapshotMemoryLayer[],
     signal?: AbortSignal,
     environment?: string,
   ): Promise<LayerLoadResult> {
@@ -621,7 +609,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       : undefined;
     const listBytes = options.listBytes ?? DEFAULT_MEMORY_MAX_INDEX_BYTES;
     const writable = options.writable ?? true;
-    const scanTurn = pinnedLayers === undefined && writable && (environment === undefined || environment === "production") ? options.scanTurn : undefined;
+    const scanTurn = writable && (environment === undefined || environment === "production") ? options.scanTurn : undefined;
     // A change of roles must never offer a previous turn's snapshots.
     const scope = sha256Hex(JSON.stringify([subject, managed?.agent, managed?.scope, environment, roles]));
     const partition = attachedCachePartition(scope, keys);
@@ -629,7 +617,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     // Keep the exact entries that went on the wire, even if another load finishes while this
     // request is in flight. A returned delta can use only the copy we offered for that layer.
     const offered = new Map<string, HeldAttachedMemory>();
-    for (const id of pinnedLayers === undefined ? (knownAttachedLayers.get(scope) ?? []) : []) {
+    for (const id of knownAttachedLayers.get(scope) ?? []) {
       const held = attachedCache.get(cacheKey(id));
       if (held !== undefined) offered.set(id, held);
     }
@@ -653,10 +641,6 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       const { layers, attachments, memoryEnv, skipped } = parsed.data;
       if (environment !== undefined && memoryEnv !== environment) {
         throw new Error("LittleDB did not confirm the requested memory environment.");
-      }
-      if (pinnedLayers !== undefined && (layers.length !== pinnedLayers.length ||
-          layers.some(({ layer }, i) => layer.id !== pinnedLayers[i]?.id || layer.folder !== pinnedLayers[i]?.harnessDir || layer.writable))) {
-        throw new Error("The authorized attached memory layers changed or were not read-only.");
       }
       if ((attachments !== undefined && attachments < layers.length) ||
         new Set(layers.map(({ layer }) => layer.id)).size !== layers.length ||
@@ -688,9 +672,8 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     }
 
     try {
-      let answer = await fetchLayers(pinnedLayers === undefined ? offered : undefined);
-      if (pinnedLayers === undefined && answer.layers.some(({ files }) => files === undefined))
-        answer = await fetchLayers(undefined);
+      let answer = await fetchLayers(offered);
+      if (answer.layers.some(({ files }) => files === undefined)) answer = await fetchLayers(undefined);
       if (answer.layers.some(({ files }) => files === undefined)) throw new Error("Incomplete attached memory response.");
       const memory: AttachedMemoryOption[] = [];
       const layers: AttachedMemoryLayer[] = [];
@@ -703,7 +686,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
         const canWrite = writable && layer.writable;
         const content = files!;
         loadedIds.add(id);
-        if (cacheable && pinnedLayers === undefined) {
+        if (cacheable) {
           attachedCache.set(cacheKey(id), { sessionId: session, files: content, revisions, snapshot, ...(copy === undefined ? {} : { copy }) });
         }
         const description = [
@@ -783,7 +766,6 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
         });
         layers.push({ id, slug, name, personal, folder, writable: canWrite, ...(copy === undefined ? {} : { copy }) });
       }
-      if (pinnedLayers !== undefined) return { memory, layers, attachments: answer.attachments };
       if (answer.attachments !== 0) {
         // A layer without a key in this chat is absent from the response. Retain its ID
         // for other chats that have a snapshot in their partition.
@@ -829,50 +811,9 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
       return { memory, layers, attachments: answer.attachments, ...(warnings.length === 0 ? {} : { warnings: [...new Set(warnings)] }),
         ...(completeScanTurn === undefined ? {} : { completeScanTurn }) };
     } catch (error) {
-      if (pinnedLayers !== undefined) throw new Error("The authorized attached memory view is unavailable.");
       reportAttachedError("memory.attached", error);
       return none;
     }
-  }
-
-  function snapshotAttached(options: SnapshotAttachedMemoryOptions): SnapshotMemoryInstallation {
-    const layers = Object.freeze(options.layers.map(layer => Object.freeze({ ...layer })));
-    const requestForTurn = options.requestForTurn;
-    return Object.freeze({
-      policy: options.policy,
-      layers,
-      async load(context: SnapshotCapabilityContext, turnId: string) {
-        const allowed = await requestForTurn(context);
-        context.signal?.throwIfAborted();
-        const result = await attached({
-          subject: allowed.subject,
-          keys: allowed.keys,
-          managed: allowed.managed,
-          session: context.sessionId,
-          writable: false,
-          listBytes: Math.max(...layers.map(layer => layer.maxIndexBytes)),
-        }, layers);
-        if (result.layers.length !== layers.length) throw new Error("Snapshot memory requires an authorized online view.");
-        const session = { id: context.sessionId };
-        return Promise.all(result.memory.map(async (mount, i) => {
-          const layer = layers[i]!;
-          const { files, index } = await mount.backend.load({ session, turnId });
-          const link = deps.links.loadOf(memoryTurnKey(context.sessionId, turnId), layer.harnessDir);
-          if (link?.snapshot === undefined || link.spaceId !== layer.id || link.writable)
-            throw new Error("The attached memory view has no read-only revision receipt.");
-          return {
-            id: layer.id,
-            harnessDir: layer.harnessDir,
-            receipt: sha256Hex(JSON.stringify([link.snapshot, Object.entries(link.revisions ?? {}).sort(), index])),
-            files,
-            ...(index === undefined ? {} : { index }),
-            ...(mount.pins === undefined ? {} : { pins: mount.pins }),
-            ...(mount.maxPinned === undefined ? {} : { maxPinned: mount.maxPinned }),
-            ...(mount.maxPinnedBytes === undefined ? {} : { maxPinnedBytes: mount.maxPinnedBytes }),
-          };
-        }));
-      },
-    });
   }
 
   async function notifyStore<TExtraBody>(
@@ -1021,7 +962,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
           ...(userLabel == null ? {} : { userLabel }),
           ...(listBytes === undefined ? {} : { listBytes }),
           ...(onStore === undefined ? {} : { onStore }),
-        }, undefined, signal, environment);
+        }, signal, environment);
       } catch (failure) {
         signal?.throwIfAborted();
         reportAttachedError("memory.attached", failure);
@@ -1054,7 +995,6 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
   return {
     layers,
     attached,
-    snapshotAttached,
     handler(options) {
       if (typeof options?.authorize !== "function") throw new TypeError("db.memory.handler needs an authorize(request) function.");
       const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });

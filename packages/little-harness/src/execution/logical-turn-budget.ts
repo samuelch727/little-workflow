@@ -24,8 +24,6 @@ export async function logicalTurnBudget(input: {
   readonly priorEvents: readonly { readonly type: string }[];
   readonly signal?: AbortSignal;
   readonly beforeInvocation?: () => void | Promise<void>;
-  /** The checks that need no fresh authority, before a step that asks for it right after. */
-  readonly beforePrepare?: () => void | Promise<void>;
   readonly modelBilling?: HarnessHost["modelBilling"];
   readonly withModelAttempt?: HarnessHost["withModelAttempt"];
 }) {
@@ -100,12 +98,11 @@ export async function logicalTurnBudget(input: {
   }
   async function reserve(provider: { provider: string; modelId: string }, signal?: AbortSignal, upperMicros?: number) {
     // The request itself asks again after this hold.
-    const prepare = input.beforePrepare ?? input.beforeInvocation;
-    await prepare?.();
+    await input.beforeInvocation?.();
     while (limits.maxCostUsd !== undefined && writes.has(key)) {
       await waitForParentSettlement(signal);
       // A trusted guard may have changed during the write.
-      await prepare?.();
+      await input.beforeInvocation?.();
     }
     signal?.throwIfAborted();
     return ledger.reserve(ref, { runId: input.runId, model: `${provider.provider}/${provider.modelId}`,
@@ -285,8 +282,7 @@ function isAbort(error: unknown): boolean { return error instanceof Error && (er
 function validCount(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
 
 /** Cancellation/required-record fences also apply without opting into persistent budgets. */
-export function modelInvocationGuard(input: { readonly signal?: AbortSignal; readonly beforeInvocation?: () => void | Promise<void>;
-  readonly beforePrepare?: () => void | Promise<void>; readonly requireConcrete?: boolean }) {
+export function modelInvocationGuard(input: { readonly signal?: AbortSignal; readonly beforeInvocation?: () => void | Promise<void>; readonly requireConcrete?: boolean }) {
   const wrapped = new WeakMap<object, LanguageModel>();
   const guard = async () => { await input.beforeInvocation?.(); input.signal?.throwIfAborted(); };
   const wrapModel = (model: LanguageModel): LanguageModel => {
@@ -307,10 +303,7 @@ export function modelInvocationGuard(input: { readonly signal?: AbortSignal; rea
     wrapPrepareStep(prepare: PrepareStepFunction<any> | undefined): PrepareStepFunction<any> {
       return async context => {
         const result = await prepare?.(context);
-        if (input.beforePrepare) {
-          await input.beforePrepare();
-          input.signal?.throwIfAborted();
-        } else await guard();
+        await guard();
         return result?.model === undefined ? result : { ...result, model: wrapModel(result.model) };
       };
     },

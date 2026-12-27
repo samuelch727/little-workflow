@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { findToolReplay, type DurableHarnessEvent, type HarnessToolCallHashInput, type ToolReplay } from "../events/durability.js";
-import type { Json } from "../harness-contract-v1/harness.js";
+import type { Json } from "../json-value.js";
 import type { DurableJsonStore } from "../local-host/durable-store.js";
 import type { HarnessEvent } from "../types.js";
 

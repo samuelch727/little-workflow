@@ -458,33 +458,14 @@ const outcomeReportedMetadataSchema = z
   })
   .passthrough();
 
-const codeRunMetadata = z.object({
-  bundleHash: z.string().regex(/^sha256:[a-f0-9]{64}$/),
-  durationMs: z.number().int().nonnegative(),
-});
-const codeRunMetadataSchema = z.discriminatedUnion("outcome", [
-  codeRunMetadata.extend({ outcome: z.literal("ok") }).strict(),
-  codeRunMetadata.extend({
-    outcome: z.literal("fallback"),
-    reason: z.enum([
-      "authorization_lost", "cpu_limit", "deadline_exceeded", "execution_failed", "invalid_input",
-      "invalid_output", "memory_limit", "resource_limit", "result_too_large", "runner_unavailable", "tool_denied",
-    ]),
-  }).strict(),
-]);
-
 const subAgentDigest = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
 const subAgentCount = z.number().int().nonnegative();
 const subAgentMetadataSchema = z.strictObject({
   runId: z.string().min(1), kind: z.enum(["run", "generate"]), agent: z.string().min(1).nullable(),
   specHash: subAgentDigest,
   callSite: z.strictObject({
-    door: z.enum(["developer", "code_tool", "code_flow", "workflow_step", "agent_tool"]),
+    door: z.enum(["developer", "workflow_step", "agent_tool"]),
     call: z.string().regex(/^c\d+(?:\/i\d+\/c\d+)*$/u),
-    code: z.strictObject({
-      file: z.string().min(1), export: z.string().min(1), versionId: z.string().min(1),
-      bundleHash: subAgentDigest, executionHash: subAgentDigest,
-    }).optional(),
   }),
   label: z.string().optional(), phase: z.string().optional(),
   modelId: z.string().min(1), modelFrom: z.enum(["call", "agent", "inherit", "role"]),
@@ -533,26 +514,8 @@ function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
     case "harness.context.attempt":
     case "harness.context.checkpoint":
       return z.object({ attemptId: z.string() }).passthrough();
-    case "harness.snapshot.code_run":
-      return codeRunMetadataSchema;
-    case "harness.snapshot.catalog_presented":
-    case "harness.snapshot.file_opened":
-    case "harness.snapshot.tool_effect":
-    case "harness.snapshot.hook":
-    case "harness.snapshot.warning":
-      return z.object({ executionHash: z.string().regex(/^sha256:[a-f0-9]{64}$/) }).passthrough();
     case "harness.sub_agent.completed":
       return subAgentMetadataSchema;
-    case "harness.code_flow.step":
-      return z.object({
-        executionHash: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
-        bundleHash: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
-        step: z.number().int().positive(),
-        durationMs: z.number().nonnegative(),
-        outcome: z.enum(["ok", "fallback"]),
-        reason: z.string().optional(),
-        path: z.enum(["default_flow", "fail_closed"]).optional(),
-      }).strict();
     case "harness.session.started":
     case "harness.session.completed":
     case "harness.session.failed":

@@ -785,10 +785,8 @@ Commands retain the agent tool's arguments:
 - `agents`, `history <agent>`.
 - `status <agent>` shows the production code deployment, the LittleDB prompt version live on production, any running trial, and the agent's branches and schedules.
 - `versions <agent> [--branch name]` lists code deployments and recent LittleDB versions in separate sections. `--branch` filters code deployments only. The LittleDB list marks the production live and trial versions. Both commands use LittleDB read access for prompt versions and show `none yet` for an unregistered subject or empty history. An agents-only key shows code deployments and a short availability message.
-- `agents code-editing <agent> [--project <slug>]` reads reviewer code-editing settings for the agent and prints JSON. It uses a LittleDB control API key with project read access.
-- `agents code-editing <agent> --mode off|propose|automatic` is all there is to set when LittleDB changes the code in the agent's folder (the settings say `"folder": true`). With `propose` a person allows each code change before any user gets it. With `automatic` the improvement policy decides, as for every other change. Only an owner can widen it, and a deploy keeps it. The rest of this list is for agents that declare `managed.snapshot`.
-- `agents code-editing <agent> --mode off|propose [--surface <id>]... [--tool <name>]... [--all-callable-tools] [--project <slug>]` sets Code changes for the current deployment and prints configured and effective JSON. Use an owner's terminal sign-in to enable Propose or add options. Admins can narrow or turn it off. Automatic requires password confirmation in the browser.
-  For example, `littledb agents code-editing support --mode propose --surface tool --tool lookup` replaces both lists. Repeat a flag to select multiple items. Omitted lists keep their configured values in Propose. Use `--all-callable-tools` in place of `--tool` to select every callable tool. Off clears both lists and takes no list flags. Promotion resets the setting to Off. If the deployment changes during a write, review it and run the command again.
+- `agents code-editing <agent> [--project <slug>]` shows whether reviews may change the agent's code, as JSON. It uses a LittleDB control API key with project read access.
+- `agents code-editing <agent> --mode off|propose|automatic [--project <slug>]` sets it. With `propose` a person allows each code change before any user gets it. With `automatic` the improvement policy decides, as for every other change. Only an owner can widen it, and a deploy keeps it.
 - `promote <agent> <branch|vN> [--to branch]`, `rollback <agent> [--branch name] [--to vN]`, `production <agent> <branch>`, `branch delete <agent> <branch>`, `url <agent> [--branch name]`.
 - `chat <agent|url> [--branch name]` reads a piped message or opens an interactive terminal. An agent name uses existing deploy access for a renewable tester credential on the selected connection. Raw URL chat uses an anonymous identity.
 - `secrets set|list|rm` accepts an agent and name, or a name with `--all-agents`; secret values are read from stdin only.
@@ -885,9 +883,7 @@ The overview, run lists, and source lists accept `--limit <n>` and `--cursor <cu
 
 To fetch all one-off pages and keep the first page's summary, named metrics and workflow metrics, run `littledb agents sub-agents <agent> --all --json`. When paging manually, save the first page's metrics and append the continuation's `inline` groups.
 
-### Set the reviewer's code format
-
-Use `littledb settings set sub-agent-code on|off [--project <slug>]` with a saved owner sign-in. The cell must allow reviewer code format 3.
+### Set when reviews run
 
 Use `littledb settings set reviewer-schedule off|runs|daily|weekly [--project <slug>]` with a saved project admin sign-in on a server that supports run-based reviews. `runs` enables production run thresholds without a timer. `daily` and `weekly` also check for a timed review, which needs at least one new production run. `off` disables both triggers. Changing the schedule keeps the reviewer's cost and request size limits.
 
@@ -961,16 +957,10 @@ person who authorized that sign-in can decide. Ordinary keys cannot request appr
 littledb proposals approve <id> [--note <text>]
 littledb labels add <evaluator> <trace> <pass|fail|n/a> [--note <text>] [--version <id>]
 littledb labels add --batch '[{"evaluatorId":"<id>","traceId":"trace-1","verdict":"pass"}]'
-littledb agents code-editing support --mode automatic --tool lookup
-littledb agents reviewer-code-rollout <agent> shadow <version-id> --deployment-bundle-hash <hash>
-littledb agents reviewer-code-rollout <agent> trial <rollout-id> <version-id> --share <fraction>
-littledb agents reviewer-code-rollout <agent> trial-format3 <version-id> --share <fraction>
-littledb agents reviewer-code-rollout <agent> stop <rollout-id>
 littledb guardrails request-edit <id> '{"status":"watch"}'
 littledb guardrails request-remove <id>
 littledb guardrails unlock <path> [--subject <ref>]
 littledb settings request-outcomes '{"resolved":{"type":"success","matureAfterHours":24,"missing":"zero"}}'
-littledb settings request-reviewer-format-3 on
 littledb keys request-revoke <key-id>
 littledb api --approve POST /v1/proposals/<id>/approve '{"note":"Ready for review"}'
 littledb approvals status <id> [--project <slug>]
@@ -993,13 +983,7 @@ inspect the changes or score settlement and avoid automatic retries.
 using literal paths and strict JSON. Memory decisions take the required `env` query parameter.
 Keep credentials out of request bodies and arguments. Outcome requests
 replace the definitions for the selected project. Use `null` to clear them
-where the browser's policy validation allows it. Automatic checks the current deployment
-hash and 1–128 callable tools. Omit tool flags to keep the configured list,
-repeat `--tool` to replace it or use `--all-callable-tools` to select all.
-The rollout commands pin a version or rollout ID. Use the current deployment
-bundle hash for `shadow` and a share from 0.01 through 0.9 for `trial` or `trial-format3`.
-`trial-format3` requests a browser approval for an exact approved format 3 version on a supporting server.
-The person who can perform the selected action confirms their password in the browser.
+where the browser's policy validation allows it.
 
 Management key revocation requests take one ordinary organization key ID.
 The signing terminal's owner types that ID in the browser to confirm permanent

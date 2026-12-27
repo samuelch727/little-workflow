@@ -23,7 +23,7 @@ The reviewer sees one agent as a folder and edits its files, as a developer woul
 | `agent/agents/progress-check.md` | How the checker judges whether a long run still makes progress |
 | `agent/skills/` | The agent's skills. It can write one, split one, or take one from your organization's library |
 | `agent/files/` | Text files that the agent reads |
-| `agent/source/` | The agent's own code, when you [allow code changes](#code) |
+| `agent/source/` | The agent's own code, unless you [turn code changes off](#code) |
 
 One proposal can change several of them, for example a setting and the sentence in
 the prompt that goes with it. They go live together and go back together.
@@ -45,17 +45,16 @@ See [locks](/docs/littledb/cli#lock-what-littledb-must-not-change).
 
 ## Code
 
-Until an owner turns on **Code changes** for an agent, a review reads its code and changes none of
-it. A fix that needs code then becomes an issue that names the file. Turn it on in the agent's
-**Settings**, or with the CLI:
+**Code changes** says what a review may do with the agent's code. A new agent starts with `propose`.
+Change it in the agent's **Settings**, or with the CLI. Only an owner can allow more:
 
 ```bash
-npx @little-stack/littledb@alpha agents code-editing support --mode propose
+npx @little-stack/littledb@alpha agents code-editing support --mode automatic
 ```
 
 | Mode | What happens to a change in the code |
 | --- | --- |
-| `off` | Reviews make none |
+| `off` | Reviews make none. A fix that needs code becomes an issue that names the file |
 | `propose` | It is tested, and then waits for you before any user gets it |
 | `automatic` | Your [approval rules](/docs/littledb/guardrails#what-goes-live-on-its-own) decide, as for any other change |
 

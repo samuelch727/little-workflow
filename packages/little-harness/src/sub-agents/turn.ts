@@ -4,14 +4,12 @@ import { HarnessInputError } from "../errors.js";
 import { sha256Digest } from "../events/durability.js";
 import { inheritTurnToolBudget } from "../execution/tool-budget.js";
 import type { HarnessTurnLimits } from "../execution/turn-limits.js";
-import type { SnapshotDigest } from "../execution-snapshot.js";
-import { json, type Json } from "../harness-contract-v1/harness.js";
-import type { CodeToolCallResult } from "../reviewer-code-contract.js";
+import { json, type Digest, type Json } from "../json-value.js";
 import { wrapToolsWithHarnessContext } from "../runtime/tools.js";
 import { captureTraceContent } from "../trace/content.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
 import type { HarnessToolExecutionContext, ResolvedHarnessConfig } from "../types.js";
-import type { AgentGenerateRequest, AgentModelInfo, AgentRunRequest, AgentRunResult, Agents, AgentSpec, AgentUsage, ResolvedAgentRun } from "./contract.js";
+import type { AgentGenerateRequest, AgentModelInfo, AgentRunRequest, AgentRunResult, Agents, AgentSpec, AgentToolCallResult, AgentUsage, ResolvedAgentRun } from "./contract.js";
 import {
   AGENT_TOOL, concreteModel, defaultModelEfforts, defaultModelSupports, generateSchema, runSchema,
   unadmitted, validateOutput, type AgentModelBinding,
@@ -22,7 +20,7 @@ import { AgentBoundaryError, availableAgentBudget, budgetStopped, childModel, ty
 import { inProcessAgentRunner } from "./runner.js";
 import { createChildToolDispatch, type AgentToolEvent } from "./tool-dispatch.js";
 
-const hash = (value: unknown) => sha256Digest(json(value)) as SnapshotDigest;
+const hash = (value: unknown) => sha256Digest(json(value)) as Digest;
 export const agentToolStartId = (sessionId: string, occurrence: string) => `evt_${hash([sessionId, occurrence, "tool-start"]).slice(7)}`;
 type Model = Exclude<LanguageModel, string>;
 type Outcome = Omit<Extract<AgentRunResult<Json>, { status: "ok" }>, "usage" | "trace"> |
@@ -255,7 +253,7 @@ export function createAgentTurn<T>(options: AgentTurnOptions<T>) {
             }));
             return childTools = wrapToolsWithHarnessContext(
               guarded, childContext, undefined, undefined, { get: invocationId => ({ invocationId }) },
-              assertCurrent, undefined, options.checkMemoryTool,
+              assertCurrent, options.checkMemoryTool,
             );
           };
           const dispatchTool = createChildToolDispatch({
@@ -265,7 +263,7 @@ export function createAgentTurn<T>(options: AgentTurnOptions<T>) {
             assertCurrent: assertDispatch, emit: options.emitTool, getTools,
             toolGateTrace: childContext.turnToolGate?.trace,
           });
-          const callTool = async (name: string, args: Json, sourceCallId: string): Promise<CodeToolCallResult> => {
+          const callTool = async (name: string, args: Json, sourceCallId: string): Promise<AgentToolCallResult> => {
             try {
               return await dispatchTool({ name, args, sourceCallId, modelAttempt: usage.modelCalls - 1 });
             } catch (error) {

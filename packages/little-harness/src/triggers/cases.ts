@@ -1,4 +1,4 @@
-import type { Json } from "../harness-contract-v1/harness.js";
+import type { Json } from "../json-value.js";
 import { canonicalJson } from "../utils/canonical-hash.js";
 import type { TriggerCase } from "./contract.js";
 

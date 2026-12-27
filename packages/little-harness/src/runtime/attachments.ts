@@ -14,8 +14,6 @@ export function attachmentMediaType(value: unknown): string | undefined {
 export function attachmentDownload(
   messages: readonly UIMessage[] | undefined,
   downloadFile: Experimental_DownloadFunction | undefined,
-  snapshot: boolean,
-  codeFlow: boolean,
   onAttachmentRead: () => void,
   /** The turn's tool files, once its host prepared it. Their references are read only from there. */
   toolFiles?: () => ToolFileView | undefined,
@@ -34,10 +32,7 @@ export function attachmentDownload(
       hasAttachment = true;
     }
   }
-  if (snapshot && (hasAttachment || downloadFile)) {
-    throw new HarnessInputError("Attachments are unavailable for execution snapshots.");
-  }
-  if (hasAttachment && (codeFlow || !downloadFile)) {
+  if (hasAttachment && !downloadFile) {
     throw new HarnessInputError("Attachments require a model turn with a host downloadFile function.");
   }
   if (!downloadFile && !toolFiles) return;

@@ -3,8 +3,7 @@ import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { asSchema, type ToolSet } from "ai";
 import { z } from "zod";
-import type { Json } from "../harness-contract-v1/harness.js";
-import { DEFAULT_CODE_WALL_MS } from "../reviewer-code-limits.js";
+import type { Json } from "../json-value.js";
 import { toolEffect } from "../tool-effects.js";
 import type { HarnessToolExecutionContext } from "../types.js";
 import { paramsRefreshUnavailable } from "../connectors/tool-context.js";
@@ -12,6 +11,9 @@ import { findTriggerCaseCall, matchesTriggerCaseResult } from "./cases.js";
 import type { TriggerCase, TriggerCheckContext, TriggerRunError, TriggerRunRecord } from "./contract.js";
 import type { CheckWorkerInput, CheckWorkerMessage } from "./check-worker.js";
 import type { TriggerProgram, TriggerSource } from "./source.js";
+
+/** How long one check may run. */
+export const CHECK_LIMIT_MS = 10 * 60_000;
 
 type CheckContext = Omit<TriggerCheckContext, "tools" | "log">;
 type CheckCall = (name: string, input: Json, signal: AbortSignal) => Promise<Json>;
@@ -112,7 +114,7 @@ export async function runTriggerCheck(program: TriggerProgram, context: CheckCon
 
     try {
       worker = new Worker(workerUrl(), {
-        workerData: { program: { entry: program.entry, imports: program.imports, modules: program.modules }, context: JSON.stringify(context), deadline: Date.now() + DEFAULT_CODE_WALL_MS } satisfies CheckWorkerInput,
+        workerData: { program: { entry: program.entry, imports: program.imports, modules: program.modules }, context: JSON.stringify(context), deadline: Date.now() + CHECK_LIMIT_MS } satisfies CheckWorkerInput,
         env: {},
         execArgv: [],
       });
@@ -137,7 +139,7 @@ export async function runTriggerCheck(program: TriggerProgram, context: CheckCon
         } catch { finish(undefined, invalidError); }
       });
       signal?.addEventListener("abort", stop, { once: true });
-      timer = setTimeout(stop, DEFAULT_CODE_WALL_MS);
+      timer = setTimeout(stop, CHECK_LIMIT_MS);
     } catch { finish(undefined, scriptError); }
   });
 

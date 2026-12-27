@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { HarnessInputError } from "../errors.js";
-import type { Json } from "../harness-contract-v1/harness.js";
+import type { Json } from "../json-value.js";
 import { assertTimeZone, parseCron } from "../schedules/cron.js";
 import type { TriggerCheck, TriggerManifestEntry, TriggerScript, TriggerSpec, TriggerThen, TriggerThenInput, TriggerWhen } from "./contract.js";
 

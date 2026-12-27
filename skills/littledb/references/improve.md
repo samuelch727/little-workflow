@@ -27,13 +27,14 @@ omitted text said. Keep unapproved corrections as feedback or draft examples.
 
 A review edits a private copy of the agent's folder: the prompt, the settings
 (model, effort, when long chats are compressed, reply length), skills, files
-and, when an owner allowed it, the code under `agent/source/`. It never changes
+and, unless Code changes is `off`, the code under `agent/source/`. It never changes
 evals, sealed cases, gates, spending caps, step or time limits, secrets or access
 to new sites. A fix that needs one of these becomes an issue for the developer.
 
-- Code changes start as `off`. Read them with `littledb agents code-editing <agent>`.
-  Only the user decides to widen them: ask before you run it with
-  `--mode propose` or `--mode automatic`.
+- Code changes start as `propose`: a review may change the code, and a person allows
+  the change before any user gets it. Read the mode with
+  `littledb agents code-editing <agent>`. Only the user decides to widen it: ask before
+  you run it with `--mode propose` or `--mode automatic`.
 - `littledb guardrails lock <path> --subject harness:<agent>` keeps a file or a
   setting (`agent/settings.json#model`) as it is.
 - After LittleDB changed code, `littledb pull <agent>` brings the files into the

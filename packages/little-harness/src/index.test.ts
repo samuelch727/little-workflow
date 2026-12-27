@@ -10,9 +10,7 @@ describe("public exports", () => {
     // Every name here is an alpha promise. Add to the root only what an app needs to build
     // and run an agent; everything else belongs on /sandbox, /host, /events or /internals.
     expect(Object.keys(rootExports).sort()).toEqual([
-      "CodeFlowError",
       "CustomReasoningUnsupportedError",
-      "HarnessCodeHookError",
       "HarnessConcurrencyError",
       "HarnessInputError",
       "HarnessParamsRefreshUnavailableError",
@@ -28,10 +26,7 @@ describe("public exports", () => {
       "asTool",
       "at",
       "createHarness",
-      "createHarnessCodeHooks",
       "createHarnessOutcomeReporter",
-      "createHarnessSnapshotRegistry",
-      "createInlineCodeFlowChildRunner",
       "cron",
       "customDir",
       "defineAgent",
@@ -57,7 +52,6 @@ describe("public exports", () => {
       "repeatable",
       "reportHarnessOutcome",
       "resumeParked",
-      "runPinnedCodeFlow",
       "safeToolGate",
       "script",
       "skill",

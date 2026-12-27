@@ -48,20 +48,15 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
     get(toolCallId: string): { invocationId?: string | undefined } | undefined;
   },
   beforeDisclosure?: (toolName: string, executed: boolean) => Promise<void>,
-  beforePrepare?: (toolName: string) => void | Promise<void>,
   checkMemoryTool?: (run: () => PromiseLike<unknown> | unknown) => Promise<unknown>,
   agentInvocation?: (input: AgentToolInvocation<TExtraBody>) => {
     agents: Agents;
     finish(success: boolean): Promise<void>;
   } | undefined,
-  withMemoryToolInvocation?: (name: string, signal: AbortSignal | undefined, run: () => Promise<unknown>) => Promise<unknown>,
   recorder?: ToolCallRecorder,
 ): TTools {
   const wrapped: Record<string, unknown> = {};
   const { turnToolGate, emitStepTool: _emitStepTool, refreshedToolContext, toolFileView, ...toolOptions } = ctx;
-  const runTool = (name: string, options: unknown, run: () => Promise<unknown>) => withMemoryToolInvocation === undefined
-    ? run()
-    : withMemoryToolInvocation(name, combineToolSignals(ctx.abortSignal, isObject(options) ? options.abortSignal as AbortSignal | undefined : undefined), run);
 
   for (const [name, harnessTool] of Object.entries(tools)) {
     if (turnToolGate !== undefined && harnessTool.type === "provider" && toolEffect(tools, name) !== "read") {
@@ -97,16 +92,15 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
       }),
       execute:
         typeof execute === "function"
-          ? (input: unknown, options: unknown) => runTool(name, options, async () => {
+          ? async (input: unknown, options: unknown) => {
               const executeOptions: Record<string, unknown> = { ...(isObject(options) ? options : {}), ...toolOptions };
-              const beforeCall = () => beforePrepare ? beforePrepare(name) : ctx.beforeInvocation?.();
               const toolCallId = typeof executeOptions.toolCallId === "string" ? executeOptions.toolCallId : undefined;
               // A model tool call runs only after the session log acknowledged its start, so a
               // rerun of the run can always tell that it ran.
-              await beforeCall();
+              await ctx.beforeInvocation?.();
               ctx.abortSignal?.throwIfAborted();
               await modelToolStarts?.acknowledgeToolStart(toolCallId, name);
-              await beforeCall();
+              await ctx.beforeInvocation?.();
               ctx.abortSignal?.throwIfAborted();
               // Read only after the start gate chose this call's occurrence. Keep it off ctx:
               // workflows inherit ctx, while their steps have their own idempotencyKey.
@@ -161,7 +155,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                   executionSignal?.throwIfAborted();
                   const checkCurrent = async () => {
                     executionSignal?.throwIfAborted();
-                    await beforeCall();
+                    await ctx.beforeInvocation?.();
                     executionSignal?.throwIfAborted();
                   };
                   const decision = await turnToolGate.decide(tools, name, input, toolCallId, checkCurrent);
@@ -176,7 +170,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                 const result = await executeWithToolBudget(ctx, name, executionSignal, (abortSignal) => {
                   const run = async () => {
                     if (turnToolGate !== undefined) {
-                      await beforeCall();
+                      await ctx.beforeInvocation?.();
                       abortSignal?.throwIfAborted();
                     }
                     const refreshedContext = refreshedToolContext?.();
@@ -227,7 +221,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
               }
               await recorder!.toolEnded(recordedStep, toolCallId!, { output, stubbed }, writes);
               return output;
-            })
+            }
           : undefined,
     };
   }

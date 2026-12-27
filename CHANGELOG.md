@@ -117,6 +117,33 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.25] - 2026-12-27
+
+### Little Harness
+
+- **Breaking:** a saved version no longer holds a whole harness. LittleDB changes the files of the
+  agent's folder instead, and the code that ran those versions is gone: `createHarnessSnapshotRegistry`
+  with `executionRegistry` and `executionSnapshot`, `createHarnessCodeHooks` with `codeHooks`,
+  `codeFlow` and `runPinnedCodeFlow`, `createSubprocessCodeRunner` and
+  `createInProcessCodeRunnerForTests`, the `/code-types` entry point, `declaredOutput`, and the
+  `harness.snapshot.*` and `harness.code_flow.step` events.
+
+### Little Workflow
+
+- **Breaking:** `createPinnedCodeFlowPlan` and `runPinnedCodeWorkflow` are removed with it.
+
+### LittleDB client
+
+- **Breaking:** `managedHarness({ execution })` and `memory.snapshotAttached()` are removed with it.
+
+### LittleDB CLI
+
+- **Breaking:** `agents code-editing <agent>` takes only `--mode off|propose|automatic`. An owner's
+  terminal sign-in sets each mode without an approval page. `agents reviewer-code-rollout`,
+  `settings set sub-agent-code` and `settings request-reviewer-format-3` are removed.
+- `littledb sites add` no longer picks an agent: LittleDB's own agent edits the site, unless `--agent`
+  names one of the project's. A refused request says what LittleDB said.
+
 ## [0.2.0-alpha.24] - 2026-12-27
 
 ### Little Harness

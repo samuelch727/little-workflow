@@ -54,23 +54,19 @@ const projectActions = [
   { args: ["settings", "request-outcomes", '{"fixture":{"type":"success","matureAfterHours":24,"missing":"zero"}}'],
     method: "PATCH", path: "/v1/settings", body: { outcomes: { fixture: { type: "success", matureAfterHours: 24, missing: "zero" } } },
     kind: "outcomeDefinitions" },
-  { args: ["settings", "request-reviewer-format-3", "on"],
-    method: "PATCH", path: "/v1/settings", body: { reviewerCodeFormat3: true }, kind: "reviewerFormat3" },
   { args: ["keys", "request-revoke", managementKey],
     method: "POST", path: revocationPath, body: {}, kind: "managementKeyRevoke" },
 ];
-const rollout = "/v1/subjects/harness%3Asupport/reviewer-code-rollout";
-const settings = origin + "/v1/subjects/harness%3Asupport/code-editing";
-const deploymentBundleHash = "f".repeat(64);
+const sha256 = "f".repeat(64);
 const dataset = "dst_" + "3".repeat(26);
 const datasetItem = "itm_" + "4".repeat(26);
 const obligation = "obl_" + "5".repeat(26);
 const dutyTarget = "obt_" + "6".repeat(26);
 const memoryChange = "mchg_" + "7".repeat(26);
 const memoryPath = `/v1/memory/changes/${memoryChange}/decide`;
-const datasetAttestation = { kind: "reviewed", items: [{ id: datasetItem, inputHash: deploymentBundleHash, expectedHash: deploymentBundleHash }] };
-const specAttestation = { evaluatorVersion: "v1", specId: "synthetic", specHash: "v1", inputSetHash: deploymentBundleHash };
-const historicalLabel = { verdict: "pass", historicalHash: deploymentBundleHash, note: "Synthetic statement" };
+const datasetAttestation = { kind: "reviewed", items: [{ id: datasetItem, inputHash: sha256, expectedHash: sha256 }] };
+const specAttestation = { evaluatorVersion: "v1", specId: "synthetic", specHash: "v1", inputSetHash: sha256 };
+const historicalLabel = { verdict: "pass", historicalHash: sha256, note: "Synthetic statement" };
 const score = { name: "quality", value: 1 };
 const humanJudgments = [
   { args: ["proposals", "allow", proposal, '{"note":"Review"}'], path: proposalPath.replace(/approve$/, "allow"), body: { note: "Review" } },
@@ -85,23 +81,6 @@ const humanJudgments = [
   { args: ["traces", "add-score", "synthetic", JSON.stringify(score)], path: "/v1/traces/synthetic/scores", body: score },
   { args: ["memory", "decide", memoryChange, "reject", "--env", "fixture-branch"],
     path: memoryPath + "?env=fixture-branch", body: { action: "reject" } },
-];
-const deployment = {
-  eligible: true, canChange: false, canWiden: false, automatic: { available: true, deploymentBundleHash },
-  options: { tools: [{ name: "lookup", callable: true }, { name: "save", callable: false }, { name: "list", callable: true }] },
-};
-const automatic = ["agents", "code-editing", "support", "--mode", "automatic"];
-const rolloutVersion = "ver_" + "1".repeat(26);
-const rolloutId = "rollout_" + "2".repeat(26);
-const rolloutCommand = ["agents", "reviewer-code-rollout", "support"];
-const format3Trial = ["trial-format3", rolloutVersion, "--share", "0.25"];
-const rolloutRequests = [
-  { args: ["shadow", rolloutVersion, "--deployment-bundle-hash", deploymentBundleHash],
-    operation: { action: "shadow", versionId: rolloutVersion, deploymentBundleHash } },
-  { args: ["trial", rolloutId, rolloutVersion, "--share", "0.25"],
-    operation: { action: "trial", rolloutId, versionId: rolloutVersion, share: 0.25 } },
-  { args: format3Trial, operation: { action: "trial-format3", versionId: rolloutVersion, share: 0.25 } },
-  { args: ["stop", rolloutId], operation: { action: "stop", rolloutId } },
 ];
 const approve = ["proposals", "approve", proposal];
 const check = ["approvals", "status", id];
@@ -277,34 +256,6 @@ test("api --approve hashes literal compact UTF-8 bytes in caller key order and n
   expect(envelope()).toEqual({ requests: [{ method: "POST", path: labelPath, bodyJson: json, bodySha256: digest(json) }] });
 });
 
-test.each(rolloutRequests)("rollout $operation.action queues only the exact approved request", async ({ args, operation }) => {
-  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(started());
-  const bodyJson = JSON.stringify({ operation });
-  await main([...rolloutCommand, ...args, "--no-wait"]);
-  await main(["api", "--approve", "PUT", rollout, bodyJson, "--no-wait"]);
-  expect(calls()).toEqual([["POST", create], ["POST", create]]);
-  for (const index of [0, 1]) expect(envelope(index)).toEqual({ requests: [{ method: "PUT", path: rollout,
-    bodyJson, bodySha256: digest(bodyJson) }] });
-  expect(openBrowser).not.toHaveBeenCalled();
-});
-
-test("rollout rejects credentials, other operations and ambiguous targets before connecting", async () => {
-  for (const args of [
-    ["stop", rolloutId, "--password", "synthetic"], ["stop", rolloutId, "--share", "0.2"],
-    ["stop", rolloutId, "--approval", "synthetic"], ["trial", rolloutId, rolloutVersion, "--share", "1"],
-    ["trial-format3", rolloutVersion], ["trial-format3", "latest", "--share", "0.25"],
-    ["trial-format3", rolloutId, rolloutVersion, "--share", "0.25"],
-    ["trial-format3", rolloutVersion, "--share", "0.009"], ["trial-format3", rolloutVersion, "--share", "0.901"],
-    [...format3Trial, "--deployment-bundle-hash", deploymentBundleHash],
-    [...format3Trial, "--password", "synthetic"], ["shadow", rolloutVersion], ["stop", "latest"],
-  ]) await expect(main([...rolloutCommand, ...args])).rejects.toThrow();
-  const forged = { operation: { action: "stop", rolloutId }, scope: "synthetic" };
-  await expect(main(["api", "--approve", "PUT", rollout, JSON.stringify(forged)])).rejects.toThrow();
-  await expect(main(["api", "--approve", "POST", rollout + "/prepare", "{}"])).rejects.toThrow();
-  await expect(main(["api", "--approve", "POST", proposalPath.replace(/approve$/, "approve-reviewer-code"), "{}"])).rejects.toThrow();
-  expect(fetchMock).not.toHaveBeenCalled();
-});
-
 async function waiting(args: string[]) {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
   const opened = new Promise<void>(resolve => { vi.mocked(openBrowser).mockImplementation(() => resolve()); });
@@ -313,66 +264,6 @@ async function waiting(args: string[]) {
   expect(openBrowser).toHaveBeenCalledExactlyOnceWith(url);
   return { done };
 }
-
-test("rollout polling checks the receipt target and an uncertain write never resubmits", async () => {
-  const result = { status: "failed", uncertain: true,
-    results: [{ index: 0, status: 503, json: { error: { code: "execution_uncertain" } } }] };
-  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json(result));
-  const first = await waiting([...rolloutCommand, ...rolloutRequests[1]!.args]);
-  await vi.advanceTimersByTimeAsync(5000);
-  expect(await first.done).toContain("Do not retry");
-  expect(calls()).toEqual([["POST", create], ["GET", poll]]);
-  expect(await main(check).catch(error => error)).toBeInstanceOf(Error);
-  expect(calls()).toEqual([["POST", create], ["GET", poll], ["GET", poll]]);
-
-  vi.mocked(openBrowser).mockClear();
-  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json({
-    status: "approved", results: [{ index: 0, status: 200, json: { phase: "trial", id: "rollout_" + "3".repeat(26) } }],
-  }));
-  const second = await waiting([...rolloutCommand, ...rolloutRequests[1]!.args]);
-  await vi.advanceTimersByTimeAsync(5000);
-  expect(await second.done).toContain("Unexpected approval result");
-  expect(calls().slice(3)).toEqual([["POST", create], ["GET", poll]]);
-});
-
-test.each(["trial", "shadow"])("format 3 polling checks its %s receipt", async phase => {
-  const result = { status: "approved", results: [{ index: 0, status: 200, json: { phase, id: rolloutId } }] };
-  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json(result));
-  const { done } = await waiting([...rolloutCommand, ...format3Trial]);
-  await vi.advanceTimersByTimeAsync(5000);
-  if (phase === "trial") {
-    expect(await done).toBe("ok");
-    expect(JSON.parse(output.trim().split("\n").at(-1)!)).toEqual(result);
-  } else expect(await done).toContain("Unexpected approval result");
-  expect(calls()).toEqual([["POST", create], ["GET", poll]]);
-});
-
-test("Automatic pins the selected sibling project, saved organization, signer and origin across all requests", async () => {
-  vi.stubEnv("LITTLEDB_PROJECT", "ambient-project");
-  const result = { status: "approved", results: [{ index: 0, status: 200, json: { phase: "automatic" } }] };
-  fetchMock.mockImplementationOnce(async () => {
-    await save({ url: "https://other.example", key: "ldbm_changed", project: { slug: "other" }, organization: { slug: "other-org" } });
-    return Response.json(deployment);
-  }).mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json({ status: "pending" }))
-    .mockResolvedValueOnce(Response.json(result));
-  const { done } = await waiting([...automatic, "--all-callable-tools", "--project", "sibling"]);
-  const bodyJson = JSON.stringify({ operation: { action: "automatic", deploymentBundleHash, callableTools: ["lookup", "list"] } });
-  expect(envelope(1)).toEqual({ requests: [{ method: "PUT", path: rollout, bodyJson, bodySha256: digest(bodyJson) }] });
-  await vi.advanceTimersByTimeAsync(4999);
-  expect(calls()).toEqual([["GET", settings], ["POST", create]]);
-  await vi.advanceTimersByTimeAsync(5000);
-  expect(calls().slice(2)).toEqual([["GET", poll]]);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(await done).toBe("ok");
-  expect(calls().slice(2)).toEqual([["GET", poll], ["GET", poll]]);
-  for (const [, init] of fetchMock.mock.calls) {
-    expect(init).toMatchObject({ credentials: "omit", redirect: "error" });
-    expect(init?.headers).toEqual({ authorization: `Bearer ${key}`, "x-littledb-project": "sibling", "x-littledb-org": organization,
-      accept: "application/json", ...(init?.method === "POST" ? { "content-type": "application/json" } : {}) });
-  }
-  expect(JSON.parse(output.trim().split("\n").at(-1)!)).toEqual(result);
-  expect(output).not.toContain(key);
-});
 
 test("label batches preserve indexes and show only the selected receipts", async () => {
   const items = ["t1", "t2", "t3"].map(traceId => ({ evaluatorId: evaluator, traceId, verdict: "n/a" }));
@@ -493,7 +384,6 @@ test.each(["http://plain.example", "https://bad.example/../", "https://bad&host.
 });
 
 const labelItem = { evaluatorId: evaluator, traceId: "trace", verdict: "pass" };
-const operation = { action: "automatic", deploymentBundleHash, callableTools: ["lookup"] };
 test.each([
   ["api", "--approve", "POST", "/v1/resolve"],
   ["api", "--approve", "POST", proposalPath + "?other"],
@@ -504,10 +394,6 @@ test.each([
   ["api", "--approve", "POST", proposalPath, "malformed"],
   ["api", "--approve", "POST", proposalPath, '{"__proto__":{"password":"private"}}'],
   ["api", "--approve", "POST", labelPath, JSON.stringify({ ...labelItem, password: key })],
-  ["api", "--approve", "PUT", rollout, JSON.stringify({ operation, scope: key })],
-  ["api", "--approve", "PUT", rollout, JSON.stringify({ operation: { ...operation, password: key } })],
-  ["api", "--approve", "PUT", rollout.replace("%3A", "%3a"), JSON.stringify({ operation })],
-  ["api", "--approve", "POST", rollout + "/prepare", JSON.stringify({ operation })],
   ["api", "--approve", "POST", "/api/approvals/" + id + "/approve"],
   ["api", "--approve", "GET", "/v1/approvals/" + id],
   ["api", "--approve", "POST", proposalPath, "{}", "--data", "{}"],
@@ -521,8 +407,6 @@ test.each([
   ["labels", "add", evaluator, "trace/1", "fail"],
   ["labels", "add", "--batch", JSON.stringify([labelItem, labelItem])],
   ["labels", "add", "--batch", JSON.stringify(Array(11).fill(labelItem))],
-  [...automatic, "--tool", "lookup", "--surface", "tool"], [...automatic, "--tool", "lookup", "--key", key],
-  [...automatic, "--tool", "lookup", "--tool", "lookup"], [...automatic, "--password", key], [...automatic, "--tool", "lookup", "--all-callable-tools"],
 ])("refuses unsupported or unsafe inputs locally %#", async (...args) => {
   const error = await main(args).catch(error => error);
   expect(error).toBeInstanceOf(Error);
@@ -579,25 +463,8 @@ test.each([403, 404])("the server's HTTP %i for an inaccessible project never le
 });
 
 test.each([
-  [403, "forbidden", 'This version is format 2 code. Start it with "shadow" instead.'],
-  [403, "forbidden", 'This version is format 3 code. Start it with "trial-format3" instead.'],
-  [403, "forbidden", "The live version changed since this code was reviewed. Run the review again."],
-  [403, "forbidden", "The agent was deployed again since this code was reviewed. Run the review again."],
-  [403, "forbidden", "A trial is already running. Finish or stop it before starting another rollout."],
-  [409, "conflict", "A trial is already running. Finish or stop it before starting another rollout."],
-  [403, "forbidden", "This agent has a holdout running. Turn it off before starting a rollout."],
-  [409, "conflict", "This agent has a holdout running. Turn it off before starting a rollout."],
-  [403, "forbidden", "Reviewer code requires an eligible managed installation."],
-  [403, "forbidden", "Reviewer code rollout is unavailable under the current project controls."],
-  [403, "forbidden", "The current improvement policy caps code editing below Automatic."],
-  [409, "conflict", "There is no current baseline release for this rollout."],
-  [403, "forbidden", "A recording this code was checked against was deleted. Run the review again."],
-  [403, "forbidden", "The person who approved this code is no longer an owner. Ask a current owner to review it."],
-  [403, "forbidden", "The approved reviewer code could not be verified for this rollout."],
-  [409, "conflict", "This exact shadow needs fresh passing evidence before a trial."],
   [404, "not_found", "Version not found"],
   [403, "forbidden", "This needs an admin."],
-  [403, "forbidden", "Reviewer code format 3 is disabled for this cell."],
   [403, "forbidden", "A signed-in organization owner must approve this revocation."],
   [403, "forbidden", "Revoke terminal sign-ins directly in the browser."],
   [409, "conflict", "This proposal needs a direct decision."],
@@ -611,7 +478,6 @@ test.each([
   [400, "bad_request", "Review a smaller set of dataset items."],
   [400, "bad_request", "Only a deterministic check with an explicit spec can be attested."],
   [400, "bad_request", "This approval is for loosening an existing guardrail."],
-  [400, "bad_request", "Review this stored setting in the project."],
   [400, "bad_request", "This operation is not available for browser approval."],
   [400, "bad_request", "The action body is not allowed."],
   [400, "bad_request", "Request one action or up to ten distinct targets of the same batchable kind."],
@@ -619,7 +485,7 @@ test.each([
 ] as const)("HTTP %i %s displays the fixed LittleDB message %s", async (status, code, message) => {
   const noisy = message.slice(0, 4) + "\n\x1b\x9b\u202e\u2066\u2028" + message.slice(4);
   fetchMock.mockResolvedValueOnce(Response.json({ error: { code, message: noisy } }, { status }));
-  const error = await main([...rolloutCommand, ...format3Trial]).catch(error => error);
+  const error = await main(approve).catch(error => error);
   expect(formatCliError(error, { verbose: true })).toBe(`error: Error: LittleDB approval request returned HTTP ${status}. ${message}`);
   expect(calls()).toEqual([["POST", create]]);
   expect(output).toBe("");
@@ -670,7 +536,7 @@ test("approval diagnostics display a known message without reflecting its detail
 });
 
 test("approval diagnostics distinguish unknown messages from malformed, mismatched, or oversized errors", async () => {
-  const message = "The approved reviewer code could not be verified for this rollout.";
+  const message = "This needs project write permission.";
   const protectedValue = "synthetic-provider-secret " + key;
   const json = { error: { code: "forbidden", message } };
   for (const unknown of ["The selected agent cannot start until it has a new review.", key, protectedValue, `${message} ${protectedValue}`]) {
@@ -703,26 +569,6 @@ test("approval diagnostics distinguish unknown messages from malformed, mismatch
   expect(openBrowser).not.toHaveBeenCalled();
 });
 
-test("Automatic refuses unavailable, stale or noncallable options after the scoped GET", async () => {
-  for (const state of [deployment, { ...deployment, automatic: { available: false, deploymentBundleHash } },
-    { ...deployment, automatic: { available: true } }, { ...deployment, eligible: false }]) {
-    fetchMock.mockResolvedValueOnce(Response.json(state));
-    await expect(main([...automatic, "--tool", state === deployment ? "save" : "lookup"])).rejects.toThrow();
-  }
-  fetchMock.mockResolvedValueOnce(Response.json(deployment));
-  await expect(main(["api", "--approve", "PUT", rollout, JSON.stringify({ operation: {
-    ...operation, deploymentBundleHash: "0".repeat(64),
-  } })])).rejects.toThrow("deployment changed");
-  expect(calls()).toEqual(Array(5).fill(["GET", settings]));
-});
-
-test("raw Automatic checks the current deployment before creating a request", async () => {
-  fetchMock.mockResolvedValueOnce(Response.json(deployment)).mockResolvedValueOnce(started());
-  await main(["api", "--approve", "PUT", rollout, "--data", JSON.stringify({ operation }), "--no-wait"]);
-  expect(calls()).toEqual([["GET", settings], ["POST", create]]);
-  expect(envelope(1).requests[0].bodyJson).toBe(JSON.stringify({ operation }));
-});
-
 test("status reads once, never opens a browser, and redacts credentials embedded in score IDs", async () => {
   fetchMock.mockResolvedValueOnce(Response.json({ status: "pending" }))
     .mockResolvedValueOnce(Response.json({ status: "approved", results: [
@@ -740,7 +586,7 @@ test("status reads once, never opens a browser, and redacts credentials embedded
 test.each([
   Response.redirect("https://other.example/" + key, 307),
   new Response(key, { status: 403 }), new Response(key, { status: 200 }),
-  Response.json({ status: "approved", results: [{ index: 0, status: 201, json: { phase: "automatic", secret: key } }] }),
+  Response.json({ status: "approved", results: [{ index: 0, status: 201, json: { applied: true, secret: key } }] }),
   Response.json({ status: "failed", results: [{ index: 0, status: 503, json: { error: { code: key } } }] }),
   Response.json({ status: "approved", results: [{ index: 0, status: 201, json: { scoreId: "scr_h_\u001b" + key, verdict: "pass" } }] }),
 ])("status does not disclose redirects, errors, or unsafe receipt data %#", async response => {
@@ -813,11 +659,11 @@ test("model watch details drop control characters and the sign-in from names", a
 });
 
 test("a different project settings receipt and mixed settings input fail closed", async () => {
-  await expect(main(["api", "--approve", "PATCH", "/v1/settings", '{"outcomes":null,"reviewerCodeFormat3":true}']))
+  await expect(main(["api", "--approve", "PATCH", "/v1/settings", '{"outcomes":null,"pause":true}']))
     .rejects.toThrow("cannot be requested");
   expect(fetchMock).not.toHaveBeenCalled();
   fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json({
-    status: "approved", results: [{ index: 0, status: 200, json: { change: "reviewerFormat3" } }],
+    status: "approved", results: [{ index: 0, status: 200, json: { change: "agentModels" } }],
   }));
   const { done } = await waiting(["settings", "request-outcomes", "null"]);
   await vi.advanceTimersByTimeAsync(5000);
@@ -842,7 +688,6 @@ test("compiled CLI entry points request review or read status using a synthetic 
       if (headers.authorization !== "Bearer ${key}" || headers["x-littledb-project"] !== "${project}" ||
           redirect !== "error" || credentials !== "omit") throw Error("Wrong sign-in");
       if (method === "GET" && url === "${poll}") return Response.json({ status: "pending" });
-      if (method === "GET" && url === "${settings}") return Response.json(${JSON.stringify(deployment)});
       if (method !== "POST" || url !== "${create}") throw Error("Unexpected route");
       const [request] = JSON.parse(body).requests;
       if (request.path !== process.env.EXPECTED) throw Error("Wrong target");
@@ -856,9 +701,7 @@ test("compiled CLI entry points request review or read status using a synthetic 
     { args: approve, path: proposalPath },
     { args: ["labels", "add", evaluator, "t1", "fail", "--note", "Review", "--version", "v1"], path: labelPath },
     { args: ["api", "--approve", "POST", proposalPath], path: proposalPath },
-    { args: [...automatic, "--tool", "lookup"], path: rollout },
     ...projectActions,
-    ...rolloutRequests.map(({ args }) => ({ args: [...rolloutCommand, ...args], path: rollout })),
     ...humanJudgments,
   ]) {
     const result = await run([...args, "--no-wait"], path);
@@ -867,28 +710,6 @@ test("compiled CLI entry points request review or read status using a synthetic 
   }
   expect((await run(check, "")).stdout).toBe('{"status":"pending"}\n');
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
-
-test("Automatic without tool flags preserves a configured list and never defaults to all", async () => {
-  fetchMock.mockResolvedValueOnce(Response.json({ ...deployment, configured: { callableTools: ["list"] } }))
-    .mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json(deployment));
-  await main([...automatic, "--no-wait"]);
-  expect(JSON.parse(envelope(1).requests[0].bodyJson).operation.callableTools).toEqual(["list"]);
-  await expect(main([...automatic, "--no-wait"])).rejects.toThrow(/--tool.*password.*browser/);
-  expect(calls()).toEqual([["GET", settings], ["POST", create], ["GET", settings]]);
-});
-
-test("Automatic is a mode without an approval request for an agent whose code changes in its folder", async () => {
-  const folder = { eligible: true, folder: true, configured: { mode: "propose" }, effective: { mode: "propose" }, canChange: true, canWiden: true };
-  const set = { configured: { mode: "automatic" }, effective: { mode: "automatic" } };
-  fetchMock.mockResolvedValueOnce(Response.json(folder)).mockResolvedValueOnce(Response.json(set));
-  await main(automatic);
-  expect(calls()).toEqual([["GET", settings], ["PUT", settings]]);
-  expect(envelope(1)).toEqual({ mode: "automatic" });
-  expect(JSON.parse(output)).toEqual(set);
-  fetchMock.mockImplementation(async () => Response.json(folder));
-  await expect(main([...automatic, "--tool", "lookup"])).rejects.toThrow("takes only a mode");
-  await expect(main(["api", "--approve", "PUT", rollout, JSON.stringify({ operation })])).rejects.toThrow("--mode automatic");
-});
 
 test("a successful proposal approval can return a proposal that is still evaluating", async () => {
   const result = { status: "approved", results: [{ index: 0, status: 200, json: { proposal: { id: proposal, status: "evaluating" } } }] };

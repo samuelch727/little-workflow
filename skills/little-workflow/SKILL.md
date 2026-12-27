@@ -9,7 +9,7 @@ description: "Use when working with the little-workflow package, Little Workflow
 
 Use this skill to build, debug, or explain Little Workflow apps. Treat local docs and source as authoritative; the package is still moving and model memory is likely stale.
 
-This release: `@little-stack/workflow@0.2.0-alpha.24`. Harness and Workflow share the `@little-stack` scope and version line. It requires Node.js 22+ and **AI SDK 7**, and `ai` is a peer dependency (`^7.0.0`). Install with `pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/<provider>`. pnpm 10 apps must allow the `better-sqlite3` build (`"pnpm": { "onlyBuiltDependencies": ["better-sqlite3"] }`) when installing manually.
+This release: `@little-stack/workflow@0.2.0-alpha.25`. Harness and Workflow share the `@little-stack` scope and version line. It requires Node.js 22+ and **AI SDK 7**, and `ai` is a peer dependency (`^7.0.0`). Install with `pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/<provider>`. pnpm 10 apps must allow the `better-sqlite3` build (`"pnpm": { "onlyBuiltDependencies": ["better-sqlite3"] }`) when installing manually.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/workflow/skills/little-workflow/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-workflow/`; the package copy is made when the package is packed.
 
@@ -55,7 +55,6 @@ Use `npm create @little-stack@alpha my-app -- --template node --yes --install --
 | Trace declared workflow shapes | `db.tracingWorld` records the declared output and any input shape hashes on each run's root span. `versionedHarnessWorkflow` supplies the declaration at resolve. In direct `db.managedWorkflow(...).prepare()` calls, provide the authored definition as `workflow`. |
 | CLI | `little add workflow <name>` / `little add harness [--workflow-name <name> \| --new-workflow <name>]`, `little validate <lwir.json>`, `little run <lwir.json> --input <in.json> [--run-id <id>]`, `little test <folder-or-name> --input <in.json>`, `little events <runId>`, `little replay <runId>`, `little report <runId> [--table]`; `--data-dir` defaults to `.little-workflow` |
 | Validate compiled JSON | Read `docs/reference/lwir-reference.mdx` and `src/lwir.ts` |
-| Installed application flow | `runPinnedCodeWorkflow(admission, input)` runs a fixed inline flow. `createPinnedCodeFlowPlan(admission)` makes a one-shot Harness workflow. See `docs/reference/api-reference.mdx`. |
 
 ## Authoring Pattern (front door: defineWorkflow)
 
@@ -151,16 +150,6 @@ The same call takes the full config: several `model(...)` slots under `models`, 
 ## Triggers for agent turns
 
 An agent folder's `triggers/<id>.ts` uses Little Harness's `defineTrigger` to start an agent turn. Use `little-harness triggers test <name> <id or script>` to run its recorded cases offline. Trigger checks may only call tools whose actual effect is read. Workflow actions from triggers are a later capability.
-
-## Managed Harness snapshots (private source draft)
-
-`managedHarness({execution:{registry,model,state}})` maps admitted format-1 content
-onto the neutral Harness snapshot, using the same registry as `createHarness`.
-This first slice refuses workflow/dynamic/agent tools in snapshot mode; ordinary
-Workflow and legacy managed Harness calls keep their existing behavior. Evaluations
-need the exact claimed content/version and isolated tool/memory state per run; no
-bootstrap/fallback may be scored as the candidate. Read the LittleDB Harness guide's
-format-1 section before opting in. No implementation from candidate data is executed.
 
 ## Experimental context guard
 

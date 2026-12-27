@@ -1,11 +1,10 @@
 import { sha256Digest } from "../events/durability.js";
-import type { SnapshotDigest } from "../execution-snapshot.js";
-import { json } from "../harness-contract-v1/harness.js";
+import { json, type Digest } from "../json-value.js";
 import type { AgentOutputSpec, AgentSpec, ResolvedAgentRun } from "./contract.js";
 
-function wireHash(value: unknown): SnapshotDigest {
+function wireHash(value: unknown): Digest {
   // Use the Harness JSON boundary to check data and UTF-8, then the journal's canonical key ordering.
-  return sha256Digest(json(value)) as SnapshotDigest;
+  return sha256Digest(json(value)) as Digest;
 }
 
 function sortedTools(tools: readonly string[]): string[] {
@@ -32,7 +31,7 @@ function normalizeOutput(output: AgentOutputSpec = { mode: "text" }): AgentOutpu
 }
 
 /** Groups admitted definitions by instructions, declared tools and output before call overrides. */
-export function specHash(spec: AgentSpec): SnapshotDigest {
+export function specHash(spec: AgentSpec): Digest {
   return wireHash({
     v: "lh.agent-spec.v1",
     instructions: spec.instructions,
@@ -45,14 +44,14 @@ export function specHash(spec: AgentSpec): SnapshotDigest {
 export function journalKey(
   run: ResolvedAgentRun,
   invocation: { scopeBinding: string; parentExecutionId: string; invocationId: string },
-): { positionKey: SnapshotDigest; requestHash: SnapshotDigest; journalKey: SnapshotDigest } {
+): { positionKey: Digest; requestHash: Digest; journalKey: Digest } {
   const positionKey = wireHash({
     v: "lh.agent-position.v1",
     scopeBinding: invocation.scopeBinding,
     parentExecutionId: invocation.parentExecutionId,
     invocationId: invocation.invocationId,
     door: run.callSite.door,
-    code: run.callSite.code ?? null,
+    code: null, // A field of the format's first keys. Without it, saved keys would no longer match.
     call: run.callSite.call,
   });
   const requestHash = wireHash({

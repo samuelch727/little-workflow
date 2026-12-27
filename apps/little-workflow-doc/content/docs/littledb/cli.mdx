@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.24` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.25` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -112,8 +112,7 @@ Successful JSON goes to stdout. HTTP errors report the status and include short 
 ## Request browser approval
 
 These commands need matching server support and the approval page.
-`trial-format3` requires CLI alpha.10 or later. Use the saved browser-approved
-terminal sign-in. Select a project in
+Use the saved browser-approved terminal sign-in. Select a project in
 its organization with `--project <slug>`, then `LITTLEDB_PROJECT` if the flag
 is absent. The saved project is the default. Selecting another project requires
 the organization recorded at sign-in. The server checks the current permissions
@@ -131,16 +130,10 @@ littledb evaluators attest-spec <evaluator> <json>
 littledb holdout update <json>
 littledb traces add-score <trace> <json>
 littledb memory decide <change> <approve|reject> --env <name>
-littledb agents code-editing support --mode automatic --tool lookup
-littledb agents reviewer-code-rollout <agent> shadow <version-id> --deployment-bundle-hash <hash>
-littledb agents reviewer-code-rollout <agent> trial <rollout-id> <version-id> --share <fraction>
-littledb agents reviewer-code-rollout <agent> trial-format3 <version-id> --share <fraction>
-littledb agents reviewer-code-rollout <agent> stop <rollout-id>
 littledb guardrails request-edit <id> '{"status":"watch"}'
 littledb guardrails request-remove <id>
 littledb guardrails unlock agent/settings.json#model --subject harness:desk
 littledb settings request-outcomes '{"resolved":{"type":"success","matureAfterHours":24,"missing":"zero"}}'
-littledb settings request-reviewer-format-3 on
 littledb keys request-revoke <key-id>
 littledb models add <provider/model> --own-key
 littledb api --approve POST /v1/proposals/<id>/approve '{"note":"Ready for review"}'
@@ -175,7 +168,7 @@ It sends the request to `/v1/approvals`. It never invokes the action itself.
 Keep passwords, credentials and session data out of arguments, notes and reasons.
 
 - `POST /v1/proposals/<prp_id>/approve` takes an optional `note` of up to 4,000
-  characters. Omit JSON for an empty object. System and reviewer-code decisions
+  characters. Omit JSON for an empty object. System decisions
   require direct review. The combined before and after text limit is 100,000 characters.
 - `POST /v1/evaluators/<evl_id>/labels` takes `traceId`, `verdict` (`pass`, `fail`
   or `n/a`), optional `version` (1–200 characters) and optional `note` (up to
@@ -205,30 +198,12 @@ Keep passwords, credentials and session data out of arguments, notes and reasons
   The environment is required, even for `production`. Requests cover one waiting
   shared-memory change and show its current Review diff. Scan finds, pin-only approvals,
   stale approvals, larger diffs, replacement edits, force and notes use Memory → Review.
-- `PUT /v1/subjects/harness%3A<slug>/reviewer-code-rollout` also accepts a single
-  `operation` to request `shadow` (approved `versionId` and `deploymentBundleHash`),
-  `trial` (current `rolloutId`, `versionId`, and `share` from 0.01 to 0.9),
-  `trial-format3` (exact approved `versionId` and `share` from 0.01 to 0.9 on a supporting server),
-  or `stop` (current `rolloutId`). The same signed-in person confirms their password
-  in the browser. The server checks their current role and the frozen rollout state.
-  Inspect a stale or uncertain result before making another request.
-- `PUT /v1/subjects/harness%3A<slug>/reviewer-code-rollout` takes
-  `{"operation":{"action":"automatic","deploymentBundleHash":"<hash>","callableTools":["lookup"]}}`.
-  The CLI checks the current deployment's 64-digit lowercase hex hash and 1–128
-  distinct callable tool names (1–128 ASCII letters, digits, underscores or
-  hyphens). The agent command reads the hash for you. With no tool flags it
-  keeps the configured list if every tool is still callable. If the list is empty,
-  choose tools explicitly. Repeat `--tool` or use `--all-callable-tools`.
-  The surface is fixed to `tool`. The server checks
-  applicable policy and pinned reads. Only the owner confirms a password in the browser.
 - `PATCH /v1/guardrails/<grd_id>` takes an edit to `text`, `checks`, `status`,
   `strict` or `subject` that loosens the rule. `DELETE /v1/guardrails/<grd_id>`
   takes an empty object. The project owner decides.
-- `PATCH /v1/settings` takes one field: `outcomes`, `reviewerCodeFormat3` or
-  `agentModels`. Outcomes replace the definitions, with `null` clearing
+- `PATCH /v1/settings` takes one field: `outcomes` or `agentModels`. Outcomes replace the definitions, with `null` clearing
   them where policy allows. The browser requires an owner if the edit changes a
-  definition used by policy. Changing the format 3 switch requires an owner and
-  a cell that offers format 3. `agentModels` takes the whole list as
+  definition used by policy. `agentModels` takes the whole list as
   `{models,default?}` and needs an owner or admin. The request ends if someone
   else saves the list first. `models add`, `models rm` and `models limit` send it for you.
 - `POST /v1/org/management-keys/<mkey_id>/revoke` takes an empty object
@@ -964,12 +939,10 @@ npx @little-stack/littledb@alpha url support --branch dev
 | Syntax | What you get |
 | --- | --- |
 | `agents` | Lists agents in your project with their production branches and URLs. |
-| `agents code-editing <agent> [--project <slug>]` | Reads reviewer code-editing settings and prints JSON. |
-| `agents code-editing <agent> --mode off\|propose\|automatic` | Sets [Code changes](/docs/littledb/reviews#code) for an agent whose settings say `"folder": true`. It takes nothing else. |
-| `agents code-editing <agent> --mode off\|propose [--surface <id>]... [--tool <name>]... [--all-callable-tools] [--project <slug>]` | Sets Code changes for the current deployment and prints the configured and effective settings. |
+| `agents code-editing <agent> [--project <slug>]` | Shows as JSON whether reviews may change the agent's code. |
+| `agents code-editing <agent> --mode off\|propose\|automatic [--project <slug>]` | Sets [Code changes](/docs/littledb/reviews#code) for the agent. |
 | `status <agent>` | Shows the production code deployment, the LittleDB prompt version live on production, any running trial, user mode, origins, schedules, and branches. |
 | `versions <agent> [--branch <branch>]` | Lists code deployments and the branches serving them, followed by recent LittleDB versions with production live and trial markers. `--branch` filters code deployments only. |
-| `agents code-editing <agent> --mode automatic --tool <name>` | [Requests browser approval](#request-browser-approval) for selected callable tools. |
 | `history <agent>` | Lists branch and release history. |
 | `url <agent> [--branch <branch>]` | Prints the production URL or the selected branch URL. |
 
@@ -993,33 +966,12 @@ support
 
 ### Set Code changes for a managed agent
 
-An agent whose settings say `"folder": true` takes only a mode. An owner's terminal
-sign-in can set each of the three, and a deploy keeps it:
+The mode is `off`, `propose` or `automatic`. An owner's terminal sign-in can set each of
+the three, an admin's can only narrow it, and a deploy keeps it:
 
 ```bash
 npx @little-stack/littledb@alpha agents code-editing support --mode propose
 ```
-
-The rest of this section is for an agent that declares `managed.snapshot`.
-
-Use a terminal sign-in approved through `littledb login`. A current owner can
-turn on Propose or add surfaces and tools. An admin can narrow the setting or
-turn it off. Ordinary project and organization keys cannot change it. Automatic
-requires password confirmation in the browser.
-
-```bash
-littledb agents code-editing support --mode propose --surface tool --tool lookup
-littledb agents code-editing support --mode off
-```
-
-Propose needs at least one available surface. Repeat `--surface` or `--tool` to
-replace that list. Omit either flag to keep its configured list. Instead of
-`--tool`, use `--all-callable-tools` to select every tool marked `callable: true`.
-Off clears both lists and accepts no surface or tool flags.
-
-Project policy still applies. Each promotion resets Code changes to Off. If a
-promotion happens between the read and write, review the new deployment and run
-the command again. An active reviewer code rollout must stop before widening.
 
 ### Import and download test cases or traces
 
@@ -1111,8 +1063,6 @@ The command waits until the answer and its evals are in. Press Ctrl-C to leave i
 running, then find it with `--list` or end it with `--stop`. Use `--json` for the
 result as JSON. A terminal sign-in or a key with project `write` can start a try.
 
-Use `littledb settings set sub-agent-code on|off [--project <slug>]` with a saved owner sign-in. The cell must allow reviewer code format 3.
-
 Use `littledb settings set reviewer-schedule off|runs|daily|weekly [--project <slug>]` with a saved project admin sign-in on a server that supports run-based reviews. `runs` enables production run thresholds without a timer. `daily` and `weekly` also check for a timed review, which needs at least one new production run. `off` disables both triggers. Changing the schedule keeps the reviewer's cost and request size limits.
 
 By default, 50 new production runs or 5 failed runs can trigger a review after a 6-hour cooldown. Use `littledb policy set --review-after-runs 50 --review-after-failed-runs 5 --review-cooldown-hours 6` to set these values. Supply only the flags you want to change. Counts must be whole numbers and hours can be fractional. Set any value to `0` to disable just that threshold or cooldown. For example, `littledb policy set --agent support --review-after-failed-runs 0` disables the failure trigger for `support` alone.
@@ -1163,7 +1113,7 @@ littledb sites remove <site-id> --project shop --yes
 
 A saved terminal sign-in can list sites with project read access. Changes require an existing project admin key (`LITTLEDB_API_KEY`) or an organization key with `manage` access (`LITTLEDB_MANAGEMENT_KEY`). Use one key at a time. An organization key needs a project slug from `--project` or `LITTLEDB_PROJECT`. A project key selects its own project and the server checks any supplied slug. If the flag and the environment disagree, the command stops. A 403 ends the request without retry or browser approval.
 
-`add` uses the project's installed `site-editor` agent unless you choose another installed managed agent with `--agent`. The default is `--publishers admins`. Use `--publishers members` to include members. Give one to 16 unique exact HTTPS origins or HTTP on localhost, without paths or trailing slashes.
+LittleDB's own agent edits a site, unless you name a managed agent that is installed in the project with `--agent`. The default is `--publishers admins`. Use `--publishers members` to include members. Give one to 16 unique exact HTTPS origins or HTTP on localhost, without paths or trailing slashes.
 
 `set` changes only the supplied fields. Use `--name` to rename a site. Repeated `--origin` values replace the entire list. **Supplying `--repository` or `--hosted` replaces the entire source.** Include every override you want to keep. GitHub defaults to branch `main`, folder `.` and `--publish pull-request`. Only `set` accepts `--publish merge`. The optional `--setup`, `--dev`, `--check` and `--port` values are stored as settings. These commands never run them or contact GitHub.
 

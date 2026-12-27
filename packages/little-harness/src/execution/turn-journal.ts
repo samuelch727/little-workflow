@@ -2,7 +2,6 @@ import { wrapLanguageModel, type LanguageModel, type ModelMessage, type PrepareS
 import { contextLanguageModel } from "../context-policy/prepare.js";
 import { HarnessPersistenceError, HarnessTurnNotContinuableError } from "../errors.js";
 import type { ToolReplay } from "../events/durability.js";
-import type { SnapshotContinuationReceipts } from "../snapshot-capabilities.js";
 import type { AgentContinuationPin } from "../sub-agents/turn.js";
 import type { ShellTaskView } from "../runtime/shell-tasks.js";
 import type { FileChangeSet, HarnessTurnMetadata } from "../types.js";
@@ -59,7 +58,6 @@ export type SavedStart = {
   readonly pin?: unknown;
   readonly metadata?: HarnessTurnMetadata | undefined;
   readonly budgetRef?: unknown;
-  readonly snapshotReceipts?: SnapshotContinuationReceipts | undefined;
   readonly agentPins?: readonly AgentContinuationPin[] | undefined;
   /** Set when this turn itself continues a parked one. */
   readonly continuationId?: string | undefined;
@@ -362,15 +360,12 @@ export function turnRecorder(input: {
       readonly closing: { reason(): ClosingReason | undefined; restore(reason: ClosingReason): void };
       readonly toolCalls: { used(): number; restore(calls: number): void };
       readonly interrupted: (attempt: InterruptedModelCall) => Promise<void>;
-      /** A saved answer calls no model, so nothing else would ask whether the turn may still show it. */
-      readonly beforeSavedAnswer?: (() => Promise<void>) | undefined;
     }): PrepareStepFunction<any> {
       return async event => {
         const index = event.stepNumber ?? 0;
         const before = saved?.step(index);
         if (before?.closing !== undefined) run.closing.restore(before.closing);
         if (before !== undefined && index < answered) {
-          await run.beforeSavedAnswer?.();
           attempts.set(index, before.attempt);
           run.toolCalls.restore(before.toolCalls + saved!.settledCalls(`step_${index + 1}`));
           const system = playedInstructions(before, index);

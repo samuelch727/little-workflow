@@ -329,7 +329,6 @@ describe("MCP sign-in configuration", () => {
   const model = scriptedModel();
   const host = localHost({ dataDir: ".little-harness-mcp-config-test" });
   const cases: { name: string; mcp: HarnessMcpConfig; message: RegExp }[] = [
-    { name: "resolver missing", mcp: { servers: [tasks] }, message: /tasks.*mcp\.auth/ },
     { name: "stdio auth", mcp: { servers: [{ ...tasks, transport: { type: "stdio", command: "unused" } }], auth }, message: /HTTP or SSE/ },
     { name: "invalid bearer name", mcp: { servers: [{ ...tasks, auth: { agent: { bearer: "synthetic-fixture-value" } } }], auth }, message: /name a secret/ },
     { name: "invalid header secret name", mcp: { servers: [{ ...tasks, auth: { agent: { header: "x-key", secret: "_FIXTURE" } } }], auth }, message: /name a secret/ },
@@ -343,6 +342,16 @@ describe("MCP sign-in configuration", () => {
   it.each(cases)("rejects $name at creation", ({ mcp, message }) => {
     expect(() => createHarness({ host, model, mcp })).toThrow(message);
     expect(() => createHarness({ host, model, mcp })).toThrow(HarnessInputError);
+  });
+
+  it("leaves the resolver to the turn, which LittleDB supplies for a deployed agent", async () => {
+    const shared = { ...tasks, auth: { agent: { bearer: "FIXTURE_TASKS_TOKEN" } } } as const;
+    for (const servers of [[tasks], [shared]]) {
+      expect(() => createHarness({ host, model, mcp: { servers } })).not.toThrow();
+      await expect(resolveHarnessMcpGateway({ servers })).rejects.toThrow(/tasks declares auth\. Pass an mcp\.auth resolver/);
+      await expect(resolveHarnessMcpGateway({ servers })).rejects.toThrow(HarnessInputError);
+    }
+    expect(() => createHarness({ host, model, mcp: { servers: [{ ...shared, auth: { agent: { bearer: "synthetic-fixture-value" } } }] } })).toThrow(/name a secret/);
   });
 
   it("reserves connect names against configured harness tools", () => {
@@ -461,38 +470,45 @@ it.each([401, 403, 500, "network", "resolver"] as const)("keeps credential marke
     const result = generateHarness({ harness, session: "fixture", prompt: "Continue" });
     const discovery = resolveHarnessMcpGateway(mcp, { turn });
     // Both runs may reject before either is checked. Attach handlers to both immediately.
-    const errors = Promise.all([result, discovery].map(operation => operation.catch(errorChain)));
-    if (failure === 500 || failure === "network") {
-      for (const operation of [result, discovery]) {
-        await expect(operation).rejects.toThrow(`MCP discovery failed for tasks (${url})`);
-      }
-      assertNoMarkers(await errors);
-      assertNoWrittenValues(await errors);
-      expect(events.some(({ type }) => type === "harness.session.failed")).toBe(true);
-    } else {
-      const [generated, gateway] = await Promise.all([result, discovery]);
-      expect(generated.warnings).toContainEqual({ code: "mcp_server_unavailable", message: "The MCP server refused the sign-in.", metadata: { server: "tasks", reason: "The MCP server refused the sign-in." } });
-      expect(events).toContainEqual(expect.objectContaining({ type: "harness.mcp.server_unavailable", metadata: { server: "tasks", reason: "The MCP server refused the sign-in." } }));
-      expect(gateway.manifest.servers[0]).toMatchObject({ state: "unavailable", transport: { url } });
-      expect(await execute(gateway, "mcp_list_tools", {})).toEqual({ servers: [] });
-      expect(fetch).toHaveBeenCalledTimes(failure === "resolver" ? 0 : 2);
-      assertNoMarkers([generated.warnings, gateway.manifest, gateway.tools.mcp_list_tools?.description]);
-      assertNoWrittenValues([generated.warnings, gateway.manifest, gateway.tools.mcp_list_tools?.description]);
-      await gateway.close();
-    }
+    const [generated, gateway] = await Promise.all([result, discovery]);
+    // A sign-in refused, or a server down: either way the server is left out and the turn goes on.
+    const reason = failure === 500 ? "The MCP server answered HTTP 500 when asked for its tools."
+      : failure === "network" ? "The MCP server could not be reached." : "The MCP server refused the sign-in.";
+    expect(generated.status).toBe("completed");
+    expect(generated.warnings).toContainEqual({ code: "mcp_server_unavailable", message: reason, metadata: { server: "tasks", reason } });
+    expect(events).toContainEqual(expect.objectContaining({ type: "harness.mcp.server_unavailable", metadata: { server: "tasks", reason } }));
+    expect(events.some(({ type }) => type === "harness.session.failed")).toBe(false);
+    expect(gateway.manifest.servers[0]).toMatchObject({ state: "unavailable", transport: { url } });
+    expect(await execute(gateway, "mcp_list_tools", {})).toEqual({ servers: [] });
+    // The MCP client tries a server that is down more than once. A refused sign-in is asked once for each run.
+    if (failure !== 500 && failure !== "network") expect(fetch).toHaveBeenCalledTimes(failure === "resolver" ? 0 : 2);
+    assertNoMarkers([generated.warnings, gateway.manifest, gateway.tools.mcp_list_tools?.description]);
+    assertNoWrittenValues([generated.warnings, gateway.manifest, gateway.tools.mcp_list_tools?.description]);
+    await gateway.close();
     assertNoMarkers([events, uncaught.flatMap(errorChain)]);
     assertNoWrittenValues([events, uncaught.flatMap(errorChain)]);
   });
 });
 
-it("leaves a no-auth HTTP failure terminal and does not ask the resolver", async () => {
+it("leaves a no-auth server out when it fails, without asking the resolver", async () => {
   const auth = vi.fn(() => ({ status: "connect" as const }));
-  const failure = new Error("fixture discovery failure");
-  await expect(resolveHarnessMcpGateway({ servers: [publicServer], auth }, {
-    turn,
-    createClient: async () => { throw failure; },
-  })).rejects.toBe(failure);
+  const onUnavailable = vi.fn();
+  const gateway = await resolveHarnessMcpGateway({ servers: [publicServer], auth }, {
+    turn, onUnavailable,
+    createClient: async () => { throw new Error("fixture discovery failure"); },
+  });
+  expect(gateway.manifest.servers).toMatchObject([{ id: "public", state: "unavailable" }]);
+  expect(onUnavailable).toHaveBeenCalledWith({ server: "public", reason: "The MCP server could not be reached." });
   expect(auth).not.toHaveBeenCalled();
+});
+
+it("still fails a turn that was stopped while a server listed its tools", async () => {
+  const controller = new AbortController();
+  const stopped = Object.assign(new Error("stopped"), { name: "AbortError" });
+  await expect(resolveHarnessMcpGateway({ servers: [publicServer] }, {
+    turn: { ...turn, signal: controller.signal },
+    createClient: async () => ({ tools: async () => { controller.abort(); throw stopped; }, close: async () => {} }),
+  })).rejects.toBe(stopped);
 });
 
 it.each(["generate", "stream"] as const)("connects on a second %s turn using only loopback MCP", async mode => {

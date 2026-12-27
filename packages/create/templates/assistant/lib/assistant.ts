@@ -1,6 +1,10 @@
 import { Chat } from "@ai-sdk/react";
 import { littleAgent, LittleAgentError, type AgentTrigger, type ChatSummary, type LittleAgent } from "@little-stack/littledb/agents/client";
+import { addInterfaces, withInterfaces } from "@little-ui/ai-sdk/client";
+import { uiPages, type SavedPage } from "@little-ui/react/chat";
 import { isToolUIPart, type UIMessage } from "ai";
+import { isHelper } from "../agents/assistant/helper-chat.ts";
+import { catalog } from "../agents/assistant/interfaces.ts";
 import type { Mine } from "./chats.ts";
 import { send } from "./send.ts";
 
@@ -19,18 +23,27 @@ export type Opened = {
 
 export type State = Mine & {
   chats: ChatSummary[];
+  /** Conversations the assistant began with its helpers. The person opens them where the assistant asked, and they are never news. */
+  helpers: ChatSummary[];
   watches: AgentTrigger[];
   /** Undefined until the first answer. False means this assistant cannot watch anything. */
   watching?: boolean;
   opened: Record<string, Opened>;
+  /** What the person just called a topic, until LittleDB's list says the same. A topic with no message is only here. */
+  names: Record<string, string>;
   /** Conversations where the assistant is answering now. */
   working: string[];
   /** Tool calls that wait for the person on this page, and the conversation each one is in. */
   questions: Record<string, { chat: string; answer: (answer: object) => void }>;
+  /** The page that was saved or opened last in this tab, and the conversation where that was. */
+  shown?: { chat: string; address: string };
 };
 
 /** LittleDB waits 120 seconds for an answer. The page stops a little earlier, so a late Allow never writes something the assistant doesn't hear about. */
 const secondsToAnswer = 115;
+
+/** Keeps what the assistant drew. The app does it as the person who is signed in. */
+const pages = uiPages("/api/ui");
 
 /**
  * Everything the pages know about the assistant, in one place that lives as long as the tab. A conversation
@@ -48,7 +61,7 @@ export class Assistant {
 
   constructor(place: Place, mine: Mine) {
     this.#place = place;
-    this.#state = { ...mine, chats: [], watches: [], opened: {}, working: [], questions: {} };
+    this.#state = { ...mine, chats: [], helpers: [], watches: [], opened: {}, names: {}, working: [], questions: {} };
   }
 
   /** Made on the first call, because the server draws the page too and has nobody to call. */
@@ -91,8 +104,10 @@ export class Assistant {
     }
     if (watches.status === "fulfilled") this.#set({ watches: watches.value.triggers, watching: watches.value.enabled });
     if (chats.status !== "fulfilled") return;
-    const before = new Map(this.#state.chats.map(chat => [chat.id, chat]));
-    this.#set({ chats: chats.value });
+    const before = new Map([...this.#state.chats, ...this.#state.helpers].map(chat => [chat.id, chat]));
+    const listed = new Map(chats.value.map(({ id, title }) => [id, title]));
+    const names = Object.fromEntries(Object.entries(this.#state.names).filter(([id, name]) => listed.get(id) !== name));
+    this.#set({ chats: chats.value.filter(({ id }) => !isHelper(id)), helpers: chats.value.filter(({ id }) => isHelper(id)), names });
     await Promise.allSettled(chats.value.map(chat => this.#catchUp(chat, before.get(chat.id), back)));
     this.#markSeen();
   }
@@ -104,13 +119,15 @@ export class Assistant {
     const own = this.#finished.delete(id) && turns <= (before?.turns ?? 0) + 1;
     if (!own) {
       const known = new Set(opened.chat.messages.map(message => message.id));
-      const messages = await this.#agent.history(id);
+      const messages = await this.#history(id);
       if (this.#state.working.includes(id)) return;
-      opened.chat.messages = messages;
-      const watchedLive = this.#looking === id && document.visibilityState === "visible" && !back;
-      const first = messages.find(message => message.role === "assistant" && !known.has(message.id));
-      if (first && !watchedLive) this.#change(id, { away: first.id });
-      void this.#goOn(id);
+      if (!this.#isHalted(id, messages)) {
+        opened.chat.messages = messages;
+        const watchedLive = this.#looking === id && document.visibilityState === "visible" && !back;
+        const first = messages.find(message => message.role === "assistant" && !known.has(message.id));
+        if (first && !watchedLive) this.#change(id, { away: first.id });
+        void this.#goOn(id);
+      }
     }
     this.#change(id, { changed: updatedAt });
   }
@@ -119,6 +136,15 @@ export class Assistant {
 
   #change(id: string, change: Partial<Opened>) {
     this.#set({ opened: { ...this.#state.opened, [id]: { ...this.#state.opened[id]!, ...change } } });
+  }
+
+  /** LittleDB keeps what the assistant wrote. What it drew with that is made again here. A conversation nobody wrote in yet is empty. */
+  async #history(id: string) {
+    const messages = await this.#agent.history(id).catch(error => {
+      if (error instanceof LittleAgentError && error.status === 404) return [];
+      throw error;
+    });
+    return addInterfaces(messages, { catalog });
   }
 
   /** Loads a conversation the first time it is shown. A new topic has nothing to load. */
@@ -130,17 +156,17 @@ export class Assistant {
   }
 
   async #load(id: string) {
-    // The list comes first, so whatever is added after it is noticed.
-    if (!this.#state.chats.length) await this.refresh();
-    const summary = this.#state.chats.find(chat => chat.id === id);
-    const messages = await this.#agent.history(id).catch(error => {
-      if (error instanceof LittleAgentError && error.status === 404) return [];
-      throw error;
-    });
+    const listed = this.#state.chats.length > 0;
+    // The first time, the list is asked for at the same moment, so the person does not wait for one after the other.
+    const [messages] = await Promise.all([this.#history(id), listed || this.refresh()]);
+    const summary = [...this.#state.chats, ...this.#state.helpers].find(chat => chat.id === id);
     const news = (summary?.turns ?? 0) - (this.#state.seen[id] ?? 0);
     const answers = messages.filter(({ role }) => role === "assistant");
     const away = news > 0 ? answers.at(-news)?.id ?? answers[0]?.id : undefined;
-    const transport = this.#agent.transport({ tools: { add_order_note: (_input, { toolCallId, signal }) => this.#ask(id, toolCallId, signal) } });
+    // `tools` save and open pages, and need nobody. `add_order_note` waits for the person.
+    const transport = withInterfaces(tools => this.#agent.transport({
+      tools: { ...tools, add_order_note: (_input, { toolCallId, signal }) => this.#ask(id, toolCallId, signal) },
+    }), { catalog, messages, pages: this.pagesFrom(id) });
     let turns = 0;
     // The person can send a message while the page still asks whether an earlier answer goes on.
     let looking: Promise<unknown> | undefined, sending = false;
@@ -153,11 +179,16 @@ export class Assistant {
       transport: {
         sendMessages: async options => {
           sending = true;
+          this.#halted.delete(id);
           begins();
           await looking;
           // So a new role or team counts from the next message.
           this.#token = undefined;
-          return transport.sendMessages(options);
+          const answer = await transport.sendMessages(options);
+          // LittleDB has the topic now, so it can take the name the person gave it before.
+          const name = this.#state.names[id];
+          if (name) void this.#agent.updateChat(id, { title: name }).catch(() => {});
+          return answer;
         },
         reconnectToStream: async options => {
           // The person asked for nothing here, so a call that fails is not theirs to see.
@@ -171,7 +202,7 @@ export class Assistant {
       onFinish: ({ isAbort, isError }) => {
         sending = false;
         this.#finished.add(id);
-        this.#works(id, false);
+        this.#works(id, this.#telling.has(id));
         // The new count comes with the list, and the person can be gone before that.
         if (!isAbort && !isError) this.#markSeen(id, turns + 1);
         void this.refresh();
@@ -180,16 +211,74 @@ export class Assistant {
         if (error instanceof LittleAgentError && error.status === 409) this.#change(id, { closed: true });
       },
     });
-    this.#set({ opened: { ...this.#state.opened, [id]: { chat, changed: summary?.updatedAt, away } } });
+    // A list that came first notices whatever is added after it. One that came beside the messages may know of
+    // more than they hold, so the next refresh loads them again.
+    this.#set({ opened: { ...this.#state.opened, [id]: { chat, changed: listed ? summary?.updatedAt : undefined, away } } });
     void this.#goOn(id);
   }
 
   /** Shows the rest of an answer that LittleDB is still writing. The page was closed in the middle of it, or a watch began it. */
   async #goOn(id: string) {
     const { chat } = this.#state.opened[id]!;
-    // It looks as if the answer goes on until LittleDB says that it does not.
-    if (cutOff(chat.messages)) this.#works(id, true);
+    if (this.#isHalted(id, chat.messages)) return;
+    // It looks as if the answer goes on until LittleDB says that it does not. After one that failed on this page
+    // the person knows already, and can write their next message at once.
+    if (cutOff(chat.messages) && !chat.error) this.#works(id, true);
     await chat.resumeStream();
+  }
+
+  /** Shows a helper at work. The assistant begins the conversation, so the page may be here a moment before its `task`. */
+  async follow(id: string, task: string, signal: AbortSignal) {
+    await this.open(id);
+    const { chat } = this.#state.opened[id]!;
+    for (let wait = 500; !signal.aborted && !chat.messages.some(message => message.id === task); wait = Math.min(wait * 1.5, 10_000)) {
+      await new Promise(resolve => setTimeout(resolve, wait));
+      const messages = await this.#history(id);
+      if (!messages.some(message => message.id === task)) continue;
+      // The answer can be here before the task that it answers.
+      const known = new Set(messages.map(({ id }) => id));
+      chat.messages = [...messages, ...chat.messages.filter(({ id }) => !known.has(id))];
+      if (!this.#state.working.includes(id)) void this.#goOn(id);
+    }
+  }
+
+  /** Gives a helper the person's words. It leaves what it is doing and goes on from them. */
+  async tell(id: string, text: string) {
+    if (this.#state.working.includes(id)) {
+      // Until the words are sent, nothing here may go back to reading the answer that has to end.
+      this.#telling.add(id);
+      await this.halt(id).finally(() => this.#telling.delete(id));
+    }
+    await this.#state.opened[id]!.chat.sendMessage({ text });
+  }
+  /** Conversations that are between the person's words and the answer they stopped. */
+  #telling = new Set<string>();
+
+  /**
+   * Stops an answer. The assistant reads its helpers' answers too, so one of those does not end when this page stops
+   * reading. LittleDB has to hear which answer the person means.
+   */
+  async halt(id: string) {
+    const { chat } = this.#state.opened[id]!;
+    const asked = lastAsked(chat.messages);
+    if (asked) this.#halted.set(id, asked.id);
+    await chat.stop();
+    if (!asked) return;
+    const { kind, url } = this.#place;
+    await fetch(`${url}/chats/${id}/stop`, {
+      method: "POST", body: JSON.stringify({ messageId: asked.id }),
+      headers: { "content-type": "application/json", "x-little-user": kind === "deployed" ? await this.#userToken() : "local" },
+    });
+  }
+
+  /**
+   * The message whose answer the person stopped, by conversation. LittleDB takes some seconds to end the answer. A page
+   * that read it again in that time would keep it going, so what the person sees stays as it was when they stopped it.
+   */
+  #halted = new Map<string, string>();
+
+  #isHalted(id: string, messages: UIMessage[]) {
+    return this.#halted.has(id) && this.#halted.get(id) === lastAsked(messages)?.id;
   }
 
   #works(id: string, works: boolean) {
@@ -211,6 +300,15 @@ export class Assistant {
     });
   }
 
+  /** The pages, for the assistant and for the button under an interface. What is saved or opened in a conversation shows beside it. */
+  pagesFrom(chat: string): typeof pages {
+    const show = <Page extends SavedPage | undefined>(page: Page) => {
+      if (page) this.#set({ shown: { chat, address: pageAddress(page.id, page.version) } });
+      return page;
+    };
+    return { ...pages, get: async id => show(await pages.get(id)), save: async draft => show(await pages.save(draft)) };
+  }
+
   /** The person looks at this conversation now, or at none. */
   look(id?: string) {
     if (this.#looking && this.#looking !== id && this.#state.opened[this.#looking]) this.#change(this.#looking, { away: undefined });
@@ -228,6 +326,20 @@ export class Assistant {
     void send("POST", "/api/chats", { chat, turns }).catch(() => {});
   }
 
+  /** Gives a topic a name. LittleDB hears it with the first message, or now when there is one already. */
+  async rename(id: string, name: string) {
+    this.#set({ names: { ...this.#state.names, [id]: name } });
+    if (!this.#state.opened[id]?.chat.messages.length) return;
+    try {
+      await this.#agent.updateChat(id, { title: name });
+    } catch (error) {
+      const { [id]: _, ...names } = this.#state.names;
+      this.#set({ names });
+      throw error;
+    }
+    await this.refresh();
+  }
+
   /** One watch with its last checks. */
   watch = (id: string) => this.#agent.triggers.get(id);
 
@@ -236,6 +348,8 @@ export class Assistant {
     await this.refresh();
   }
 }
+
+const lastAsked = (messages: UIMessage[]) => messages.findLast(({ role }) => role === "user");
 
 /** True when the person's last message has no answer, or one that stopped halfway. A finished answer ends with words. */
 export function cutOff(messages: UIMessage[]) {
@@ -246,16 +360,19 @@ export function cutOff(messages: UIMessage[]) {
   return last === asked || end?.type !== "text" || end.state === "streaming";
 }
 
+/** Names one version of a page, for what stands beside the conversation. */
+export const pageAddress = (id: string, version: number) => `${id}@${version}`;
+
 /** What made the assistant write when it was not the person. */
 export function startedBy({ metadata }: UIMessage) {
   return (metadata as { littledb?: { startedBy?: { kind: "trigger" | "schedule"; id: string; at?: string } } } | undefined)?.littledb?.startedBy;
 }
 
 /** A conversation begun on other team notes can only be read. */
-export function isClosed({ main, since, chats, opened }: State, id: string) {
+export function isClosed({ main, since, chats, helpers, opened }: State, id: string) {
   if (opened[id]?.closed) return true;
   if (id.startsWith("main")) return id !== main.at(-1);
-  const begun = chats.find(chat => chat.id === id)?.createdAt;
+  const begun = [...chats, ...helpers].find(chat => chat.id === id)?.createdAt;
   return begun !== undefined && Date.parse(begun) < since;
 }
 

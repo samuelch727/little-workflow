@@ -362,13 +362,18 @@ session is kept in the next when those sessions share that storage. Open it with
 to call `gradeRun`; a `fail` grade sends the plan back to the planner.
 
 > **Scoping:** the store lives under the host `dataDir`, so recall is shared by
-> every session on that `dataDir` or backing `dataFs` — exactly like `memory`. That is what makes
-> cross-run recall work. In a multi-user deployment, **give each user their own
-> `dataDir` or backing filesystem** — that is the supported isolation method today. The store's
-> harness path (`/persistent/dynamic-plans`) is fixed: `dynamicWorkflows()` does
-> not expose a per-user store override, and supplying your own `persistentDirs`
-> entry at that path is rejected as a duplicate. Sessions sharing one `dataDir`
-> can see each other's authored plans.
+> every session on that `dataDir` or backing `dataFs`, like `memory`. In an app with
+> several users, keep the plans and workflows of each one apart with a Persistent Dir of
+> your own at `/persistent/dynamic-plans`. It takes the place of the shared one:
+
+```ts
+persistentDirs: [
+  localDir({
+    harnessDir: "/persistent/dynamic-plans",
+    sourceDir: ({ session }) => `users/${userOf(session.id)}/workflows`,
+  }),
+],
+```
 
 ## Next Steps
 

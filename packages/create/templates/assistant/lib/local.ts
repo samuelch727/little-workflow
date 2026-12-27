@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { UIMessage } from "ai";
 import { asc, desc, eq, max, min, sql } from "drizzle-orm";
 import { dataFolder, db } from "./db.ts";
-import { localAnswer, localMessage } from "./schema.ts";
+import { localAnswer, localMessage, localName } from "./schema.ts";
 
 // What the app keeps itself while the assistant runs on this computer. LittleDB does this for a deployed assistant.
 // A conversation is called `<person>.<chat>`, such as `ada.main`.
@@ -43,20 +43,25 @@ export function loadChat(session: string): UIMessage[] {
 
 const chatOf = (session: string) => session.slice(session.indexOf(".") + 1);
 const messagesOf = (session: string) => db().select().from(localMessage).where(eq(localMessage.session, session)).orderBy(asc(localMessage.at), sql`rowid`);
-const ofPerson = (person: string) => sql`substr(${localMessage.session}, 1, ${person.length + 1}) = ${`${person}.`}`;
+const ofPerson = (person: string, { session }: typeof localMessage | typeof localName = localMessage) => sql`substr(${session}, 1, ${person.length + 1}) = ${`${person}.`}`;
 
 /** A person's conversations, the newest first. A turn is counted when it has an answer. */
 export function listChats(person: string) {
   const { session, at, message } = localMessage;
   const turns = sql`sum(json_extract(${message}, '$.role') = 'assistant')`.mapWith(Number);
   const chats = db().select({ session, begun: min(at), changed: max(at), turns }).from(localMessage).where(ofPerson(person)).groupBy(session).orderBy(desc(min(at))).all();
+  const names = new Map(db().select().from(localName).where(ofPerson(person, localName)).all().map(({ session, name }) => [session, name]));
   return chats.map(({ session, begun, changed, turns }) => {
     const [first] = messagesOf(session).limit(1).get()!.message.parts;
     return {
-      id: chatOf(session), title: first?.type === "text" ? first.text.slice(0, 80) : "", turns,
+      id: chatOf(session), title: names.get(session) ?? (first?.type === "text" ? first.text.slice(0, 80) : ""), turns,
       createdAt: begun!.toISOString(), updatedAt: changed!.toISOString(),
     };
   });
+}
+
+export function nameChat(session: string, name: string) {
+  db().insert(localName).values({ session, name }).onConflictDoUpdate({ target: localName.session, set: { name } }).run();
 }
 
 /** Hands the page's answer to the assistant, which waits for it in its own program. */
@@ -79,6 +84,7 @@ export async function pageAnswer(toolCallId: string, signal?: AbortSignal): Prom
 /** Deletes a person's conversations, files and memory on this computer. Their triggers stop with them. */
 export function forgetHere(person: string) {
   db().delete(localMessage).where(ofPerson(person)).run();
+  db().delete(localName).where(ofPerson(person, localName)).run();
   rmSync(join(assistantFolder, `person-${person}`), { recursive: true, force: true });
   const sessions = join(assistantFolder, "sessions");
   for (const session of listFolder(sessions)) {

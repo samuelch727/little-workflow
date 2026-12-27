@@ -1,0 +1,64 @@
+"use client";
+
+import { GenerativeView, type GenerativeChat, type PageDraft, type SavedPage } from "@little-ui/react/chat";
+import { CheckIcon, ChevronRightIcon, LayoutGridIcon } from "lucide-react";
+import { useState } from "react";
+import { useAssistant } from "@/components/assistant";
+import { AssistantMark } from "@/components/assistant-mark";
+import { showBeside, useBeside } from "@/components/side-panel";
+import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { pageAddress } from "@/lib/assistant";
+import type { Entry } from "@/lib/entries";
+import { useWork } from "@/lib/send";
+import { cn } from "@/lib/utils";
+
+/** Something the assistant drew, in its place in the conversation. It works while the assistant still writes it. */
+export function Interface({ entry: { ui: name, title, part, message, writing }, ui, chat }: { entry: Extract<Entry, { kind: "view" }>; ui: GenerativeChat; chat: string }) {
+  const drawn = ui.interfaces.get(`${message.id}/${name}`);
+  const done = !writing && drawn?.program?.complete;
+  return <div className="overflow-hidden rounded-xl bg-card shadow-raised">
+    <GenerativeView ui={ui} message={message} part={part} className="interface p-4" />
+    <div className="swap items-center border-t bg-muted/40 px-2.5 py-2">
+      <p data-off={!writing || undefined} className="flex items-center gap-2 px-1 text-[13px] text-muted-foreground"><AssistantMark presence="working" className="size-4 text-assistant" /><span className="shimmer">Drawing</span></p>
+      <div data-off={!done || undefined} inert={!done}>{drawn && <Keep chat={chat} source={drawn.source} data={drawn.data} title={title} />}</div>
+    </div>
+  </div>;
+}
+
+/** Keeps the interface as a page, with a name the person can change first. */
+function Keep({ chat, source, data, title }: { chat: string } & PageDraft) {
+  const { assistant } = useAssistant();
+  const { busy, error, run } = useWork();
+  const [naming, setNaming] = useState(false);
+  const [saved, setSaved] = useState<SavedPage>();
+  if (saved) return <p className="flex h-7 items-center gap-2 pl-1 text-[13px]">
+    <CheckIcon className="size-3.5" />Saved as a page<Button size="sm" variant="ghost" className="ml-auto" onClick={() => showBeside("page", pageAddress(saved.id, saved.version))}>Open<ChevronRightIcon /></Button>
+  </p>;
+  if (!naming) return <Button size="sm" variant="ghost" onClick={() => setNaming(true)}><LayoutGridIcon />Save as a page</Button>;
+  return <form className="flex flex-wrap items-center gap-2" onSubmit={event => {
+    event.preventDefault();
+    const name = String(new FormData(event.currentTarget).get("title")).trim();
+    if (name) void run(async () => setSaved(await assistant.pagesFrom(chat).save({ title: name, source, data })));
+  }} onKeyDown={event => { if (event.key === "Escape") setNaming(false); }}>
+    <Input name="title" aria-label="Name of the page" defaultValue={title} required autoFocus onFocus={event => event.currentTarget.select()} className="h-7 min-w-40 flex-1 max-md:h-10" />
+    <Button size="sm" type="submit" disabled={busy} className="max-md:h-10">Save</Button>
+    <Button size="sm" type="button" variant="ghost" className="max-md:h-10" onClick={() => setNaming(false)}>Cancel</Button>
+    <FieldError className="w-full">{error}</FieldError>
+  </form>;
+}
+
+/** Stands in the conversation for a page that is beside it. */
+export function PageCard({ entry: { page, title, version } }: { entry: Extract<Entry, { kind: "page" }> }) {
+  const beside = useBeside();
+  const address = pageAddress(page, version);
+  const open = beside?.kind === "page" && beside.id === address;
+  return <Item className={cn("max-w-md cursor-pointer rounded-xl bg-card text-left transition-shadow duration-200 hover:bg-muted/50", open ? "shadow-[0_0_0_1.5px_color-mix(in_srgb,var(--assistant)_55%,transparent)]" : "shadow-raised")}
+    render={<button type="button" aria-pressed={open} onClick={() => showBeside("page", address)} />}>
+    <ItemMedia className="size-10 rounded-lg bg-assistant-soft text-assistant"><LayoutGridIcon className="size-5" /></ItemMedia>
+    <ItemContent><ItemTitle>{title}</ItemTitle><ItemDescription>{version > 1 ? `Page, version ${version}` : "Page"}</ItemDescription></ItemContent>
+    <ItemActions><ChevronRightIcon className="size-4 text-muted-foreground" /></ItemActions>
+  </Item>;
+}

@@ -269,6 +269,8 @@ export function createAgentWorkflowTools(
       }
       const workflow = built.workflow;
       tools[record.handle] = withEffect(tool({
+        // A page gets the title with the call, so it can name the workflow while it runs.
+        title: record.id,
         description:
           `${record.description}\n\n(A workflow you defined with define_workflow, revision ${record.revision}. ` +
           "Its first run planned the steps; later runs reuse them.)",

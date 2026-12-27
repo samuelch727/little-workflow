@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import test, { after, before, mock } from "node:test";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { startAgentServer, type AgentServer } from "@little-stack/harness/server";
+import type { SavedPage } from "@little-ui/react/chat";
+import { call, cookieOf, find, member, site } from "./app.ts";
+
+const { agentFolder, localAssistant } = await import("../agents/assistant/local.ts");
+const { Assistant } = await import("../lib/assistant.ts");
+const { entriesOf } = await import("../lib/entries.ts");
+const { assistantFolder, pageAnswer, saveTriggerAnswer } = await import("../lib/local.ts");
+const { standInModel } = await import("../world/stand-in.ts");
+
+let server: AgentServer;
+let ada = "", tao = "", una = "";
+before(async () => {
+  server = await startAgentServer({
+    agentDir: agentFolder, agentName: "assistant", dataDir: assistantFolder, port: 0, token: "a token for tests only", log: () => {},
+    loadHarness: async () => await localAssistant({
+      dataDir: assistantFolder, model: standInModel(), askPage: pageAnswer, onAnswer: saveTriggerAnswer, teamNotes: () => undefined,
+    }) as never,
+  });
+  Object.assign(process.env, { LOCAL_AGENT_URL: server.url, LOCAL_AGENT_TOKEN: "a token for tests only" });
+  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  tao = (await member(ada, "Tao", { team: "Office" })).cookie;
+  una = (await member(ada, "Una")).cookie;
+});
+after(() => server.close());
+
+// Each browser is signed in as one person. What the page's own code asks this app goes to the route.
+const signedIn = new AsyncLocalStorage<string>();
+const network = globalThis.fetch;
+mock.method(globalThis, "fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
+  const url = new URL(input instanceof Request ? input.url : input, site);
+  if (url.origin !== site) return network(input, init);
+  return call(init.method ?? "GET", url.pathname + url.search, { cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined, signal: init.signal });
+});
+Object.assign(globalThis, { document: { visibilityState: "visible" } });
+
+/** Opens a conversation in a browser of its own. */
+async function open(cookie: string, id: string) {
+  const assistant = new Assistant({ kind: "local", url: `${site}/api/agent`, feedback: false }, await (await call("GET", "/api/chats", { cookie })).json());
+  const as = <T>(run: () => T) => signedIn.run(cookie, run);
+  await as(() => assistant.open(id));
+  const { chat } = assistant.read().opened[id]!;
+  const screen = () => entriesOf(chat.messages, { asked: () => false });
+  return { assistant, chat, as, screen, say: (text: string) => as(async () => { await chat.sendMessage({ text }); return screen(); }) };
+}
+
+/** What an interface asks this app for, as one person. */
+const ask = async (cookie: string, request: object) => {
+  const response = await call("POST", "/api/ui", { cookie, body: request });
+  return { status: response.status, body: await response.json() as any };
+};
+const openPage = (cookie: string, id: string, version?: number) => call("GET", `/api/pages/${id}${version ? `?version=${version}` : ""}`, { cookie });
+const read = async (cookie: string, id: string, version?: number) => await (await openPage(cookie, id, version)).json() as SavedPage & { sharing: string; versions: { version: number }[]; owner: { me: boolean } };
+const list = async (cookie: string) => signedIn.run(cookie, () => pagesOf.list());
+const { uiPages } = await import("@little-ui/react/chat");
+const pagesOf = uiPages("/api/ui");
+
+const kinds = (screen: ReturnType<typeof entriesOf>) => screen.map(({ kind }) => kind);
+
+test("a chart stands in the conversation, also when it is opened again, and the button under it keeps it", async () => {
+  const laptop = await open(ada, "topic-chart");
+  const screen = await laptop.say("Show me our sales as a chart");
+  assert.deepEqual(kinds(screen), ["you", "view", "assistant"]);
+  const view = screen[1]!;
+  assert(view.kind === "view" && view.title === "Weekly sales" && !view.writing);
+  assert.deepEqual(kinds((await open(ada, "topic-chart")).screen()), ["you", "view", "assistant"]);
+
+  const source = (laptop.chat.messages.at(-1)!.parts.find(({ type }) => type === "tool-show_ui") as unknown as { input: { source: string } }).input.source;
+  const saved = await laptop.as(() => laptop.assistant.pagesFrom("topic-chart").save({ title: "Our sales", source }));
+  assert.deepEqual([saved.title, saved.version, saved.url], ["Our sales", 1, `/pages/${saved.id}`]);
+  assert.deepEqual(laptop.assistant.read().shown, { chat: "topic-chart", address: `${saved.id}@1` }, "it opens beside the conversation");
+});
+
+test("the assistant makes a page, and changes it from another conversation without losing the first version", async () => {
+  const made = await (await open(ada, "topic-page")).say("Make me a page of our sales, week by week");
+  const card = made[1]!;
+  assert(card.kind === "page" && card.title === "Weekly sales" && card.version === 1);
+  assert.deepEqual(kinds(made), ["you", "page", "assistant"], "the page has its own place, so it is not drawn here too");
+
+  const changed = await (await open(ada, "topic-later")).say('Change my page "Weekly sales": show the cities too');
+  assert.deepEqual(kinds(changed), ["you", "did", "page", "assistant"]);
+  const next = changed[2]!;
+  assert(next.kind === "page" && next.page === card.page && next.version === 2);
+  const [now, first] = [await read(ada, card.page), await read(ada, card.page, 1)];
+  assert.match(now.source, /label: "City"/u);
+  assert.doesNotMatch(first.source, /label: "City"/u);
+
+  const back = await call("PATCH", `/api/pages/${card.page}`, { cookie: ada, body: { bringBack: 1 } });
+  assert.equal((await back.json() as SavedPage).version, 3);
+  assert.equal((await read(ada, card.page)).source, first.source);
+  assert.deepEqual((await read(ada, card.page)).versions.map(({ version }) => version), [3, 2, 1]);
+});
+
+test("a page is its maker's until they share it, and only they can change it", async () => {
+  const { id, source } = (await signedIn.run(ada, () => pagesOf.save({ title: "Stock", source: "Hello" })));
+  const others = async () => Promise.all([tao, una].map(async cookie => (await openPage(cookie, id)).status));
+  const share = (sharing: string, cookie = ada) => call("PATCH", `/api/pages/${id}`, { cookie, body: { sharing } });
+  assert.deepEqual(await others(), [404, 404]);
+  assert(!(await list(tao)).some(page => page.id === id));
+  await share("team");
+  assert.deepEqual(await others(), [200, 404], "Tao is in the Office too");
+  await share("all");
+  assert.deepEqual(await others(), [200, 200]);
+  assert((await list(una)).some(page => page.id === id));
+
+  const theirs = await read(una, id, 1);
+  assert.deepEqual([theirs.owner.me, theirs.versions], [false, []]);
+  for (const response of [await share("me", una), await call("PATCH", `/api/pages/${id}`, { cookie: una, body: { bringBack: 1 } }), await call("DELETE", `/api/pages/${id}`, { cookie: una })]) assert.equal(response.status, 403);
+  await assert.rejects(signedIn.run(una, () => pagesOf.save({ id, title: "Mine now", source })), /Only Ada Spoke can change this page/u);
+
+  assert.equal((await call("DELETE", `/api/pages/${id}`, { cookie: ada })).status, 204);
+  assert.deepEqual([(await openPage(ada, id)).status, ...await others()], [404, 404, 404]);
+});
+
+test("an interface reads the data as the person who looks at it, and can only read", async () => {
+  const query = (cookie: string, source: string, query: object = {}) => ask(cookie, { type: "query", source, query });
+  const dates = async (cookie: string) => (await query(cookie, "calendar")).body;
+  assert.notDeepEqual(await dates(tao), await dates(una), "each team has its own dates");
+  const { body } = await query(una, "people", {});
+  assert.match(JSON.stringify(body), /"until"/u);
+  assert.doesNotMatch(JSON.stringify(body), /reason|leave|sick/iu, "why somebody is away is not for a page");
+  assert((await query(ada, "orders", { from: "tomorrow" })).status >= 400);
+  assert.equal((await call("POST", "/api/ui", { body: { type: "query", source: "orders", query: {} } })).status, 401);
+
+  await assert.rejects(signedIn.run(ada, () => pagesOf.save({ title: "Orders", source: "<script>\nconst save = useAction(\"add_order_note\")\n</script>\n\n<Button onClick={() => save()}>Go</Button>" })));
+});
+
+test("the pages of a person who is removed go with them", async () => {
+  const ivo = await member(ada, "Ivo");
+  const { id } = await signedIn.run(ivo.cookie, () => pagesOf.save({ title: "Ivo's", source: "Hello" }));
+  await call("PATCH", `/api/pages/${id}`, { cookie: ivo.cookie, body: { sharing: "all" } });
+  assert.equal((await openPage(ada, id)).status, 200);
+  await call("DELETE", `/api/people/${(await find(ada, ivo.email))!.id}`, { cookie: ada });
+  assert.equal((await openPage(ada, id)).status, 404);
+});

@@ -275,6 +275,21 @@ describe("createHarness", () => {
     });
   });
 
+  it("keeps the plans in a Persistent Dir of the caller's own instead of the shared one", () => {
+    const factory = {
+      compile: () => ({ ok: false as const, causeCode: "plan_invalid" as const, message: "x" }),
+    };
+    const own = { harnessDir: "/persistent/dynamic-plans", load: () => ({}) };
+    const harness = createHarness({
+      host: localHost({ dataDir: "never-used" }),
+      model,
+      dynamicWorkflows: { enabled: true, factory },
+      persistentDirs: [own],
+    });
+
+    expect(harness.config.persistentDirs).toEqual([own]);
+  });
+
   it("leaves dynamicWorkflows unset and adds no authored-plans dir when disabled", async () => {
     await withTempDir(async (dir) => {
       const harness = createHarness({

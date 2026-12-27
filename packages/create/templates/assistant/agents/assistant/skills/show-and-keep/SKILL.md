@@ -1,0 +1,79 @@
+---
+name: show-and-keep
+description: Show a chart, a table or something to try in the chat, and keep it as a page. Read it before you call show_ui.
+---
+
+## Show
+
+- Read the data with `useQuery`, from the sources `orders`, `stock`, `people` and `calendar`. Never copy what a tool told you into the interface. Read this way, the numbers are right each time somebody opens it, for the person who looks.
+- The sample data stops on the day in `today`. If you don't know that day yet, call stock_levels first. Write dates from it into the queries, and never use the clock.
+- Count the way the sales-numbers skill says. Compute every figure from the answer of the source, in a script.
+- Give show_ui a short `title`, such as "Weekly sales". The app shows it, so the interface has no heading of its own, and no line that says what the person just asked.
+- While a source loads, show one `Skeleton` as high as what comes. When it fails, say so in one line.
+
+What it looks like, from top to bottom. Leave out what the question doesn't need:
+
+1. One control, when it helps them decide: bikes or euros, which bike, how many weeks.
+2. Two or three `Stat` in a `Grid`. Say with `change` how a number compares with the time before. One number alone belongs in your answer.
+3. One chart. Bars compare things and weeks, stacked when the parts matter. A line shows many days. The orders begin on 2 November 2026, so a week before that is not empty but unknown: leave it out. Write a week as the day it begins, such as "2 Nov".
+4. A table with the details. People also read it on a phone, so use four columns at most, with the answer in the second one, right after the name. Put what it was worked out from in one line below.
+
+The app puts a frame around all of it. So use a `Card` only to hold several things of the same kind, never around one chart or one number.
+
+This one shows bikes sold by week:
+
+```
+<script>
+const [unit, setUnit] = useState("Bikes")
+const { data, error } = useQuery("orders", { kind: "sale", from: "2026-11-02" })
+const orders = data?.orders ?? []
+const amount = (order) => unit === "Bikes" ? order.quantity : order.totalEur
+const sum = (list) => list.reduce((total, order) => total + amount(order), 0)
+const words = (number) => (unit === "Euros" ? "€" : "") + Math.round(number).toLocaleString("en-GB")
+const monday = (date) => {
+  const day = new Date(date)
+  day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7)
+  return day.toISOString().slice(0, 10)
+}
+const models = [...new Set(orders.map((order) => order.model))].sort()
+const weeks = [...new Set(orders.map((order) => monday(order.date)))].sort().map((start) => {
+  const those = orders.filter((order) => monday(order.date) === start)
+  const week = { week: new Date(start).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }), total: sum(those) }
+  for (const model of models) week[model] = sum(those.filter((order) => order.model === model))
+  return week
+})
+const change = weeks.length > 1 ? weeks.at(-1).total - weeks.at(-2).total : 0
+</script>
+
+<ToggleGroup options={["Bikes", "Euros"]} value={unit} onChange={setUnit} />
+
+{error && "The sales could not be loaded."}
+{!data && !error && <Skeleton height={360} />}
+
+{data && <Grid columns={2}>
+  <Stat label="This week" value={words(weeks.at(-1).total)} change={(change < 0 ? "−" : "+") + words(Math.abs(change)) + " on last week"} trend={change < 0 ? "down" : "up"} tone={change < 0 ? "danger" : "success"} />
+  <Stat label="Since 2 November" value={words(sum(orders))} />
+</Grid>}
+
+{data && <BarChart label="Sales by week" data={weeks} category="week" series={models} stacked prefix={unit === "Euros" ? "€" : ""} />}
+```
+
+Then say in one or two sentences what stands out. Don't repeat the numbers they can see.
+
+## Keep
+
+A page is an interface that stays: it has its own place in the app, reads its data again each time, and can be shared.
+
+1. Show it with show_ui. Correct every mistake it reports.
+2. Call save_page with its `uiId` and a short title in the person's words, such as "Weekly sales".
+3. Say in one sentence what is on the page. The person sees it at once, so give no link. At first only they can open it, and they share it with the button on the page.
+
+A page stands on its own. Don't use `sendMessage` in it, and don't write "as you asked".
+
+## Change
+
+- A page from this conversation: call edit_ui with its `uiId`, then save_page with the new `uiId`, the same title and its `pageId`.
+- Any other page: call open_page without an id to find it, open it with its `pageId`, then edit and save it the same way.
+- Every version is kept, and the person can go back to one. If somebody else made the page, save the changed one without the `pageId`, as this person's own.
+
+When you have no save_page tool, the person is not here. Show the interface. They can keep it with the button under it.

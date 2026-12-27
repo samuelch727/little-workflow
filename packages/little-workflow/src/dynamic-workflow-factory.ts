@@ -30,6 +30,7 @@ import {
 import type { LwirWorkflow } from "./lwir.js";
 import { executeWorkflowVersion, type ExecuteWorkflowVersionOptions } from "./runtime.js";
 import { createToolRegistry, type AiSdkTool, type ToolRegistry } from "./tool-registry.js";
+import { workflowSchema, workflowTools } from "./workflow-tool.js";
 import { getWorkflowDefinitionHash } from "./workflow-definition-hash.js";
 import type { RunId } from "./world.js";
 import type { World } from "./world-port.js";
@@ -131,9 +132,9 @@ export function agentWorkflow(definition: AgentWorkflowDefinition, bindings: Age
     id: definition.id,
     description: definition.description,
     ...(definition.policy === undefined ? {} : { policy: definition.policy }),
-    input: definition.inputSchema,
-    output: definition.outputSchema,
-    tools: tools as Record<string, AiSdkTool>,
+    input: workflowSchema(definition.inputSchema),
+    output: workflowSchema(definition.outputSchema),
+    tools: workflowTools(tools as Record<string, AiSdkTool>),
     planner: bindings.planner,
     models: Object.entries(bindings.models).map(([slot, raw]) => model(raw, { id: slot })),
   });
@@ -156,9 +157,9 @@ function defineAgentWorkflow(
       id: definition.id,
       description: definition.description,
       ...(definition.policy === undefined ? {} : { policy: definition.policy }),
-      input: definition.inputSchema,
-      output: definition.outputSchema,
-      tools: bindings.tools as Record<string, AiSdkTool>,
+      input: workflowSchema(definition.inputSchema),
+      output: workflowSchema(definition.outputSchema),
+      tools: workflowTools(bindings.tools as Record<string, AiSdkTool>),
       planner: bindings.planner,
       models: Object.entries(bindings.models).map(([slot, raw]) => model(raw, { id: slot })),
     });
@@ -400,7 +401,7 @@ function terminalCauseCodeFor(error: unknown): "timeout" | "cancelled" | undefin
 function toolRegistryFromContext(ctx: HarnessWorkflowRunContext): ToolRegistry {
   const tools = (ctx.capabilities?.tools ?? {}) as Record<string, AiSdkTool>;
   const mcp = (ctx.capabilities?.mcpTools ?? {}) as Record<string, AiSdkTool>;
-  return createToolRegistry({ ...tools, ...mcp });
+  return createToolRegistry(workflowTools({ ...tools, ...mcp }));
 }
 
 function rawModelFor(ctx: HarnessWorkflowRunContext, slot: string): unknown {

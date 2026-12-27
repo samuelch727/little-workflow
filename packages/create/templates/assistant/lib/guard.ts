@@ -46,7 +46,8 @@ function checkOrigin(request: Request) {
   if (!origin || !URL.canParse(origin) || new URL(origin).host !== host) throw new Refused(403, "This request came from another website.");
 }
 
-async function answer(run: () => Promise<Response>) {
+/** What went wrong, in words for the page. */
+export async function answer(run: () => Promise<Response>) {
   try {
     return await run();
   } catch (error) {

@@ -4,8 +4,8 @@ import { db } from "./db.ts";
 import { chatsOf, type Person } from "./people.ts";
 import { seenChat } from "./schema.ts";
 
-/** A main conversation, or a topic beside it. */
-export const chatId = z.string().regex(/^(?:main(?:-\d+)?|topic-[\w-]{1,60})$/u, "There is no such conversation.");
+/** A main conversation, a topic beside it, or what the assistant and one of its helpers say. */
+export const chatId = z.string().regex(/^(?:main(?:-\d+)?|(?:topic|helper)-[\w-]{1,60})$/u, "There is no such conversation.");
 
 /**
  * What this app keeps about a person's conversations. The conversations are in LittleDB.

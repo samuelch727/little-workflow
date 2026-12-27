@@ -50,7 +50,7 @@ Agent auth values name secrets using uppercase letters, digits, and underscores,
 
 ## Resolve sign-in for each turn
 
-Supply an `mcp.auth` resolver for `agent` and `user` authentication. Little Harness calls it once per applicable server for each turn, in server order. The request includes the configured server, session id, turn id, turn `extraBody`, and an optional abort signal.
+On LittleDB, declare `auth` on each server and leave `mcp.auth` out: LittleDB adds the agent's secret for you. When you run the harness yourself, supply an `mcp.auth` resolver for `agent` and `user` authentication. Without one, the first turn fails with an error that names the server. Little Harness calls it once per applicable server for each turn, in server order. The request includes the configured server, session id, turn id, turn `extraBody`, and an optional abort signal.
 
 With `auth.param`, Little Harness reads the named string from `extraBody.params` and sends it to the configured server. A missing or invalid value makes that server unavailable for the turn. If the server responds with HTTP 401 and the turn can refresh its parameters, Little Harness refreshes once and retries the request once with the new value. MCP answer scanning does not cover parameter values. Use a server you trust to keep those values out of its answers.
 
@@ -92,6 +92,10 @@ The resolver returns one of three results.
 - `unavailable` leaves the server out and records a warning and `harness.mcp.server_unavailable`. Use public text in the `reason` and any optional connect `title` or `host`. A resolver failure or an HTTP 401 or 403 after `ready` uses a generic sign-in refusal.
 
 The app owns sign-in and the token store. After a user connects through the app, a later turn resolves the server again.
+
+## When a server is down
+
+Little Harness asks each server for its tools when a turn starts. A server that can't answer is left out of that turn, with or without `auth`: it is down, the network fails, or it answers with an HTTP error. The turn goes on with the other servers and gets the warning `mcp_server_unavailable` and the event `harness.mcp.server_unavailable`. The reason says `The MCP server answered HTTP 403 when asked for its tools.` or `The MCP server could not be reached.` A server that refuses a declared sign-in with 401 or 403 gets `The MCP server refused the sign-in.` instead. Only a stopped turn or a mistake in the configuration fails the turn.
 
 ## What gets recorded
 

@@ -5777,7 +5777,7 @@ async function maybeRepairAiStep(input: {
       }),
     });
 
-    const repairStep = augmentAiStepForRepair(step, findings, previousOutput);
+    const repairStep = augmentAiStepForRepair(step, findings, previousOutput, repairAttempt);
     const adapterResult = await maybeExecuteAiStepWithWorkerHarness(
       options,
       repairStep,
@@ -5826,6 +5826,7 @@ function augmentAiStepForRepair(
   step: LwirStep,
   findings: readonly string[],
   previousOutput: unknown,
+  repairAttempt: number,
 ): LwirStep {
   const joinedFindings = findings.length > 0 ? findings.join("; ") : "the output did not match the required schema";
   const outputSchema = step.output?.schema;
@@ -5838,8 +5839,10 @@ function augmentAiStepForRepair(
     : `\nYour previous (invalid) output was: ${JSON.stringify(previousOutput)}`;
   // Carry the feedback in a dedicated `with.outputRepairNote` (NOT `with.prompt`, which stays the
   // author's template) — the workflow harness surfaces this as a trailing user turn to the model.
+  // The attempt keeps each note different. When a model gave the same wrong output twice, the same note
+  // would replay its earlier answer and end the run with an append key conflict.
   const outputRepairNote =
-    `[OUTPUT REPAIR] Your previous output was REJECTED by schema validation: ` +
+    `[OUTPUT REPAIR] (Attempt ${repairAttempt}) Your previous output was REJECTED by schema validation: ` +
     `${joinedFindings}. Return ONLY a corrected value that exactly matches the required schema.` +
     schemaNote +
     previousOutputNote;
@@ -6263,6 +6266,7 @@ async function maybeExecuteAiStepWithWorkerHarness(
       scopeFromContext(context),
     ),
     options.workflowPolicy,
+    (options.workflowVersion.lwir.permissions?.tools?.length ?? 0) > 0,
   );
   const task = {
     kind: "execute_step",
@@ -9065,13 +9069,17 @@ async function resolveAiStepText(
  * follows it word for word whoever wrote the plan. Only the copy handed to the worker changes: the
  * WorkflowVersion and the worker manifest keep the plan as written.
  */
-function withWorkflowPolicy(step: LwirStep, policy: string | undefined): LwirStep {
+function withWorkflowPolicy(step: LwirStep, policy: string | undefined, hasTools: boolean): LwirStep {
   if (policy === undefined) {
     return step;
   }
   const config = isRecord(step.with) ? step.with : {};
   const system = typeof config.system === "string" && config.system.length > 0 ? config.system : undefined;
-  const policyBlock = `Follow this policy exactly:\n${policy}`;
+  // A policy often says how to use the tools too. A careful model that has none refuses the step.
+  const toolNote = hasTools
+    ? "\n\nYou do one step of a workflow. Its earlier steps called the policy's tools, and the results in the messages below are what those tools returned. Where the policy names a tool that you don't have, use them."
+    : "";
+  const policyBlock = `Follow this policy exactly:\n${policy}${toolNote}`;
   return {
     ...step,
     with: { ...config, system: system === undefined ? policyBlock : `${policyBlock}\n\n${system}` },

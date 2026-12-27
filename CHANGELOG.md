@@ -117,6 +117,60 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.26] - 2026-12-27
+
+### Little Harness
+
+- The harness opens a trigger's check file on macOS again. It asked for `O_NOFOLLOW` and
+  `O_NOFOLLOW_ANY` together, which macOS refuses with `EINVAL`, so tests, `dev` and deploys
+  failed on a Mac.
+- An MCP server can declare `auth: { agent: ... }` or `auth: { user: "oauth" }` without an `mcp.auth`
+  resolver. `createHarness` checks the declaration only, and a turn that connects without a resolver
+  fails with an error naming the server. A managed agent on LittleDB, which refuses a resolver and
+  supplies its own, can now use a shared key from its secrets.
+- An MCP server that can't list its tools is left out of that turn, and the turn goes on with the others. It
+  gets the warning `mcp_server_unavailable` and the event `harness.mcp.server_unavailable`, whose reason says
+  whether the server answered with an HTTP status or could not be reached. Before, a server with no `auth`
+  that was down, or that answered 403 or 500, failed the whole turn. A stopped turn and a configuration
+  mistake still fail.
+- A workflow's model step works on OpenAI with any output schema. OpenAI refused one with
+  an object that doesn't say `additionalProperties: false`, or with an optional property.
+- A Persistent Dir of your own at `/persistent/dynamic-plans` takes the place of the
+  shared one, so an app can keep the workflows and plans of each person apart.
+- The tool of a workflow that an agent made has the workflow's id as its title, so a page
+  can name it while it runs.
+
+### Little Workflow
+
+- Workflows that an agent makes with `define_workflow`, and its one-shot plans, can use
+  its ordinary tools. A tool whose input schema was written with Zod, or uses a default,
+  a pattern, a format or another keyword that a workflow doesn't support, was refused.
+  The planner now sees those rules in the description, and the tool's own schema checks
+  each call and fills in its defaults. A step gets the JSON that the model would read, so
+  a tool that returns a `Date` or an imported JSON file works too. The same goes for the
+  schemas that the agent writes for the workflow itself.
+- A model step that gives the same wrong output twice gets its next attempt. The run used
+  to end with an append key conflict.
+- With a policy that names tools, a model step is told that earlier steps called them. A
+  careful model refused such a step, because it had no tools itself.
+
+### Starter templates
+
+- **Team assistant:** `npm start` signs in to LittleDB in the browser the first time, makes a
+  project, deploys the assistant with its three memory layers, allows the app's address and
+  writes `.env.local`. After that it only starts the app. `npm run connect` does the connecting
+  part alone. With a public address the assistant uses the app's own MCP server at `/api/mcp`.
+- **Team assistant:** the chat looks and moves like Ask LittleDB, in light and dark, and people
+  can name and rename their topics.
+- **Team assistant:** it can answer with a live chart, table or planner made with little-ui,
+  right in the chat. The view reads the app's data as the person who looks. "Save as a page"
+  keeps it as a page with versions, which its maker can share with the team or everyone. The
+  template now uses five `@little-ui` packages at `0.1.0-alpha.1`.
+- **Team assistant:** it can give the parts of a larger job to helpers that work at the
+  same time. Each helper has a conversation of its own that the person can open and
+  write in, while it works too. The assistant can also turn a job into a workflow and run
+  it again later. An answer that a person stops no longer starts again by itself.
+
 ## [0.2.0-alpha.25] - 2026-12-27
 
 ### Little Harness

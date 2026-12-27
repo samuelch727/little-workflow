@@ -3,11 +3,11 @@ import { validateContextPolicy } from "./context-policy/policy.js";
 import { progressCheckOptions } from "./execution/progress-check-options.js";
 import type { ToolSet } from "ai";
 import { resolveDynamicWorkflows } from "./dynamic-workflows/config.js";
-import { authoredPlansPersistentDir } from "./dynamic-workflows/authored-plans-store.js";
+import { AUTHORED_PLANS_HARNESS_DIR, authoredPlansPersistentDir } from "./dynamic-workflows/authored-plans-store.js";
 import { HarnessInputError } from "./errors.js";
 import { validateMcpAuthConfig } from "./mcp-config.js";
 import { splitMemoryOptions } from "./memory/turn-memory.js";
-import { resolveHarnessMemory } from "./memory/memory.js";
+import { canonicalizePersistentHarnessDir, resolveHarnessMemory } from "./memory/memory.js";
 import { MEMORY_FILE_TOOL_NAMES } from "./memory/file-tools.js";
 import { SEARCH_FILES_TOOL_NAME } from "./memory/search.js";
 import { LOAD_SKILL_TOOL_NAME } from "./skills/load-skill-tool.js";
@@ -75,7 +75,7 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
   validateMcpAuthConfig(options.mcp, [
     ...Object.keys(userTools),
     ...(humanInput === undefined || humanInput.tool === false ? [] : [humanInput.toolName ?? DEFAULT_ASK_PERSON_TOOL_NAME]),
-  ]);
+  ], { requireResolver: false });
   for (const name of ["taskTools", "workflowTools"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "boolean") {
       throw new HarnessInputError(`${name} must be a boolean.`);
@@ -88,9 +88,11 @@ export function createHarness<TTools extends ToolSet = ToolSet, TExtraBody = unk
   const resolvedMemory = resolveHarnessMemory(fixed);
   assertNoBuiltInFileToolCollisions(options, userTools, resolvedMemory.configs.length > 0 || turn.length > 0);
   const dynamicWorkflows = resolveDynamicWorkflows(rawDynamicWorkflows);
-  const dynamicPlanDirs = dynamicWorkflows
-    ? [authoredPlansPersistentDir<TExtraBody>()]
-    : [];
+  // A Persistent Dir of the caller's own at that address takes its place, such as one folder for each person.
+  const ownPlansDir = options.persistentDirs?.some(
+    ({ harnessDir }) => canonicalizePersistentHarnessDir(harnessDir) === AUTHORED_PLANS_HARNESS_DIR,
+  );
+  const dynamicPlanDirs = dynamicWorkflows && !ownPlansDir ? [authoredPlansPersistentDir<TExtraBody>()] : [];
   const persistentDirs = [
     ...(options.persistentDirs ?? []),
     ...resolvedMemory.persistentDirs,

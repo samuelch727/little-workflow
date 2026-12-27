@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai";
 import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import type { Role } from "./roles.ts";
+import type { Role, Sharing } from "./roles.ts";
 
 // Every table of this app. After a change here, run `npm run db:generate`. It writes the change to
 // `drizzle/`, and the app makes it in its database the next time it starts.
@@ -111,6 +111,24 @@ export const orderNote = sqliteTable("order_note", {
   at: moment("at").notNull(),
 });
 
+/** An interface that somebody kept. What it shows is in its versions. See `pages.ts`. */
+export const page = sqliteTable("page", {
+  id: text("id").primaryKey(),
+  owner: text("owner").notNull().references(() => user.id, { onDelete: "cascade" }),
+  sharing: text("sharing").$type<Sharing>().notNull(),
+}, table => [index("page_owner").on(table.owner)]);
+
+/** Every version of a page, from 1. The newest one is the page. */
+export const pageVersion = sqliteTable("page_version", {
+  page: text("page").notNull().references(() => page.id, { onDelete: "cascade" }),
+  version: integer("version").notNull(),
+  title: text("title").notNull(),
+  /** What the assistant wrote, and the data it gave with it. */
+  source: text("source").notNull(),
+  data: text("data", { mode: "json" }),
+  at: moment("at").notNull(),
+}, table => [primaryKey({ columns: [table.page, table.version] })]);
+
 /** The assistant's turns that a person got an email about, so nobody gets the same one twice. */
 export const mailedTurn = sqliteTable("mailed_turn", { id: text("id").primaryKey() });
 
@@ -122,6 +140,12 @@ export const localMessage = sqliteTable("local_message", {
   message: text("message", { mode: "json" }).$type<UIMessage>().notNull(),
   at: moment("at").notNull(),
 }, table => [index("local_message_session").on(table.session, table.at)]);
+
+/** What a person called a topic. Without a row it has its first message as its name. */
+export const localName = sqliteTable("local_name", {
+  session: text("session").primaryKey(),
+  name: text("name").notNull(),
+});
 
 /** What the page answered to a tool call, until the assistant has read it. */
 export const localAnswer = sqliteTable("local_answer", {

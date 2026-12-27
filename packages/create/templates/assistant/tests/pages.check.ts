@@ -15,6 +15,7 @@ const { assistantFolder, pageAnswer, saveTriggerAnswer } = await import("../lib/
 const { memoryPage } = await import("../lib/memory.ts");
 const { notesOf, personFrom } = await import("../lib/people.ts");
 const { orderNote, user } = await import("../lib/schema.ts");
+const { chatTitle } = await import("../lib/topics.ts");
 const { standInModel } = await import("../world/stand-in.ts");
 
 let server: AgentServer;
@@ -99,20 +100,43 @@ test("a topic is its own conversation and shows in the list", async () => {
   assert.equal((await call("GET", "/api/agent/chats/somebody-else.main", { cookie: una })).status, 404, "another person's conversation has no address here");
 });
 
+test("a topic is called what the person calls it, before its first message or later", async () => {
+  const page = await open(una);
+  const name = (from = page) => chatTitle(from.state, "topic-shop");
+  const rename = (name: string) => page.as(() => page.assistant.rename("topic-shop", name));
+  await page.show("topic-shop");
+  await rename("The new shop");
+  assert.equal(name(), "The new shop");
+  await page.refresh();
+  assert.equal(name(), "The new shop", "nothing has saved it yet, and the page still knows it");
+  await page.say("topic-shop", "Who is away?");
+  await until(async () => name(await open(una)) === "The new shop");
+
+  await rename("The shop in Bergen");
+  assert.deepEqual([name(), page.state.names], ["The shop in Bergen", {}], "LittleDB's list says it now");
+  await page.say("topic-shop", "What is on the calendar?");
+  assert.equal(name(await open(una)), "The shop in Bergen");
+  const other = await open(tao);
+  assert.equal(name(other), undefined);
+  await assert.rejects(rename("x".repeat(300)));
+  assert.equal(name(), "The shop in Bergen", "a name that was not saved is not shown");
+});
+
 test("nothing is written before Allow, and then the app writes it for the signed-in person", async () => {
   const page = await open(una);
   const notes = () => db().select({ order: orderNote.order, note: orderNote.note, person: orderNote.person }).from(orderNote).all();
+  const asked = () => page.state.opened.main && page.screen("main").findLast(entry => entry.kind === "ask");
   const ask = async (answer: (question: { order: string; note: string }) => Promise<object>) => {
     const said = page.say("main", "Add a note to order PB-3107: please deliver on 27 December");
-    const question = await until(() => page.state.opened.main && page.screen("main").find(entry => entry.kind === "ask"));
+    const question = await until(() => { const last = asked(); return last && last.answer === "waiting" && last; });
     assert.deepEqual([question.order, question.note], ["PB-3107", "please deliver on 27 December"]);
     page.state.questions[question.call]!.answer(await answer(question));
-    return words(await said).slice(-2);
+    return [words(await said).at(-1), asked()!.answer];
   };
-  assert.deepEqual(await ask(async () => ({ saved: false })), ["Left it as it was", "I left the order as it was."]);
+  assert.deepEqual(await ask(async () => ({ saved: false })), ["I left the order as it was.", "declined"]);
   assert.deepEqual(notes(), []);
   assert.deepEqual(await ask(async ({ order, note }) => (await call("POST", "/api/order-notes", { cookie: una, body: { order, note, person: "somebody" } })).json()),
-    ["Added the note to PB-3107", "The note is on PB-3107."]);
+    ["The note is on PB-3107.", "allowed"]);
   const me = (await personFrom(new Headers({ cookie: una })))!;
   assert.deepEqual(notes(), [{ order: "PB-3107", note: "please deliver on 27 December", person: me.id }]);
   assert.equal((await call("POST", "/api/order-notes", { cookie: una, body: { order: "PB-9999", note: "x" } })).status, 404);
@@ -299,6 +323,49 @@ test("a message sent while the page still loads is answered, and nothing calls i
   reply!.close();
   assert.deepEqual(words(await said), ["Who is away?", "Only Lea."]);
   assert.deepEqual(page.state.working, []);
+});
+
+test("after an answer that failed, the person can go on at once", async t => {
+  connect(t);
+  let changed = 0, looks = 0;
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit = {}) => {
+    const url = new URL(input, site);
+    if (url.origin === site) return call(init.method ?? "GET", url.pathname, { cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.pathname.endsWith("/triggers")) return Response.json({ enabled: true, triggers: [], nextCursor: null });
+    if (url.pathname.endsWith("/stream")) return ++looks === 1 ? new Response(null, { status: 204 }) : new Promise<Response>(() => {});
+    if (url.pathname.endsWith("/chats/topic-failed")) return changed ? Response.json({ messages: [{ id: "q", role: "user", parts: [{ type: "text", text: "Who is away?" }] }] }) : new Response(null, { status: 404 });
+    if (url.pathname.endsWith("/chat")) { changed = Date.now(); return new Response(`data: ${JSON.stringify({ type: "error", errorText: "It broke." })}\n\n`); }
+    return Response.json({ chats: changed ? [{ id: "topic-failed", title: "Who is away?", turns: 0, createdAt: new Date(changed).toISOString(), updatedAt: new Date(changed++).toISOString() }] : [], cursor: null });
+  });
+  const page = await open(una, { kind: "deployed", url: "https://agents.example/c/lc_test", feedback: false });
+  await page.say("topic-failed", "Who is away?");
+  assert.equal(page.state.opened["topic-failed"]!.chat.status, "error");
+  await until(async () => { await page.refresh(); return looks > 1; });
+  assert.deepEqual(page.state.working, [], "LittleDB has not said yet whether that answer goes on");
+});
+
+test("the first conversation opens beside the list, and misses nothing that was written in between", async t => {
+  connect(t);
+  const written = [{ id: "one", role: "assistant", parts: [{ type: "text", text: "One." }] }];
+  let started = false;
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit = {}) => {
+    const url = new URL(input, site);
+    if (url.origin === site) return call(init.method ?? "GET", url.pathname, { cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.pathname.endsWith("/triggers")) return Response.json({ enabled: true, triggers: [], nextCursor: null });
+    if (url.pathname.endsWith("/stream")) return new Response(null, { status: 204 });
+    if (url.pathname.endsWith("/chats/topic-both")) {
+      const answer = Response.json({ messages: written });
+      if (written.length === 1) written.push({ id: "two", role: "assistant", parts: [{ type: "text", text: "Two." }] });
+      started = true;
+      return answer;
+    }
+    if (!started) return Response.json({ chats: [], cursor: null });
+    return Response.json({ chats: [{ id: "topic-both", title: "One", turns: written.length, createdAt: "2026-12-27T09:00:00.000Z", updatedAt: "2026-12-27T09:00:01.000Z" }], cursor: null });
+  });
+  const page = await open(tao, { kind: "deployed", url: "https://agents.example/c/lc_test", feedback: false });
+  assert.deepEqual(words(await page.show("topic-both")).at(-1), "One.");
+  await page.refresh();
+  assert.deepEqual(words(page.screen("topic-both")).slice(-1), ["Two."]);
 });
 
 test("an answer is cut off unless it ends with words", () => {

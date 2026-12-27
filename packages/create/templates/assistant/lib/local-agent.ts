@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as pause } from "node:timers/promises";
 import { createUIMessageStreamResponse, parseJsonEventStream, readUIMessageStream, uiMessageChunkSchema, type UIMessage, type UIMessageChunk } from "ai";
 import { z } from "zod";
+import { isTask, taskPrompt } from "../agents/assistant/helper-chat.ts";
 import { chatId } from "./chats.ts";
 import { read } from "./guard.ts";
 import { connection } from "./littledb.ts";
-import { answerTool, listChats, loadChat, saveMessage } from "./local.ts";
+import { LiveAnswer } from "./live-answer.ts";
+import { answerTool, listChats, loadChat, nameChat, saveMessage } from "./local.ts";
 import { chatsOf, type Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 
@@ -20,16 +23,26 @@ export async function localAgent(request: Request, person: Person, [part, id, ac
   if (call === "GET /chats") return Response.json({ chats: listChats(person.id), cursor: null });
   const session = sessionOf(person, id);
   if (call === "GET /chats/id") return Response.json({ messages: loadChat(session) });
+  if (call === "PATCH /chats/id") {
+    nameChat(session, (await read(request, z.object({ title: z.string().trim().min(1).max(200) }))).title);
+    return new Response(null, { status: 204 });
+  }
   if (call === "POST /chats/id/tool-results") {
     const { toolCallId, output, error } = await read(request, z.object({ toolCallId: z.string(), output: z.unknown(), error: z.string().optional() }));
     // Only the person's own page has seen this id, and it cannot be guessed.
     answerTool(toolCallId, error === undefined ? output : { error });
     return Response.json({ delivered: true });
   }
-  // Here the closed stream has stopped the answer already.
-  if (call === "POST /chats/id/stop") return new Response(null, { status: 204 });
-  // LittleDB can give a page the answer it lost. Here an answer ends with its page.
-  if (call === "GET /chats/id/stream") return new Response(null, { status: 204 });
+  if (call === "POST /chats/id/stop") {
+    const { messageId } = await read(request, z.object({ messageId: z.string().optional() }));
+    // Without the message, it is about an answer that this page reads and did not ask for. Here that one goes on.
+    if (messageId && live.get(session)?.answer.message === messageId) await stop(session);
+    return new Response(null, { status: 204 });
+  }
+  if (call === "GET /chats/id/stream") {
+    const running = live.get(session);
+    return running ? createUIMessageStreamResponse({ stream: running.answer.read() }) : new Response(null, { status: 204 });
+  }
   throw new Refused(404, "Not found.");
 }
 
@@ -58,6 +71,10 @@ const newMessage = z.object({
   message: z.object({ id: z.string().max(100), role: z.literal("user"), parts: z.array(z.object({ type: z.literal("text"), text: z.string() })).min(1) }),
 });
 
+type Running = { answer: LiveAnswer; saved: Promise<void>; stopped?: boolean };
+/** The answers that are being written now. Next.js loads this file more than once, so they are kept outside it. */
+const live = (globalThis as { liveAnswers?: Map<string, Running> }).liveAnswers ??= new Map();
+
 /** One turn: saves what the person wrote, streams the answer to the page and saves that too. */
 async function talk(request: Request, person: Person) {
   const { chatId: chat, message } = await read(request, newMessage);
@@ -67,24 +84,65 @@ async function talk(request: Request, person: Person) {
   if (chat.startsWith("main") ? chat !== main.at(-1) : begun && Date.parse(begun) < since) {
     throw new Refused(409, "Start a new chat because this chat's attached memory could not be verified.");
   }
-  saveMessage(session, message);
+  // One turn at a time, so the answer before this one is saved in front of it.
+  while (live.has(session)) await live.get(session)!.saved;
+  const answer = new LiveAnswer(message.id);
+  const { promise: saved, resolve } = Promise.withResolvers<void>();
+  const running: Running = { answer, saved };
+  live.set(session, running);
+  const over = (error?: unknown) => {
+    live.delete(session);
+    answer.end(error);
+    resolve();
+  };
+  try {
+    saveMessage(session, message);
+    const text = message.parts.map(({ text }) => text).join("\n");
+    const prompt = isTask(message) ? taskPrompt(text) : text;
+    const upstream = await ask(`/sessions/${session}/messages`, { method: "POST", headers: { accept: "text/event-stream" }, body: JSON.stringify({ prompt }) });
+    if (running.stopped && !upstream.ok) {
+      // It was stopped before its first word.
+      over();
+      return createUIMessageStreamResponse({ stream: answer.read() });
+    }
+    if (!upstream.ok || !upstream.body) throw new Refused(502, "The assistant could not answer.");
+    // Here an answer ends with the page, or the assistant, that asked for it. On LittleDB it can go on.
+    request.signal.addEventListener("abort", () => void stop(session).catch(() => {}), { once: true });
+    void pass(session, upstream.body, answer).then(() => over(), over);
+  } catch (error) {
+    over(error);
+    throw error;
+  }
+  return createUIMessageStreamResponse({ stream: answer.read() });
+}
 
-  const prompt = message.parts.map(({ text }) => text).join("\n");
-  const upstream = await ask(`/sessions/${session}/messages`, { method: "POST", headers: { accept: "text/event-stream" }, body: JSON.stringify({ prompt }) });
-  if (!upstream.ok || !upstream.body) throw new Refused(502, "The assistant could not answer.");
-  request.signal.addEventListener("abort", () => void ask(`/sessions/${session}/stop`, { method: "POST", body: "{}" }).catch(() => {}), { once: true });
+async function stop(session: string) {
+  const running = live.get(session);
+  if (!running) return;
+  running.stopped = true;
+  while (live.get(session) === running) {
+    const { stopped } = await (await ask(`/sessions/${session}/stop`, { method: "POST", body: "{}" })).json() as { stopped?: boolean };
+    if (stopped) return;
+    // The assistant has not begun with it yet.
+    await pause(50);
+  }
+}
 
+/** Gives an answer to everyone who reads it, and saves it. It ends once it is saved, so what the page asks next already has it. */
+async function pass(session: string, upstream: ReadableStream<Uint8Array>, answer: LiveAnswer) {
   const id = randomUUID();
-  const [forPage, forUs] = parseJsonEventStream({ stream: upstream.body, schema: uiMessageChunkSchema }).pipeThrough(new TransformStream({
+  const [forReaders, forUs] = parseJsonEventStream({ stream: upstream, schema: uiMessageChunkSchema }).pipeThrough(new TransformStream({
     transform(chunk, controller: TransformStreamDefaultController<UIMessageChunk>) {
       if (!chunk.success) throw chunk.error;
       controller.enqueue(chunk.value.type === "start" ? { ...chunk.value, messageId: id } : chunk.value);
     },
   })).tee();
   const saved = save(session, forUs);
-  // The page's answer ends after ours is saved, so what the page asks next already has it.
-  const stream = forPage.pipeThrough(new TransformStream<UIMessageChunk, UIMessageChunk>({ flush: () => saved }));
-  return createUIMessageStreamResponse({ stream });
+  try {
+    for await (const chunk of forReaders) answer.add(chunk);
+  } finally {
+    await saved;
+  }
 }
 
 async function save(session: string, stream: ReadableStream<UIMessageChunk>) {

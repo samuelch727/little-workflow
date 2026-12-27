@@ -1,6 +1,7 @@
 import { inferStepNeeds, registerWorkflowVersion, validateLwir, type LwirStep, type LwirWorkflow, type WorkflowVersion } from "./lwir.js";
 import { normalizeSchema } from "./schema.js";
 import type { AdHocPlan, AdHocPlanStep } from "./dynamic-workflow-plan.js";
+import { workflowSchema } from "./workflow-tool.js";
 
 export type LowerAdHocPlanResult =
   | { readonly ok: true; readonly version: WorkflowVersion; readonly lwir: LwirWorkflow }
@@ -10,9 +11,10 @@ export function lowerAdHocPlan(
   plan: AdHocPlan,
   opts: { outputSchema: unknown; referenced: { tools: readonly string[]; models: readonly string[]; bash: boolean }; name: string },
 ): LowerAdHocPlanResult {
-  let steps: LwirStep[];
+  let steps: LwirStep[], outputSchema: unknown;
   try {
     steps = plan.steps.map((s) => lowerStep(s));
+    outputSchema = workflowSchema(opts.outputSchema);
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
@@ -24,7 +26,7 @@ export function lowerAdHocPlan(
     kind: "Workflow",
     metadata: { name: opts.name },
     input: { schema: normalizeSchema(true) },
-    output: { schema: normalizeSchema(opts.outputSchema) },
+    output: { schema: normalizeSchema(outputSchema) },
     permissions: {
       models: [...opts.referenced.models],
       tools: [...opts.referenced.tools],
@@ -85,7 +87,7 @@ function lowerStep(step: AdHocPlanStep): LwirStep {
 function normalizeStepOutput(output: NonNullable<AdHocPlanStep["output"]>) {
   return {
     mode: output.mode,
-    ...(output.schema !== undefined ? { schema: normalizeSchema(output.schema) } : {}),
+    ...(output.schema !== undefined ? { schema: normalizeSchema(workflowSchema(output.schema)) } : {}),
     ...(output.values !== undefined ? { values: output.values } : {}),
   };
 }

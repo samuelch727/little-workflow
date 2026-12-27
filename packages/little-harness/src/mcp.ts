@@ -352,17 +352,21 @@ export async function resolveHarnessMcpGateway(
         clients.push(handle);
         discovered = await client.tools(clientSchemas === undefined ? undefined : { schemas: clientSchemas });
       } catch (error) {
-        const status = mcpHttpStatus(error);
-        if (readyAuth !== undefined && (status === 401 || status === 403)) {
-          if (handle !== undefined) {
-            clients.pop();
-            await closeAllBestEffort([handle]);
-          }
-          await options.onUnavailable?.({ server: server.id, reason: SIGN_IN_REFUSED });
-          resolvedServers.push({ config: server, tools: new Map(), manifest: { ...manifest, state: "unavailable" } });
-          continue;
+        // A stopped turn and a mistake in the configuration still fail. Anything else leaves this server out of
+        // the turn, so one server that is down or refuses doesn't stop the others or the answer.
+        if (options.turn?.signal?.aborted || error instanceof HarnessInputError || isAbortError(error)) {
+          throw protectErrors && endpoint !== undefined && !(error instanceof HarnessInputError)
+            ? mcpTransportError(server.id, endpoint, "discovery", mcpHttpStatus(error)) : error;
         }
-        throw protectErrors && endpoint !== undefined ? mcpTransportError(server.id, endpoint, "discovery", status) : error;
+        const status = mcpHttpStatus(error);
+        if (handle !== undefined) {
+          clients.pop();
+          await closeAllBestEffort([handle]);
+        }
+        const reason = readyAuth !== undefined && (status === 401 || status === 403) ? SIGN_IN_REFUSED : unreachable(status);
+        await options.onUnavailable?.({ server: server.id, reason });
+        resolvedServers.push({ config: server, tools: new Map(), manifest: { ...manifest, state: "unavailable" } });
+        continue;
       }
       const clientHandle = handle!;
       const resolved: ResolvedServer = { config: server, tools: new Map(), manifest };
@@ -425,6 +429,14 @@ export async function resolveHarnessMcpGateway(
 }
 
 const SIGN_IN_REFUSED = "The MCP server refused the sign-in.";
+
+function unreachable(status: number | undefined): string {
+  return status === undefined ? "The MCP server could not be reached." : `The MCP server answered HTTP ${status} when asked for its tools.`;
+}
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
+}
 
 function connectHost(override: string | undefined, fallback: string, redactor: McpRedactor): string {
   if (typeof override === "string" && /^(?:[A-Za-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i.test(override) && redactor.text(override) === override) {

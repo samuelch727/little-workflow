@@ -24,20 +24,20 @@ function routeOf(path: string): [file: string, params: object] {
   const [, name, ...rest] = path.split("/").slice(1).map(decodeURIComponent);
   if (name === "auth") return ["api/auth/[...all]", {}];
   if (name === "agent") return ["api/agent/[...path]", { path: rest }];
-  if (name === "people" && rest.length) return ["api/people/[id]", { id: rest[0] }];
+  if ((name === "people" || name === "pages") && rest.length) return [`api/${name}/[id]`, { id: rest[0] }];
   return [`api/${name}`, {}];
 }
 
-type Call = { cookie?: string; body?: unknown; origin?: string; signal?: AbortSignal | null };
+type Call = { cookie?: string; body?: unknown; origin?: string; signal?: AbortSignal | null; headers?: Record<string, string> };
 
 /** Calls a route. `body` is sent as JSON, from the app's own page. */
-export async function call(method: string, path: string, { cookie, body, origin = site, signal }: Call = {}) {
+export async function call(method: string, path: string, { cookie, body, origin = site, signal, headers }: Call = {}) {
   const url = new URL(path, site);
   const [file, params] = routeOf(url.pathname);
   const route = await import(pathToFileURL(join(root, "app", file, "route.ts")).href) as Record<string, Handler>;
   return route[method]!(new Request(url, {
     method, signal,
-    headers: { host: url.host, origin, "content-type": "application/json", ...cookie && { cookie } },
+    headers: { host: url.host, origin, "content-type": "application/json", ...cookie && { cookie }, ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   }), { params: Promise.resolve(params) });
 }

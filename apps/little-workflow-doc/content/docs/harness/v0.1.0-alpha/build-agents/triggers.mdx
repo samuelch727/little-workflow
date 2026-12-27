@@ -90,7 +90,7 @@ On managed LittleDB agents, only a chat with a signed user token can set trigger
 
 Setting a trigger pins its check and relative imports. Failing saved cases prevent arming. The first live timed check initializes state without waking a turn. Experiments, shadows, and test replays can run saved or host-recorded cases. In a live trial the verified host can set the prepared turn's `triggerMode: "live"` and let its tool gate decide whether writes run. Resuming an ordinary live turn keeps its live policy.
 
-Pinned check files require Linux with procfs or macOS 11 or later. Python checks require the machine runner. The built-in local host refuses live tool calls when `turnOptions` or `executionRegistry` supplies per-turn policy it cannot reconstruct.
+Pinned check files require Linux with procfs or macOS 11 or later. Python checks require the machine runner. The built-in local host refuses live tool calls when `turnOptions` supplies per-turn policy it cannot reconstruct.
 
 ### On LittleDB
 

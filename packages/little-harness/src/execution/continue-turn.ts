@@ -1,9 +1,8 @@
 import { HarnessInputError, HarnessTurnNotContinuableError } from "../errors.js";
-import type { Harness, HarnessHost, HarnessSession, PersistentDir, PreparedTurn } from "../types.js";
+import type { Harness, HarnessHost, HarnessSession, HarnessTurnContext, PersistentDir, PreparedTurn } from "../types.js";
 import type { AgentContinuationPin } from "../sub-agents/turn.js";
 import { modelFailedEventData } from "./model-events.js";
 import type { ShellTaskRecords } from "../runtime/shell-tasks.js";
-import type { snapshotState, SnapshotResumeContext } from "./snapshot-turn.js";
 import {
   loadSavedTurn,
   savedStartOf,
@@ -72,12 +71,11 @@ export async function withSavedTurn<T>(
 export type TurnResume = { readonly continuationId: string } | { readonly saved: SavedTurn };
 
 /** What the turn's `turnOptions` hook decided before the restart, for the hook to decide it again. */
-export function savedTurnDecision({ start, turn }: SavedTurn): SnapshotResumeContext {
+export function savedTurnDecision({ start, turn }: SavedTurn): NonNullable<HarnessTurnContext["resumed"]> {
   return {
     continuationId: start.continuationId ?? turn.turnId,
     ...(start.pin === undefined ? {} : { pin: start.pin }),
     ...(start.metadata === undefined ? {} : { metadata: start.metadata }),
-    ...(start.snapshotReceipts === undefined ? {} : { snapshotReceipts: start.snapshotReceipts }),
   };
 }
 
@@ -142,23 +140,13 @@ export function turnRecording(host: HarnessHost<any>, turn: HarnessTurnRef, save
     async begin(input: {
       readonly prepared: Pick<PreparedTurn<any>, "persistentDirChanges">;
       readonly persistentDirs: readonly PersistentDir<any>[];
-      readonly snapshot: ReturnType<typeof snapshotState>;
-      readonly start: Omit<SavedStart, "snapshotReceipts">;
+      readonly start: SavedStart;
       readonly pinOf: (toolCallId: string) => AgentContinuationPin | undefined;
       readonly onFailure: (error: unknown) => void;
     }): Promise<TurnRecorder | undefined> {
-      const { prepared, snapshot } = input;
-      const capabilities = snapshot?.capabilities;
-      let receipts: SavedStart["snapshotReceipts"];
-      let canContinue = journal !== undefined && snapshot?.codeHooks === undefined &&
-        (prepared.persistentDirChanges !== undefined || input.persistentDirs.every(dir => dir.commit === "read-only"));
-      try {
-        receipts = capabilities?.receipts();
-      } catch {
-        // This version's authority can't be proven to a later run.
-        canContinue = false;
-      }
-      if (!canContinue || journal === undefined) {
+      const { prepared } = input;
+      const foldersKept = prepared.persistentDirChanges !== undefined || input.persistentDirs.every(dir => dir.commit === "read-only");
+      if (journal === undefined || !foldersKept) {
         if (saved === undefined) return undefined;
         throw new HarnessTurnNotContinuableError("unsupported", "The turn's host or version changed, so the turn can't go on.", { ...turn });
       }
@@ -169,9 +157,9 @@ export function turnRecording(host: HarnessHost<any>, turn: HarnessTurnRef, save
       if (saved === undefined) held = await journal.hold(turn);
       recorder = turnRecorder({
         journal, turn, saved, onFailure: input.onFailure, pinOf: input.pinOf,
-        unsavedFolders: async () => capabilities ? capabilities.unsavedMemory() : prepared.persistentDirChanges?.(),
+        unsavedFolders: async () => prepared.persistentDirChanges?.(),
       });
-      await recorder.start({ ...input.start, ...(receipts === undefined ? {} : { snapshotReceipts: receipts }) });
+      await recorder.start(input.start);
       return recorder;
     },
     shellTasks,

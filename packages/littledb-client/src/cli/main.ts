@@ -4,7 +4,7 @@ import { readAgentPull, readWorkflowPull } from "./pull.js";
 import { commandHint, littledbPackageVersion, privateAgentOpening } from "./messages.js";
 import { cliFetch as fetch, formatCliError } from "./network.js";
 import { withEnvironmentProxy } from "./proxy.js";
-import { approvalUsage, isApprovalCommand, rolloutApprovalUsage, runApprovalCommand, runRolloutApprovalCommand } from "./approvals.js";
+import { approvalUsage, isApprovalCommand, runApprovalCommand } from "./approvals.js";
 import { administrationUsage, isAdministrationCommand, runAdministration, runWorkflowGraph } from "./administration.js";
 import { apiUsage, runApi } from "./api.js";
 import { gatewayKeysUsage, runGatewayKeys } from "./gateway-keys.js";
@@ -132,7 +132,6 @@ const subAgentUsage = (command: SubAgentCommand) => `${command} ${subAgentComman
 const inspectionUsages = [...(Object.keys(subAgentCommands) as SubAgentCommand[]).map(subAgentUsage), traceFilesUsage, datasetFilesUsage, ...projectFileUsage];
 const reviewerSchedules = ["off", "runs", "daily", "weekly"];
 const reviewerScheduleUsage = `settings set reviewer-schedule ${reviewerSchedules.join("|")} [--project <slug>]`;
-const subAgentCodeUsage = "settings set sub-agent-code on|off [--project <slug>]";
 const connectionRolesUsage = "settings set <agent> --memory-roles <a,b> [--branch <b>]\n  settings set <agent> --clear-memory-roles [--branch <b>]";
 const paramsRefreshUrlUsage = "settings set <agent> --params-refresh-url <url> [--branch <b>]\n  settings set <agent> --clear-params-refresh-url [--branch <b>]";
 const turnCallbackUrlUsage = "settings set <agent> --turn-callback-url <url> [--branch <b>]\n  settings set <agent> --clear-turn-callback-url [--branch <b>]";
@@ -146,7 +145,7 @@ const help = (legacy: boolean) => `littledb: sign in, deploy agents and send run
   deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key]${legacy ? "" : " [--restricted] [--exact] [--checks]"}${legacy ? "" : `\n  ${checksUsage}\n  ${checkDataUsage}`}
   pull <agent> [dir] [--force]${legacy ? "" : `\n  pull <workflow> [dir] --workflow [--types] [--force]\n  ${workflowsUsage.join("\n  ")}\n  ${shapesUsage}\n  ${shapeCheckUsage}`}
   build [folder] [--out <file>]${legacy ? "" : `\n  ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}`}
-  agents | status <agent> | versions <agent> | history <agent>${legacy ? "" : `\n  ${codeEditingUsage}\n  ${rolloutApprovalUsage.join("\n  ")}\n  ${inspectionUsages.join("\n  ")}`}
+  agents | status <agent> | versions <agent> | history <agent>${legacy ? "" : `\n  ${codeEditingUsage}\n  ${inspectionUsages.join("\n  ")}`}
   promote <agent> <branch|vN> | rollback <agent> | production <agent> <branch>
   branch delete <agent> <branch> | url <agent> [--branch <b>]${legacy ? "" : `\n  ${agentNetworkUsage}`}
   secrets set|list|rm (values from stdin) | users | origins | models
@@ -157,7 +156,7 @@ const help = (legacy: boolean) => `littledb: sign in, deploy agents and send run
   ${contextSetUsage}
   ${legacy ? "" : `${outcomesUsage.join("\n  ")}\n  `}settings show <agent> [--branch <b>]${legacy ? "" : "  (JSON: connection and agent settings)"}
   settings set <agent> --memory-keys <json> [--branch <b>]
-  ${agentAttachmentUsage}  (production only)${legacy ? "" : `\n  ${connectionRolesUsage}\n  ${paramsRefreshUrlUsage}\n  ${turnCallbackUrlUsage}\n  ${testParamsUsage}\n  ${agentAccessUsage}  (production only)\n  ${subAgentCodeUsage}\n  ${reviewerScheduleUsage}\n  ${policyUsage.join("\n  ")}\n  ${gatesUsage.join("\n  ")}\n  ${alertsUsage.join("\n  ")}\n  ${sitesUsage.join("\n  ")}\n  ${reviewUsage.join("\n  ")}\n  ${improvementUsage.join("\n  ")}\n  ${traceCompareUsage}\n  ${traceRerunUsage.join("\n  ")}`}
+  ${agentAttachmentUsage}  (production only)${legacy ? "" : `\n  ${connectionRolesUsage}\n  ${paramsRefreshUrlUsage}\n  ${turnCallbackUrlUsage}\n  ${testParamsUsage}\n  ${agentAccessUsage}  (production only)\n  ${reviewerScheduleUsage}\n  ${policyUsage.join("\n  ")}\n  ${gatesUsage.join("\n  ")}\n  ${alertsUsage.join("\n  ")}\n  ${sitesUsage.join("\n  ")}\n  ${reviewUsage.join("\n  ")}\n  ${improvementUsage.join("\n  ")}\n  ${traceCompareUsage}\n  ${traceRerunUsage.join("\n  ")}`}
   ${testUserUsage(legacy)}
   ${chatUsage}${legacy ? "" : `\n  ${personalUsage.join("\n  ")}`}
   schedules <agent> | schedules run|pause|resume <agent> <id>
@@ -293,9 +292,8 @@ async function littledbApi<T = any>(
   method: string,
   path: string,
   body?: unknown,
-  { errorDetails = false, scopedConnection, signal, onStatus, responseError }: {
+  { errorDetails = false, scopedConnection, signal, onStatus }: {
     errorDetails?: boolean;
-    responseError?: (status: number, error: unknown) => Error;
     scopedConnection?: Config;
     signal?: AbortSignal;
     onStatus?: (status: number) => void;
@@ -325,7 +323,6 @@ async function littledbApi<T = any>(
   }
   if (!response.ok) {
     const { error } = data ?? {};
-    if (responseError) throw responseError(response.status, error);
     const message = typeof error === "object" ? error?.message : error ?? text;
     const details = errorDetails && typeof error === "object" ? error?.details : undefined;
     const lines = Array.isArray(details) ? details.flatMap((detail) =>
@@ -437,7 +434,6 @@ function scopedLittleDbApi(resolveConnection = directProjectConnection) {
   let connection: Promise<Config> | undefined;
   return async <T>(flags: Flags, method: string, path: string, body?: unknown, options: {
     errorDetails?: boolean;
-    responseError?: (status: number, error: unknown) => Error;
     signal?: AbortSignal;
     onStatus?: (status: number) => void;
   } = {}) =>
@@ -827,21 +823,6 @@ async function setReviewerSchedule(schedule: string, project: string | undefined
   out(`Reviewer schedule is ${schedule} for ${connection.project}.`);
 }
 
-async function setSubAgentCode(value: "on" | "off", project: string | undefined) {
-  const connection = await savedApiConnection(project);
-  const enabled = value === "on";
-  const reply = await littledbApi<{ ok?: boolean; settings?: { reviewerCodeFormat3?: unknown } }>(
-    {}, "PATCH", "/settings", { reviewerCodeFormat3: enabled }, { scopedConnection: connection },
-  );
-  if (reply.ok === true && reply.settings?.reviewerCodeFormat3 === undefined) {
-    throw new CliError("LittleDB did not return the sub-agent code setting. This server may not support it.");
-  }
-  if (reply.ok !== true || reply.settings?.reviewerCodeFormat3 !== enabled) {
-    throw new CliError("LittleDB did not confirm the requested sub-agent code setting.");
-  }
-  out(`Sub-agent code is ${value} for ${connection.project}.`);
-}
-
 type CliDependencies = {
   git?: typeof git;
   migration?: MigrationDependencies;
@@ -882,9 +863,6 @@ async function runMain(
   if (!legacy && argv[0] === "--version") return out(littledbPackageVersion);
   if (!legacy && isApprovalCommand(argv[0], argv[1])) {
     return runApprovalCommand(argv, out);
-  }
-  if (!legacy && argv[0] === "agents" && argv[1] === "reviewer-code-rollout") {
-    return runRolloutApprovalCommand(argv, out);
   }
   if (!legacy && isAdministrationCommand(argv[0])) {
     return runAdministration(argv[0], argv.slice(1), line => { process.stdout.write(`${line}\n`); });
@@ -1934,20 +1912,14 @@ async function runMain(
         confirmAgentAccess(reply, patch);
         return out("Production agent settings saved.");
       }
-      if (!legacy && action === "set" && (agent === "sub-agent-code" || agent === "reviewer-schedule") &&
+      if (!legacy && action === "set" && agent === "reviewer-schedule" &&
         (args.length !== 2 || (flags["memory-keys"] === undefined && !setsConnectionRoles && connectionUrl === undefined))) {
         const projectFlags = argv.filter((arg) => arg === "--project" || arg.startsWith("--project="));
-        const usage = agent === "reviewer-schedule" ? reviewerScheduleUsage : subAgentCodeUsage;
-        if (args.length !== 3 || !value || projectFlags.length > 1 || missingValues.has("project") ||
+        if (args.length !== 3 || !value || !reviewerSchedules.includes(value) || projectFlags.length > 1 || missingValues.has("project") ||
           Object.keys(flags).some((flag) => flag !== "project")) {
-          throw new CliError(`Usage: littledb ${usage}`);
+          throw new CliError(`Usage: littledb ${reviewerScheduleUsage}`);
         }
-        if (agent === "reviewer-schedule") {
-          if (!reviewerSchedules.includes(value)) throw new CliError(`Usage: littledb ${usage}`);
-          return setReviewerSchedule(value, flags.project);
-        }
-        if (value !== "on" && value !== "off") throw new CliError(`Usage: littledb ${usage}`);
-        return setSubAgentCode(value, flags.project);
+        return setReviewerSchedule(value, flags.project);
       }
       if (args.length !== 2 || !agent || (action !== "show" && action !== "set"))
         throw new CliError(`Usage: littledb settings show <agent> [--branch <b>] | settings set <agent> --memory-keys <json> [--branch <b>]${legacy ? "" : ` | ${connectionRolesUsage} | ${paramsRefreshUrlUsage} | ${turnCallbackUrlUsage} | ${testParamsUsage}`}`);

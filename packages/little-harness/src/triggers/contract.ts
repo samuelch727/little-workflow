@@ -1,4 +1,4 @@
-import type { Json } from "../harness-contract-v1/harness.js";
+import type { Json } from "../json-value.js";
 
 export type TriggerWhen =
   | { kind: "cron"; cron: string; timezone: string }

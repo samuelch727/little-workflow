@@ -1,4 +1,3 @@
-import type { FilledCodeOutput } from "../reviewer-code-contract.js";
 import type {
   ArtifactRef,
   HarnessSession,
@@ -25,12 +24,8 @@ export type HarnessParkedResult = {
 
 export type HarnessCompletedResult<TOutput = string> = {
   status: "completed";
-  /** Validated owner-declared output selected by the installed filler. */
-  declaredOutput?: FilledCodeOutput;
   /** A soft stop completed while calling tools: harness step cap or caller condition. */
   stopReason?: "step-limit" | "stop-condition" | "progress-check";
-  /** The trusted installed tool-call budget that ended the snapshot loop. */
-  snapshotToolCallLimit?: number;
   text: string;
   output: TOutput;
   session: HarnessSession;
@@ -49,14 +44,8 @@ export type HarnessTurnResult<TOutput = string> =
 
 export type StreamHarnessCompletedResult = {
   status: "completed";
-  /** Validated owner-declared output selected by the installed filler. */
-  declaredOutput?: FilledCodeOutput;
   /** A soft stop completed while calling tools: harness step cap or caller condition. */
   stopReason?: "step-limit" | "stop-condition" | "progress-check";
-  /** The number of model steps completed when the trusted format 1 host stop fired. */
-  snapshotSettingsStepLimit?: number;
-  /** The trusted installed tool-call budget that ended the snapshot loop. */
-  snapshotToolCallLimit?: number;
   session: HarnessSession;
   artifacts: ArtifactRef[];
   trace: TraceRef;

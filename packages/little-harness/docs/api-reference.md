@@ -2,8 +2,6 @@
 
 Little Harness is the agent runtime package underneath Little Workflow. Use it directly when you need a generic agent session runtime with tools, skills, local files, artifacts, trace events, persistent directories, and AI SDK-compatible streaming.
 
-[Format 2 code hooks](reviewer-code-hooks.md) cover result shaping and declared replies.
-
 ## Entry Points
 
 ```ts
@@ -27,8 +25,7 @@ pins the list. Everything else has its own subpath:
   `createEnvironmentToolBridge`, `createRuntimeToolBridge`, `localSessionWorkspace`, `resolveSandbox`,
   the just-bash building blocks, tracked-mount helpers and tier-0 command classification
   (`classifyCommand`, `detectEmulationGap`, `tier0CapabilityMatrix`). The ready-made sandboxes
-  (`justBashSandbox`, `tieredSandbox`, `subprocessSandbox`) stay on the root. The
-  [local CodeRunner guide](./code-runner.md) covers the runner exports and runtime budgets.
+  (`justBashSandbox`, `tieredSandbox`, `subprocessSandbox`) stay on the root.
 - `@little-stack/harness/host` — for writing or tuning a host: `createInMemoryOrchestrationServices`,
   `createDurableOrchestrationServices`, the durable stores, `resolveLocalHostPaths`, `LocalSessionStore`,
   `LocalSessionQueue`, `LocalHarnessSession`, `sessionKeyToPathKey`, `HarnessOrchestrationServices`, the
@@ -1468,7 +1465,3 @@ refused; pass concrete model handles. `onEvent` remains observational.
 ### Managed filesystem links and terminal artifact discovery
 
 In-process hosts refuse creation of symbolic links in managed workspace roots. Existing links in a persisted virtual filesystem are not followed by file/artifact listings; links and entries that vanish with `ENOENT` are skipped, while other listing errors propagate. A failure to list artifacts after a model response completes does not turn that answer into a model failure: both `generateHarness` and `streamHarness().finished` return an empty artifact list and an `artifact_list_warning` with `metadata.stage: "artifact_list"` and the filesystem error code when available. Other terminal-stage errors retain their original `cause` without including it in the public error message.
-
-## Pinned application flows
-
-[`runPinnedCodeFlow`, `createInlineCodeFlowChildRunner`, `CodeFlowError` and `PinnedCodeFlow`](code-flow.md) support signed format 2 flows. Use `codeFlow` on generate or stream for a pinned legacy flow. A new [format 3 flow](execution-snapshots.md#reviewer-code-in-format-3) is a single export in the execution snapshot.

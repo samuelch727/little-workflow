@@ -9,11 +9,10 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createHarness } from "../create-harness.js";
 import { localHost } from "../local-host/local-host.js";
-import { DEFAULT_CODE_WALL_MS } from "../reviewer-code-limits.js";
 import { safeToolGate } from "../tool-gate.js";
 import type { TriggerEvent } from "./contract.js";
 import { toolEffect, withEffect, withToolEffectResolver } from "../tool-effects.js";
-import { checkContext, readTriggerTools, runTriggerCase, runTriggerCheck } from "./check.js";
+import { CHECK_LIMIT_MS, checkContext, readTriggerTools, runTriggerCase, runTriggerCheck } from "./check.js";
 import { createLocalTriggerRuntime, localTriggerDatabase } from "./local.js";
 import { compilerFor, loadTriggerSource, triggerSourcePath } from "./source.js";
 import { createTriggerTools, triggersAreTestOnly } from "./tools.js";
@@ -413,7 +412,7 @@ describe("local trigger delivery", () => {
     try {
       expect(await prepared.triggerStore!.set({
         id: "scope", when: { kind: "every", every: "1d" }, script: "agent:read.js", then: { prompt: "Fixture." },
-      })).toMatchObject({ status: "refused", reason: "first_run_failed", message: expect.stringContaining("turnOptions or executionRegistry") });
+      })).toMatchObject({ status: "refused", reason: "first_run_failed", message: expect.stringContaining("turnOptions") });
       expect(execute).not.toHaveBeenCalled();
     } finally {
       await prepared.dispose?.();
@@ -433,7 +432,7 @@ describe("local trigger delivery", () => {
         return new Promise(resolve => aborted.addEventListener("abort", () => resolve(null), { once: true }));
       });
       const aborted = await entered.promise;
-      await vi.advanceTimersByTimeAsync(DEFAULT_CODE_WALL_MS);
+      await vi.advanceTimersByTimeAsync(CHECK_LIMIT_MS);
       expect(await check).toMatchObject({ record: { fired: false, status: "failed", error: { reason: "deadline" } } });
       expect(aborted.aborted).toBe(true);
     } finally { vi.useRealTimers(); }

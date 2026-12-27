@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHarness, createHarnessSnapshotRegistry, generateHarness, localHost } from "@little-stack/harness";
+import { createHarness, generateHarness, localHost } from "@little-stack/harness";
 import { createTurnId } from "@little-stack/harness/internals";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -81,55 +81,6 @@ function expectDiagnostic(error: unknown, status: number, code: string, message:
   expect(diagnostic.problem).toBeUndefined();
   expect(diagnostic.cause).toBeUndefined();
 }
-
-describe("read-only attached memory for snapshots", () => {
-  it("uses fresh online read-only views and keeps the scoped revision receipt outside the snapshot", async () => {
-    const { calls, pending, connection } = fixture();
-    const db = createLittleDB(connection);
-    const project = layer("project");
-    const view = { ...project, layer: { ...project.layer, writable: false } };
-    const digest = ("sha256:" + "a".repeat(64)) as `sha256:${string}`;
-    const installation = db.memory.snapshotAttached({
-      policy: digest,
-      layers: [{ id: view.layer.id, harnessDir: view.layer.folder, maxIndexBytes: 512 }],
-      requestForTurn: async () => ({ subject: chat.subject, keys: chat.keys, managed: chat.managed! }),
-    });
-    const registry = await createHarnessSnapshotRegistry({
-      runtime: digest,
-      tools: {},
-      envelope: { allowedTools: ["read_file"] },
-      capabilities: { installation: digest, authorize: async () => "authorized_scope", memory: installation },
-    });
-    const model = new MockLanguageModelV3();
-    const snapshot = await registry.snapshot(registry.admit({ harnessFormat: 1, system: "Fixture", files: {} }).content, {
-      model, ...registry.capabilityPins!,
-    });
-    const turn = { snapshot, sessionId: chat.session };
-    const modified = { ...view, snapshot: "msnap_revised" };
-    pending.push({ layers: [view] }, { layers: [view] }, { layers: [modified] });
-    const first = await installation.load(turn, "first");
-    const next = await installation.load(turn, "second");
-    const changed = await installation.load(turn, "third");
-    expect(first).toEqual([{
-      id: view.layer.id, harnessDir: view.layer.folder, receipt: expect.any(String),
-      files: view.files, index: view.listing.order, pins: [],
-    }]);
-    expect(next).toEqual(first);
-    expect(changed[0]?.receipt).not.toEqual(first[0]?.receipt);
-    expect(JSON.stringify(snapshot)).not.toMatch(/synthetic A|msnap_project|authorized_scope/);
-    for (const call of calls) {
-      expect(call).toMatchObject({ path: "/v1/memory/layers/load", body: { writable: false, list: { bytes: 512 } } });
-      expect(call.body).not.toHaveProperty("have");
-    }
-
-    pending.push({ layers: [] }, { layers: [project] }, { layers: [{ ...view, since: view.snapshot, files: {} }] }, 503, 503);
-    for (const label of ["missing", "writable", "delta", "unavailable"]) {
-      await expect(installation.load(turn, label)).rejects.toThrow(/view is unavailable/);
-    }
-    expect(calls).toHaveLength(8);
-    expect(calls.every(call => call.path === "/v1/memory/layers/load")).toBe(true);
-  });
-});
 
 describe("attached memory", () => {
   it.each(["accepted", "expired", "aborted", "withdrawn", "terminal", "transport"])("only retries explicit pending receipts until %s", async outcome => {

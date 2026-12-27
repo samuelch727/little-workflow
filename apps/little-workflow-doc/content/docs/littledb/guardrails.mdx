@@ -51,9 +51,8 @@ holds nothing.
 each belongs in a different place.
 
 **At run time, in your tool.** A check in your tool code holds whatever any
-version of the prompt says. LittleDB changes your code only when an owner turns on
-[code changes](/docs/littledb/reviews#code). If you do, lock the tool's file too, or
-keep the check in your own service, where no agent code can reach it:
+version of the prompt says. A review can [change your code](/docs/littledb/reviews#code)
+too, so lock the tool's file, or keep the check in your own service, where no agent code can reach it:
 
 ```ts
 import { harnessToolContext } from "@little-stack/harness";

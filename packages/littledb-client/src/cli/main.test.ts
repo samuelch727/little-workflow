@@ -852,12 +852,12 @@ test("the built CLI edits only layer access and sends the planned agent role fie
 test("only an explicit clear sends null, including for an agent named like a project setting", async () => {
   const { requests } = await service((_path, body) => ({ body }));
   const stdout = output();
-  const args = ["settings", "set", "sub-agent-code"];
+  const args = ["settings", "set", "reviewer-schedule"];
   await main([...args, "--memory-keys", "{}"]);
   await main([...args, "--clear-memory-roles"]);
   expect(requests).toEqual([
-    { method: "PATCH", path: "/v1/agents/sub-agent-code/settings", body: { memoryKeys: {} } },
-    { method: "PATCH", path: "/v1/agents/sub-agent-code/settings", body: { memoryRoles: null } },
+    { method: "PATCH", path: "/v1/agents/reviewer-schedule/settings", body: { memoryKeys: {} } },
+    { method: "PATCH", path: "/v1/agents/reviewer-schedule/settings", body: { memoryRoles: null } },
   ]);
   expect(stdout()).toContain("Fixed connection memory roles cleared.");
 });
@@ -947,13 +947,8 @@ test("role arguments are explicit, unique, valid and confined to settings and te
 });
 
 test("the built agents code-editing command reads the control API and prints its JSON", async () => {
-  const off = { mode: "off", surfaces: [], callableTools: [] };
   const states = {
-    support: {
-      eligible: true, installationId: "synthetic-installation", deploymentSequence: 3,
-      configured: off, effective: off, cap: "propose", canChange: false, canWiden: false,
-      options: { surfaces: [{ id: "tool", available: true }], tools: [{ name: "lookup", effect: "read", callable: true }] },
-    },
+    support: { eligible: true, configured: { mode: "propose" }, effective: { mode: "off" }, canChange: false, canWiden: false },
     reviewer: { eligible: false, reason: "system" },
     archived: { eligible: false, reason: "not_managed" },
   };
@@ -992,102 +987,42 @@ test("agents code-editing rejects invalid arguments before sending a request", a
   await expect(run("--mode", "automatic", "--password", "unsupported")).rejects.toThrow("code-editing <agent>");
   for (const flags of [
     ["--mode"], ["--mode", "other"], ["--mode", "off", "--mode", "propose"],
-    ["--surface", "tool"], ["--tool", "lookup"], ["--all-callable-tools"],
-    ["--mode", "off", "--surface", "tool"], ["--mode", "off", "--tool", "lookup"],
-    ["--mode", "off", "--all-callable-tools"], ["--mode", "propose", "--tool", "lookup", "--all-callable-tools"],
-    ["--mode", "propose", "--surface", "--surface", "tool"], ["--mode", "propose", "--tool="],
-    ["--mode", "propose", "--tool", "lookup", "--tool", "lookup"], ["--mode", "off", "--project"],
+    ["--mode="], ["--mode", "propose", "--surface", "tool"], ["--mode", "propose", "--tool", "lookup"], ["--mode", "off", "--project"],
   ]) await expect(run(...flags)).rejects.toThrow();
   expect(requests).toEqual([]);
 });
 
-const editingOff = { mode: "off", surfaces: [], callableTools: [] };
-const editingPropose = { mode: "propose", surfaces: ["tool"], callableTools: ["lookup"] };
-const editingState = {
-  eligible: true, installationId: "fixture-install", deploymentSequence: 7, canChange: true, canWiden: true,
-  configured: editingPropose, effective: editingOff,
-  options: {
-    surfaces: [{ id: "tool", available: true }, { id: "beforeReply", available: true }, { id: "flow", available: false }],
-    tools: [{ name: "lookup", callable: true }, { name: "save", callable: false }, { name: "list", callable: true }],
-  },
-};
-
-test("built agents code-editing uses the terminal login and current deployment, replaces only supplied lists, and clears Off", async () => {
+test("built agents code-editing sends the mode alone with the terminal login", async () => {
   const path = "/v1/subjects/harness%3Asupport/code-editing";
-  const { url, requests } = await service((_path, body, method, headers) => {
+  const { url, requests } = await service((_path, body, _method, headers) => {
     fixtureProject(headers, "fixture-project");
-    const configured = requests.length === 1 ? editingOff : editingPropose;
-    return method === "GET" ? { body: { ...editingState, configured, deploymentSequence: requests.length } }
-      : { body: { configured: body.codeEditing, effective: editingOff } };
+    return { body: { configured: body, effective: { mode: "off" } } };
   });
   await saveParityLogin(url);
   const cli = contextCli(url, {});
-  const cases = [
-    { args: ["propose", "--surface", "tool", "--tool", "lookup"], expected: editingPropose },
-    { args: ["propose"], expected: editingPropose },
-    { args: ["propose", "--surface", "beforeReply", "--surface=tool"], expected: { ...editingPropose, surfaces: ["beforeReply", "tool"] } },
-    { args: ["propose", "--tool=list", "--tool", "lookup"], expected: { ...editingPropose, callableTools: ["list", "lookup"] } },
-    { args: ["propose", "--surface", "beforeReply", "--all-callable-tools"],
-      expected: { mode: "propose", surfaces: ["beforeReply"], callableTools: ["lookup", "list"] } },
-    { args: ["off"], expected: editingOff },
-  ];
-  for (const { args, expected } of cases) {
-    const { stdout, stderr } = await cli("agents", "code-editing", "support", "--mode", ...args, "--project", "fixture-project");
+  const modes = ["propose", "automatic", "off"];
+  for (const mode of modes) {
+    const { stdout, stderr } = await cli("agents", "code-editing", "support", "--mode", mode, "--project", "fixture-project");
     expect(stderr).toBe("");
-    expect(JSON.parse(stdout)).toEqual({ configured: expected, effective: editingOff });
+    expect(JSON.parse(stdout)).toEqual({ configured: { mode }, effective: { mode: "off" } });
   }
-  expect(requests).toEqual(cases.flatMap(({ expected }, i) => [
-    { path, method: "GET", body: undefined },
-    { path, method: "PUT", body: { installationId: editingState.installationId, deploymentSequence: 2 * i + 1, codeEditing: expected } },
-  ]));
+  expect(requests).toEqual(modes.map(mode => ({ path, method: "PUT", body: { mode } })));
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
-test("agents code-editing stops after GET for ineligible agents, incomplete state, missing access or unavailable choices", async () => {
-  let state: unknown = editingState;
-  const { requests } = await service(() => ({ body: state }));
-  const run = (...args: string[]) => main(["agents", "code-editing", "support", "--mode", "propose", ...args]);
-  await expect(run("--tool", "save")).rejects.toThrow("callable");
-  await expect(run("--surface", "flow")).rejects.toThrow("available surface");
-  state = { ...editingState, configured: editingOff };
-  await expect(run()).rejects.toThrow("--surface");
-  state = { ...editingState, canChange: false };
-  await expect(run()).rejects.toThrow("settings access");
-  for (const incomplete of [{ eligible: false, reason: "system" }, { ...editingState, installationId: "" },
-    { ...editingState, deploymentSequence: 0 }]) {
-    state = incomplete;
-    await expect(run()).rejects.toThrow("eligible managed agent");
-  }
-  expect(requests.map(r => r.method)).toEqual(Array(7).fill("GET"));
-});
-
-test("agents code-editing sends only the mode for an agent whose code changes in its folder", async () => {
-  let state = { eligible: true, folder: true, configured: { mode: "off" }, effective: { mode: "off" }, canChange: true, canWiden: true };
-  const { requests } = await service((_path, _body, method) => method === "GET" ? { body: state }
-    : { status: 403, body: { error: { code: "owner_required", message: "Denied." } } });
-  const run = (...args: string[]) => main(["agents", "code-editing", "support", "--mode", ...args]);
-  await expect(run("propose")).rejects.toThrow(/project owner must sign in/i);
-  await expect(run("propose", "--surface", "tool")).rejects.toThrow("takes only a mode");
-  state = { ...state, canChange: false };
-  await expect(run("off")).rejects.toThrow("settings access");
-  expect(requests.map(({ method, body }) => [method, body])).toEqual([["GET", undefined], ["PUT", { mode: "propose" }], ["GET", undefined], ["GET", undefined]]);
-});
-
-test("agents code-editing reports promotion, rollout and owner refusals without retrying a write", async () => {
+test("agents code-editing shows a refusal and does not retry the write", async () => {
   const cases = [
-    { status: 409, code: "conflict", message: "The managed installation changed.", expected: /promotion.*run the command again/i },
-    { status: 409, code: "conflict", message: "Stop the reviewer code rollout.", expected: /Stop the reviewer code rollout\.$/ },
     { status: 403, code: "owner_required", message: "Denied.", expected: /project owner must sign in/i },
+    { status: 400, code: "invalid", message: "LittleDB doesn't run this agent from its folder.", expected: /doesn't run this agent from its folder/ },
   ];
   let index = 0;
-  const { requests } = await service((_path, _body, method) => {
-    if (method === "GET") return { body: { ...editingState, configured: editingOff } };
+  const { requests } = await service(() => {
     const { status, code, message } = cases[index++]!;
     return { status, body: { error: { code, message } } };
   });
   for (const { expected } of cases) {
-    await expect(main(["agents", "code-editing", "support", "--mode", "propose", "--surface", "tool"])).rejects.toThrow(expected);
+    await expect(main(["agents", "code-editing", "support", "--mode", "propose"])).rejects.toThrow(expected);
   }
-  expect(requests.map(r => r.method)).toEqual(cases.flatMap(() => ["GET", "PUT"]));
+  expect(requests.map(({ method, body }) => [method, body])).toEqual(cases.map(() => ["PUT", { mode: "propose" }]));
 });
 
 function contextCli(url: string, credentials: NodeJS.ProcessEnv = {
@@ -1320,75 +1255,6 @@ test("personal help, invalid arguments, attempted approval and mismatched origin
   vi.stubEnv("LITTLEDB_URL", "https://other.invalid");
   await expect(main(["ask", "Do not send"])).rejects.toThrow("different LittleDB origin");
   expect(fetch).not.toHaveBeenCalled();
-});
-
-test("the built CLI sets sub-agent code on and off using the saved login", async () => {
-  const { url, requests } = await service((_path, body, _method, headers) => {
-    fixtureProject(headers, "fixture-project");
-    return { body: { ok: true, settings: { reviewerCodeFormat3: body.reviewerCodeFormat3 } } };
-  });
-  await saveParityLogin(url);
-  const cli = contextCli(url, {
-    LITTLEDB_SESSION_TOKEN: "synthetic-unused-session", LITTLEDB_MANAGEMENT_KEY: "ldbm_unused_fixture",
-  });
-  for (const value of ["on", "off"]) {
-    const { stdout, stderr } = await cli("settings", "set", "sub-agent-code", value, "--project", "fixture-project");
-    expect(stdout).toBe(`Sub-agent code is ${value} for fixture-project.\n`);
-    expect(stderr).toBe("");
-  }
-  expect(requests).toEqual([true, false].map(reviewerCodeFormat3 => ({
-    path: "/v1/settings", method: "PATCH", body: { reviewerCodeFormat3 },
-  })));
-}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
-
-test("sub-agent code checks its named command and requires a saved sign-in", async () => {
-  const { url, requests } = await service(() => ({ body: {} }));
-  const command = ["settings", "set", "sub-agent-code"];
-  await expect(main(command)).rejects.toThrow("sub-agent-code on|off");
-  await expect(main([...command, "true"])).rejects.toThrow("sub-agent-code on|off");
-  await expect(main([...command, "on", "--project"])).rejects.toThrow("sub-agent-code on|off");
-  await expect(main([...command, "on", "--key", "ldbm_synthetic_test"])).rejects.toThrow("sub-agent-code on|off");
-  vi.stubEnv("LITTLEDB_SESSION_TOKEN", "synthetic-unused-session");
-  await expect(main([...command, "on"])).rejects.toThrow("login");
-  await saveParityLogin(url);
-  await expect(main([...command, "off", "--project", "fixture/other"])).rejects.toThrow("Choose a valid project slug");
-  await expect(main(["settings", "set", "reviewer-code-format-3", "on"])).rejects.toThrow("settings show <agent>");
-  expect(requests).toEqual([]);
-});
-
-test("sub-agent code reports server refusals and verifies that the switch was saved", async () => {
-  const cases = [
-    { status: 403, body: { error: { message: "Ask a project owner to sign in and make this change." } },
-      message: "LittleDB 403: Ask a project owner to sign in and make this change." },
-    { status: 403, body: { error: { message: "Reviewer code format 3 is disabled for this cell." } },
-      message: "LittleDB 403: Reviewer code format 3 is disabled for this cell." },
-    { status: 200, body: { ok: true, settings: { name: "Fixture" } }, message: "This server may not support it." },
-    { status: 200, body: { ok: true, settings: { reviewerCodeFormat3: false } },
-      message: "LittleDB did not confirm the requested sub-agent code setting." },
-    { status: 401, body: { error: { message: "Credential ldbm_terminal_fixture expired." } },
-      message: "LittleDB 401: Credential [redacted] expired." },
-  ];
-  let index = 0;
-  const { url, requests } = await service((_path, _body, _method, headers) => {
-    fixtureProject(headers, "fixture");
-    return cases[index++]!;
-  });
-  await saveParityLogin(url);
-  const stdout = output();
-  for (const { message } of cases) {
-    await expect(main(["settings", "set", "sub-agent-code", "on", "--project", "fixture"])).rejects.toThrow(message);
-  }
-  expect(stdout()).toBe("");
-  expect(requests).toEqual(cases.map(() => ({ path: "/v1/settings", method: "PATCH", body: { reviewerCodeFormat3: true } })));
-});
-
-test("settings set can still set memory keys on an agent named sub-agent-code", async () => {
-  const memoryKeys = { team: "fixture" };
-  const { requests } = await service(() => ({ body: { memoryKeys } }));
-  const stdout = output();
-  await main(["settings", "set", "sub-agent-code", "--memory-keys", JSON.stringify(memoryKeys)]);
-  expect(stdout()).toContain("Connection memory keys saved.");
-  expect(requests).toEqual([{ path: "/v1/agents/sub-agent-code/settings", method: "PATCH", body: { memoryKeys } }]);
 });
 
 test("the built CLI changes only the reviewer schedule with the saved project login", async () => {
@@ -3632,7 +3498,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.24 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.25 status support",
   );
 });
 

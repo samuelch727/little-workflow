@@ -1,10 +1,9 @@
 import { declaredShapes, type HarnessShapeSource, type WorkflowShapeSource } from "./output-shape.js";
-import type { HarnessEventContext, HarnessExecutionSnapshot, HarnessSession, HarnessSnapshotRegistry, SnapshotContext, ToolGate } from "@little-stack/harness";
-import { digest as executionDigest } from "./harness-contract-v1/harness.js";
+import type { HarnessEventContext, HarnessSession, ToolGate } from "@little-stack/harness";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { ResolvedModelSchema, type Caller, type DeclaredShapes, type ResolvedModel } from "./contract.js";
-import { currentEvalContext, currentEvalRun, evalRunOf, pinFor } from "./eval-context.js";
+import { currentEvalContext, currentEvalRun, evalRunOf } from "./eval-context.js";
 import type { LittleDBErrorHandler } from "./exporter.js";
 import { readTraceUserId, type HarnessEventLike, type HarnessTracer, type HarnessTracerOptions } from "./harness/tracer.js";
 import { assertWorkflowMemorySubject, readWorkflowMemory, type LayersMemory, type WorkflowMemory } from "./memory.js";
@@ -41,10 +40,6 @@ export type ManagedTurnMetadata = {
     readonly versionId: string | null;
     readonly number: number | null;
     readonly mode: Resolution["mode"];
-    readonly executionHash?: HarnessExecutionSnapshot["executionHash"];
-    readonly registryHash?: HarnessExecutionSnapshot["registryHash"];
-    readonly envelopeHash?: HarnessExecutionSnapshot["envelopeHash"];
-    readonly pins?: HarnessExecutionSnapshot["pins"];
   };
 };
 
@@ -56,19 +51,9 @@ export type DefaultOverrides<M> = {
   system?: string;
   model?: M;
   temperature?: number;
-  executionSnapshot?: HarnessExecutionSnapshot;
 };
 
 export type ManagedHarnessOptions<C extends Content, M, O extends object, TExtraBody> = {
-  /** Opt into format-1 execution using actual installed code, policy and a concrete code model. */
-  readonly execution?: {
-    readonly registry: HarnessSnapshotRegistry;
-    readonly model: SnapshotContext["model"];
-    /** Isolated, version-independent state identities. Evaluations supply fresh state per run. */
-    readonly state: (turn: ManagedTurnLike<TExtraBody>) =>
-      | Pick<SnapshotContext, "toolState" | "memorySnapshot">
-      | Promise<Pick<SnapshotContext, "toolState" | "memorySnapshot">>;
-  };
   /** The harness's slug in LittleDB. */
   readonly slug: string;
   /** Release channel. Default `production`. */
@@ -280,10 +265,7 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
     deps.onError(new Error(message), { operation: "managedHarness" });
   };
   const apply = (options.apply ?? defaultApply(options.models, options.slug, warn)) as (content: C, turn: ManagedTurnLike<TExtraBody>) => O;
-  type Session = ManagedSession<C, O> & {
-    readonly modelDecision: ResolvedModel | null;
-    readonly snapshot?: HarnessExecutionSnapshot;
-  };
+  type Session = ManagedSession<C, O> & { readonly modelDecision: ResolvedModel | null };
   const sessions = new Map<string, Session>();
   const runTracers = new Map<string, HarnessTracer>();
   const { userId, ...trace } = options.trace || {};
@@ -361,71 +343,6 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
     }
   };
 
-  async function execution(
-    session: Session,
-    turn: ManagedTurnLike<TExtraBody>,
-    pinned?: HarnessExecutionSnapshot,
-  ): Promise<Session> {
-    if (session.content.harnessFormat !== 1) {
-      if (options.execution)
-        throw new TypeError("Execution snapshots require admitted harnessFormat:1 content.");
-      return session;
-    }
-    const installed = options.execution;
-    if (!installed)
-      throw new TypeError("harnessFormat:1 requires an owner-installed execution registry.");
-    const evalContext = currentEvalContext();
-    if (evalContext) {
-      const expected = pinFor("harness", options.slug);
-      if (
-        !expected ||
-        session.resolution.versionId !== expected.versionId ||
-        executionDigest(session.content) !== executionDigest(expected.content) ||
-        session.resolution.fallback ||
-        session.resolution.mode === "none"
-      )
-        throw new TypeError(
-          "An evaluation must execute its exact pinned version; bootstrap and fallback are unavailable.",
-        );
-    }
-    const model =
-      (session.overrides as { model?: SnapshotContext["model"] }).model ?? installed.model;
-    const state = await installed.state(turn);
-    let snapshot: HarnessExecutionSnapshot;
-    if (pinned) {
-      snapshot = (await installed.registry.verify(pinned, model)).snapshot;
-      if (executionDigest(snapshot.content) !== executionDigest(session.content))
-        throw new TypeError("The parked content and execution snapshot disagree.");
-      if (
-        snapshot.pins.toolState !== state.toolState ||
-        snapshot.pins.memorySnapshot !== state.memorySnapshot
-      )
-        throw new TypeError("The parked execution state is unavailable or changed.");
-    } else {
-      const served = evalContext
-        ? installed.registry.validate(session.content)
-        : installed.registry.serve(session.content);
-      snapshot = await installed.registry.snapshot(
-        served.content,
-        {
-          ...state,
-          model,
-          modelDecision: session.modelDecision === null ? null : JSON.parse(JSON.stringify(session.modelDecision)),
-        },
-        "warnings" in served ? (served.warnings as HarnessExecutionSnapshot["warnings"]) : [],
-      );
-    }
-    const overrides = { ...session.overrides, model, executionSnapshot: snapshot };
-    // The neutral runtime renders the owner rules and catalog from the same budgeted content.
-    delete (overrides as { system?: unknown }).system;
-    return {
-      ...session,
-      content: snapshot.content as unknown as C,
-      overrides: overrides as O,
-      snapshot,
-    };
-  }
-
   async function prepare(turn: ManagedTurnLike<TExtraBody>): Promise<Session> {
     const pinned = pinOf<C>(options.slug, turn.resumed?.pin);
     if (pinned !== undefined) {
@@ -454,8 +371,7 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
         }
         decision = withModel(applied, resolution);
       }
-      if (options.execution && pinned.snapshot === undefined) throw new TypeError("A format-1 continuation requires its exact execution snapshot.");
-      const session = await execution({ resolution, content: pinned.content, ...decision }, turn, pinned.snapshot);
+      const session = { resolution, content: pinned.content, ...decision };
       keep(turn.sessionId, session);
       return session;
     }
@@ -473,12 +389,11 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
       ...(caller === undefined ? {} : { caller }),
     });
     const content = resolution.content ?? options.bootstrap;
-    if (content.harnessFormat === 1 && !options.execution) throw new TypeError("harnessFormat:1 requires an owner-installed execution registry.");
     let session: Session;
     try {
       session = { resolution, content, ...withModel(apply(content, turn), resolution) };
     } catch (error) {
-      if (content === options.bootstrap || options.execution || currentEvalContext()) throw error;
+      if (content === options.bootstrap || currentEvalContext()) throw error;
       // A version the app cannot run never runs: the bootstrap does, and the trace says so.
       const message = `Version ${resolution.number ?? "?"} of harness:${options.slug} cannot run (${error instanceof Error ? error.message : String(error)}); running your bootstrap.`;
       deps.onError(new Error(message), { operation: "managedHarness" });
@@ -488,7 +403,6 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
         ...withModel(apply(options.bootstrap, turn), resolution),
       };
     }
-    session = await execution(session, turn);
     keep(turn.sessionId, session);
     return session;
   }
@@ -543,14 +457,6 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
             versionId: resolution.versionId,
             number: resolution.number,
             mode: resolution.mode,
-            ...(session.snapshot
-              ? {
-                  executionHash: session.snapshot.executionHash,
-                  registryHash: session.snapshot.registryHash,
-                  envelopeHash: session.snapshot.envelopeHash,
-                  pins: session.snapshot.pins,
-                }
-              : {}),
           },
         },
         pin: {
@@ -558,7 +464,6 @@ export function createManagedHarness<C extends Content, M, O extends object, TEx
             content: session.content,
             version: versionOf(resolution),
             model: session.modelDecision === null ? null : { ...session.modelDecision },
-            ...(session.snapshot ? { snapshot: session.snapshot } : {}),
             ...(traceUserToken === undefined ? {} : { traceUserToken }),
           },
         },
@@ -687,7 +592,6 @@ function pinOf<C>(
       readonly content: C;
       readonly version?: unknown;
       readonly model?: ResolvedModel | null;
-      readonly snapshot?: HarnessExecutionSnapshot;
     }
   | undefined {
   if (!isRecord(pin) || !Object.hasOwn(pin, "littledb")) return undefined;
@@ -700,9 +604,6 @@ function pinOf<C>(
   return {
     content: ours.content as C,
     version: ours.version,
-    ...(Object.hasOwn(ours, "snapshot")
-      ? { snapshot: ours.snapshot as HarnessExecutionSnapshot }
-      : {}),
     ...(Object.hasOwn(ours, "model")
       ? { model: ours.model === null ? null : pinnedModel(ours.model, "harness", slug) }
       : {}),

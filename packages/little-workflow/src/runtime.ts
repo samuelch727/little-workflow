@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AgentRunnerIO, HarnessWorkflowToolStepObservation, NamedAgent, ResolvedAgentRun, SnapshotDigest } from "@little-stack/harness";
+import type { AgentRunnerIO, HarnessWorkflowToolStepObservation, NamedAgent, ResolvedAgentRun } from "@little-stack/harness";
 import { wrapLanguageModel } from "ai";
 import { agentModelSlot, agentModelSlots, isWorkflowAgentRunner, type WorkflowAgentRunner } from "./workflow-agents.js";
 import { getSchemaValidator as getAjv } from "./schema-validator.js";
@@ -7827,7 +7827,7 @@ async function executeAgentStep(
     : selected.modelId.startsWith(`${selected.providerId}/`) ? selected.modelId : `${selected.providerId}/${selected.modelId}`;
   const binding = {
     id: selectedId,
-    bindingHash: sha256Digest(modelIdentityFor(modelSlot, model)) as SnapshotDigest,
+    bindingHash: sha256Digest(modelIdentityFor(modelSlot, model)) as `sha256:${string}`,
   };
   const selectedModel: ResolvedAgentRun["model"] = step.with.model !== undefined
     ? { ...binding, from: "call" }

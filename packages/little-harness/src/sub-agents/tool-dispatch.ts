@@ -1,12 +1,12 @@
 import type { ToolSet } from "ai";
 import { hashHarnessToolCall, sha256Digest, type DurableHarnessEvent } from "../events/durability.js";
 import { toolCallMetadata, toolCallPayload, type ToolCallMetadataInput } from "../execution/tool-events.js";
-import { json, type Json } from "../harness-contract-v1/harness.js";
-import type { CodeToolCallResult } from "../reviewer-code-contract.js";
+import { json, type Json } from "../json-value.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
 import type { FileWriter, HarnessEvent, JsonObject } from "../types.js";
 import type { AgentJournal } from "./journal.js";
 import type { ToolGateTrace } from "../tool-gate.js";
+import type { AgentToolCallResult } from "./contract.js";
 import { AgentBoundaryError } from "./meter.js";
 
 type ToolEventType = "harness.tool_call.started" | "harness.tool_call.succeeded" | "harness.tool_call.failed";
@@ -32,9 +32,9 @@ export function createChildToolDispatch(options: {
   getTools(): ToolSet;
   toolGateTrace?: ((id: string) => ToolGateTrace | undefined) | undefined;
 }) {
-  const active = new Map<string, { fingerprint: string; result: Promise<CodeToolCallResult> }>();
+  const active = new Map<string, { fingerprint: string; result: Promise<AgentToolCallResult> }>();
 
-  return async (request: ToolRequest): Promise<CodeToolCallResult> => {
+  return async (request: ToolRequest): Promise<AgentToolCallResult> => {
     const { name, args, sourceCallId, modelAttempt } = request;
     await options.assertCurrent();
     const tools = options.getTools();

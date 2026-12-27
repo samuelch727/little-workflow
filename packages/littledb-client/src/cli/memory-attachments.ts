@@ -2,7 +2,7 @@ import { z } from "zod";
 import { apiUrl, requestApi } from "./api.js";
 import { CliError, type memoryApiConnection } from "./auth.js";
 
-const attached = z.object({ layers: z.array(z.string()), ignoredByLive: z.boolean().optional() });
+const attached = z.object({ layers: z.array(z.string()) });
 
 export type LayerAttachmentCommand = { agent: string; id: string; attach: boolean };
 
@@ -39,9 +39,6 @@ export async function changeLayerAttachment(
     const layer = JSON.parse(await requestApi(connection, "GET", apiUrl(connection.url, `/v1/memory/layers/${id}`)) ?? "null");
     if (layer?.layer?.state === "draft") {
       notice(`This layer is a draft, so chats skip it. Run littledb memory layer publish ${id}.`);
-    }
-    if (readAttachments(result).ignoredByLive) {
-      notice("The live version doesn't use memory layers yet. It runs the whole agent from the code you deployed.");
     }
   }
   return result;

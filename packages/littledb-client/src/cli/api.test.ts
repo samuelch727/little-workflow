@@ -736,7 +736,7 @@ describe("memory layer access", () => {
 
   test("lists layers and publishes a draft with one request each", async () => {
     const list = { layers: [{ id, state: "draft" }] };
-    const used = { subject: "harness:desk", layers: [id], ignoredByLive: false };
+    const used = { subject: "harness:desk", layers: [id] };
     const live = { layer: { id, state: "live" } };
     for (const answer of [list, used, live]) request.mockResolvedValueOnce(Response.json(answer));
     await main(["memory", "layers", "--project", "demo"]);
@@ -755,7 +755,7 @@ describe("memory layer access", () => {
     { action: "attach", before: [], after: [id] },
     { action: "detach", before: ["msp_a", id, "msp_b"], after: ["msp_a", "msp_b"] },
   ])("$action keeps the agent's other layers in order ($before)", async ({ action, before, after }) => {
-    const answer = { subject: "harness:desk", layers: after, ignoredByLive: false };
+    const answer = { subject: "harness:desk", layers: after };
     request.mockResolvedValueOnce(Response.json({ ...answer, layers: before })).mockResolvedValueOnce(Response.json(answer))
       .mockResolvedValueOnce(Response.json({ layer: { id, state: "live" } }));
     const notice = vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -768,14 +768,14 @@ describe("memory layer access", () => {
   });
 
   test("attaching again changes nothing and says why chats still skip the layer", async () => {
-    const answer = { subject: "harness:desk", layers: [id], ignoredByLive: true };
+    const answer = { subject: "harness:desk", layers: [id] };
     request.mockResolvedValueOnce(Response.json(answer)).mockResolvedValueOnce(Response.json({ layer: { id, state: "draft" } }));
     const notice = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     await main(["memory", "layer", "attach", id, "--agent", "desk"]);
     expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET"]);
     expect(write).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(answer)}\n`);
     expect(notice.mock.calls.map(([line]) => line)).toEqual([
-      expect.stringContaining(`littledb memory layer publish ${id}`), expect.stringContaining("doesn't use memory layers yet"),
+      expect.stringContaining(`littledb memory layer publish ${id}`),
     ]);
   });
 

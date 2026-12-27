@@ -1,6 +1,5 @@
 import type { LanguageModel, ModelMessage, PrepareStepFunction, StepResult, ToolSet } from "ai";
 import { HarnessInputError } from "../errors.js";
-import type { HarnessSnapshotRegistry } from "../execution-snapshot.js";
 import type { AgentModelBinding } from "../sub-agents/definitions.js";
 import type { SharedAgentBudget } from "../sub-agents/meter.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
@@ -13,7 +12,6 @@ import type { HarnessTurnLimits, TurnLimiter } from "./turn-limits.js";
 
 export function turnStepControls(input: {
   enabled: boolean;
-  registry: Pick<HarnessSnapshotRegistry, "progressCheck" | "workflowStepLimit"> | undefined;
   progressCheck: HarnessProgressCheck | undefined;
   model: LanguageModel;
   models: ReadonlyMap<string, AgentModelBinding> | undefined;
@@ -26,13 +24,10 @@ export function turnStepControls(input: {
   trace: ResolvedHarnessTraceOptions;
   emit(event: HarnessEventInput<"harness.progress_check.completed">): Promise<void>;
 }) {
-  // A snapshot's installation is the sole authority for checks and its step policy.
-  const enabled = input.enabled && (!input.registry || input.registry.progressCheck !== undefined);
-  const options = !enabled ? undefined : input.registry ? input.registry.progressCheck
-    : progressCheckOptions(input.progressCheck, input.models);
+  const { enabled } = input;
+  const options = enabled ? progressCheckOptions(input.progressCheck, input.models) : undefined;
   const maxSteps = input.limits.maxSteps;
-  const authoredLimit = input.registry ? input.registry.workflowStepLimit : input.authoredWorkflowStepLimit;
-  const maxModelSteps = maxSteps ?? (options === undefined ? input.workflowStepLimit ?? 20 : authoredLimit);
+  const maxModelSteps = maxSteps ?? (options === undefined ? input.workflowStepLimit ?? 20 : input.authoredWorkflowStepLimit);
   const logicalLimit = maxSteps !== undefined && input.turnLimits?.accounting === "logical-turn";
   const logicalClosing = enabled && maxSteps !== undefined && maxSteps > 1 ? input.budget?.closingStepDue : undefined;
   const closingLimit = enabled && !logicalLimit ? maxModelSteps : undefined;

@@ -5,7 +5,7 @@ description: "Use when working with the little-harness package: createHarness, s
 
 # Little Harness
 
-This release: `@little-stack/harness@0.2.0-alpha.24`.
+This release: `@little-stack/harness@0.2.0-alpha.25`.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/harness/skills/little-harness/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-harness/`; the package copy is made when the package is packed.
 
@@ -39,7 +39,7 @@ Use `npm create @little-stack@alpha my-app -- --template node --yes --install --
 | Per-instance folder context (ships in `0.2.0-alpha.4`) | Node and compiled loaders accept `{ host, context }` and invoke `(host, context)` by reference. Context comes from the second parameter; host-only factories and Harness values keep working. Overloaded/generic exports should declare `HarnessDefinition<Context>` from `/compiled` (include `undefined` only when omission is supported); raw overloads use the last signature. Dynamic names/untyped modules need app validation; no runtime schema is added. Context stays trusted and isolate-local, never automatically a prompt, tool argument, trace/file or Bash env. Build contextual tools/callbacks inline; discovered exports remain values/promises. |
 | Runtime command correlation and null endpoint (ships in `0.2.0-alpha.3`) | Runtime command lifecycle, tiered denial and escalation/unavailability carry `executionId` plus `toolCallId`; scope joins by session/turn/executionId, never command text; tiers forward the outer attempt ID through a private one-use token. Tier tool wrappers preserve all execute-option keys including symbols: unchanged options, spread and Object.assign work; named-field reconstruction/serialization loses the context. Public execute options cannot choose an ID; consumed tokens cannot reuse one. Resume re-execution creates a new attempt; provider toolCallId links logical retries. Direct callers retain runtime_bash for nested tool replay, with fresh execution IDs. Runtime command lifecycle events are metadata-only traces, not durable session-log records. Old traces may omit IDs. Exact synthetic `/dev/null` reads EOF and discards writes/appends; cp/mv involving synthetic `/`, `/dev` or `/dev/null` are refused before mutation, including null-source copies. Use `: > /session/file` to create/truncate a managed file. Explicit mounts retain their own policy. Other device paths and structural replacements remain forbidden; null is not a regular file, mkdir /dev requires -p. Applies to every just-bash host. Not full POSIX device support. Requires just-bash>=3.0.3 for correct `>/dev/null 2>&1` descriptor order; the 3.0.1 regression and both redirect orders are tested in Node/native workerd. IDs add no output/raw-metadata export or arbitrary-argument-redaction guarantee. |
 | Chat/UI streaming | `streamHarness({ harness, messages, session })`. The `demos/workerd-chats` messages endpoint opts in with `Accept: text/event-stream` or `?stream=1` (JSON default); its app-owned drain waits for `finished`, records completed/parked history and saves files before forwarding `finish`. A parked finish merges `messageMetadata: { status: "parked", requests }`; in `useChat`, read `metadata.requests[n].requestId` and send it with an answer to `/answers`. Completed finishes stay unchanged. Client disconnect does not cancel the turn or release its queue slot. `useChat` + `DefaultChatTransport` sends only the last message's text because the demo owns history. |
-| Resolve a chat attachment at the model call | Pass a file part with a `littledb-file:<sha256>` URL and a host-scoped `downloadFile` callback to `streamHarness` or `generateHarness`. Resolve by the authenticated user and chat. The model receives the bytes, the request trace keeps the reference, and summaries see a media-type note. URL-only parts do not enter `chat.stageMessage`. Execution snapshots refuse these parts and the per-turn callback. |
+| Resolve a chat attachment at the model call | Pass a file part with a `littledb-file:<sha256>` URL and a host-scoped `downloadFile` callback to `streamHarness` or `generateHarness`. Resolve by the authenticated user and chat. The model receives the bytes, the request trace keeps the reference, and summaries see a media-type note. URL-only parts do not enter `chat.stageMessage`. |
 | One-shot jobs | `generateHarness({ harness, type, input, session })` |
 | One plain-text request | `generateHarness({ harness, prompt: "Pre-approve APP-1001.", session })` (or `streamHarness`); not with `messages`, `type` or `input` |
 | Typed job modes | `inputType({ description, inputSchema?, output?, toMessages? })` |
@@ -84,7 +84,6 @@ Use `npm create @little-stack@alpha my-app -- --template node --yes --install --
 | Layers attached in LittleDB | On the server, call `db.memory.attached({ subject, session, keys })` with the authorized values and mount the returned `memory` options for one turn. Each layer has its own guide, listing order and write permission. An outage yields no attached layers. |
 | LittleDB guardrails and autonomy (LittleDB account required) | Set in LittleDB, not in code: `policy.autonomy.mode` (`review`/`guarded`/`auto`) decides what the improvement loop ships without a person; guardrails (UI, `/v1/guardrails`, or the LittleDB agent) are rules in words with exact checks (protected text/fields, behavior rules over tool calls) that a change must keep. The loop never changes tool code, so enforce money thresholds in the tool (`harnessToolContext(options).ask` above the limit) and add a guardrail so no version works against it. Docs: `littledb/guardrails.mdx` |
 | Users' feedback to LittleDB (LittleDB account required) | Stored as scores with source `user`; reviews, trials and rollback weigh it (`policy.feedback.gate`: `off`/`harm`/`require`). Reactions and outcomes: `sinks: [db.outcomeSink({ tracer, feedbackName? })]` (success/failure = thumbs up/down, partial = rating 3/5, a 0..1 `score` = rating, `detail` = comment, `reporter` = userId, `reportKey` = stable id, `revision` = the caller's order under the key (LittleDB keeps the highest; a late older one, or one without a revision once the id has one, is `stale` and the sink answers `{ ok: true, stale: true }`; a different report at the revision applied is a 409), `retracted` withdraws unless the person since reacted the other way (with a revision, the store decides); never throws). Backend: `db.feedback({ traceId \| sessionId, thumbs?, rating?: { value, scale? }, comment?, survey?, answers?, userId, id: feedbackId(userId, messageId) })` (needs a target and something said; throws), `db.retractFeedback(id)`. Browser: mount `db.feedbackHandler({ authorize: (req) => ({ userId }) \| null, resolveTrace? })` (Fetch handler, `POST`/`DELETE`; forces `userId`, scopes ids per user, 16 KiB limit, JSON only; the key never reaches the browser). A turn's trace: `tracer.traceIdFor(sessionId)` right after it, or `tracer.traceIdForTurn(sessionId, event.turnId)`. Key scope `feedback` (or `ingest`). Keep `userId` pseudonymous; comments reach the reviewer as untrusted data. Docs: `build-agents/user-feedback.mdx` |
-| Installed application flow | `codeFlow: { admission, input }` on generate or stream. Use `runPinnedCodeFlow` for a standalone one-shot run. See `docs/code-flow.md`. |
 
 ## Generic Harness Pattern
 
@@ -167,7 +166,6 @@ Two optional hooks put agent-defined workflows under the host's control. `dynami
 ## Implementation Notes
 
 - `createHarness` requires `host`; `model` may be omitted when the call or `turnOptions` supplies one. Without any model the turn fails before a provider call.
-- Reviewer code versions use `harnessFormat: 3`. A pinned tool or single-export flow can use `io.agents` through an owner-installed broker. Name permitted agents in `spawns`, opt in to inline calls with `spawnsInline`, and keep agent tools inside the entry's `calls`. Shapers and fillers have no spawn authority. Signed format 2 snapshots keep their original readers and pins.
 - LittleDB's `managedHarness({ resolveModel })` can supply a `provider/model` descriptor and payer (`key` or `credits`); named `models` slots take precedence. A parked turn pins its version, content and actual model decision. Fresh clients and repeated parks restore the same descriptor through `resolveModel` without resolving latest; retain that resolver on restart. A malformed model pin, removed required resolver, or legacy prompt-only pin with no model decision fails closed. Legacy named-slot pins still work; a new explicit code/slot decision is not replaced when a resolver is later added. A missing provider key must fail rather than switch to credits. The hook's `metadata` reports the version; its `pin` is the opaque durable decision used to continue it.
 - `generateHarness()` resolves to `HarnessTurnResult`, a union on `status`: `completed` or `parked` (a tool
   parked the turn). Narrow with `status === "completed"` before reading `text`, `output`, `persistence` or
@@ -260,7 +258,6 @@ Two optional hooks put agent-defined workflows under the host's control. `dynami
 - Tiered shell check-ins require per-command cancellation in every configured tier. The default in-process tier supports it. A custom tier can declare `{ factory, supportsCommandAbort: true }` when it observes the supplied abort signal for queued and running commands. Bare factories default to synchronous execution. Hosts without a resume consumer can set `PreparedTurn.taskControlMode` to `"in-turn"` for turn-local check, cancel and wait tools.
 - Shell limits: set `runtime.executionLimits` on Harness to use just-bash interpreter budgets. Set `virtualHost({ maxTotalBytes })` for the default filesystem retained-byte quota per session. Custom filesystems supply their own quota.
 - Workspace file tools: explicitly add `createWorkspaceFileTools({ fs, workingDir })` from `@little-stack/harness/sandbox` to the tool set beside `bash`. Pass bash's scoped `IFileSystem` and initial working directory. `read({ path, startLine?, endLine? })` reads inclusive 1-based UTF-8 line ranges, `write({ path, content })` creates or replaces text in an existing directory, and `edit({ path, oldText, newText })` replaces one exact match or fails. Mount permissions and ordinary tool approval apply.
-- Use `createSubprocessCodeRunner()` from `@little-stack/harness/sandbox` for local compiled ESM with per-invocation broker access, checkpointed CPU, a guest heap ceiling, canonical JSON byte limits and a parent deadline. `createInProcessCodeRunnerForTests()` takes trusted fixtures and provides no isolation or CPU/memory enforcement. Guide: `code-runner.md` in the packaged docs.
 - Disposal errors of any sandbox are reported as `harness.runtime.dispose.failed` (never thrown; `doctor` counts it as a failure).
 - Harness ports break in 0.2.0: a sandbox factory (`HarnessSandboxFactory`, e.g. the one `justBashSandbox()` returns) takes `CreateSandboxOptions` with `{ workspace }` (a `HarnessWorkspaceSpec`), not `{ session }`; `toolContext` is required when `tools` are passed to a sandbox factory; `HarnessSession` gained `setStatus`, `markMessageStaged`, and read-only-persistent-dir accessors; `HarnessHost.kind` is a `string`.
 - Workflows as tools: `createHarness({ workflows })` takes `HarnessWorkflow` objects. A `defineWorkflow` result must be wrapped: `asHarnessWorkflow(workflow, { definitionIdentity })` from `@little-stack/workflow` (`definitionIdentity` required: stable string or `{ notApplicable: true }`); `loadWorkflow(folder)` results already are HarnessWorkflows. Tool name = id segments joined by `_` (`billing.refund` → `billing_refund`). The model receives `{ status, runId, outputSummary?, outputPath? }` (failures add `causeCode`, `message`), with `outputSummary` capped at 4096 chars — never the typed output. `workflowBudgets.maxConcurrentWorkflowRuns` (10) / `maxQueuedWorkflowRuns` (100) bound inline fan-out per session (FIFO; overflow → `causeCode: "max_queued_workflow_runs"`). Agent folders discover `workflows/*.ts` default exports (must be HarnessWorkflows) via `loadHarness`.
@@ -378,49 +375,10 @@ and tool invocation hooks. `model.called` is pre-provider: staged input stays cl
 until durable response proof; never infer unread. End updates must compare the concrete run ID.
 Reference: `packages/little-harness/docs/contracts/dispatch-delivery.md`.
 
-## Immutable snapshots (private source draft)
-
-Use `createHarnessSnapshotRegistry` with actual installed tools/canonical validators,
-fixed hook handlers, owner rules/ceilings and code digests. `executionRegistry` installs
-it on `createHarness`; `executionSnapshot` selects immutable per-turn JSON data.
-Read `packages/little-harness/docs/execution-snapshots.md` before using it. The current
-qualified route requires a concrete model, inline files and `bash:false`. A managed
-owner registry can also install individually pinned read-only MCP operations over its
-gateway, read-only attached memory, and `humanInput:{tool:false}` for named installed
-tools. Use `registry.capabilityPins` and an `authorize(context, uses)` that answers every
-listed use on one fresh read, never from a cache. Keep generic MCP,
-writable memory, model-facing human input and implicit task controls refused.
-Continuations check their original live authority and authorized memory revisions.
-With `triggers: true` and a prepared session store, format 1, 2 and 3 model turns
-also offer the four host trigger tools. Reviewer code cannot call them through
-`io.callTool`. Set `triggerMode: "test"` on shadow hosts to refuse trigger writes.
-Format 2 code tools use `admitCode`, `codeSnapshot`, a host-installed
-`CodeToolInstallation` and a qualified `CodeRunner`. Use `registry.capabilityPins`
-when the registry installs managed capabilities. `calls` narrows the live host
-grant, including enabled MCP and memory reads, and `hides` removes optional raw
-tools from the model catalog. Named installed tools can `ask` on direct model
-calls. Check current installation and operation authority on each invocation.
-Saved pins carry identity. Grants come from the host. Do not add ad hoc call-level loop
-or tool overrides: use admitted tool choices and registered bounded hook profiles.
-
-For format 3 host integration, use the invocation store and the installed
-authority's settlement lookup described in
-`packages/little-harness/docs/execution-snapshots.md`. Reopen with the same
-invocation identity and pre-module inputs. A pending child requires a matching
-terminal receipt before the parent can continue. For reviewer code, `Date.now()`,
-`new Date()` and `Date()` read a frozen invocation clock. Use it for timestamps.
-An elapsed-time polling loop will exhaust the guest's CPU or wall budget.
-
-For format 2 read-only code hooks, see
-`packages/little-harness/docs/reviewer-code-hooks.md`. Bind
-`createHarnessCodeHooks` to the owner registry and use a qualified `CodeRunner`.
-`afterToolResult` gets a projected tool result. `beforeReply` selects a declared
-output or owner-approved chat. Read `declaredOutput` on completed generate or
-stream results and handle `data-declared-output` for a stream presentation.
+## Progress checks and turn limits
 
 - Inline `progressCheck: true` starts a check at step 30. Use `{ firstAtStep, agent: { instructions, model, effort } }` or a turn override to customize it. Custom instructions change how the checker judges progress and keep the fixed JSON decision contract. The checker reads the task, step-labeled inbox updates, and earlier chat from a read-only run copy through virtual bash. A steer adds a labeled note. A stop requests a closing reply with tool calls disabled and returns `stopReason: "progress-check"`. Checks run in the background except on logical turns with `maxCostUsd`. Under run accounting, known checker spend counts toward the cap.
 - A cost-capped logical turn waits for its checker. Each call requires `subAgentMaxCostUsd` and a ledger supporting `agents.boundedChecks`. The bound may use at most half the remaining allowance. The ledger holds it until priced or attested free. Unknown spend retains the bound across restart. Unknown or above-bound costs disable later checks. A failed check leaves the worker running under existing limits.
-- For installed snapshots, set `progressCheck` only in `createHarnessSnapshotRegistry` with `stepPolicy: "explicit"`. Inherit the worker model or pass a concrete handle. The registry pins the resolved checker and enables a closing reply at the installed step ceiling. Omit the option or set it to `false` to preserve existing pins and behavior.
 - For generate and stream, an inline per-run or workflow cap of at least 2 reserves the last model step for a closing reply and returns `stopReason: "step-limit"`. An inline logical turn with a cap of at least 2 prepares the closing reply when the ledger shows exactly one provider attempt left. Caller `stopWhen` can report `"stop-condition"`. Natural completion omits the field. Cost, deadline, and logical-turn admission errors retain their limit reasons.
 - Trace `previewTruncated` concerns only the preview string; `truncated` concerns full-content spill (check `unavailableReason` for unavailable storage). Older refs may omit the new flag.
 - Synthetic `/dev/zero` and `/dev/urandom` return finite 64 KiB buffers per read, not host-device or infinite-stream access.

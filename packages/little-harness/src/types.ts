@@ -475,10 +475,6 @@ export type HarnessAgentOptions = {
   progressCheck?: import("./execution/progress-check-options.js").HarnessProgressCheck;
   /** A concrete model handle for local context summaries. */
   contextSummaryModel?: LanguageModel;
-  /** Immutable, admitted per-turn content. Requires an owner-installed executionRegistry. */
-  executionSnapshot?: import("./execution-snapshot.js").HarnessExecutionSnapshot | import("./execution-snapshot.js").CodeToolSnapshot;
-  /** Host-admitted format 2 flow for this inline turn. */
-  codeFlow?: import("./code-flow/types.js").CodeFlowTurn;
   model?: LanguageModel;
   /** Requested reasoning level. Explicit default clears an inherited setting. */
   reasoning?: HarnessReasoning | undefined;
@@ -653,10 +649,6 @@ export type ResolvedHarnessMemoryConfig = {
 };
 
 export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = unknown> = {
-  /** Installed tools, canonical validators, fixed hook code and owner capability envelope. */
-  executionRegistry?: import("./execution-snapshot.js").HarnessSnapshotRegistry;
-  /** Owner-installed format 2 result shapers and reply filler, bound to executionRegistry. */
-  codeHooks?: import("./reviewer-code-hooks.js").HarnessCodeHooks;
   host: HarnessHost<TExtraBody>;
   /**
    * The model every turn runs unless `turnOptions` or the call names another. Optional: where
@@ -816,8 +808,6 @@ export type HarnessOrchestrationServices = {
 export type HarnessHost<TExtraBody = unknown> = {
   /** Adapter identifier ("local", "in-memory", "remote", …) — informational, never branched on. */
   kind: string;
-  /** Trusted per-run soft step limit for verified explicit snapshots and legacy Format 1 streams. */
-  snapshotSettingsStepLimit?: number;
   contextCompaction?: import("./context-policy/types.js").ContextCompactionHost;
   sessions: HarnessSessionManager<TExtraBody>;
   durable?: HarnessOrchestrationServices;

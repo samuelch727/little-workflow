@@ -125,6 +125,8 @@ export default createHarness<{}, Context>({
 });
 ```
 
+When the content has a `system` and your code sets no prompt, the agent runs with that `system`, and you can leave `turnOptions` out.
+
 Production can run approved content from LittleDB; preview branches run their own bootstrap.
 The schema bounds that content. Your tools and skills stay in your code.
 See [managed Harness content](/docs/littledb/harness#let-littledb-manage-the-prompt) and [Guardrails](/docs/littledb/guardrails) for the improvement model.

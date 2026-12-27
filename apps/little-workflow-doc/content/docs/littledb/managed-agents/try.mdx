@@ -92,7 +92,7 @@ code v4 · prompt v5 · example-model · 3.2 s · 2,008 tokens · $0.0012 · Tra
 | `code v4` | The [version](/docs/littledb/managed-agents/versions) that ran |
 | `prompt v5` | The managed prompt LittleDB served, on production only |
 | Model, time, and tokens | What the turn used. The cost appears when it is known |
-| **Trace** | That turn's trace, with every step and tool call |
+| **Trace** | That turn's trace, with every step and tool call. A tool call also names the web requests that failed in it, even when its code hides the error |
 
 An error names its cause. A refused user, for example, shows the agent's own message.
 

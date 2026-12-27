@@ -1,5 +1,5 @@
 import { generateText, tool, type ToolSet } from "ai";
-import { json } from "../harness-contract-v1/harness.js";
+import { json } from "../json-value.js";
 import { isStoredToolContent, toolContentLines } from "../tool-content.js";
 import type { AgentRunner, AgentRunnerIO, ResolvedAgentRun } from "./contract.js";
 import { validateOutput } from "./definitions.js";

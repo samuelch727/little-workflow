@@ -1,10 +1,6 @@
 import { parsedOutputContext, turnShapeContext } from "./turn-shape.js";
 import { attachmentDownload } from "../runtime/attachments.js";
 import { agentToolStartId, createAgentTurn } from "../sub-agents/turn.js";
-import type { CodeFlowTurn, CodeFlowValue } from "../code-flow/types.js";
-import { assertCodeFlowTurnSupported, codeFlowTurnPersistence, runTurnCodeFlow } from "../code-flow/turn.js";
-import { HarnessCodeHookError } from "../reviewer-code-hooks.js";
-import { latestCodeHookUserText } from "./code-hook-delivery.js";
 import { contextInputRequest, recordContextInputUsage } from "../context-policy/calibration.js";
 import {
   contextSourceHash, joinContextPreparation, prepareContextView, validateContextPolicy,
@@ -14,9 +10,9 @@ import type { ContextPolicy, ContextPreparationResult, ContextSourceGeneration, 
 import { contextOverflowRecovery } from "../context-policy/overflow.js";
 import { contextLanguageModel, contextPreparationRebuilder, contextPrepareStep, firstContextStep, resolveContextRuntime } from "../context-policy/prepare.js";
 import { listTerminalArtifacts } from "./artifact-list-outcome.js";
-import { appendStopCondition, modelStepBudget, snapshotSettingsStepStop, STEP_LIMIT_CLOSING_NOTE } from "./model-step-budget.js";
+import { appendStopCondition, modelStepBudget, STEP_LIMIT_CLOSING_NOTE } from "./model-step-budget.js";
 import { turnStepControls } from "./turn-step-controls.js";
-import { snapshotToolBudgetStop, turnToolBudget, turnToolCalls } from "./tool-budget.js";
+import { turnToolBudget, turnToolCalls } from "./tool-budget.js";
 import {
   generateText,
   type StopCondition,
@@ -111,7 +107,6 @@ import { stepToolEmitter, toolCallEventData } from "./tool-events.js";
 import { uncachedInstructions, withPromptCaching } from "./prompt-caching.js";
 import { withTurnMessages } from "./turn-messages.js";
 import { withTurnOptions } from "./turn-options.js";
-import { assertSnapshotCatalog, bindSnapshotEvents, guardSnapshotInvocation, snapshotConfig, snapshotState, snapshotToolChecks, startCodeSnapshotRun } from "./snapshot-turn.js";
 import type { HarnessInbox } from "./inbox.js";
 import { logicalTurnBudget, modelInvocationGuard } from "./logical-turn-budget.js";
 import { createTurnLimiter, HarnessTurnLimitError, turnLimitCause } from "./turn-limits.js";
@@ -289,12 +284,6 @@ type ToolReplayState = {
   journaled?: true;
 };
 
-export function generateHarness<TInput = unknown, TExtraBody = unknown>(
-  turnOptions: GenerateHarnessOptions<TInput, TExtraBody, CodeFlowValue> & { codeFlow: CodeFlowTurn },
-): Promise<HarnessTurnResult<CodeFlowValue>>;
-export function generateHarness<TOutput = string, TInput = unknown, TExtraBody = unknown>(
-  turnOptions: GenerateHarnessOptions<TInput, TExtraBody, TOutput>,
-): Promise<HarnessTurnResult<TOutput>>;
 export async function generateHarness<
   TOutput = string,
   TInput = unknown,
@@ -367,7 +356,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
   if (contextOnly && !(hooked.contextPolicy ?? hooked.harness.config.contextPolicy)) {
     return preparationSkipped("policy_off");
   }
-  if (contextOnly && (hooked.codeFlow || snapshotState(hooked)?.runFlow)) return preparationSkipped("no_model_request");
   // Only real turns open turn limits and the logical turn budget.
   const limits = createTurnLimiter(
     contextOnly ? undefined : hooked.turnLimits ?? hooked.harness.config.turnLimits,
@@ -376,21 +364,13 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
   );
   const options = limits.signal === undefined ? hooked : { ...hooked, abortSignal: limits.signal };
   const baseConfig = resolveTurnConfig(options.harness.config, options);
-  const snapshot = snapshotState(options);
   // A provider failure can echo data from its request. Keep it out of attachment turn errors.
   let attachmentRead = false;
   // Where the turn keeps its tools' files, once its host prepared it.
   let turnToolFiles: ToolFileView | undefined;
   const downloadFile = contextOnly ? undefined : attachmentDownload(
-    options.messages, options.downloadFile, snapshot !== undefined, options.codeFlow !== undefined,
-    () => { attachmentRead = true; },
-    snapshot !== undefined || options.codeFlow !== undefined ? undefined : () => turnToolFiles,
+    options.messages, options.downloadFile, () => { attachmentRead = true; }, () => turnToolFiles,
   );
-  if (options.codeFlow) assertCodeFlowTurnSupported(options, baseConfig);
-  if (snapshot?.runFlow && (options.codeFlow || options.output || options.inbox || ("connector" in options && options.connector !== undefined)))
-    throw new HarnessInputError("Format 3 flows require the pinned code reply route.");
-  const codeHooks = snapshot?.codeHooks;
-  const protectedCode = codeHooks?.protectsContent ? codeHooks : undefined;
   const reasoning = turnReasoning(called.reasoning, options.reasoning ?? baseConfig.reasoning);
   const turnId = saved?.turn.turnId ?? (typeof mode === "object" ? mode.lockedTurnId : createTurnId());
   const runId = saved?.start.runId ?? options.runId ?? createEventId();
@@ -448,12 +428,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           ...(options.turnMetadata === undefined ? {} : { metadata: options.turnMetadata }),
         });
         limits.start();
-        startCodeSnapshotRun(options, limits.deadlineAtMs(), priorModelEvents.length > 0, { turnId, runId });
-        if (protectedCode || codeHooks?.hostPhase) codeHooks?.start({
-          signal: options.abortSignal,
-          deadlineAtMs: limits.deadlineAtMs() ?? Infinity,
-          latestUserText: () => latestCodeHookUserText(options.messages),
-        });
         await setSessionState(session, "running");
       }
       const memoryDiagnostics: HarnessEventInput[] = [];
@@ -471,25 +445,19 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         extraBody: options.extraBody,
       });
       turnToolFiles = {
-        // An execution snapshot or a code flow keeps no tool files: its model gets the fixed line.
-        store: snapshot === undefined && options.codeFlow === undefined ? prepared.toolFiles : undefined,
+        store: prepared.toolFiles,
         accepts: toolFileAccepts({ host: prepared.toolFileInput, option: config.toolFileInput, model: config.model }),
       };
       options.abortSignal?.throwIfAborted();
       const orchestration = prepared.orchestration ?? config.host.durable;
-      const checkInvocation = async (preparing: boolean) => {
+      const beforeInvocation = async () => {
         records.throwIfFailed();
         options.abortSignal?.throwIfAborted();
         await options.beforeInvocation?.();
-        await guardSnapshotInvocation(options, preparing);
         records.throwIfFailed();
         options.abortSignal?.throwIfAborted();
       };
-      const beforeInvocation = () => checkInvocation(false);
-      const beforePrepare = snapshot?.boundaryAuthority ? () => checkInvocation(true) : undefined;
-      // Before the host adds its own tools to the installed ones.
-      const toolChecks = snapshotToolChecks(options);
-      const budget = contextOnly ? undefined : await logicalTurnBudget({ modelBilling: config.host.modelBilling?.bind(config.host), withModelAttempt: config.host.withModelAttempt?.bind(config.host), limits: options.turnLimits ?? config.turnLimits, services: orchestration, sessionId: session.id, runId, priorEvents, beforeInvocation, ...(beforePrepare ? { beforePrepare } : {}), resumed: resume !== undefined, interrupted: saved !== undefined, budgetRef: saved !== undefined ? saved.start.budgetRef : parkedId === undefined ? undefined : await parkedTurnBudgetRef({ services: orchestration, session, continuationId: parkedId }), ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
+      const budget = contextOnly ? undefined : await logicalTurnBudget({ modelBilling: config.host.modelBilling?.bind(config.host), withModelAttempt: config.host.withModelAttempt?.bind(config.host), limits: options.turnLimits ?? config.turnLimits, services: orchestration, sessionId: session.id, runId, priorEvents, beforeInvocation, resumed: resume !== undefined, interrupted: saved !== undefined, budgetRef: saved !== undefined ? saved.start.budgetRef : parkedId === undefined ? undefined : await parkedTurnBudgetRef({ services: orchestration, session, continuationId: parkedId }), ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
 
       const traceOptions = resolveTraceOptions(config.trace, options.trace);
       const warnings: HarnessWarning[] = [];
@@ -509,8 +477,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       emitTurnEventForDispose = emitTurnEvent;
       const commitTerminalPersistence = async () => {
         try {
-          return await (snapshot?.capabilities?.commitAttachedMemory?.()
-            ?? prepared!.commitPersistentDirs({ emit: emitTurnEvent }));
+          return await prepared!.commitPersistentDirs({ emit: emitTurnEvent });
         } catch (cause) {
           throw new HarnessTerminalStageError("persistence", { cause });
         }
@@ -560,14 +527,14 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
               session,
               continuationId: parkedId,
             });
-      const shapeContext = snapshot?.runFlow || options.codeFlow ? undefined : turnShapeContext(
+      const shapeContext = turnShapeContext(
         config.inputTypes,
         resumed?.type ?? (options.messages === undefined ? options.type : undefined),
         options.output,
       );
-      const parsed = (output: unknown, text: string) => shapeContext === undefined || protectedCode
+      const parsed = (output: unknown, text: string) => shapeContext === undefined
         ? undefined : parsedOutputContext(output, text, traceOptions);
-      const startedMetadata = protectedCode ? undefined : triggerMetadata(options.trigger, options.triggerRun);
+      const startedMetadata = triggerMetadata(options.trigger, options.triggerRun);
       const agentParentEventId = saved?.start.parentEventId ?? createEventId();
       await emitTurnEvent(saved !== undefined ? turnContinuedEvent(saved) : {
         type: "harness.session.started",
@@ -578,33 +545,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       }, shapeContext);
       for (const diagnostic of memoryDiagnostics) {
         await emitTurnEvent(diagnostic);
-      }
-      if (snapshot?.runFlow || options.codeFlow) {
-        if (snapshot?.runFlow) {
-          await (beforePrepare ?? beforeInvocation)();
-          if (snapshot.capabilities && (!snapshot.boundaryAuthority || snapshot.capabilities.hasMemory))
-            await snapshot.capabilities.mountMemory(turnId, emitTurnEvent);
-        }
-        const beforeDelivery = async () => {
-          await emitSessionCompleted();
-          await setIdle();
-        };
-        const reply = snapshot?.runFlow
-          ? await snapshot.runFlow({ turnId, runId }, options.input === undefined ? latestCodeHookUserText(options.messages) ?? null : options.input,
-            options.abortSignal, beforeDelivery, turnToolBudget(config.workflowBudgets, warnings))
-          : await runTurnCodeFlow(options.codeFlow!, {
-            runId, caller: { sessionId: session.id, turnId }, signal: options.abortSignal,
-            beforeUse: beforeInvocation, beforeDelivery, emit: emitTurnEvent,
-          });
-        return {
-          status: "completed", text: reply.text, output: reply.output as TOutput, session,
-          artifacts: [], trace: prepared.trace, persistence: codeFlowTurnPersistence,
-          commitManual: async () => codeFlowTurnPersistence, warnings,
-        };
-      }
-      if (snapshot?.capabilities && (!snapshot.boundaryAuthority || snapshot.capabilities.hasMemory)) {
-        await (beforePrepare ?? beforeInvocation)();
-        await snapshot.capabilities.mountMemory(turnId, emitTurnEvent, saved?.folders);
       }
       await prepared.loadPersistentDirs({ emit: emitTurnEvent, changes: saved?.folders });
 
@@ -647,7 +587,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         }
       }
 
-      const triggers = await prepareTurnTriggers(config.triggers, prepared, options.toolGate, snapshot);
+      const triggers = prepareTurnTriggers(config.triggers, prepared, options.toolGate);
       const { stop, ...paramsContext } = turnParams({
         sessionId: session.id, turnId, extraBody: options.extraBody, supplier: options.refreshParams,
         abortSignal: options.abortSignal, beforeInvocation,
@@ -656,9 +596,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       stopParamsRefresh = stop;
       const assembled = await assembleTurnTools({
         config,
-        authorizeHumanInput: snapshot === undefined || config.humanInput === undefined
-          ? undefined
-          : snapshot.capabilities?.humanInput ?? beforeInvocation,
         baseTools: modelTools,
         guardStepTools: options.toolGate !== undefined,
         triggerTools: triggers.tools,
@@ -677,10 +614,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         onMcpWarning: (warning) => { warnings.push(warning); },
       });
       resolvedMcp = assembled.mcp;
-      assertSnapshotCatalog(snapshot, assembled.turnTools);
-      await bindSnapshotEvents(options, emitTurnEvent, saved !== undefined);
-      const resolvedSkills = snapshot ? snapshot.registry.skills(snapshot.snapshot) : assembled.resolvedSkills;
-      const turnTools = assembled.turnTools;
+      const { resolvedSkills, turnTools } = assembled;
       const turnToolGate = options.toolGate === undefined
         ? undefined
         : createTurnToolGate(options.toolGate, turnToolOrigins(assembled, modelTools));
@@ -695,7 +629,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           return preparationSkipped("attachments_need_staging");
         }
       }
-      const staging = !protectedCode && options.messages && resumed === undefined
+      const staging = options.messages && resumed === undefined
         ? await stageChatMessages(
             stageOptions(options.messages, session, agentFiles, emitTurnEvent, config, options),
           )
@@ -711,39 +645,28 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
             persistentDirIndex: prepared.persistentDirIndex?.bind(prepared),
             stagingNotices: staging.notices,
             stripStagedFileParts: staging.stripStagedFileParts,
-            resolvedSkills: snapshot ? [] : resolvedSkills,
+            resolvedSkills,
             toolFiles: turnToolFiles,
             ...messageInputOptions(options),
           });
-      // A resumed attached-memory turn renders memory again from its fresh checkout.
-      const parkedSystem = built.system;
-      if (snapshot?.capabilities && (resumed === undefined || snapshot.registry.hasAttachedMemory) && snapshot.capabilities.hasMemory) {
-        const memory = await snapshot.capabilities.renderMemory();
-        // The index is about to be saved and traced, and loading it took a while.
-        await beforeInvocation();
-        if (memory.text) built.system = [built.system, memory.text].filter(Boolean).join("\n\n");
-        warnings.push(...memory.warnings);
-      }
       warnings.push(...built.warnings);
       if (saved === undefined) await emitMountedFiles(prepared.files, emitTurnEvent, { persistentDirs: config.persistentDirs });
-      if (!protectedCode) {
-        recorder = await recording?.begin({
-          prepared, persistentDirs: config.persistentDirs, snapshot,
-          start: {
-            runId, parentEventId: agentParentEventId,
-            system: snapshot?.registry.hasAttachedMemory ? parkedSystem : built.system,
-            messages: built.messages,
-            type: resumed?.type ?? options.type,
-            pin: options.turnPin,
-            metadata: options.turnMetadata,
-            budgetRef: budget?.ref,
-            agentPins: resumed?.agentPins,
-            continuationId: parkedId,
-          },
-          pinOf: toolCallId => agentTurn?.pins([toolCallId])[0],
-          onFailure: error => records.fail({ laterStep: false, error }),
-        });
-      }
+      recorder = await recording?.begin({
+        prepared, persistentDirs: config.persistentDirs,
+        start: {
+          runId, parentEventId: agentParentEventId,
+          system: built.system,
+          messages: built.messages,
+          type: resumed?.type ?? options.type,
+          pin: options.turnPin,
+          metadata: options.turnMetadata,
+          budgetRef: budget?.ref,
+          agentPins: resumed?.agentPins,
+          continuationId: parkedId,
+        },
+        pinOf: toolCallId => agentTurn?.pins([toolCallId])[0],
+        onFailure: error => records.fail({ laterStep: false, error }),
+      });
 
       const toolFiles = createEventedFileWriter(prepared.files, emitTurnEvent, {
         defaultSource: "tool",
@@ -765,7 +688,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         toolFileView: turnToolFiles,
       };
       const controls = stepControls = turnStepControls({
-        enabled: !contextOnly, registry: snapshot?.registry,
+        enabled: !contextOnly,
         progressCheck: options.progressCheck ?? config.progressCheck, model: config.model, models: config.models,
         limits, turnLimits: options.turnLimits ?? config.turnLimits, budget,
         workflowStepLimit: config.workflowBudgets.maxModelSteps, authoredWorkflowStepLimit: config.authoredWorkflowStepLimit,
@@ -773,7 +696,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       });
       const { closing } = controls;
       toolContext.beforeInvocation = controls.beforeToolInvocation;
-      if (prepared.emitTriggerEvent && !protectedCode && !triggers.testOnly) {
+      if (prepared.emitTriggerEvent && !triggers.testOnly) {
         const emit = prepared.emitTriggerEvent;
         toolContext.emitTriggerEvent = async (name, data, occurrenceKey) => {
           await beforeInvocation();
@@ -794,9 +717,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         options.toolResultSpooling !== undefined
           ? options.toolResultSpooling
           : config.toolResultSpooling;
-      if (protectedCode) {
-        toolContext.toolResultSpooling = false;
-      } else if (toolResultSpooling !== undefined) {
+      if (toolResultSpooling !== undefined) {
         toolContext.toolResultSpooling = toolResultSpooling;
       }
       const runtimeToolContext: HarnessToolExecutionContext<TExtraBody> = {
@@ -816,7 +737,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       });
       turnRuntime = runtime;
       shellTasks = assembled.shellTasks;
-      agentTurn = snapshot !== undefined ? undefined : createAgentTurn({
+      agentTurn = createAgentTurn({
         config, model: config.model, tools: modelTools, activeTools: options.activeTools,
         budget, limits: options.turnLimits ?? config.turnLimits,
         journal: (prepared.orchestration ?? config.host.durable)?.agentJournal,
@@ -832,11 +753,9 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         modelToolPositions,
         records,
         toolReplayStates,
-        toolChecks?.disclose,
-        beforePrepare && (name => controls.beforeToolInvocation(toolChecks?.asksBeforeActing(name) ? beforePrepare : undefined)),
+        undefined,
         prepared.checkMemoryTool,
-        agentTurn?.invocation,
-        snapshot?.capabilities?.withMemoryToolInvocation,
+        agentTurn.invocation,
         recorder,
       );
       const toolCalls = turnToolCalls(toolContext);
@@ -844,11 +763,10 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
 
       const prepareAuthorStep = reasoning.capturePrepareStep(options.prepareStep);
       const prepareStep = runtimeAwarePrepareStep(
-        agentTurn?.trackPrepare(prepareAuthorStep) ?? prepareAuthorStep,
+        agentTurn.trackPrepare(prepareAuthorStep),
         built.system,
         runtime,
         options.activeTools,
-        snapshot !== undefined,
       );
       const modelAbortController = new AbortController();
       const modelAbortSignal = options.abortSignal === undefined
@@ -859,9 +777,9 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       });
       if (saved === undefined || recorder === undefined) await inbox.restore({ stepNumber: 0, at: built.messages.length });
       else inbox.takeOver(recorder.savedArrivals(), saved.asked(saved.answered) ? saved.answered : undefined);
-      const invocationGuard = budget ?? modelInvocationGuard({ beforeInvocation, ...(beforePrepare ? { beforePrepare } : {}),
-        requireConcrete: options.beforeInvocation !== undefined || snapshot !== undefined, ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
-      const system = !snapshot && prepareStep === undefined
+      const invocationGuard = budget ?? modelInvocationGuard({ beforeInvocation,
+        requireConcrete: options.beforeInvocation !== undefined, ...(options.abortSignal ? { signal: options.abortSignal } : {}) });
+      const system = prepareStep === undefined
         ? runtimeSystem(built.system, runtime, options.activeTools)
         : built.system;
       const contextPolicy = options.contextPolicy ?? config.contextPolicy;
@@ -962,20 +880,12 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         };
       }
       let softStopReason: "step-limit" | "stop-condition" | undefined;
-      const explicitSnapshot = snapshot?.registry.stepPolicy === "explicit";
-      const snapshotWorkflowSteps = explicitSnapshot ? snapshot.registry.workflowStepLimit : undefined;
-      const toolBudgetStop = explicitSnapshot ? snapshotToolBudgetStop(config.workflowBudgets.maxToolCallsPerTurn) : undefined;
-      const settingsStop = explicitSnapshot
-        ? snapshotSettingsStepStop(config.host.snapshotSettingsStepLimit, limits.maxSteps, snapshotWorkflowSteps) : undefined;
-      const stopWhen = appendStopCondition(
-        appendStopCondition(appendStopCondition(options.stopWhen, settingsStop?.stopWhen), toolBudgetStop?.stopWhen),
-        controls.stopWhen,
-      );
+      const stopWhen = appendStopCondition(options.stopWhen, controls.stopWhen);
       const turnStopWhen = stopWhenWithPark(
         stopWhen,
         limits.stopWhen,
         reason => { softStopReason = reason; },
-        explicitSnapshot ? snapshotWorkflowSteps : controls.maxModelSteps,
+        controls.maxModelSteps,
         (event) => assembled.mcpConnectRequested() || mcpConnectThisStep(turnTools, event.steps),
       );
       const turnModelHandle = recoverContext && guardedModel ? recoverContext(guardedModel) : invocationGuard.wrapModel(config.model);
@@ -996,7 +906,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           prepareStep: recorder?.prepareStep(reasoning.prepareStep(turnPrepareStep), {
             model: turnModelHandle, arrivals: inbox.arrivals, closing, toolCalls,
             interrupted: attempt => emitTurnEvent(interruptedModelEvent(attempt)),
-            beforeSavedAnswer: snapshot?.capabilities && beforeInvocation,
           }) ?? reasoning.prepareStep(turnPrepareStep),
           toolChoice: options.toolChoice,
           activeTools: options.activeTools,
@@ -1008,7 +917,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           const stepNumber = eventStepNumber(event);
           agentTurn?.trackStep(stepIdFor(stepNumber), event);
           currentModelStepNumber = stepNumber;
-          if (protectedCode) return;
           const model = eventModel(event, config.model);
           const eventSystemValue = eventSystem(event, system);
           const eventMessagesValue = eventMessages(event, built.messages);
@@ -1074,7 +982,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           onStepEnd: async (event) => {
             const stepNumber = eventStepNumber(event);
             records.throwIfFailed();
-            if (protectedCode) return;
             if (recorder?.hasEvents(stepNumber)) {
               controls.completed(event, true);
               return;
@@ -1154,7 +1061,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           // occurrence is not safe to expose as the original write's deduplication identity.
           const invocationId = replay.kind === "none" ? occurrenceId : originalOccurrence;
           toolReplayStates.set(event.toolCall.toolCallId, { replay, callId, occurrenceId, invocationId });
-          if (replay.kind !== "none" || protectedCode || recorder?.hasEvents(currentModelStepNumber ?? -1)) {
+          if (replay.kind !== "none" || recorder?.hasEvents(currentModelStepNumber ?? -1)) {
             return;
           }
           const eventData = await toolCallEventData(
@@ -1175,7 +1082,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
             const event = harnessToolExecutionEnd(toolEnd, currentModelStepNumber);
             // A call refused before it ran has no outcome to record. One that did run is
             // recorded even after another record failed, so a rerun does not repeat it.
-            if (protectedCode || !records.ran(event.toolCall.toolCallId) || recorder?.hasEvents(currentModelStepNumber ?? -1)) {
+            if (!records.ran(event.toolCall.toolCallId) || recorder?.hasEvents(currentModelStepNumber ?? -1)) {
               return;
             }
             const state = toolReplayStates.get(event.toolCall.toolCallId);
@@ -1191,7 +1098,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
               {
               ...toolEvent, caller: "model",
               mcp: mcpToolMetadata(turnTools, toolEvent.toolCall.toolName, toolEvent.toolCall.input),
-              gate: turnToolGate?.trace(event.toolCall.toolCallId) ?? triggers.trace(event.toolCall.toolName),
+              gate: turnToolGate?.trace(event.toolCall.toolCallId),
             },
               prepared!.files,
               traceOptions,
@@ -1213,7 +1120,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       // A step or cost limit stopped the model while it still wanted to call tools.
       const limited = limits.exceeded();
       if (limited !== undefined) throw limited;
-      if (!protectedCode) warnings.push(...providerWarnings(result.warnings));
+      warnings.push(...providerWarnings(result.warnings));
       const found = parkedResultFromSteps(result.steps);
       // Tools that waited in `ask` park the turn on their step's one continuation.
       const waiting = found === undefined || orchestration === undefined
@@ -1228,12 +1135,11 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           services: orchestration,
           session,
           continuationId: parked.continuationId,
-          system: snapshot?.registry.hasAttachedMemory ? parkedSystem : built.system,
+          system: built.system,
           // Every step's messages: `response.messages` holds only the last step's.
           messages: inbox.withArrived([...built.messages, ...result.responseMessages]),
           type: resumed?.type ?? options.type,
           pin: options.turnPin,
-          snapshotReceipts: snapshot?.capabilities?.receipts(),
           metadata: options.turnMetadata,
           agentPins: [...(agentTurn?.pins(waitingCalls) ?? []), ...(recorder?.savedPins(stepIdFor(result.steps.length - 1), waitingCalls) ?? [])],
           ...(budget === undefined ? {} : { budgetRef: budget.ref }),
@@ -1249,14 +1155,12 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       await shellTasks?.drain();
       const persistence = await commitTerminalPersistence();
       await reportTerminalPersistence(persistence);
-      const reply = protectedCode === undefined || parked !== undefined
-        ? undefined : await protectedCode.beforeReply(result.text || undefined);
 
       // The sandbox is disposed before the turn closes, so its usage event (what the turn
       // ran on and what that cost) lands inside the turn's trace.
       await disposeTurnRuntime(turnRuntime, emitTurnEvent);
       turnRuntime = undefined;
-      const parsedResult = parked === undefined && shapeContext !== undefined && !protectedCode && outputSpec !== undefined
+      const parsedResult = parked === undefined && shapeContext !== undefined && outputSpec !== undefined
         ? { output: result.output as TOutput } : undefined;
       await emitSessionCompleted(parsedResult === undefined ? undefined : parsed(parsedResult.output, result.text));
       await setIdle();
@@ -1272,21 +1176,15 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       }
 
       const artifacts = await listArtifacts();
-      await reply?.confirmDelivery();
-      const text = reply?.text ?? result.text;
+      const text = result.text;
       const output = parsedResult !== undefined ? parsedResult.output
         : outputSpec === undefined ? (text as TOutput) : (result.output as TOutput);
-      const snapshotSettingsStepLimit = settingsStop?.reached();
-      const snapshotToolCallLimit = toolBudgetStop?.exhausted();
       const stopReason = closing.reason() ?? softStopReason;
       return {
         status: "completed",
         ...(stopReason === undefined ? {} : { stopReason }),
-        ...(snapshotSettingsStepLimit === undefined ? {} : { snapshotSettingsStepLimit }),
-        ...(snapshotToolCallLimit === undefined ? {} : { snapshotToolCallLimit }),
         text,
         output,
-        ...(reply?.declaredOutput === undefined ? {} : { declaredOutput: reply.declaredOutput }),
         session,
         artifacts,
         trace: prepared.trace,
@@ -1301,11 +1199,9 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         throw caught;
       }
       const cause = turnLimitCause(caught);
-      const error = protectedCode && !(cause instanceof HarnessCodeHookError || cause instanceof HarnessTurnLimitError)
-        ? new HarnessCodeHookError({ surface: "beforeReply", path: "fail_closed", reason: "execution_failed" })
-        : attachmentRead && !(cause instanceof HarnessTurnLimitError)
-          ? new Error("The attachment model request failed.")
-          : cause;
+      const error = attachmentRead && !(cause instanceof HarnessTurnLimitError)
+        ? new Error("The attachment model request failed.")
+        : cause;
       turnFailed = true;
       await shellTasks?.drain({ cancel: true }).catch(() => {});
       // The sandbox first, for the same reason as on the success path: its usage event has to
@@ -1322,7 +1218,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
       if (prepared) {
         const traceOptions = resolveTraceOptions(options.harness.config.trace, options.trace);
         try {
-          if (lastStartedModelStep && !protectedCode) {
+          if (lastStartedModelStep) {
             await emitHarnessEvent(
               prepared,
               session,
@@ -1376,7 +1272,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
     } finally {
       await recording?.end();
       stopParamsRefresh?.();
-      snapshot?.capabilities?.releaseAttachedMemory();
       limits.dispose();
       // Dispose the environment first: closing MCP can throw on the success path, and the
       // sandbox child process must be reaped regardless. Normally it is already gone (both
@@ -1613,7 +1508,7 @@ function resolveTurnConfig<TInput, TExtraBody, TOutput>(
   if (runtime !== undefined) {
     out.runtime = runtime;
   }
-  return snapshotConfig(out, options);
+  return out;
 }
 
 function resolveRuntimeOptions(
@@ -1673,9 +1568,8 @@ function runtimeAwarePrepareStep(
   baseSystem: string,
   runtime: Pick<HarnessSandbox, "systemHints">,
   activeTools: readonly string[] | undefined,
-  snapshot = false,
 ): Parameters<typeof generateText>[0]["prepareStep"] {
-  if (snapshot || prepareStep === undefined) {
+  if (prepareStep === undefined) {
     return prepareStep;
   }
 

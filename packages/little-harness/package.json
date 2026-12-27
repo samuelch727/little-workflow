@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/harness",
-  "version": "0.2.0-alpha.24",
+  "version": "0.2.0-alpha.25",
   "description": "Local-first agent runtime primitives for AI SDK sessions, tools, files, traces, persistence, and Little Workflow harness integration.",
   "license": "Apache-2.0",
   "repository": {
@@ -99,20 +99,17 @@
       "types": "./dist/compiler.d.ts",
       "default": "./dist/compiler.js"
     },
-    "./code-types": {
-      "types": "./dist/reviewer-code-contract.d.ts"
-    },
     "./compiled": {
       "types": "./dist/compiled.d.ts",
       "default": "./dist/compiled.js"
     }
   },
   "scripts": {
-    "build": "node ../littledb-client/scripts/prepare-harness-contract.mjs --harness && tsc -p tsconfig.build.json && node ../littledb-client/scripts/prepare-harness-contract.mjs --harness --copy-dist",
+    "build": "tsc -p tsconfig.build.json",
     "prepack": "pnpm run build && node ../littledb-client/scripts/prepare-package-skill.mjs little-harness",
-    "typecheck": "node ../littledb-client/scripts/prepare-harness-contract.mjs --harness && tsc --noEmit",
-    "lint": "node ../littledb-client/scripts/prepare-harness-contract.mjs --harness && tsc --noEmit",
-    "test": "node ../littledb-client/scripts/prepare-harness-contract.mjs --harness && node --test scripts/packed-skills.node.mjs && vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "test": "node --test scripts/packed-skills.node.mjs && vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {

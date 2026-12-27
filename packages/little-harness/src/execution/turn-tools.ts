@@ -8,8 +8,6 @@ import { createLoadSkillTool } from "../skills/load-skill-tool.js";
 import { withMemorySkill } from "../memory/skill.js";
 import { createMemoryFileTools } from "../memory/file-tools.js";
 import { createTriggerTools, TRIGGER_TOOL_NAMES, triggersAreTestOnly } from "../triggers/tools.js";
-import { toolEffect } from "../tool-effects.js";
-import type { snapshotState } from "./snapshot-turn.js";
 import { createTaskControlTools } from "../tasks/control-tools.js";
 import type { DynamicAllowedCapabilities } from "../dynamic-workflows/types.js";
 import { createTraceErrorEnvelope } from "../trace/error.js";
@@ -19,7 +17,6 @@ import { AGENT_TOOL } from "../sub-agents/definitions.js";
 import { createHumanInputTurn } from "../human-input/tool.js";
 import { sessionResultsDir } from "../human-input/requests.js";
 import { createInTurnShellTaskScope, createShellTaskScope, type ShellTaskRecords, type ShellTaskScope } from "../runtime/shell-tasks.js";
-import type { SnapshotTurnCapabilities } from "../snapshot-capabilities.js";
 import type { HumanInputAsk } from "../human-input/types.js";
 import type {
   FileWriter,
@@ -67,7 +64,6 @@ export const RUNTIME_RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set(["bash"]
 
 export type AssembleTurnToolsOptions<TExtraBody = unknown> = {
   config: ResolvedHarnessConfig<ToolSet, TExtraBody>;
-  authorizeHumanInput?: SnapshotTurnCapabilities["humanInput"];
   /** The executable configured tools for this turn (post abstract-tool partitioning). */
   baseTools: ToolSet;
   /** Route inherited MCP through step dispatch and require compatible configured workflows. */
@@ -322,7 +318,6 @@ export async function assembleTurnTools<TExtraBody>(
       ? undefined
       : createHumanInputTurn({
           options: config.humanInput,
-          authorize: options.authorizeHumanInput,
           services: { tasks: orchestration.tasks, results: orchestration.results },
           session,
           sessionDataDir: sessionResultsDir(session),
@@ -394,29 +389,14 @@ export async function assembleTurnTools<TExtraBody>(
   }
 }
 
-/** The session-bound host store is only available after snapshot verification. */
-export async function prepareTurnTriggers(
+export function prepareTurnTriggers(
   triggers: ResolvedHarnessConfig["triggers"],
   prepared: Pick<PreparedTurn, "triggerStore" | "triggerMode" | "triggerTestSource">,
   gate: ToolGate | undefined,
-  snapshot: ReturnType<typeof snapshotState>,
 ) {
   const store = triggers === undefined ? undefined : prepared.triggerStore;
-  const testOnly = triggersAreTestOnly(gate, prepared.triggerMode) || prepared.triggerTestSource !== undefined ||
-    (store !== undefined && snapshot?.triggerTestOnly !== undefined && await snapshot.triggerTestOnly());
-  const tools = store === undefined ? undefined : createTriggerTools(store, testOnly, prepared.triggerTestSource);
-  if (snapshot && tools) {
-    // Keep the registry's catalog (and the reviewer's callable tools) separate.
-    // Only the model catalog and this turn's active selection get host tools.
-    const admitted = Object.fromEntries(TRIGGER_TOOL_NAMES.map(name => [name, tools[name]]));
-    snapshot.tools = mergedTurnTools(snapshot.tools, admitted, "trigger");
-    snapshot.activeTools.push(...TRIGGER_TOOL_NAMES);
-  }
-  return {
-    tools, testOnly,
-    trace: (name: string) => snapshot && tools && Object.hasOwn(tools, name)
-      ? { effect: toolEffect(tools, name) } : undefined,
-  };
+  const testOnly = triggersAreTestOnly(gate, prepared.triggerMode) || prepared.triggerTestSource !== undefined;
+  return { tools: store === undefined ? undefined : createTriggerTools(store, testOnly, prepared.triggerTestSource), testOnly };
 }
 
 export function turnToolOrigins(assembled: AssembledTurnTools, configured: ToolSet, host?: ToolSet): Map<string, ToolGateOrigin> {

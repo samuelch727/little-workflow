@@ -24,7 +24,6 @@ export {
   type AttachedMemoryOption,
   type AttachedMemoryOptions,
   type AttachedMemoryResult,
-  type SnapshotAttachedMemoryOptions,
   type LayersMemory,
   type LayersMemoryOptions,
   type LoadedMemory,

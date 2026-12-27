@@ -19,7 +19,5 @@ export default function setup() {
 
   // Build once before any test worker imports or spawns the compiled SDK.
   const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
-  execFileSync(process.execPath, ["scripts/prepare-harness-contract.mjs"], options);
   execFileSync(process.execPath, [tsc, "-p", "tsconfig.build.json"], options);
-  execFileSync(process.execPath, ["scripts/prepare-harness-contract.mjs", "--copy-dist"], options);
 }

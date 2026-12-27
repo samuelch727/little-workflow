@@ -4,7 +4,6 @@ import { createTraceErrorEnvelope } from "../trace/error.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
 import type { FileWriter, HarnessEventInput, JsonObject } from "../types.js";
 import type { ToolGateTrace } from "../tool-gate.js";
-import { SnapshotSkillLookupError } from "../errors.js";
 
 export type ToolCallMetadataInput = {
     stepNumber?: number | undefined;
@@ -110,11 +109,7 @@ export async function toolCallMetadata(
     metadata.durationMs = event.durationMs;
   }
   if (event.success === false) {
-    // Keep the model's hint under the model-content capture policy. The durable
-    // failure retains the original error so replay can reproduce the response.
-    metadata.error = event.error instanceof Error && event.error.name === SnapshotSkillLookupError.errorName
-      ? { name: "HarnessInputError", message: SnapshotSkillLookupError.genericMessage }
-      : createTraceErrorEnvelope(event.error);
+    metadata.error = createTraceErrorEnvelope(event.error);
   }
   return metadata;
 }

@@ -78,12 +78,6 @@ authorized response confirms the snapshot and matches the reference. For
 older servers without `copy`, the SDK scopes snapshots to all supplied keys
 and still requires fresh confirmation. The SDK requests a full load if it
 cannot safely complete a delta. An outage yields no mounts.
-For a managed execution snapshot, install `db.memory.snapshotAttached()` in the
-owner's snapshot registry with exact layer identities, configured mount paths
-and a host callback that resolves current attachment keys. It accepts online,
-read-only views only. The runtime rechecks grants and matches the original
-memory revision receipt on continuation. These keys and receipts stay outside
-the execution pins.
 For a memory page in the person's own app, call `db.memory.manage({ by })` on the
 server with a key that has the `memory` permission: `layers`, `layer`, `notes`,
 `personNotes`, `saveNote` (shared layers) and `removeNote`. The key opens every

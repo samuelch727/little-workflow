@@ -1,8 +1,6 @@
 import type { LanguageModel } from "ai";
-import type { SnapshotDigest } from "../execution-snapshot.js";
-import type { Json } from "../harness-contract-v1/harness.js";
+import type { Digest, Json, JsonSchema } from "../json-value.js";
 import type { HarnessReasoning } from "../reasoning.js";
-import type { CodeSchema, CodeToolCallResult } from "../reviewer-code-contract.js";
 
 /** An installed model ID, a role in the host's model map, or the caller's model. */
 export type AgentModelChoice = "inherit" | (string & {});
@@ -12,8 +10,8 @@ type OutputMetadata = { name?: string; description?: string };
 
 export type AgentOutputSpec =
   | ({ mode: "text" } & OutputMetadata)
-  | ({ mode: "object" | "array"; schema: CodeSchema | boolean } & OutputMetadata)
-  | ({ mode: "json"; schema?: CodeSchema | boolean } & OutputMetadata)
+  | ({ mode: "object" | "array"; schema: JsonSchema | boolean } & OutputMetadata)
+  | ({ mode: "json"; schema?: JsonSchema | boolean } & OutputMetadata)
   | ({ mode: "choice"; values: readonly [string, ...string[]] } & OutputMetadata);
 
 export type AgentSpec = {
@@ -101,26 +99,17 @@ export interface Agents {
   models(): Promise<readonly AgentModelInfo[]>;
 }
 
-type AgentCodePin = {
-  file: string;
-  export: string;
-  versionId: string;
-  bundleHash: SnapshotDigest;
-  executionHash: SnapshotDigest;
-};
-
 export type AgentCallSite = {
-  door: "developer" | "code_tool" | "code_flow" | "workflow_step" | "agent_tool";
+  door: "developer" | "workflow_step" | "agent_tool";
   /** Branch-local journal path, for example c1/i0/c0. */
   call: string;
-  code?: AgentCodePin;
 };
 
 type AgentParent =
   | { kind: "harness"; sessionId: string; turnId: string; toolCallId?: string; stepId?: string }
   | { kind: "workflow"; runId: string; stepPath: string };
 
-type ResolvedAgentModel = { id: string; bindingHash: SnapshotDigest } & (
+type ResolvedAgentModel = { id: string; bindingHash: Digest } & (
   | { from: "call" | "agent" | "inherit" }
   | { from: "role"; role: string; selectedBy: "call" | "agent" }
 );
@@ -130,7 +119,7 @@ export type ResolvedAgentRun = {
   parent: AgentParent;
   depth: 1;
   callSite: AgentCallSite;
-  specHash: SnapshotDigest;
+  specHash: Digest;
   instructions: string;
   tools: readonly string[];
   output: AgentOutputSpec;
@@ -142,14 +131,18 @@ export type ResolvedAgentRun = {
   label?: string;
   phase?: string;
 } & (
-  | { kind: "run"; agent: { name: string } | { inline: SnapshotDigest } }
+  | { kind: "run"; agent: { name: string } | { inline: Digest } }
   | { kind: "generate"; agent: { generate: true } }
 );
+
+export type AgentToolCallResult =
+  | { status: "ok"; value: Json }
+  | { status: "error"; reason: "denied" | "invalid_args" | "unavailable" };
 
 export type AgentRunnerIO = {
   /** The host-bound, metered model facade for this occurrence. */
   readonly model: Exclude<LanguageModel, string>;
-  callTool(name: string, args: Json): Promise<CodeToolCallResult>;
+  callTool(name: string, args: Json): Promise<AgentToolCallResult>;
   /** Checks the live authority bound to the run. */
   assertCurrent(): Promise<void>;
   readonly signal: AbortSignal;

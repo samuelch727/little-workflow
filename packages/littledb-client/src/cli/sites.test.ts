@@ -70,11 +70,11 @@ test("a project key creates with only name, origin and repository, asserting any
   const { headers, body } = sent("POST");
   expect(headers.get("authorization")).toBe("Bearer ldb_fixture_project");
   expect(headers.get("x-littledb-project")).toBe("shop");
-  expect(body).toEqual({ name: site.name, origins: site.origins, agent: "site-editor", source: { kind: "github", repository: "sample/shop" } });
+  expect(body).toEqual({ name: site.name, origins: site.origins, source: { kind: "github", repository: "sample/shop" } });
   expect(output).toContain(id);
 });
 
-test("an organization key sends only changed fields and never defaults the agent on set", async () => {
+test("an organization key sends only changed fields", async () => {
   direct("ldbm_fixture_org");
   const origins = ["http://localhost:4000", "https://shop.example.test"];
   send.mockResolvedValue(Response.json({ site: { ...site, origins, publishers: "members" } }));
@@ -148,103 +148,35 @@ test("rejects unsafe or ambiguous arguments without sending or echoing them", as
 });
 
 test.each([add, ["set", id, "--agent", "new"], ["remove", id, "--yes"]].map(args => ({ args })))(
-  "terminal write refusal is final for $args", async ({ args }) => {
+  "a refusal says what LittleDB said and is final for $args", async ({ args }) => {
     vi.mocked(savedLogin).mockResolvedValue(terminal);
-    send.mockResolvedValue(new Response("private " + terminal.key, { status: 403 }));
-    await expect(run(...args)).rejects.toThrow(/^.*403.*[Tt]erminal sign-in.*$/);
+    send.mockResolvedValue(Response.json({ error: { code: "forbidden", message: "Terminal sign-in can't change sites. " + terminal.key } }, { status: 403 }));
+    await expect(run(...args)).rejects.toThrow(/^LittleDB 403: Terminal sign-in can't change sites\. \[redacted\]$/);
     expect(send).toHaveBeenCalledTimes(1);
     expect(openBrowser).not.toHaveBeenCalled();
     expect(output).toBe("");
   },
 );
 
-const missingAgent = { code: "not_found", message: "Managed agent not found" };
-const invalid = { code: "bad_request", message: "Invalid request" };
-const duplicate = { path: "origins", message: "Remove duplicate origins." };
-const set = ["set", id, "--name", "Shop"];
-
-test.each([add, set].map(args => ({ args })))("explains a missing installed agent for $args", async ({ args }) => {
+test("an invalid setting is named with LittleDB's reason", async () => {
   direct();
-  send.mockResolvedValue(Response.json({ error: missingAgent }, { status: 404 }));
-  await expect(run(...args)).rejects.toMatchObject({
-    message: "Managed agent not found. Use --agent to choose a managed agent installed in this project.",
-  });
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(output).toBe("");
+  const details = [{ path: "origins", message: "Remove duplicate origins." }];
+  send.mockResolvedValue(Response.json({ error: { code: "bad_request", message: "Invalid request", details } }, { status: 400 }));
+  await expect(run(...add)).rejects.toThrow("LittleDB 400: Invalid request\n  origins: Remove duplicate origins.");
 });
 
-test.each([
-  { args: add, detail: duplicate },
-  { args: set, detail: { path: "origins.0", message: "Use an exact HTTPS origin or HTTP on localhost." } },
-  { args: add, detail: { path: "", message: "New sites start with pull requests." } },
-  { args: set, detail: { path: "", message: "Choose a setting to change." } },
-])("explains the known validation failure $detail.message", async ({ args, detail }) => {
+test("a site without an agent of its own is listed", async () => {
   direct();
-  send.mockResolvedValue(Response.json({ error: { ...invalid, details: [detail] } }, { status: 400 }));
-  await expect(run(...args, "--json")).rejects.toMatchObject({ message: detail.message });
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(output).toBe("");
+  const { agent: _, ...own } = site;
+  send.mockResolvedValue(Response.json({ sites: [own] }));
+  await run("list");
+  expect(output).toBe(`${id}  Shop  https://shop.example.test  admins  sample/shop main . pull-request\n`);
 });
 
-test("recognizes the project selection refusal without exposing a project", async () => {
-  direct();
-  const message = "Name the organization for a project slug or use the project ID.";
-  send.mockResolvedValue(Response.json({ error: { code: "bad_request", message } }, { status: 400 }));
-  await expect(run(...add)).rejects.toMatchObject({ message });
-  sent("POST");
-  expect(output).toBe("");
-});
-
-test("a missing site is not reported as a missing agent", async () => {
-  direct();
-  send.mockResolvedValue(Response.json({ error: { code: "not_found", message: "Site not found" } }, { status: 404 }));
-  await expect(run(...set)).rejects.toMatchObject({
-    message: "LittleDB returned HTTP 404 for this site request. Check the project and site settings.",
-  });
-  sent("PATCH", "/" + id);
-  expect(output).toBe("");
-});
-
-test("absent, untrusted and malformed 400 responses keep the fixed fallback", async () => {
-  direct();
-  const privateText = "private ldb_fixture_project /private/fixture " + id;
-  for (const body of [
-    "", "null", "{}", privateText, JSON.stringify({ error: privateText }),
-    JSON.stringify({ error: { ...invalid, message: privateText } }),
-    JSON.stringify({ error: { ...invalid, message: [invalid.message], details: [duplicate] } }),
-    JSON.stringify({ error: { ...invalid, details: [{ ...duplicate, path: privateText }] } }),
-    JSON.stringify({ error: { ...invalid, details: [{ ...duplicate, message: duplicate.message + privateText }] } }),
-    JSON.stringify({ error: { ...invalid, details: [null] } }),
-    JSON.stringify({ error: { ...invalid, details: [duplicate, { path: "", message: privateText }] } }),
-    JSON.stringify({ error: { ...invalid, code: "other", details: [duplicate] } }),
-  ]) {
-    send.mockReset().mockResolvedValue(new Response(body, { status: 400 }));
-    await expect(run(...add)).rejects.toMatchObject({
-      message: "LittleDB returned HTTP 400 for this site request. Check the project and site settings.",
-    });
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(output).toBe("");
-  }
-});
-
-test.each([
-  { status: 401, message: "LittleDB returned HTTP 401 for this site request. Check the project and site settings." },
-  { status: 403, message: "LittleDB refused the change (403). Check the project and admin access. Terminal sign-in cannot change site settings. Nothing changed." },
-])("a $status takes precedence over validation text and never retries", async ({ status, message }) => {
-  direct();
-  vi.mocked(savedLogin).mockResolvedValue(terminal);
-  send.mockResolvedValue(Response.json({ error: { ...invalid, details: [duplicate] } }, { status }));
-  await expect(run(...set)).rejects.toMatchObject({ message });
-  expect(sent("PATCH", "/" + id).headers.get("authorization")).toBe("Bearer ldb_fixture_project");
-  expect(openBrowser).not.toHaveBeenCalled();
-  expect(output).toBe("");
-});
-
-test("server errors, invalid success payloads and transport errors stay private", async () => {
+test("invalid success payloads and transport errors stay private", async () => {
   direct();
   const detail = "private fixture ldb_fixture_project";
   for (const response of [
-    Response.json({ error: { message: detail } }, { status: 409 }),
     Response.json({ site: { ...site, id: "site_" + "b".repeat(26), name: detail } }),
     Response.json({ site: { ...site, name: "\u001b" + detail } }),
     new Error(detail),
@@ -271,8 +203,8 @@ test("an explicit project mismatch is a final refusal even with a saved login pr
   direct();
   vi.mocked(savedLogin).mockResolvedValue(terminal);
   vi.stubEnv("LITTLEDB_PROJECT", "another-shop");
-  send.mockResolvedValue(Response.json(null, { status: 403 }));
-  await expect(run("remove", id, "--yes")).rejects.toThrow(/403.*Nothing changed/);
+  send.mockResolvedValue(Response.json({ error: { code: "forbidden", message: "This key belongs to another project." } }, { status: 403 }));
+  await expect(run("remove", id, "--yes")).rejects.toThrow("LittleDB 403: This key belongs to another project.");
   const { headers } = sent("DELETE", "/" + id);
   expect(headers.get("x-littledb-project")).toBe("another-shop");
   expect(headers.get("authorization")).toBe("Bearer ldb_fixture_project");

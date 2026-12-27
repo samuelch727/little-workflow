@@ -8,7 +8,6 @@ import {
   createHarnessEventRecorder,
   errorEnvelope,
   hashHarnessPrompt,
-  normalizeHarnessEventType,
 } from "./event-recorder.js";
 
 const tempDirs: string[] = [];
@@ -24,14 +23,7 @@ afterEach(async () => {
 });
 
 describe("Harness event recorder", () => {
-  it("decodes legacy PascalCase harness event names for replay", () => {
-    expect(normalizeHarnessEventType("HarnessSessionStarted")).toBe("harness.session.started");
-    expect(normalizeHarnessEventType("HarnessModelCalled")).toBe("harness.model.called");
-    expect(normalizeHarnessEventType("HarnessToolCallSucceeded")).toBe("harness.tool_call.succeeded");
-    expect(normalizeHarnessEventType("harness.session.started")).toBe("harness.session.started");
-  });
-
-  it("normalizes legacy session started appends to dotted events before persistence", async () => {
+  it("records a session start", async () => {
     const world = await tempWorld();
     const runId = "run_harness_recorder_session";
     const recorder = createHarnessEventRecorder({ world, runId });
@@ -43,7 +35,7 @@ describe("Harness event recorder", () => {
     const manifestHash = hashHarnessPrompt(manifest);
 
     await recorder.append({
-      type: "HarnessSessionStarted",
+      type: "harness.session.started",
       payload: {
         runId,
         role: "planner",
@@ -78,7 +70,7 @@ describe("Harness event recorder", () => {
     };
 
     await recorder.append({
-      type: "HarnessModelCalled",
+      type: "harness.model.called",
       payload: {
         turn: 1,
         promptHash: hashHarnessPrompt(request),
@@ -86,7 +78,7 @@ describe("Harness event recorder", () => {
       },
     });
     await recorder.append({
-      type: "HarnessModelResponded",
+      type: "harness.model.responded",
       payload: {
         turn: 1,
         response: {
@@ -116,7 +108,7 @@ describe("Harness event recorder", () => {
     const recorder = createHarnessEventRecorder({ world, runId });
 
     await recorder.append({
-      type: "HarnessModelFailed",
+      type: "harness.model.failed",
       payload: {
         callId: "call_1",
         turn: 1,
@@ -148,7 +140,7 @@ describe("Harness event recorder", () => {
     const recorder = createHarnessEventRecorder({ world, runId });
 
     await recorder.append({
-      type: "HarnessToolCallStarted",
+      type: "harness.tool_call.started",
       payload: {
         callId: "call_code_1",
         caller: "code",
@@ -157,7 +149,7 @@ describe("Harness event recorder", () => {
       },
     });
     await recorder.append({
-      type: "HarnessToolCallSucceeded",
+      type: "harness.tool_call.succeeded",
       payload: {
         callId: "call_code_1",
         result: { title: "Ticket 1" },
@@ -297,7 +289,7 @@ describe("Harness event recorder", () => {
 
     const request = { model: "gpt-5", messages: [], tools: [] };
     await recorder.append({
-      type: "HarnessModelCalled",
+      type: "harness.model.called",
       payload: {
         turn: 1,
         promptHash: hashHarnessPrompt(request),
@@ -305,7 +297,7 @@ describe("Harness event recorder", () => {
       },
     });
     await otherRecorder.append({
-      type: "HarnessSessionStarted",
+      type: "harness.session.started",
       payload: {
         runId: otherRunId,
         role: "worker.code-run",
@@ -380,7 +372,7 @@ describe("Harness event recorder", () => {
 
     await expect(
       recorder.append({
-        type: "HarnessModelCalled",
+        type: "harness.model.called",
         payload: {},
       }),
     ).rejects.toThrow(/harness\.model\.called\.payload\.turn/u);
@@ -540,7 +532,7 @@ describe("Harness event recorder", () => {
 
       await expect(
         recorder.append({
-          type: "HarnessModelCalled",
+          type: "harness.model.called",
           payload: {
             turn: 1,
             promptHash: "sha256:malformed-request",
@@ -559,7 +551,7 @@ describe("Harness event recorder", () => {
 
       await expect(
         recorder.append({
-          type: "HarnessModelCalled",
+          type: "harness.model.called",
           payload: {
             turn: 1,
             promptHash: "sha256:wrong",
@@ -696,7 +688,7 @@ describe("Harness event recorder", () => {
 
       await expect(
         recorder.append({
-          type: "HarnessModelResponded",
+          type: "harness.model.responded",
           payload: {
             turn: 1,
             response,
@@ -715,7 +707,7 @@ describe("Harness event recorder", () => {
 
     await expect(
       recorder.append({
-        type: "HarnessToolCallStarted",
+        type: "harness.tool_call.started",
         payload: {
           turn: 1,
           callId: "call_code_with_turn",
@@ -751,7 +743,7 @@ describe("Harness event recorder", () => {
 
     await expect(
       recorder.append({
-        type: "HarnessSessionStarted",
+        type: "harness.session.started",
         payload: {
           runId: "run_harness_recorder_other",
           role: "planner",
@@ -780,7 +772,7 @@ describe("Harness event recorder", () => {
       memoryStoreIds: ["org"],
     };
     await recorder.append({
-      type: "HarnessSessionStarted",
+      type: "harness.session.started",
       payload: {
         runId,
         role: "planner",
@@ -796,7 +788,7 @@ describe("Harness event recorder", () => {
     };
     await expect(
       recorder.append({
-        type: "HarnessSessionStarted",
+        type: "harness.session.started",
         payload: {
           runId,
           role: "planner",
@@ -826,7 +818,7 @@ describe("Harness event recorder", () => {
       memoryStoreIds: ["org"],
     };
     await recorder.append({
-      type: "HarnessSessionStarted",
+      type: "harness.session.started",
       payload: {
         runId,
         role: "planner",
@@ -873,7 +865,7 @@ describe("Harness event recorder", () => {
       memoryStoreIds: [],
     };
     await recorder.append({
-      type: "HarnessSessionStarted",
+      type: "harness.session.started",
       payload: {
         runId,
         role: "worker.tool-call",
@@ -893,7 +885,7 @@ describe("Harness event recorder", () => {
       harnessId: "workflowHarness@1.0.0",
     };
     await fallbackRecorder.append({
-      type: "HarnessSessionStarted",
+      type: "harness.session.started",
       payload: {
         runId,
         role: "worker.tool-call",
@@ -919,7 +911,7 @@ describe("Harness event recorder", () => {
 
     await expect(
       recorder.append({
-        type: "HarnessSessionStarted",
+        type: "harness.session.started",
         payload: {
           runId,
           role: "worker",
@@ -940,7 +932,7 @@ describe("Harness event recorder", () => {
 
     await expect(
       recorder.append({
-        type: "HarnessSessionStarted",
+        type: "harness.session.started",
         payload: {
           runId,
           role: "planner",
@@ -963,7 +955,7 @@ describe("Harness event recorder", () => {
     // figure out of the durable log is what makes double-pricing unrepresentable.
     await expect(
       recorder.append({
-        type: "HarnessSessionCompleted",
+        type: "harness.session.completed",
         payload: { runId, usage: { inputTokens: 3, outputTokens: 1, costUsd: 0 } },
       }),
     ).rejects.toThrow(/harness\.session\.completed\.payload\.usage\.costUsd must be absent/u);
@@ -977,7 +969,7 @@ describe("Harness event recorder", () => {
     const recorder = createHarnessEventRecorder({ world, runId });
 
     await recorder.append({
-      type: "HarnessSessionCompleted",
+      type: "harness.session.completed",
       payload: {
         runId,
         usage: { inputTokens: 3, outputTokens: 1, cachedInputTokens: 2, reasoningTokens: 1 },

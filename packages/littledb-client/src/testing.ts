@@ -114,8 +114,8 @@ export type TestLittleDB = {
   schemaOf(ref: string): Record<string, unknown> | undefined;
   /** Make LittleDB unreachable (every request fails) or reachable again. */
   setDown(down: boolean): void;
-  /** Queue an experiment run for an eval worker to claim. */
-  queueRun(run: ClaimedRun): void;
+  /** Queue an experiment run for an eval worker to claim. It is a first attempt with live tools unless you say otherwise. */
+  queueRun(run: Omit<ClaimedRun, "tools" | "attempt"> & Partial<Pick<ClaimedRun, "tools" | "attempt">>): void;
   readonly traces: ReadonlyMap<string, TraceInput>;
   /** Stored workflow plans, keyed by JSON.stringify([workflow, hash]). */
   readonly plans: ReadonlyMap<string, StoredWorkflowPlan>;
@@ -358,10 +358,12 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
     const lease = nextId("mlease");
     leases.set(lease, { space, copy, writable, session,
       ...(isPlainRecord(body.by) ? { by: body.by as TestMemoryChange["by"] & object } : {}) });
+    const personal = space.keys.includes("person");
     return {
       layer: {
-        id: space.id, slug: space.slug, name: space.name ?? space.slug, personal: space.keys.includes("person"),
+        id: space.id, slug: space.slug, name: space.name ?? space.slug, personal,
         folder: space.folder ?? `/persistent/${space.slug}`, writable, review: space.review, copy: copy.id,
+        level: writable ? "write" : "read", waits: writable && !personal && space.review === "person", pinsWait: writable && !personal,
       },
       files: sendFiles, revisions, snapshot, lease,
       ...(listing === undefined ? {} : { listing }),
@@ -416,12 +418,12 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
       .map(([key, copy]) => ({ space, key, copy })));
     if (method === "GET") {
       return json(200, { org, user, spaces: matches.map(({ space, copy }) => ({
-        space: { slug: space.slug, description: null },
+        space: { slug: space.slug },
         files: [...copy.files].map(([path, f]) => ({ path, summary: null, content: f.content, updatedAt: null })),
       })) });
     }
     if (url.pathname.endsWith("/files")) {
-      const match = matches.find(({ space }) => space.slug === (url.searchParams.get("space") ?? "me"));
+      const match = matches.find(({ space }) => space.slug === url.searchParams.get("space"));
       if (!match?.copy.files.delete(url.searchParams.get("path") ?? "")) {
         return json(404, { error: { code: "not_found", message: "Memory file not found" } });
       }
@@ -529,7 +531,7 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
       down = value;
     },
     queueRun(run) {
-      runs.push(run);
+      runs.push({ tools: "live", attempt: 1, ...run });
     },
     traces,
     plans: planStore.plans,

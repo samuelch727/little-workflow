@@ -15,6 +15,7 @@ function claimed(n: number, overrides: Partial<ClaimedRun> = {}): ClaimedRun {
     versionId: "ver_2",
     repetition: 0,
     attempt: 1,
+    tools: "live",
     leaseUntil: "2026-10-01T00:10:00.000Z",
     subject: { kind: "harness", slug: "support" },
     version: { id: "ver_2", number: 2, content: { system: "Be brief.", model: "fast" }, externalId: null },
@@ -132,16 +133,6 @@ describe("evalWorker", () => {
     expect(await once).toEqual({ claimed: 1, completed: 1, failed: 0 });
     expect(fake.requests.find((r) => r.path === "/v1/worker/runs/run_1/heartbeat")?.body).toEqual({ workerId: "w1", attempt: 2 });
     expect(fake.completions[0]?.body).toEqual({ workerId: "w1", attempt: 2, traceId: "exp_run_1", output: "ok", scores: [{ name: "exact", value: 1 }] });
-  });
-
-  it("sends only its worker id to a server that hands out no attempt", async () => {
-    const fake = fakeLittleDB();
-    const { attempt: _attempt, ...older } = claimed(1);
-    fake.pendingRuns.push(older);
-    const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch });
-    const worker = db.evalWorker({ subjects: ["harness:support"], workerId: "w1", run: async () => ({ output: "ok" }) });
-    expect(await worker.runOnce()).toEqual({ claimed: 1, completed: 1, failed: 0 });
-    expect(fake.completions[0]?.body).toEqual({ workerId: "w1", traceId: "exp_run_1", output: "ok" });
   });
 
   it("drops a run whose completion LittleDB refused because another worker has it now", async () => {

@@ -117,6 +117,37 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.27] - 2026-12-27
+
+### Little Harness
+
+- **Breaking:** a turn that an older alpha stopped halfway, or left waiting for an approval, may ask
+  the model again where it used to go on from its recorded answers. Only recordings with the current
+  request and tool-call hashes are read.
+
+### Little Workflow
+
+- **Breaking:** Harness events are read only by their current names, such as `harness.session.started`.
+  Run histories that hold the first alphas' names, such as `HarnessSessionStarted`, lose those lines.
+
+### LittleDB client
+
+- **Breaking:** this version needs a LittleDB from the same time. It no longer fills in what an older
+  one leaves out: whether a memory layer's changes wait for a person, and an eval run's `tools` and
+  `attempt`. Older versions of LittleDB fail with an error.
+- **Breaking:** `db.memory.handler` needs `space` to forget one file (`DELETE ?space=me&path=...`), and
+  its answer has no `description` for a space.
+- **Breaking:** a schedule in `AgentManifest` is always a `ScheduleSpec`, and `ScheduleStatus` has no
+  `null` in `cron`, `timezone`, `session`, `catchUp` and `kind`.
+
+### LittleDB CLI
+
+- **Breaking:** `agents sub-agent`, `agents sub-agent-sources`, `agents sub-agent-evidence` and the
+  `--version` of `agents sub-agents` are removed. They showed named sub-agents that a saved version
+  held, and versions don't hold any more. `agents sub-agent-runs` and `traces sub-agents` stay.
+- **Breaking:** the CLI no longer reads `~/.config/littledb/agents.json` and `LITTLEDB_AGENTS_KEY`.
+  Sign in with `littledb login`, or pass `--key`.
+
 ## [0.2.0-alpha.26] - 2026-12-27
 
 ### Little Harness

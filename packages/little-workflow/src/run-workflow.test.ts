@@ -51,7 +51,7 @@ import type {
   RuntimeToolHandler,
   WorkflowRunTarget,
 } from "./entries/internals.js";
-import { runWorkflowWithLegacyPlannerAdapter } from "./runtime.js";
+import { runWorkflowWithPlanner } from "./runtime.js";
 import { materializeRunStateFromEvents } from "./run-state.js";
 import { runReport } from "./run-report.js";
 import { compileWorkflow, type PlannerAdapter } from "./compiler.js";
@@ -326,15 +326,15 @@ function plannerFor(lwir: LwirWorkflow): PlannerAdapter {
   };
 }
 
-type RunWorkflowLegacyPlannerOptions<TWorkflow extends WorkflowRunTarget> =
+type RunWorkflowPlannerOptions<TWorkflow extends WorkflowRunTarget> =
   RunWorkflowRequest<TWorkflow> & {
     readonly planner?: PlannerAdapter;
   };
 
 async function runWorkflow<TWorkflow extends WorkflowRunTarget>(
-  options: RunWorkflowLegacyPlannerOptions<TWorkflow>,
+  options: RunWorkflowPlannerOptions<TWorkflow>,
 ): Promise<RunResult<InferWorkflowOutput<TWorkflow>>> {
-  return runWorkflowWithLegacyPlannerAdapter(options) as Promise<
+  return runWorkflowWithPlanner(options) as Promise<
     RunResult<InferWorkflowOutput<TWorkflow>>
   >;
 }
@@ -5577,86 +5577,6 @@ describe("runWorkflow integration", () => {
     expect(planner.draft).not.toHaveBeenCalled();
     await expect(listEvents(world, "run_public_terminal_failed_no_start_unknown_cause"))
       .resolves.toHaveLength(beforeReplay.length);
-  });
-
-  it("replays legacy pre-runtime cancellation logs without recompiling", async () => {
-    const world = await tempWorld();
-    await appendEvent(world, "run_public_legacy_pre_cancel", {
-      type: "RunStarted",
-      payload: { workflowVersionId: "uncompiled" },
-    });
-    await appendEvent(world, "run_public_legacy_pre_cancel", {
-      type: "RunFailed",
-      payload: {
-        workflowVersionId: "uncompiled",
-        error: {
-          name: "AbortError",
-          message: "Run was cancelled.",
-          retriable: false,
-        },
-      },
-    });
-    const planner = plannerFor(singleToolLwir());
-    const eventsAfterFailure = await listEvents(world, "run_public_legacy_pre_cancel");
-
-    await expect(
-      runWorkflow({
-        world,
-        workflows: ticketWorkflow,
-        input: { ticketId: "TIN-12", body: "Cannot export invoices." },
-        planner,
-        tools: ticketRegistryWith(() => ({ summary: "should not resume" })),
-        runId: "run_public_legacy_pre_cancel",
-      }),
-    ).rejects.toMatchObject({
-      name: "RunFailedError",
-      runId: "run_public_legacy_pre_cancel",
-      causeCode: "cancelled",
-    });
-    expect(planner.draft).not.toHaveBeenCalled();
-    await expect(listEvents(world, "run_public_legacy_pre_cancel")).resolves.toHaveLength(
-      eventsAfterFailure.length,
-    );
-  });
-
-  it("replays legacy pre-runtime timeout logs without recompiling", async () => {
-    const world = await tempWorld();
-    await appendEvent(world, "run_public_legacy_pre_timeout", {
-      type: "RunStarted",
-      payload: { workflowVersionId: "uncompiled" },
-    });
-    await appendEvent(world, "run_public_legacy_pre_timeout", {
-      type: "RunFailed",
-      payload: {
-        workflowVersionId: "uncompiled",
-        error: {
-          name: "TimeoutError",
-          message: "Run timed out.",
-          retriable: false,
-        },
-      },
-    });
-    const planner = plannerFor(singleToolLwir());
-    const eventsAfterFailure = await listEvents(world, "run_public_legacy_pre_timeout");
-
-    await expect(
-      runWorkflow({
-        world,
-        workflows: ticketWorkflow,
-        input: { ticketId: "TIN-12", body: "Cannot export invoices." },
-        planner,
-        tools: ticketRegistryWith(() => ({ summary: "should not resume" })),
-        runId: "run_public_legacy_pre_timeout",
-      }),
-    ).rejects.toMatchObject({
-      name: "RunFailedError",
-      runId: "run_public_legacy_pre_timeout",
-      causeCode: "timeout",
-    });
-    expect(planner.draft).not.toHaveBeenCalled();
-    await expect(listEvents(world, "run_public_legacy_pre_timeout")).resolves.toHaveLength(
-      eventsAfterFailure.length,
-    );
   });
 
   it("completes a partial pre-runtime failure log for the same runId", async () => {

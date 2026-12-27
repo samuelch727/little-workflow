@@ -4,7 +4,7 @@ import { createLittleDB } from "./client.js";
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const runs = Array.from({ length: 40 }, (_, i) => ({
-  runId: `run_${i}`, experimentId: "exp", traceId: `trace_${i}`, repetition: 0,
+  runId: `run_${i}`, experimentId: "exp", traceId: `trace_${i}`, repetition: 0, tools: "live", attempt: 1,
   leaseUntil: "2026-11-17T00:00:00.000Z", subject: null, version: null, item: null, pins: [],
 }));
 

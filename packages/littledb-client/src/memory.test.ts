@@ -27,6 +27,7 @@ const WRITES: Record<string, { tool: string; input: Record<string, string> } | u
 const environmentLayer = {
   id: "msp_fixture", slug: "lending-rules", name: "Fixture layer", personal: false,
   folder: "/persistent/org/lending-rules", writable: true, copy: "same_copy_marker",
+  level: "write", waits: false, pinsWait: true,
 };
 
 function deskModel() {
@@ -525,7 +526,7 @@ describe("db.memory.layers", () => {
     const handler = server.db.memory.handler({ authorize: (request) => (request.headers.get("x-user") === "carol" ? { user: "u_carol", org: "bank_17" } : null) });
     expect((await handler(new Request("http://app/api/memory"))).status).toBe(401);
     const mine = await handler(new Request("http://app/api/memory", { headers: { "x-user": "carol" } }));
-    expect(await mine.json()).toEqual({ spaces: [{ space: "me", description: null, files: [{ path: "style.md", summary: null, content: expect.stringContaining("numbers first"), updatedAt: null }] }] });
+    expect(await mine.json()).toEqual({ spaces: [{ space: "me", files: [{ path: "style.md", summary: null, content: expect.stringContaining("numbers first"), updatedAt: null }] }] });
     expect((await handler(new Request("http://app/api/memory", { method: "DELETE", headers: { "x-user": "carol" } }))).status).toBe(400);
     const one = await handler(new Request("http://app/api/memory?space=me&path=style.md", { method: "DELETE", headers: { "x-user": "carol" } }));
     expect(await one.json()).toEqual({ forgotten: "style.md" });

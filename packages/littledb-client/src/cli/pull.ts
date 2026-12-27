@@ -30,7 +30,7 @@ async function downloadPullFile(connection: Config, path: string, bytes: number)
   } finally { reader.releaseLock(); }
 }
 
-export async function readAgentPull(connection: Config, agent: string, legacy = false) {
+export async function readAgentPull(connection: Config, agent: string) {
   if (!NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
   const agentPath = `/agents/${encodeURIComponent(agent)}`;
   const snapshot = await configuredApi<{
@@ -38,7 +38,7 @@ export async function readAgentPull(connection: Config, agent: string, legacy = 
     /** What production runs instead of `source`, because LittleDB changed files of it. */
     change?: { deployment: string; source: unknown };
     content?: { version: string; instructions: string | null; knowledge: unknown } | null;
-  }>(connection, "GET", `${agentPath}/pull`, undefined, undefined, legacy);
+  }>(connection, "GET", `${agentPath}/pull`);
   const { change } = snapshot;
   if (![snapshot, change ?? snapshot].every(({ deployment }) => /^dep_[A-Za-z0-9_-]+$/.test(deployment)) || typeof snapshot.managed !== "boolean")
     throw new CliError("LittleDB returned an invalid production deployment.");

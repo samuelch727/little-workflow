@@ -6,7 +6,7 @@ describe("event recorder uses the World port", () => {
   it("calls world.appendEvent, not a module function", async () => {
     const appendEvent = vi.fn().mockResolvedValue({
       eventId: "evt_x", runId: "run_a", sequence: 1,
-      type: "HarnessModelResponded", recordedAt: "2026-05-26T00:00:00.000Z", payload: {},
+      type: "harness.model.responded", recordedAt: "2026-05-26T00:00:00.000Z", payload: {},
     });
     const listEvents = vi.fn().mockResolvedValue([]);
     const world = {
@@ -14,7 +14,7 @@ describe("event recorder uses the World port", () => {
       writeArtifact: vi.fn(), readArtifact: vi.fn(), readArtifactManifest: vi.fn(),
     } satisfies World;
     const recorder = createHarnessEventRecorder({ world: world as never, runId: "run_a", skipManifestDriftCheck: true });
-    await recorder.append({ type: "HarnessModelResponded", payload: {
+    await recorder.append({ type: "harness.model.responded", payload: {
       turn: 1, response: { usage: { inputTokens: 1, outputTokens: 1 } },
     } } as never);
     expect(appendEvent).toHaveBeenCalledOnce();

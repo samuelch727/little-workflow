@@ -13,8 +13,6 @@ import type {
   HarnessEventInput,
   HarnessEventRecorder,
 } from "./types.js";
-import { normalizeHarnessEventType } from "./event-names.js";
-export { normalizeHarnessEventType } from "./event-names.js";
 
 const HARNESS_ROLES = [
   "planner",
@@ -34,7 +32,7 @@ export function createHarnessEventRecorder(options: {
   const { world, runId, skipManifestDriftCheck = false } = options;
   return {
     async append(event: HarnessEventInput): Promise<EventEnvelope> {
-      const eventType = normalizeHarnessEventType(event.type) as EventInput["type"];
+      const eventType = event.type as EventInput["type"];
       validateHarnessEvent(event, runId);
       if (eventType === "harness.session.started") {
         const manifest = event.payload.manifest;
@@ -107,7 +105,7 @@ export function hashHarnessToolCall(input: {
 }
 
 function validateHarnessEvent(event: HarnessEventInput, runId: RunId): void {
-  const eventType = normalizeHarnessEventType(event.type);
+  const eventType = event.type;
   const payload = assertRecord(event.payload, `${eventType}.payload`);
   switch (eventType) {
     case "harness.session.started": {

@@ -370,37 +370,30 @@ test.each([
   }]);
 });
 
-test("legacy settings show prints the defaults alongside memory keys when attachment values are unset", async () => {
-  await service(() => ({ body: { memoryKeys: {}, memoryRoles: ["reader"] } }));
-  const stdout = output();
-  await main(["settings", "show", "demo"], true);
-  expect(JSON.parse(stdout())).toEqual({ memoryKeys: {}, ...defaultAttachmentLabels });
-});
-
-test.each([true, false])("attachment settings use the exact route and preserve other fields (legacy=%s)", async legacy => {
+test("attachment settings use the exact route and preserve other fields", async () => {
   const state: { documentsForModel: string; imageEdge: 2048 | null } = { documentsForModel: "auto", imageEdge: 2048 };
   const { requests } = await service((_path, body, method) => {
     if (method === "PATCH") Object.assign(state, body.attachments);
-    return { body: method === "PATCH" && !legacy
+    return { body: method === "PATCH"
       ? { settings: { attachments: state } }
       : { agent: { name: "demo", attachments: state }, memoryKeys: {} } };
   });
   const stdout = output();
-  await main(["settings", "set", "demo", "--documents-for-model", "pages"], legacy);
+  await main(["settings", "set", "demo", "--documents-for-model", "pages"]);
   expect(JSON.parse(stdout())).toEqual({ documentsForModel: "pages", imageEdge: 2048 });
   const afterPages = stdout().length;
-  await main(["settings", "set", "demo", "--image-edge", "originals"], legacy);
+  await main(["settings", "set", "demo", "--image-edge", "originals"]);
   expect(JSON.parse(stdout().slice(afterPages))).toEqual({ documentsForModel: "pages", imageEdge: null });
   const afterOriginals = stdout().length;
-  await main(["settings", "show", "demo"], legacy);
+  await main(["settings", "show", "demo"]);
   expect(JSON.parse(stdout().slice(afterOriginals))).toMatchObject({
     "Documents for the model": "Page images", "Images for the model": "Originals",
   });
   const afterShow = stdout().length;
-  await main(["settings", "set", "demo", "--documents-for-model", "text", "--image-edge", "2048"], legacy);
+  await main(["settings", "set", "demo", "--documents-for-model", "text", "--image-edge", "2048"]);
   expect(JSON.parse(stdout().slice(afterShow))).toEqual({ documentsForModel: "text", imageEdge: 2048 });
   const afterBoth = stdout().length;
-  await main(["settings", "show", "demo"], legacy);
+  await main(["settings", "show", "demo"]);
   expect(JSON.parse(stdout().slice(afterBoth))).toMatchObject({
     "Documents for the model": "Text only", "Images for the model": "Up to 2,048 pixels",
   });
@@ -416,11 +409,11 @@ test.each([true, false])("attachment settings use the exact route and preserve o
 
 test("attachment settings reject invalid flags before requesting and require write confirmation", async () => {
   const { requests } = await service(() => ({ body: { agent: { attachments: { imageEdge: 2048 } } } }));
-  await expect(main(["settings", "set", "demo", "--documents-for-model", "pdf"], true)).rejects.toThrow("Use --documents-for-model");
-  await expect(main(["settings", "set", "demo", "--image-edge", "100"], true)).rejects.toThrow("Use --image-edge");
-  await expect(main(["settings", "set", "demo", "--image-edge", "originals", "--branch", "preview"], true)).rejects.toThrow("Usage:");
+  await expect(main(["settings", "set", "demo", "--documents-for-model", "pdf"])).rejects.toThrow("Use --documents-for-model");
+  await expect(main(["settings", "set", "demo", "--image-edge", "100"])).rejects.toThrow("Use --image-edge");
+  await expect(main(["settings", "set", "demo", "--image-edge", "originals", "--branch", "preview"])).rejects.toThrow("Usage:");
   expect(requests).toEqual([]);
-  await expect(main(["settings", "set", "demo", "--image-edge", "originals"], true)).rejects.toThrow("did not confirm");
+  await expect(main(["settings", "set", "demo", "--image-edge", "originals"])).rejects.toThrow("did not confirm");
   expect(requests).toHaveLength(1);
 });
 
@@ -489,7 +482,7 @@ test.each(["agent", "settings"])("file settings reject missing, mismatched or in
     ["--max-file-bytes=100", "--earlier-files=omit"],
     ["--max-file-bytes=100", "--earlier-files=omit"],
   ]) {
-    await expect(main([...set, ...flags], shape === "agent")).rejects.toThrow(/^LittleDB did not confirm the attachment settings\.$/);
+    await expect(main([...set, ...flags])).rejects.toThrow(/^LittleDB did not confirm the attachment settings\.$/);
   }
   expect(requests.map(({ method }) => method)).toEqual(Array(5).fill("PATCH"));
   expect(stdout()).toBe("");
@@ -627,7 +620,6 @@ test("agent test parameter flags reject conflicting or invalid inputs without a 
   ]) await expect(main([...set, ...flags])).rejects.toThrow();
   for (const flag of ["--test-params={}", "--clear-test-params"]) {
     await expect(main([...set, flag, "--branch=preview"])).rejects.toThrow("Test parameters belong to the agent");
-    await expect(main([...set, flag], true)).rejects.toThrow();
     await expect(main(["settings", "show", "demo", flag])).rejects.toThrow();
   }
   expect(fetch).not.toHaveBeenCalled();
@@ -792,12 +784,12 @@ test("compiled CLI keeps improvement hints off JSON stdout and patches access th
 
 test("settings and test-user reject malformed arguments without requests", async () => {
   const { requests } = await service(() => ({ body: {} }));
-  await expect(main(["settings", "set", "patient", "--memory-keys", "[]"], true)).rejects.toThrow("JSON object");
-  await expect(main(["settings", "show", "patient", "--branch", "wrong/branch"], true)).rejects.toThrow("must name a branch");
+  await expect(main(["settings", "set", "patient", "--memory-keys", "[]"])).rejects.toThrow("JSON object");
+  await expect(main(["settings", "show", "patient", "--branch", "wrong/branch"])).rejects.toThrow("must name a branch");
   await expect(main(["settings", "show", ".."])).rejects.toThrow("Invalid agent name");
   await expect(main(["settings", "show", "demo", "--branch"])).rejects.toThrow("branch");
   await expect(main(["settings", "show", "demo", "--branch", "one", "--branch=two"])).rejects.toThrow("branch");
-  await expect(main(["test-user", "patient", "--name"], true)).rejects.toThrow("needs a display name");
+  await expect(main(["test-user", "patient", "--name"])).rejects.toThrow("needs a display name");
   expect(requests).toEqual([]);
 });
 
@@ -888,7 +880,6 @@ test("clear-memory-roles takes no value or other setting and requires an unambig
     [clear + "=false"], [clear + "=true"], [clear, "false"],
   ]) await expect(main(["settings", "set", "demo", ...args])).rejects.toThrow();
   await expect(main(["settings", "show", "demo", clear])).rejects.toThrow();
-  await expect(main(["settings", "set", "demo", clear], true)).rejects.toThrow();
   await expect(main(["test-user", "demo", clear])).rejects.toThrow();
   expect(requests).toEqual([]);
 });
@@ -1285,7 +1276,6 @@ test("reviewer schedule rejects ambiguous settings and does not shadow an agent'
     await expect(main([...command, ...args])).rejects.toThrow("reviewer-schedule off|runs|daily|weekly");
   }
   await expect(main([...command, "runs"])).rejects.toThrow("login");
-  await expect(main([...command, "runs"], true)).rejects.toThrow("settings show <agent>");
   output();
   await main([...command, "--memory-keys", JSON.stringify(memoryKeys)]);
   expect(requests).toEqual([{ path: "/v1/agents/reviewer-schedule/settings", method: "PATCH", body: { memoryKeys } }]);
@@ -1686,14 +1676,11 @@ test("the built CLI promotes with the saved login and the current production poi
   ]));
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
-test("the built CLI maps all eight sub-agent reads to the project-scoped control API", async () => {
-  const subjectId = "sub_00000000000000000000000000";
+test("the built CLI maps every sub-agent read to the project-scoped control API", async () => {
   const traceId = "fixture/trace?#";
   const runId = "child:run-1";
   const hash = `sha256:${"a".repeat(64)}`;
-  const versionId = "ver_fixture";
-  const definition = { name: "Check", instructions: "Use synthetic records.", calledBy: [{ kind: "flow", name: "flow" }] };
-  const target = "agent:Check";
+  const subjectId = "sub_00000000000000000000000000";
   const run = { traceId, runId, kind: "named", name: "Check", specHash: hash, costUsd: null, includedInParent: true };
   const counts = {
     runCount: 1,
@@ -1705,14 +1692,14 @@ test("the built CLI maps all eight sub-agent reads to the project-scoped control
   const subjectPath = "/v1/subjects/harness%3Asupport";
   const routes = [
     {
-      args: ["agents", "sub-agents", "support", "--window", "30", "--version", versionId, "--sort", "count", "--limit", "1"],
-      path: `${subjectPath}/sub-agents?versionId=ver_fixture&window=30&sort=count&limit=1`,
-      body: { versionId, summary: { turns: 1, turnsWithSubAgents: 1, costComplete: false }, named: [definition], workflows: [], inline: [], nextCursor: null },
+      args: ["agents", "sub-agents", "support", "--window", "30", "--sort", "count", "--limit", "1"],
+      path: `${subjectPath}/sub-agents?window=30&sort=count&limit=1`,
+      body: { summary: { turns: 1, turnsWithSubAgents: 1, costComplete: false }, named: [{ name: "Check", runCount: 1 }], workflows: [], inline: [], nextCursor: null },
     },
     {
-      args: ["agents", "sub-agent", subjectId, "Check", "--version", versionId],
-      path: `/v1/subjects/${subjectId}/sub-agents/Check?versionId=ver_fixture`,
-      body: { versionId, definition, target },
+      args: ["agents", "sub-agents", subjectId],
+      path: `/v1/subjects/${subjectId}/sub-agents`,
+      body: { summary: { turns: 0 }, named: [], workflows: [], inline: [], nextCursor: null },
     },
     {
       args: ["agents", "sub-agent-runs", "harness:support", "Check", "--limit", "2", "--cursor", "r+/="],
@@ -1725,11 +1712,6 @@ test("the built CLI maps all eight sub-agent reads to the project-scoped control
       body: { runs: [{ ...run, kind: "inline", name: null }], nextCursor: null },
     },
     {
-      args: ["agents", "sub-agent-sources", "support", "Check", "--source", "evals", "--version", versionId, "--limit", "50"],
-      path: `${subjectPath}/sub-agents/Check/sources?versionId=ver_fixture&limit=50&source=evals`,
-      body: { target, source: "evals", standaloneEvals: "unavailable", items: [], nextCursor: "another-page" },
-    },
-    {
       args: ["traces", "sub-agents", traceId, "--limit", "1", "--cursor", "previous"],
       path: `${tracePath}?limit=1&cursor=previous`,
       body: { runs: [run], childCostUsd: 0.025, childCostComplete: false, nextCursor: null },
@@ -1739,13 +1721,6 @@ test("the built CLI maps all eight sub-agent reads to the project-scoped control
       path: `${tracePath}/child%3Arun-1`,
       body: { run, payload: { instructions: null, prompt: { text: "fixture" }, output: false, outputSchema: null } },
     },
-    ...["offline", "proposal", "trial"].map((source) => ({
-      args: ["agents", "sub-agent-evidence", "support", "Check", "--version", versionId,
-        "--trace-id", traceId, "--run-id", runId, "--source", source, "--source-id", "fixture-id"],
-      path: `${subjectPath}/sub-agent-evidence?versionId=ver_fixture&source=${source}&sourceId=fixture-id&traceId=fixture%2Ftrace%3F%23&runId=child%3Arun-1&target=agent%3ACheck`,
-      body: { target, versionId, traceId, source, sourceId: "fixture-id",
-        manifestHash: source === "proposal" ? null : "fixture-hash", run, payload: { input: "fixture", output: null } },
-    })),
   ];
   const { url, requests } = await service((path, _body, method, headers) => {
     if (method !== "GET" || headers.authorization !== "Bearer ldbm_synthetic_test" || headers["x-littledb-project"] !== "selected") {
@@ -1778,7 +1753,7 @@ test("the built CLI maps all eight sub-agent reads to the project-scoped control
   expect(results.pop()).toBe("");
   expect(results.map((result) => JSON.parse(result))).toEqual(routes.map(({ body }) => body));
 
-  const trace = routes[5]!;
+  const trace = routes[4]!;
   const human = await contextCli(url, credentials)(...trace.args, "--project", "selected");
   expect(human.stderr).toBe("");
   expect(human.stdout).toContain("Child cost USD: 0.025");
@@ -1789,7 +1764,6 @@ test("the built CLI maps all eight sub-agent reads to the project-scoped control
 test("the built CLI follows only the one-off index and retains the first page metrics", async () => {
   const cursor = "snapshot+/=&%";
   const firstPage = {
-    versionId: "ver_fixture",
     summary: { turns: 6, childCostUsd: 0.1 },
     named: [{ name: "Check", runCount: 2, costUsd: 0.07, costComplete: true, improving: { proposalId: "prp_fixture", status: "open" } }],
     workflows: [{ handle: "child", runCount: 1, costUsd: 0.03, costComplete: true }],
@@ -1797,14 +1771,13 @@ test("the built CLI follows only the one-off index and retains the first page me
     nextCursor: cursor,
   };
   const continuation = {
-    versionId: firstPage.versionId,
     summary: null,
     named: [{ name: "Check", runCount: null, costUsd: null, costComplete: false, improving: null }],
     workflows: [{ handle: "child", runCount: null, costUsd: null, costComplete: false }],
     inline: [{ specHash: `sha256:${"b".repeat(64)}`, avgCostUsd: null, keepProposalId: "prp_keep" }],
     nextCursor: null,
   };
-  const base = "/v1/subjects/harness%3Asupport/sub-agents?versionId=ver_fixture&window=1&sort=count&limit=1";
+  const base = "/v1/subjects/harness%3Asupport/sub-agents?window=1&sort=count&limit=1";
   const nextPath = `${base}&cursor=snapshot%2B%2F%3D%26%25`;
   let expired = false;
   const { url, requests } = await service((path, _body, method, headers) => {
@@ -1816,7 +1789,7 @@ test("the built CLI follows only the one-off index and retains the first page me
     return { status: 409, body: { error: { message: "The retained sub-agent groups changed." } } };
   });
   const cli = contextCli(url, { LITTLEDB_API_KEY: "ldb_synthetic_test" });
-  const args = ["agents", "sub-agents", "support", "--window", "1", "--version", "ver_fixture", "--sort", "count", "--limit", "1", "--json"];
+  const args = ["agents", "sub-agents", "support", "--window", "1", "--sort", "count", "--limit", "1", "--json"];
   expect(JSON.parse((await cli(...args)).stdout)).toEqual(firstPage);
   expect(JSON.parse((await cli(...args, "--cursor", cursor)).stdout)).toEqual(continuation);
   expect(JSON.parse((await cli(...args, "--all")).stdout)).toEqual({
@@ -1834,38 +1807,23 @@ test("the built CLI follows only the one-off index and retains the first page me
   expect(requests.map(({ path }) => path)).toEqual([base, nextPath, base, nextPath, `${base}&cursor=stale`, base, nextPath]);
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
-test("sub-agent reads reject invalid selectors and scoped evidence never falls back to the trace payload", async () => {
-  const { url, requests } = await service((_path, _body, _method, headers) => headers["x-littledb-project"] === "fixture"
-    ? { status: 404, body: { error: "Pinned sub-agent evidence not found." } }
-    : { status: 403, body: { error: "Project read required." } });
-  const cli = contextCli(url);
-  const evidence = ["agents", "sub-agent-evidence", "support", "Check", "--version", "ver_fixture",
-    "--trace-id", "trace", "--run-id", "run", "--source", "offline"];
+test("sub-agent reads reject invalid selectors", async () => {
+  const { requests } = await service(() => ({ status: 404, body: { error: "Unexpected fixture route." } }));
   for (const [args, error] of [
     [["agents", "sub-agents", "support", "--window", "14"], "--window must be 1, 7, or 30."],
     [["agents", "sub-agents", "support", "--sort", "oldest"], "--sort must be recent or count."],
     [["agents", "sub-agents", "support", "--all", "--cursor", "resume"], "--all cannot be used with --cursor."],
+    [["agents", "sub-agents", "support", "--version", "ver_fixture"], "Unknown flag --version"],
     [["agents", "sub-agent-runs", "support"], "Usage: littledb agents sub-agent-runs"],
     [["agents", "sub-agent-runs", "support", "Check", "--one-off", "hash"], "Usage: littledb agents sub-agent-runs"],
-    [["agents", "sub-agent-sources", "support", "Check", "--source", "evals", "--limit", "51"], "--limit must be an integer from 1 to 50."],
+    [["agents", "sub-agent-runs", "support", "Check", "--limit", "201"], "--limit must be an integer from 1 to 200."],
     [["traces", "sub-agents", ".."], "cannot be a URL dot segment"],
     [["traces", "sub-agent", "trace", "run", "--cursor"], "Unknown flag --cursor"],
-    [evidence, "Usage: littledb agents sub-agent-evidence"],
-    [[...evidence, "--source-id"], "--source-id needs a value."],
   ] as const) {
     await expect(main([...args])).rejects.toThrow(error);
   }
   expect(requests).toEqual([]);
-  const args = [...evidence, "--source-id", "exp_fixture", "--json"];
-  await expect(cli(...args)).rejects.toMatchObject({
-    code: 1, stdout: "", stderr: expect.stringContaining("LittleDB 404: Pinned sub-agent evidence not found."),
-  });
-  await expect(cli(...args, "--project", "other")).rejects.toMatchObject({
-    code: 1, stdout: "", stderr: expect.stringContaining("LittleDB 403: Project read required."),
-  });
-  const path = "/v1/subjects/harness%3Asupport/sub-agent-evidence?versionId=ver_fixture&source=offline&sourceId=exp_fixture&traceId=trace&runId=run&target=agent%3ACheck";
-  expect(requests).toEqual(Array.from({ length: 2 }, () => ({ path, method: "GET", body: undefined })));
-}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+});
 
 test("the built CLI lists model limit provenance and only changes selected overrides", async () => {
   const checkedAt = "2026-12-01";
@@ -2847,12 +2805,11 @@ test.each([
 });
 
 test.each([
-  { tty: true, manifest: true, installed: false, legacy: false, hint: true },
-  { tty: false, manifest: true, installed: false, legacy: false, hint: false },
-  { tty: true, manifest: false, installed: false, legacy: false, hint: false },
-  { tty: true, manifest: true, installed: true, legacy: false, hint: false },
-  { tty: true, manifest: true, installed: false, legacy: true, hint: false },
-])("pull install hint with terminal=$tty, manifest=$manifest, installed=$installed and legacy=$legacy", async ({ tty, manifest, installed, legacy, hint }) => {
+  { tty: true, manifest: true, installed: false, hint: true },
+  { tty: false, manifest: true, installed: false, hint: false },
+  { tty: true, manifest: false, installed: false, hint: false },
+  { tty: true, manifest: true, installed: true, hint: false },
+])("pull install hint with terminal=$tty, manifest=$manifest, and installed=$installed", async ({ tty, manifest, installed, hint }) => {
   const folder = join(home, "pulled");
   const agent = Buffer.from("synthetic agent");
   const packageJson = Buffer.from('{"private":true,"type":"module"}');
@@ -2867,7 +2824,7 @@ test.each([
   Object.defineProperty(process.stdout, "isTTY", { value: tty, configurable: true });
   try {
     const printed = output();
-    await main(["pull", "support", folder], legacy);
+    await main(["pull", "support", folder]);
     expect(printed().split("\n").filter((line) => line.startsWith("Run npm install")))
       .toEqual(hint ? ["Run npm install, then littledb deploy."] : []);
   } finally {
@@ -3181,13 +3138,13 @@ test.each(["status", "versions"])("%s reports none yet for a missing subject and
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([versionAgentUrl, versionSubjectUrl, versionAgentUrl, versionSubjectUrl]);
 });
 
-test.each([false, true])("an agents-only key skips the LittleDB read locally (legacy=%s)", async (legacy) => {
+test("an agents-only key skips the LittleDB read locally", async () => {
   vi.stubEnv("LITTLEDB_AGENTS_URL", fixtureAgents);
   const fetch = mockVersionReads().mockResolvedValueOnce(Response.json(versionAgent));
   const stdout = output();
   const flags = ["--key", "ldbak_synthetic_agents_only"];
-  await main(["status", "support", ...flags], legacy);
-  await main(["versions", "support", ...flags], legacy);
+  await main(["status", "support", ...flags]);
+  await main(["versions", "support", ...flags]);
   expect(stdout().match(/LittleDB versions: unavailable with an agents-only key/g)).toHaveLength(2);
   expect(stdout()).toContain("production: main v7");
   expect(stdout()).toContain("Preview deploy  [serving: dev]");
@@ -3245,23 +3202,20 @@ const missingAgentReason = `No agent named ${missingAgent}. Deploy it first: `;
 const missingAgentError = `${missingAgentReason}littledb-agents ${deployMissingAgent}`;
 
 test.each([
-  { npmCommand: "", legacy: false },
-  { npmCommand: "exec", legacy: false },
-  { npmCommand: "dlx", legacy: false },
-  { npmCommand: "exec", legacy: true },
+  { npmCommand: "" },
+  { npmCommand: "exec" },
+  { npmCommand: "dlx" },
 ])(
-  "formats the missing-agent deploy hint (npm_command=$npmCommand, legacy=$legacy)",
-  async ({ npmCommand, legacy }) => {
+  "formats the missing-agent deploy hint (npm_command=$npmCommand)",
+  async ({ npmCommand }) => {
     vi.stubEnv("npm_command", npmCommand);
     await service(() => ({
       status: 404,
       body: { error: { message: missingAgentError } },
     }));
 
-    const expected = legacy
-      ? missingAgentError
-      : missingAgentReason + commandHint(deployMissingAgent);
-    await expect(main(["status", missingAgent], legacy)).rejects.toHaveProperty(
+    const expected = missingAgentReason + commandHint(deployMissingAgent);
+    await expect(main(["status", missingAgent])).rejects.toHaveProperty(
       "message",
       `404: ${expected}`,
     );
@@ -3303,18 +3257,15 @@ test.each([
   await expect(main(args)).rejects.toThrow("404: handler reached");
   expect(requests.length).toBeGreaterThan(0);
 });
-test.each([false, true])(
-  "preserves non-scope 403 reasons (legacy=%s)",
-  async (legacy) => {
-    const { url } = await service(() => ({
-      status: 403,
-      body: { error: "End-user deletion is disabled." },
-    }));
-    await expect(
-      main(["agents", "--url", url, "--key", "ldbak_synthetic"], legacy),
-    ).rejects.toThrow(/^403: End-user deletion is disabled\.$/);
-  },
-);
+test("preserves non-scope 403 reasons", async () => {
+  const { url } = await service(() => ({
+    status: 403,
+    body: { error: "End-user deletion is disabled." },
+  }));
+  await expect(
+    main(["agents", "--url", url, "--key", "ldbak_synthetic"]),
+  ).rejects.toThrow(/^403: End-user deletion is disabled\.$/);
+});
 test("adds sign-in guidance only for a scope refusal", async () => {
   vi.stubEnv("npm_command", "exec");
   await service(() => ({
@@ -3400,83 +3351,17 @@ async function isolatedServer(
   };
 }
 
-test(
-  "operator sign-in follows only its saved service's control address",
-  async () => {
-    const control = await isolatedServer(() => ({ models: [], agents: [] }));
-    const service = await isolatedServer(() => ({ littledbUrl: control.url }));
-    const other = await isolatedServer(() => ({ models: [], agents: [] }));
-    await mkdir(join(home, ".config/littledb"), { recursive: true });
-    await writeFile(
-      join(home, ".config/littledb/agents.json"),
-      JSON.stringify({ url: service.url, key: "ldbm_legacy", project: "p" }),
-    );
-    output();
-    for (const explicitAddress of [false, true]) {
-      vi.stubEnv("LITTLEDB_URL", explicitAddress ? control.url : "");
-      await main(["models"], true);
-    }
-    expect(
-      service.requests.every(
-        (r) => r.path === "/v1/me" && r.authorization === "Bearer ldbm_legacy",
-      ),
-    ).toBe(true);
-    expect(control.requests).toHaveLength(2);
-    expect(
-      control.requests.every(
-        (r) =>
-          r.path === "/v1/agent-models" &&
-          r.authorization === "Bearer ldbm_legacy",
-      ),
-    ).toBe(true);
-    vi.stubEnv("LITTLEDB_URL", other.url);
-    await expect(main(["models"], true)).rejects.toThrow(
-      "You are signed in to",
-    );
-    await expect(
-      main(["models", "--littledb-url", other.url], true),
-    ).rejects.toThrow("You are signed in to");
-    expect(other.requests).toEqual([]);
-  },
-);
-
-test("developer commands ignore saved operator sign-in and the operator environment key", async () => {
-  const control = await isolatedServer(() => ({ models: [] }));
-  const service = await isolatedServer(() => ({ agents: [] }));
-  await mkdir(join(home, ".config/littledb"), { recursive: true });
-  await writeFile(
-    join(home, ".config/littledb/agents.json"),
-    JSON.stringify({ url: service.url, key: "ldbm_operator_saved", project: "p" }),
-  );
-  vi.stubEnv("LITTLEDB_URL", control.url);
+test("never sends an agents key to LittleDB", async () => {
+  const control = await isolatedServer(() => ({ models: [], agents: [] }));
+  const service = await isolatedServer(() => ({ littledbUrl: control.url }));
   vi.stubEnv("LITTLEDB_AGENTS_URL", service.url);
-  vi.stubEnv("LITTLEDB_AGENTS_KEY", "ldbm_operator_env");
+  vi.stubEnv("LITTLEDB_URL", control.url);
+  vi.stubEnv("LITTLEDB_API_KEY", "ldb_project_only");
   output();
-  await expect(main(["agents"])).rejects.toThrow("Not signed in");
-  await expect(main(["models"])).rejects.toThrow("This needs a LittleDB key");
-  expect(control.requests).toEqual([]);
+  await main(["models", "--key", "ldbak_flag_only"]);
+  expect(control.requests[0]?.authorization).toBe("Bearer ldb_project_only");
   expect(service.requests).toEqual([]);
-  await main(["agents", "--project", "p"], true);
-  expect(service.requests[0]?.authorization).toBe("Bearer ldbm_operator_env");
 });
-
-test.each([false, true])(
-  "never sends an agents key to LittleDB (legacy=%s)",
-  async (legacy) => {
-    const control = await isolatedServer(() => ({ models: [], agents: [] }));
-    const service = await isolatedServer(() => ({ littledbUrl: control.url }));
-    vi.stubEnv("LITTLEDB_AGENTS_URL", service.url);
-    vi.stubEnv("LITTLEDB_AGENTS_KEY", "ldbak_agents_only");
-    vi.stubEnv("LITTLEDB_URL", control.url);
-    vi.stubEnv("LITTLEDB_API_KEY", "ldb_project_only");
-    output();
-    await main(["models"], legacy);
-    expect(control.requests[0]?.authorization).toBe("Bearer ldb_project_only");
-    expect(service.requests).toEqual([]);
-    await main(["models", "--key", "ldbak_flag_only"], legacy);
-    expect(control.requests[1]?.authorization).toBe("Bearer ldb_project_only");
-  },
-);
 
 test("workspace repair prints once after the final agent", async () => {
   fixtureGit(home, "init", "-q");
@@ -3498,7 +3383,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.26 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.27 status support",
   );
 });
 
@@ -3958,7 +3843,7 @@ test("test-user pins the selected connection and deployment, never retries or em
   const path = "/v1/agents/desk";
   const agent = { name: "desk", productionConnection: "lc_stable", production: { id: "dep1" },
     branches: [{ name: "preview", connection: "lc_preview", deployment: { id: "dep2" } }] };
-  const signed = { user: "u:littledb-test:fixture", token: "lut3.Zml4dHVyZQ." + "x".repeat(43),
+  const signed = { user: "u:littledb-test:fixture", token: "lut4.Zml4dHVyZQ." + "x".repeat(64),
     expiresAt: new Date(Date.now() + 60_000).toISOString(), chatId: "try-memory:" + crypto.randomUUID() };
   const { url, requests } = await service((route, body, _method, headers) => {
     fixtureProject(headers, "target");

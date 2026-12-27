@@ -401,6 +401,7 @@ describe("workflowHarness", () => {
         caller: "code",
         toolName: "lookup",
         args: { id: "1" },
+        callIndex: 1,
         scope: { stepPath: "lookup", visitIndex: 0 },
       }),
       persistedEvent(2, "harness.tool_call.succeeded", {
@@ -408,6 +409,7 @@ describe("workflowHarness", () => {
         caller: "code",
         toolName: "lookup",
         args: { id: "1" },
+        callIndex: 1,
         result: { input: { id: "1" }, replayed: true },
         scope: { stepPath: "lookup", visitIndex: 0 },
       }),

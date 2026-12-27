@@ -4,7 +4,6 @@ import {
   normalizeBashCapabilities,
   type BashCapabilities,
 } from "./bash-tool.js";
-import { normalizeHarnessEventType } from "./harness/event-names.js";
 import { remoteSkillIdentityKey, type RemoteSkillIdentity } from "./skills.js";
 import type { ToolRegistry } from "./tool-registry.js";
 import { type RunId } from "./world.js";
@@ -172,7 +171,7 @@ export async function checkHarnessManifestDrift(
   const events = await world.listEvents(runId);
   const currentScope = harnessManifestScope(currentManifest);
   const started = events.find((event) => {
-    if (normalizeHarnessEventType(event.type) !== "harness.session.started") {
+    if (event.type !== "harness.session.started") {
       return false;
     }
     const storedManifest = event.payload.manifest;

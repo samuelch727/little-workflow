@@ -182,6 +182,8 @@
           "experimentId",
           "traceId",
           "repetition",
+          "tools",
+          "attempt",
           "leaseUntil",
           "subject",
           "version",

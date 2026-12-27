@@ -23,7 +23,6 @@ import {
 import {
   createHarnessEventRecorder,
 } from "./harness/event-recorder.js";
-import { normalizeHarnessEventType } from "./harness/event-names.js";
 import { hashHarnessManifest, plannerManifest, type SkillManifestIdentity } from "./manifests.js";
 import { readSkillContents, remoteSkillIdentityFromValue } from "./skills.js";
 import {
@@ -618,7 +617,7 @@ export async function compileWorkflow(
     // entry added, instead of costing a repair call. A fixed plan runs as its author wrote it.
     const lwir = fixedPlan ? unwrappedPlannerOutput.lwir : inferStepNeeds(unwrappedPlannerOutput.lwir);
     const validation = validateLwir(lwir);
-    // Legacy one-shot plans bind to concrete input and use the boolean true sentinel.
+    // A one-shot plan binds to concrete input; its input schema is `true`.
     const findings = validation.valid ? validateRequestBinding(lwir, request, request.inputSchema !== true) : validation.findings;
     const findingSnapshot = deepFreeze(canonicalClone(findings));
     const lwirSnapshot = snapshotRevisionValue(lwir, findingSnapshot);
@@ -1147,8 +1146,7 @@ function plannerAdapterForCompile(
         const queryType = query?.type;
         return queryType === undefined
           ? events as never
-          : events.filter((event) => isEventEnvelope(event) && normalizeHarnessEventType(event.type) ===
-            normalizeHarnessEventType(queryType)) as never;
+          : events.filter((event) => isEventEnvelope(event) && event.type === queryType) as never;
       },
     },
     abortSignal: runtime?.abortSignal ?? new AbortController().signal,
@@ -1269,8 +1267,7 @@ function plannerAdapterForCompile(
               const queryType = query?.type;
               return queryType === undefined
                 ? events as never
-                : events.filter((event) => isEventEnvelope(event) && normalizeHarnessEventType(event.type) ===
-                  normalizeHarnessEventType(queryType)) as never;
+                : events.filter((event) => isEventEnvelope(event) && event.type === queryType) as never;
             },
           },
           session: {
@@ -1533,7 +1530,7 @@ function eventWithSessionWarnings<TEvent extends {
 ): TEvent {
   if (
     event.payload === undefined ||
-    normalizeHarnessEventType(event.type) !== "harness.session.started" ||
+    event.type !== "harness.session.started" ||
     warnings === undefined ||
     warnings.length === 0 ||
     propertyValue(event.payload, "warnings") !== undefined

@@ -5,14 +5,12 @@ export const { version: littledbPackageVersion } = JSON.parse(
 ) as { version: string };
 
 /** A copyable command for the same installed package, never the unrelated unscoped package. */
-export function commandHint(command: string, legacy = false): string {
-  const executable = legacy
-    ? "littledb-agents"
-    : process.env.npm_command === "dlx"
-      ? `pnpm dlx @little-stack/littledb@${littledbPackageVersion}`
-      : process.env.npm_command === "exec"
-        ? `npx @little-stack/littledb@${littledbPackageVersion}`
-        : "littledb";
+export function commandHint(command: string): string {
+  const executable = process.env.npm_command === "dlx"
+    ? `pnpm dlx @little-stack/littledb@${littledbPackageVersion}`
+    : process.env.npm_command === "exec"
+      ? `npx @little-stack/littledb@${littledbPackageVersion}`
+      : "littledb";
   return `${executable} ${command}`;
 }
 

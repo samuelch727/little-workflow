@@ -123,7 +123,7 @@ it("chat --file uploads an Office type with the hash from its own kind's limit a
     expect(Buffer.from(await request.arrayBuffer())).toEqual(data);
     return Response.json({ url: reference, mediaType, bytes: data.length }, { status: 201 });
   });
-  await main(["chat", base, "--chat", "fixture-id", "--file", path], true);
+  await main(["chat", base, "--chat", "fixture-id", "--file", path]);
   expect(routes).toEqual([
     "GET /c/lc_fixture", "GET /c/lc_fixture/chats/fixture-id/files",
     "POST /c/lc_fixture/chats/fixture-id/files", "POST /c/lc_fixture/chat",

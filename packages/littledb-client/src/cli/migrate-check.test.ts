@@ -98,7 +98,7 @@ async function invoke(args: string[], { realAdapters = false, events }: { realAd
   });
   process.exitCode = undefined;
   try {
-    await main(args, false, realAdapters ? undefined : { migration: dependencies });
+    await main(args, realAdapters ? undefined : { migration: dependencies });
     return { out: chunks.join(""), writes: chunks.length, err: errors.join(""), code: process.exitCode ?? 0 };
   } finally {
     out.mockRestore();

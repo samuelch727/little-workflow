@@ -44,7 +44,7 @@ export function workerdStubs(): Plugin {
       // Harness's agent-folder loader imports jiti to load .ts at runtime; deployments are built ahead.
       build.onResolve({ filter: /^jiti$/ }, () => ({ path: "jiti", namespace: "workerd-stub" }));
       build.onLoad({ filter: /.*/, namespace: "workerd-stub" }, () => ({
-        contents: `export function createJiti() { throw new Error("Loading TypeScript at runtime is not available in a deployment; littledb-agents deploy builds the folder ahead."); } export default createJiti;`,
+        contents: `export function createJiti() { throw new Error("Loading TypeScript at runtime is not available in a deployment; littledb deploy builds the folder ahead."); } export default createJiti;`,
         loader: "js",
       }));
     },

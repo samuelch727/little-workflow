@@ -23,6 +23,7 @@ function layer(slug: string, personal = false) {
     layer: {
       id: `msp_${slug}`, slug, name: slug === "project" ? "Project" : "Personal",
       personal, folder: `/persistent/memory/${slug}`, writable: !personal, review: "none",
+      level: personal ? "read" : "write", waits: false, pinsWait: !personal,
       sharedBy: personal ? "Only this person sees this." : "Shared with the project.",
       belongsShort: "The first sentence.", notForShort: "Other topics.",
       belongs: "The first sentence. More context here.", notFor: "Other topics. More about exclusions.",
@@ -188,7 +189,7 @@ describe("attached memory", () => {
     const { calls, pending, connection, onError, errors } = fixture();
     const db = createLittleDB({ ...connection, onError });
     const project = withCopy(layer("project"), "A");
-    const view = { layers: [{ ...project, layer: { ...project.layer, writable: false } }] };
+    const view = { layers: [{ ...project, layer: { ...project.layer, writable: false, level: "read", pinsWait: false } }] };
     pending.push(view, view, { layers: [] }, { layers: [] }, 403);
     const permissions = [];
     for (const roles of [["staff"], ["staff"], ["contractor"], [], ["staff"]]) {
@@ -242,11 +243,11 @@ describe("attached memory", () => {
     expect(capped.memory[0]?.savePolicy).toBeUndefined();
     expect((await db.memory.attached(chat)).memory).toEqual([]);
     expect(errors).toEqual([]);
-    for (const invalid of [{ level: "none" }, { level: "read", writable: true }, { waits: "yes" }]) {
+    for (const invalid of [{ level: "none" }, { level: "read", writable: true }, { waits: "yes" }, { level: undefined }, { waits: undefined }, { pinsWait: undefined }]) {
       pending.push({ layers: [{ ...entry, layer: { ...entry.layer, ...invalid } }] });
       expect((await db.memory.attached(chat)).memory).toEqual([]);
     }
-    expect(errors).toHaveLength(3);
+    expect(errors).toHaveLength(6);
   });
 
   it("completes legacy deltas within the same input partition and separates orgs and agent scopes", async () => {
@@ -775,7 +776,7 @@ describe("attached memory", () => {
     const receipts: MemoryStoreReceipt[] = [];
     const onStore = (receipt: MemoryStoreReceipt) => { receipts.push(receipt); };
     pending.push(
-      { attachments: 2, layers: [project, { ...personal, layer: { ...personal.layer, writable: true } }] },
+      { attachments: 2, layers: [project, { ...personal, layer: { ...personal.layer, writable: true, level: "write" } }] },
       { attachments: 2, layers: [other] },
       { status: "saved", revisions: [{ path: "a.md", revision: "mrev_saved" }] },
       { status: "waiting", change: "change_personal" },

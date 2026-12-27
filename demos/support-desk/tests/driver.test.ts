@@ -214,7 +214,7 @@ describe("--dataset", () => {
 });
 
 describe("--worker", () => {
-  it.each(["safe", "legacy"])("runs a %s claim with the candidate, trace and scores", async (mode) => {
+  it.each(["safe", "live"])("runs a %s claim with the candidate, trace and scores", async (mode) => {
     const gate = JSON.parse(readFileSync(join(DEMO_ROOT, "experiment", "gate-truth.json"), "utf8")).scenarios;
     const g01 = gate.find((scenario: any) => scenario.id === "g01");
     const { turns, ...truth } = g01;
@@ -227,7 +227,8 @@ describe("--worker", () => {
       itemId: "itm_g01",
       versionId: "ver_002",
       repetition: 0,
-      ...(mode === "safe" ? { tools: "safe" } : {}),
+      attempt: 1,
+      tools: mode,
       leaseUntil: new Date(Date.now() + 600_000).toISOString(),
       subject: { kind: "harness", slug: "support-desk-test" },
       version: { id: "ver_002", number: 2, content: { system: instructions, model: "deepseek-v4-flash" }, externalId: null },

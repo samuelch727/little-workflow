@@ -53,7 +53,6 @@ import { localMigrationDependencies } from "./migrate-check-local.js";
 import type { MigrationAgent, MigrationLiveDependencies } from "./migrate-check-live.js";
 import { migrationUsage, runMigration, type MigrationLauncherDependencies } from "./migrate.js";
 export { CliError } from "./auth.js";
-import { AsyncLocalStorage } from "node:async_hooks";
 /**
  * littledb: deploy Little Harness agent folders to LittleDB, branch them, promote a
  * version to production, roll back, and hand websites a connection URL.
@@ -99,24 +98,12 @@ import {
 const pageFlags = ["limit", "cursor"] as const;
 const subAgentCommands = {
   "agents sub-agents": {
-    usage: "<agent> [--window 1|7|30] [--version <id>] [--sort recent|count] [--limit <n>] [--cursor <cursor> | --all]",
-    options: ["window", "version", "sort", ...pageFlags, "all"],
-  },
-  "agents sub-agent": {
-    usage: "<agent> <name> [--version <id>]",
-    options: ["version"],
+    usage: "<agent> [--window 1|7|30] [--sort recent|count] [--limit <n>] [--cursor <cursor> | --all]",
+    options: ["window", "sort", ...pageFlags, "all"],
   },
   "agents sub-agent-runs": {
     usage: "<agent> (<name> | --one-off <specHash>) [--limit <n>] [--cursor <cursor>]",
     options: ["one-off", ...pageFlags],
-  },
-  "agents sub-agent-sources": {
-    usage: "<agent> <name> --source evals|proposals|trials [--version <id>] [--limit <n>] [--cursor <cursor>]",
-    options: ["source", "version", ...pageFlags],
-  },
-  "agents sub-agent-evidence": {
-    usage: "<agent> <name> --version <id> --trace-id <id> --run-id <id> --source offline|proposal|trial --source-id <id>",
-    options: ["version", "trace-id", "run-id", "source", "source-id"],
   },
   "traces sub-agents": {
     usage: "<traceId> [--limit <n>] [--cursor <cursor>]",
@@ -136,29 +123,63 @@ const connectionRolesUsage = "settings set <agent> --memory-roles <a,b> [--branc
 const paramsRefreshUrlUsage = "settings set <agent> --params-refresh-url <url> [--branch <b>]\n  settings set <agent> --clear-params-refresh-url [--branch <b>]";
 const turnCallbackUrlUsage = "settings set <agent> --turn-callback-url <url> [--branch <b>]\n  settings set <agent> --clear-turn-callback-url [--branch <b>]";
 const testParamsUsage = "settings set <agent> --test-params <json>\n  settings set <agent> --clear-test-params";
-const testUserUsage = (legacy: boolean) => `test-user <agent> [--branch <b>] [--keys <json>]${legacy ? "" : " [--roles <a,b>]"} [--name <name>] [--params <json>]`;
+const testUserUsage = `test-user <agent> [--branch <b>] [--keys <json>] [--roles <a,b>] [--name <name>] [--params <json>]`;
 const chatUsage = "chat <agent|url> [--branch <b>] [--file <path> ...] [--params <json> (named agent only)]";
 
-const help = (legacy: boolean) => `littledb: sign in, deploy agents and send runs to LittleDB${legacy ? "" : "\n  --version"}
+const help = () => `littledb: sign in, deploy agents and send runs to LittleDB
+  --version
   login [--url <LittleDB>] [--project <slug>] [--key <management-key>]
-  logout | whoami${legacy ? "" : `\n  ${apiUsage}\n  ${approvalUsage.join("\n  ")}\n  ${administrationUsage.join("\n  ")}\n  ${gatewayKeysUsage.join("\n  ")}\n  ${memoryUsage.join("\n  ")}\n  ${organizationMemoryUsage.join("\n  ")}\n  ${skillUsage.join("\n  ")}`}
-  deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key]${legacy ? "" : " [--restricted] [--exact] [--checks]"}${legacy ? "" : `\n  ${checksUsage}\n  ${checkDataUsage}`}
-  pull <agent> [dir] [--force]${legacy ? "" : `\n  pull <workflow> [dir] --workflow [--types] [--force]\n  ${workflowsUsage.join("\n  ")}\n  ${shapesUsage}\n  ${shapeCheckUsage}`}
-  build [folder] [--out <file>]${legacy ? "" : `\n  ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}`}
-  agents | status <agent> | versions <agent> | history <agent>${legacy ? "" : `\n  ${codeEditingUsage}\n  ${inspectionUsages.join("\n  ")}`}
+  logout | whoami
+  ${apiUsage}
+  ${approvalUsage.join("\n  ")}
+  ${administrationUsage.join("\n  ")}
+  ${gatewayKeysUsage.join("\n  ")}
+  ${memoryUsage.join("\n  ")}
+  ${organizationMemoryUsage.join("\n  ")}
+  ${skillUsage.join("\n  ")}
+  deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key] [--restricted] [--exact] [--checks]
+  ${checksUsage}
+  ${checkDataUsage}
+  pull <agent> [dir] [--force]
+  pull <workflow> [dir] --workflow [--types] [--force]
+  ${workflowsUsage.join("\n  ")}
+  ${shapesUsage}
+  ${shapeCheckUsage}
+  build [folder] [--out <file>]
+  ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}
+  agents | status <agent> | versions <agent> | history <agent>
+  ${codeEditingUsage}
+  ${inspectionUsages.join("\n  ")}
   promote <agent> <branch|vN> | rollback <agent> | production <agent> <branch>
-  branch delete <agent> <branch> | url <agent> [--branch <b>]${legacy ? "" : `\n  ${agentNetworkUsage}`}
+  branch delete <agent> <branch> | url <agent> [--branch <b>]
+  ${agentNetworkUsage}
   secrets set|list|rm (values from stdin) | users | origins | models
   ${modelLimitsUsage}
   ${modelLimitUsage}
   ${modelUpkeepUsage.join("\n  ")}
   ${contextUsage}
   ${contextSetUsage}
-  ${legacy ? "" : `${outcomesUsage.join("\n  ")}\n  `}settings show <agent> [--branch <b>]${legacy ? "" : "  (JSON: connection and agent settings)"}
+  ${outcomesUsage.join("\n  ")}
+  settings show <agent> [--branch <b>]  (JSON: connection and agent settings)
   settings set <agent> --memory-keys <json> [--branch <b>]
-  ${agentAttachmentUsage}  (production only)${legacy ? "" : `\n  ${connectionRolesUsage}\n  ${paramsRefreshUrlUsage}\n  ${turnCallbackUrlUsage}\n  ${testParamsUsage}\n  ${agentAccessUsage}  (production only)\n  ${reviewerScheduleUsage}\n  ${policyUsage.join("\n  ")}\n  ${gatesUsage.join("\n  ")}\n  ${alertsUsage.join("\n  ")}\n  ${sitesUsage.join("\n  ")}\n  ${reviewUsage.join("\n  ")}\n  ${improvementUsage.join("\n  ")}\n  ${traceCompareUsage}\n  ${traceRerunUsage.join("\n  ")}`}
-  ${testUserUsage(legacy)}
-  ${chatUsage}${legacy ? "" : `\n  ${personalUsage.join("\n  ")}`}
+  ${agentAttachmentUsage}  (production only)
+  ${connectionRolesUsage}
+  ${paramsRefreshUrlUsage}
+  ${turnCallbackUrlUsage}
+  ${testParamsUsage}
+  ${agentAccessUsage}  (production only)
+  ${reviewerScheduleUsage}
+  ${policyUsage.join("\n  ")}
+  ${gatesUsage.join("\n  ")}
+  ${alertsUsage.join("\n  ")}
+  ${sitesUsage.join("\n  ")}
+  ${reviewUsage.join("\n  ")}
+  ${improvementUsage.join("\n  ")}
+  ${traceCompareUsage}
+  ${traceRerunUsage.join("\n  ")}
+  ${testUserUsage}
+  ${chatUsage}
+  ${personalUsage.join("\n  ")}
   schedules <agent> | schedules run|pause|resume <agent> <id>
   triggers [--failing] [--cursor <cursor>] [--json]   List what starts runs in the project
   triggers <agent> [--scope <scope>] [--status <status>] [--owner <owner>] [--cursor <cursor>] [--json]
@@ -243,9 +264,8 @@ import {
   boundControlKey,
   projectSessionConnection,
   savedLogin,
-  config as resolveConfig,
+  config,
   savedApiConnection,
-  savedConfig,
   login,
   logout,
   origin,
@@ -253,9 +273,6 @@ import {
   safeMessage,
   type ServiceConfig as Config,
 } from "./auth.js";
-const legacyMode = new AsyncLocalStorage<boolean>();
-const config = (flags: Flags) =>
-  resolveConfig(flags, legacyMode.getStore() === true);
 async function api<T = any>(
   flags: Flags,
   method: string,
@@ -279,7 +296,7 @@ function configuredApi<T = any>(
   body?: unknown,
   headers?: Record<string, string>,
 ): Promise<T> {
-  return requestAgentApi<T>(connection, method, path, body, headers, legacyMode.getStore() === true);
+  return requestAgentApi<T>(connection, method, path, body, headers);
 }
 
 /**
@@ -338,13 +355,12 @@ async function littledbApi<T = any>(
 }
 
 async function littledbConnection(flags: Flags, { discover = true } = {}): Promise<Config> {
-  const legacy = legacyMode.getStore() === true;
-  const saved = await savedConfig(legacy);
+  const saved = await savedLogin();
   let url =
     flags["littledb-url"] ||
-    (legacy ? undefined : flags.url) ||
+    flags.url ||
     process.env.LITTLEDB_URL ||
-    (legacy && discover ? undefined : (await savedLogin())?.url);
+    saved?.url;
   if (url === undefined && discover)
     url = await api<{ littledbUrl?: string }>(flags, "GET", "/me").then(
       (me) => me.littledbUrl,
@@ -354,13 +370,13 @@ async function littledbConnection(flags: Flags, { discover = true } = {}): Promi
     throw new CliError(
       "Where is LittleDB? Set LITTLEDB_URL (or --littledb-url).",
     );
-  const key = await boundControlKey(flags, url, legacy);
+  const key = await boundControlKey(flags, url);
   if (key === undefined)
     throw new CliError(
       "This needs a LittleDB key: LITTLEDB_MANAGEMENT_KEY (with --project) or LITTLEDB_API_KEY.",
     );
   const project =
-    flags.project ?? process.env.LITTLEDB_PROJECT ?? saved.project;
+    flags.project ?? process.env.LITTLEDB_PROJECT ?? saved?.project?.slug;
   if (key.startsWith("ldbm_") && project === undefined)
     throw new CliError(
       "A LittleDB management key needs the project: --project <slug>, or LITTLEDB_PROJECT.",
@@ -543,12 +559,12 @@ async function uploadAgentSource(connection: Config, { name: agent, folder, mani
 
 async function pullAgent(flags: Flags, agent: string, folder: string): Promise<void> {
   const connection = await config(flags);
-  const { files, sourceRetained, changed, deleted } = await readAgentPull(connection, agent, legacyMode.getStore() === true);
+  const { files, sourceRetained, changed, deleted } = await readAgentPull(connection, agent);
   if (changed.length) out(`LittleDB changed ${changed.join(", ")}. Its version is live, so you get that one.`);
   await writeAgentFolder(folder, files, flags.force === "true", out);
   if (deleted.length) out(`LittleDB also removed ${deleted.join(", ")}. Delete that from your folder too.`);
   if (!sourceRetained) out("The production deployment has no retained source.");
-  if (process.stdout.isTTY && !legacyMode.getStore() && !existsSync(join(folder, "node_modules")) &&
+  if (process.stdout.isTTY && !existsSync(join(folder, "node_modules")) &&
       (await stat(join(folder, "package.json")).catch(() => undefined))?.isFile()) {
     process.stdout.write("Run npm install, then littledb deploy.\n");
   }
@@ -567,7 +583,7 @@ function branchName(raw: string): string {
 const compatible = (line: string) =>
   line.replace(
     /\blittledb(?= (?:deploy|pull|workflows|shapes|build|agents|traces|datasets|status|versions|history|promote|rollback|production|branch|url|secrets|settings|users|test-user|origins|models|context|outcomes|chat|schedules|triggers|credits|webhooks|email|retention|limits|user-secret|help|login))/g,
-    () => commandHint("", legacyMode.getStore() === true).trimEnd(),
+    () => commandHint("").trimEnd(),
   );
 const out = (line = ""): void => {
   process.stdout.write(`${safeMessage(compatible(line))}\n`);
@@ -631,7 +647,7 @@ async function inspectFiles(
         ? "Saving test case files requires a management key with read access to the project."
         : "Saving trace files requires a management key with access to the project's chat history.");
     }
-    const connection = await resolveConfig(flags, false, { discover: false });
+    const connection = await config(flags, { discover: false });
     if (connection.key !== control.key || connection.project !== control.project) {
       throw new CliError("The configured LittleDB and Agents connections must use the same management key and project.");
     }
@@ -666,15 +682,13 @@ async function runSubAgents(command: SubAgentCommand, args: string[], flags: Fla
   if (flags.all && flags.cursor !== undefined) throw new CliError("--all cannot be used with --cursor.");
   if (flags.window !== undefined && !["1", "7", "30"].includes(flags.window)) throw new CliError("--window must be 1, 7, or 30.");
   if (flags.sort !== undefined && !["recent", "count"].includes(flags.sort)) throw new CliError("--sort must be recent or count.");
-  const maxLimit = command === "agents sub-agent-sources" ? 50 : 200;
-  if (flags.limit !== undefined && (!/^\d+$/.test(flags.limit) || Number(flags.limit) < 1 || Number(flags.limit) > maxLimit)) {
-    throw new CliError(`--limit must be an integer from 1 to ${maxLimit}.`);
+  if (flags.limit !== undefined && (!/^\d+$/.test(flags.limit) || Number(flags.limit) < 1 || Number(flags.limit) > 200)) {
+    throw new CliError("--limit must be an integer from 1 to 200.");
   }
 
   const usage = `Usage: littledb ${subAgentUsage(command)}`;
   const [id, name] = args;
-  const hasName = command === "agents sub-agent" || command === "agents sub-agent-sources"
-    || command === "agents sub-agent-evidence" || (command === "agents sub-agent-runs" && flags["one-off"] === undefined);
+  const hasName = command === "agents sub-agent-runs" && flags["one-off"] === undefined;
   const hasRunId = command === "traces sub-agent";
   if (!id || args.length !== (hasName || hasRunId ? 2 : 1) || ((hasName || hasRunId) && !name)) throw new CliError(usage);
   if (hasName && !/^[A-Za-z][A-Za-z0-9_-]{0,127}(?![\s\S])/.test(name!)) {
@@ -686,36 +700,18 @@ async function runSubAgents(command: SubAgentCommand, args: string[], flags: Fla
     : `/traces/${traceOrRunPathId(id)}`;
   let path = `${parent}/sub-agents`;
   const query = new URLSearchParams();
-  for (const flag of ["version", "window", "sort", ...pageFlags, "source", "source-id", "trace-id", "run-id"]) {
+  for (const flag of ["window", "sort", ...pageFlags]) {
     const value = flags[flag];
-    if (value !== undefined) {
-      const key = flag.replace(/-id$/, "Id");
-      query.set(flag === "version" ? "versionId" : key, value);
-    }
+    if (value !== undefined) query.set(flag, value);
   }
 
   switch (command) {
-    case "agents sub-agent":
-      path += `/${encodeURIComponent(name!)}`;
-      break;
     case "agents sub-agent-runs": {
       const hash = flags["one-off"];
       if (hash !== undefined && !/^sha256:[a-f0-9]{64}(?![\s\S])/.test(hash)) throw new CliError("--one-off needs a sha256 spec hash.");
       path += hash === undefined ? `/${encodeURIComponent(name!)}/runs` : `/inline/${encodeURIComponent(hash)}/runs`;
       break;
     }
-    case "agents sub-agent-sources":
-      if (!["evals", "proposals", "trials"].includes(flags.source ?? "")) throw new CliError("--source must be evals, proposals, or trials.");
-      path += `/${encodeURIComponent(name!)}/sources`;
-      break;
-    case "agents sub-agent-evidence":
-      for (const flag of options) {
-        if (flags[flag] === undefined) throw new CliError(usage);
-      }
-      if (!["offline", "proposal", "trial"].includes(flags.source!)) throw new CliError("--source must be offline, proposal, or trial.");
-      path = `${parent}/sub-agent-evidence`;
-      query.set("target", `agent:${name}`);
-      break;
     case "traces sub-agent":
       path += `/${traceOrRunPathId(name!)}`;
       break;
@@ -834,17 +830,14 @@ type CliDependencies = {
 };
 export async function main(
   argv: string[],
-  legacy = false,
   dependencies?: CliDependencies,
 ): Promise<void> {
-  return legacyMode.run(legacy, async () => {
-    try {
-      await runMain(argv, legacy, dependencies);
-    } catch (error) {
-      if (error instanceof CliError) error.message = compatible(error.message);
-      throw error;
-    }
-  });
+  try {
+    await runMain(argv, dependencies);
+  } catch (error) {
+    if (error instanceof CliError) error.message = compatible(error.message);
+    throw error;
+  }
 }
 
 function undeclaredToolEffectsWarning(results: readonly Pick<BundleResult, "name" | "manifest">[]): string | undefined {
@@ -857,59 +850,58 @@ function undeclaredToolEffectsWarning(results: readonly Pick<BundleResult, "name
 
 async function runMain(
   argv: string[],
-  legacy: boolean,
   dependencies?: CliDependencies,
 ): Promise<void> {
-  if (!legacy && argv[0] === "--version") return out(littledbPackageVersion);
-  if (!legacy && isApprovalCommand(argv[0], argv[1])) {
+  if (argv[0] === "--version") return out(littledbPackageVersion);
+  if (isApprovalCommand(argv[0], argv[1])) {
     return runApprovalCommand(argv, out);
   }
-  if (!legacy && isAdministrationCommand(argv[0])) {
+  if (isAdministrationCommand(argv[0])) {
     return runAdministration(argv[0], argv.slice(1), line => { process.stdout.write(`${line}\n`); });
   }
-  if (!legacy && argv[0] === "gateway-keys") {
+  if (argv[0] === "gateway-keys") {
     // The command validates the create response before printing the one-time credential.
     return runGatewayKeys(argv.slice(1), line => { process.stdout.write(`${line}\n`); });
   }
-  if (!legacy && argv[0] === "workflows" && argv[1] === "graph") {
+  if (argv[0] === "workflows" && argv[1] === "graph") {
     return runWorkflowGraph(argv.slice(2), line => { process.stdout.write(`${line}\n`); });
   }
-  if (!legacy && argv[0] === "checks") {
+  if (argv[0] === "checks") {
     return runChecks(argv.slice(1), out, line => { process.stderr.write(`${line}\n`); });
   }
-  if (!legacy && argv[0] === "api") {
+  if (argv[0] === "api") {
     return runApi(argv.slice(1), (line) => {
       process.stdout.write(`${line}\n`);
     });
   }
-  if (!legacy && argv[0] === "memory") {
+  if (argv[0] === "memory") {
     return runMemory(argv.slice(1), (line) => { process.stdout.write(`${line}\n`); }, (line) => { process.stderr.write(`${line}\n`); });
   }
-  if (!legacy && (argv[0] === "org" || argv[0] === "me") && argv[1] === "memory") {
+  if ((argv[0] === "org" || argv[0] === "me") && argv[1] === "memory") {
     return runOrganizationMemory(argv[0], argv.slice(2), (line) => { process.stdout.write(`${line}\n`); });
   }
-  if (!legacy && (argv[0] === "inbox" || argv[0] === "views" || argv[0] === "ask")) {
+  if (argv[0] === "inbox" || argv[0] === "views" || argv[0] === "ask") {
     return runPersonal(argv[0], argv.slice(1));
   }
-  if (!legacy && argv[0] === "skills") {
+  if (argv[0] === "skills") {
     return runSkills(argv.slice(1), (line) => {
       process.stdout.write(`${line}\n`);
     });
   }
-  if (!legacy && argv[0] === "traces" && argv[1] === "compare") {
+  if (argv[0] === "traces" && argv[1] === "compare") {
     const request = scopedLittleDbApi(flags => savedApiConnection(flags.project));
     return runTraceCompare(argv.slice(2), (path, project) => request(project ? { project } : {}, "GET", path), out);
   }
-  if (!legacy && argv[0] === "traces" && argv[1] === "rerun") {
+  if (argv[0] === "traces" && argv[1] === "rerun") {
     return runTraceRerun(argv.slice(2), scopedLittleDbApi(), out, line => { process.stderr.write(`${line}\n`); });
   }
-  const improvement = !legacy && improvementCommand(argv);
+  const improvement = improvementCommand(argv);
   if (improvement) {
     const request = scopedLittleDbApi(flags => savedApiConnection(flags.project));
     return runImprovement(improvement, argv, request,
       line => process.stdout.write(`${line}\n`), line => process.stderr.write(`${line}\n`));
   }
-  if (!legacy && argv[0] === "sites") {
+  if (argv[0] === "sites") {
     const secrets: string[] = [];
     const request = scopedLittleDbApi(async flags => {
       const connection = await directProjectConnection(flags);
@@ -918,15 +910,15 @@ async function runMain(
     });
     return runSites(argv.slice(1), request, line => process.stdout.write(`${safeMessage(line, secrets)}\n`));
   }
-  if (!legacy && argv[0] === "alerts") {
+  if (argv[0] === "alerts") {
     const request = scopedLittleDbApi(flags => savedApiConnection(flags.project));
     // The signing secret of a new webhook is shown once, so nothing here is masked.
     return runAlerts(argv.slice(1), request, line => { process.stdout.write(`${line}\n`); });
   }
-  if (!legacy && argv[0] === "review") {
+  if (argv[0] === "review") {
     return runReview(argv.slice(1), scopedLittleDbApi(), out);
   }
-  if (!legacy && (argv[0] === "policy" || argv[0] === "gates")) {
+  if (argv[0] === "policy" || argv[0] === "gates") {
     const secrets: string[] = [];
     const request = scopedLittleDbApi(async flags => {
       const connection = await savedApiConnection(flags.project);
@@ -937,7 +929,7 @@ async function runMain(
     return run(argv.slice(1), request, line => process.stdout.write(`${safeMessage(line, secrets)}\n`));
   }
   const migrationCommand = argv[0];
-  if (!legacy && (migrationCommand === "migrate" || migrationCommand === "doctor")) {
+  if ((migrationCommand === "migrate" || migrationCommand === "doctor")) {
     const write = (line: string) => { process.stdout.write(`${line}\n`); };
     const warn = (line: string) => { process.stderr.write(`${line}\n`); };
     if (migrationCommand === "migrate" && argv[1] === "report") {
@@ -970,13 +962,13 @@ async function runMain(
   delete flags.verbose;
   const [command, ...args] = positional;
   if (flags.help !== undefined) {
-    if (!legacy && command === "agents" && args[0] === "code-editing") return out(`Usage: littledb ${codeEditingUsage}`);
-    if (!legacy && command === "check") return out(`Usage: littledb ${shapeCheckUsage}`);
-    if (!legacy && command === "outcomes") return out(outcomesHelp(args[0]));
-    if (!legacy && command === "workflows") return out(workflowsHelp(args[0]));
-    if (!legacy && command === "shapes") return out(`Usage: littledb ${shapesUsage}`);
-    if (!legacy && command === "datasets") return out([datasetFilesUsage, ...projectFileUsage.filter(line => line.startsWith("datasets "))].map(line => `Usage: littledb ${line}`).join("\n"));
-    if (!legacy && command === "traces") {
+    if (command === "agents" && args[0] === "code-editing") return out(`Usage: littledb ${codeEditingUsage}`);
+    if (command === "check") return out(`Usage: littledb ${shapeCheckUsage}`);
+    if (command === "outcomes") return out(outcomesHelp(args[0]));
+    if (command === "workflows") return out(workflowsHelp(args[0]));
+    if (command === "shapes") return out(`Usage: littledb ${shapesUsage}`);
+    if (command === "datasets") return out([datasetFilesUsage, ...projectFileUsage.filter(line => line.startsWith("datasets "))].map(line => `Usage: littledb ${line}`).join("\n"));
+    if (command === "traces") {
       const usages = args[0] === "files" ? [traceFilesUsage] : [...inspectionUsages, ...improvementUsage, traceCompareUsage, ...traceRerunUsage].filter(line => line.startsWith("traces "));
       return out(usages.map(line => `Usage: littledb ${line}`).join("\n"));
     }
@@ -989,13 +981,13 @@ async function runMain(
     if (command === "models" && (args[0] === "upkeep" || args[0] === "events")) {
       return out(modelUpkeepHelp(args));
     }
-    return out(help(legacy));
+    return out(help());
   }
   const clearTestParams = flags["clear-test-params"] !== undefined;
   const testParamsInput = flags["test-params"];
   const setsTestParams = clearTestParams || testParamsInput !== undefined;
   if (setsTestParams) {
-    if (legacy || command !== "settings" || args[0] !== "set") {
+    if (command !== "settings" || args[0] !== "set") {
       throw new CliError(`Usage: littledb ${testParamsUsage}`);
     }
     if (flags.branch !== undefined) throw new CliError("Test parameters belong to the agent. Omit --branch.");
@@ -1013,7 +1005,7 @@ async function runMain(
   if (connectionUrl !== undefined) {
     const { flag } = connectionUrl;
     const options = argv.filter(arg => arg.startsWith("--")).map(arg => arg.split("=", 1)[0]);
-    if (legacy || command !== "settings" || args[0] !== "set" || missingValues.size ||
+    if (command !== "settings" || args[0] !== "set" || missingValues.size ||
         Object.values(flags).includes("") || new Set(options).size !== options.length ||
         (clearConnectionUrl && (flags[flag] !== undefined || argv.some(arg => arg.startsWith(`--clear-${flag}=`))))) {
       throw new CliError(`For settings set, choose --${flag} with an address or --clear-${flag} without a value. Supply each option once.`);
@@ -1025,14 +1017,13 @@ async function runMain(
     }
     // Bare string flags otherwise become "true", which is itself a valid role or branch name.
     const options = argv.filter(arg => arg.startsWith("--")).map(arg => arg.split("=", 1)[0]);
-    if (legacy || (flags.roles !== undefined && command !== "test-user") ||
+    if ((flags.roles !== undefined && command !== "test-user") ||
         (setsConnectionRoles && (command !== "settings" || args[0] !== "set")) ||
         missingValues.size || Object.values(flags).includes("") || new Set(options).size !== options.length) {
       throw new CliError("Use --roles with test-user. For settings set, choose --memory-roles or --clear-memory-roles. Supply each option once.");
     }
   }
   if (
-    !legacy &&
     command &&
     ![
       "help",
@@ -1082,12 +1073,12 @@ async function runMain(
   switch (command) {
     case undefined:
     case "help":
-      return out(help(legacy));
+      return out(help());
 
     case "login":
       return login(flags, out);
     case "logout":
-      return logout(out, legacy);
+      return logout(out);
     case "whoami":
       return whoami(out, flags);
 
@@ -1107,7 +1098,6 @@ async function runMain(
     }
 
     case "check": {
-      if (legacy) throw new CliError("Run littledb check with @little-stack/littledb.");
       const allowed = new Set(["name", "url", "littledb-url", "key", "project", "fail-on-breaking"]);
       if (args.length > 1) throw new CliError(`Usage: littledb ${shapeCheckUsage}`);
       for (const [flag, value] of Object.entries(flags)) {
@@ -1137,7 +1127,7 @@ async function runMain(
         "no-source",
         "rotate-tracing-key",
       ]);
-      if (!legacy) for (const flag of ["checks", "restricted", "exact"]) allowed.add(flag);
+      for (const flag of ["checks", "restricted", "exact"]) allowed.add(flag);
       for (const flag of Object.keys(flags))
         if (!allowed.has(flag))
           throw new CliError(`Unknown deployment flag --${flag}.`);
@@ -1147,7 +1137,7 @@ async function runMain(
           argv.some(arg => arg.startsWith("--checks=")))) throw new CliError("--checks takes no value and can be used once.");
       const checksWarning = (line: string) => { process.stderr.write(`${line}\n`); };
       const showChecksHint = async (folder: string) => {
-        if (!legacy && !withChecks && await hasCheckFiles(folder).catch(() => false)) {
+        if (!withChecks && await hasCheckFiles(folder).catch(() => false)) {
           out("Apply the checks in this folder with littledb checks apply <folder>.");
         }
       };
@@ -1186,7 +1176,7 @@ async function runMain(
             ? gitBranch
             : "main"),
       );
-      const workflowEntry = !all && !legacy ? workflowFolderEntry(folder) : undefined;
+      const workflowEntry = !all ? workflowFolderEntry(folder) : undefined;
       if (workflowEntry) {
         const name = flags.name ?? basename(folder);
         if (!/^[a-z0-9][a-z0-9._-]{0,62}$/.test(name)) throw new CliError("Choose a valid workflow slug with --name.");
@@ -1275,7 +1265,7 @@ async function runMain(
           );
         }
         try {
-          const source = legacy || flags["no-source"] === "true" ? {} : await uploadAgentSource(login, result);
+          const source = flags["no-source"] === "true" ? {} : await uploadAgentSource(login, result);
           const rotateThisDeployment = rotateTracingKey;
           rotateTracingKey = false;
           const deployed = await configuredApi(
@@ -1339,7 +1329,7 @@ async function runMain(
             out(deployed.branch.production ? "  LittleDB has no change to this agent's code, so there was nothing to drop." : `  LittleDB changes only the code in production. --exact did nothing on ${branch}.`);
           }
           out(`Next: littledb chat ${result.name} --branch ${branch}`);
-          if (!legacy && !deployed.reused && d.number === 1 && deployed.agent.users === "signed" && deployed.agent.allowedOrigins?.length === 0) {
+          if (!deployed.reused && d.number === 1 && deployed.agent.users === "signed" && deployed.agent.allowedOrigins?.length === 0) {
             out("  This agent is private. With project write access, use this command with your site's exact origin to allow anonymous visitors.");
             out(`  ${privateAgentOpening(result.name)}`);
           }
@@ -1374,9 +1364,8 @@ async function runMain(
     }
 
     case "pull": {
-      const workflow = !legacy && (flags.workflow !== undefined || flags.types !== undefined);
-      const pullFlags = ["url", "key", "project", "littledb-url", "force"];
-      if (!legacy) pullFlags.push("workflow", "types");
+      const workflow = flags.workflow !== undefined || flags.types !== undefined;
+      const pullFlags = ["url", "key", "project", "littledb-url", "force", "workflow", "types"];
       if (args.length < 1 || args.length > 2 || Object.keys(flags).some((flag) => !pullFlags.includes(flag))) {
         throw new CliError("Usage: littledb pull <agent> [dir] [--force]");
       }
@@ -1394,7 +1383,6 @@ async function runMain(
     }
 
     case "datasets": {
-      if (legacy) throw new CliError("Unknown command datasets. Run littledb-agents help.");
       if (args[0] === "import" || args[0] === "export") {
         const request = scopedLittleDbApi();
         return runProjectFiles(args[0] === "import" ? "import" : "dataset-export", args.slice(1), flags, missingValues,
@@ -1407,17 +1395,17 @@ async function runMain(
     case "traces":
     case "agents": {
       const subCommand = `${command} ${args[0]}`;
-      if (!legacy && subCommand === "traces export") {
+      if (subCommand === "traces export") {
         const request = scopedLittleDbApi();
         return runProjectFiles("trace-export", args.slice(1), flags, missingValues,
           (method, path, body, signal) => request(flags, method, path, body, signal ? { signal } : undefined), line => { process.stderr.write(`${line}\n`); }, process.stdout);
       }
-      if (!legacy && subCommand === "traces files") return inspectFiles("trace", args.slice(1), flags, missingValues);
-      if (!legacy && Object.hasOwn(subAgentCommands, subCommand)) {
+      if (subCommand === "traces files") return inspectFiles("trace", args.slice(1), flags, missingValues);
+      if (Object.hasOwn(subAgentCommands, subCommand)) {
         return runSubAgents(subCommand as SubAgentCommand, args.slice(1), flags, missingValues);
       }
-      if (command === "traces") throw new CliError(`Usage: littledb traces sub-agents|sub-agent${legacy ? "" : "|files|flag|compare|rerun|export"}. Run littledb help.`);
-      if (!legacy && args[0] === "code-editing") {
+      if (command === "traces") throw new CliError(`Usage: littledb traces sub-agents|sub-agent|files|flag|compare|rerun|export. Run littledb help.`);
+      if (args[0] === "code-editing") {
         const request = flags.mode === undefined ? littledbApi : scopedLittleDbApi();
         return runCodeEditing(argv, request, out);
       }
@@ -1450,7 +1438,7 @@ async function runMain(
         (deployment: { id: string }) => deployment.id === agent.production?.id,
       );
       // The deployment list is capped at 100; a long-lived production version may be older.
-      const schedules: readonly (string | ScheduleSpec | ScheduleStatus)[] =
+      const schedules: readonly (ScheduleSpec | ScheduleStatus)[] =
         productionDeployment !== undefined
           ? productionDeployment.manifest.schedules
           : agent.production === null
@@ -1464,13 +1452,9 @@ async function runMain(
               ).schedules;
       out(`  schedules:${schedules.length === 0 ? " none on production" : ""}`);
       for (const schedule of schedules) {
-        if (typeof schedule === "string")
+        if ("runnable" in schedule && !schedule.runnable)
           out(
-            `    ${schedule}: unknown spec, not runnable. Redeploy the agent.`,
-          );
-        else if ("runnable" in schedule && !schedule.runnable)
-          out(
-            `    ${schedule.id}: unknown spec, not runnable. ${schedule.reason ?? "Redeploy the agent."}`,
+            `    ${schedule.id}: not runnable. ${schedule.reason}`,
           );
         else
           out(
@@ -1532,7 +1516,7 @@ async function runMain(
       if (args.length !== 2 || missingValues.size) throw new CliError(`Usage: littledb ${usage}`);
       if (!NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
 
-      const saved = !legacy && !flags.key && !process.env.LITTLEDB_MANAGEMENT_KEY;
+      const saved = !flags.key && !process.env.LITTLEDB_MANAGEMENT_KEY;
       const connection = saved ? await savedApiConnection(flags.project) : await config(flags);
       const explicitUrl = flags["littledb-url"] ?? flags.url;
       if (saved && explicitUrl) assertSavedDestination(connection.url, explicitUrl);
@@ -1621,7 +1605,6 @@ async function runMain(
     }
 
     case "network": {
-      if (legacy) throw new CliError("Run littledb network with @little-stack/littledb.");
       if (args.length > 1) throw new CliError(`Usage: littledb ${agentNetworkUsage}`);
       const connection = await config(flags);
       return showAgentNetwork(args[0], flags, path => configuredApi(connection, "GET", path), out);
@@ -1842,9 +1825,7 @@ async function runMain(
           `${schedule.id}  ${schedule.runnable ? (schedule.paused ? "paused" : "active") : "not runnable"}`,
         );
         if (!schedule.runnable)
-          out(
-            `  ${schedule.reason ?? "Unknown schedule spec. Redeploy the agent."}`,
-          );
+          out(`  ${schedule.reason}`);
         else
           out(
             `  ${schedule.cron} (${schedule.timezone}); session ${schedule.session}; catch-up ${schedule.catchUp ? "on" : "off"}`,
@@ -1873,9 +1854,7 @@ async function runMain(
         const attachments = agentAttachmentPatch(flags);
         const path = `/agents/${encodeURIComponent(agent)}/settings`;
         const request = scopedLittleDbApi(flags => directProjectConnection(flags, { projectKeyAcceptsSelector: false }));
-        const reply = await agentSettingsRequest(() => legacy
-          ? api<AttachmentReply>(flags, "PATCH", path, { attachments })
-          : request<AttachmentReply>(flags, "PATCH", path, { attachments }), true);
+        const reply = await agentSettingsRequest(() => request<AttachmentReply>(flags, "PATCH", path, { attachments }), true);
         return writeJson(confirmAgentAttachments((reply?.settings ?? reply?.agent)?.attachments, attachments));
       }
       if (setsTestParams) {
@@ -1896,7 +1875,7 @@ async function runMain(
         }
         return out(testParams === null ? "Agent test parameters cleared." : "Agent test parameters saved.");
       }
-      if (!legacy && agentAccessFlags.some(flag => flags[flag] !== undefined)) {
+      if (agentAccessFlags.some(flag => flags[flag] !== undefined)) {
         if (flags.branch !== undefined) throw new CliError("Agent access settings apply to production only. Omit --branch.");
         const allowed = ["url", "key", "project", ...agentAccessFlags];
         const options = argv.filter(arg => arg.startsWith("--")).map(arg => arg.split("=", 1)[0]);
@@ -1912,7 +1891,7 @@ async function runMain(
         confirmAgentAccess(reply, patch);
         return out("Production agent settings saved.");
       }
-      if (!legacy && action === "set" && agent === "reviewer-schedule" &&
+      if (action === "set" && agent === "reviewer-schedule" &&
         (args.length !== 2 || (flags["memory-keys"] === undefined && !setsConnectionRoles && connectionUrl === undefined))) {
         const projectFlags = argv.filter((arg) => arg === "--project" || arg.startsWith("--project="));
         if (args.length !== 3 || !value || !reviewerSchedules.includes(value) || projectFlags.length > 1 || missingValues.has("project") ||
@@ -1922,7 +1901,7 @@ async function runMain(
         return setReviewerSchedule(value, flags.project);
       }
       if (args.length !== 2 || !agent || (action !== "show" && action !== "set"))
-        throw new CliError(`Usage: littledb settings show <agent> [--branch <b>] | settings set <agent> --memory-keys <json> [--branch <b>]${legacy ? "" : ` | ${connectionRolesUsage} | ${paramsRefreshUrlUsage} | ${turnCallbackUrlUsage} | ${testParamsUsage}`}`);
+        throw new CliError(`Usage: littledb settings show <agent> [--branch <b>] | settings set <agent> --memory-keys <json> [--branch <b>] | ${connectionRolesUsage} | ${paramsRefreshUrlUsage} | ${turnCallbackUrlUsage} | ${testParamsUsage}`);
       const setting = connectionUrl !== undefined ? `${clearConnectionUrl ? "clear-" : ""}${connectionUrl.flag}`
         : setsConnectionRoles ? (clearRoles ? "clear-memory-roles" : "memory-roles") : "memory-keys";
       const branch = connectionBranch(flags, "settings", action === "set" ? [setting] : []);
@@ -1934,13 +1913,12 @@ async function runMain(
         }
         type ConnectionSettings = { memoryKeys?: unknown; memoryRoles?: unknown; paramsRefreshUrl?: unknown; turnCallbackUrl?: unknown; testParams?: unknown };
         const read = () => api<ConnectionSettings & { agent?: AgentDetails; settings?: ConnectionSettings & AgentDetails }>(flags, "GET", path);
-        const reply = legacy ? await read() : await agentSettingsRequest(read);
+        const reply = await agentSettingsRequest(read);
         const connection = reply?.settings ?? reply;
         const details = reply?.settings ?? reply?.agent;
         const savedKeys = reply?.settings && reply.settings.memoryKeys === undefined ? {} : connection?.memoryKeys;
         const memoryKeys = memoryKeyObject(savedKeys, "The service returned invalid connection memory keys.");
         const attachments = showAgentAttachments(details?.attachments);
-        if (legacy) return writeJson({ memoryKeys, ...attachments });
         const [paramsRefreshUrl, turnCallbackUrl] = connectionUrls.map(({ setting, name }) => {
           const address = connection[setting];
           return address == null ? address : checkedConnectionUrl(address, `The service returned an invalid connection ${name} URL.`);
@@ -1982,7 +1960,7 @@ async function runMain(
     }
 
     case "test-user": {
-      const usage = testUserUsage(legacy);
+      const usage = testUserUsage;
       const agent = need(args[0], usage);
       if (args.length !== 1) throw new CliError(`Usage: littledb ${usage}`);
       const branch = connectionBranch(flags, "test-user", ["keys", "name", "roles", "params"]);
@@ -2014,10 +1992,10 @@ async function runMain(
 
     case "users": {
       const action = args[0];
-      const legacyMode =
+      const setsMode =
         args.length === 2 && (args[1] === "anonymous" || args[1] === "signed");
       if (
-        !legacyMode &&
+        !setsMode &&
         (action === "list" || action === "export" || action === "delete")
       ) {
         const usage = `users ${action} <agent>${action === "list" ? "" : " <user>"} [--branch <b>]${action === "delete" ? " --yes" : ""}`;
@@ -2408,17 +2386,14 @@ async function runMain(
       return runContext(args, flags, missingValues, littledbApi, out);
 
     case "outcomes":
-      if (legacy) throw new CliError("Unknown command outcomes. Run littledb-agents help.");
       return runOutcomes(args, flags, missingValues, scopedLittleDbApi(), out, writeJson);
 
     case "shapes": {
-      if (legacy) throw new CliError("Unknown command shapes. Run littledb-agents help.");
       const request = scopedLittleDbApi((flags) => directProjectConnection(flags, { projectKeyAcceptsSelector: false }));
       return runShapes(args, flags, missingValues, (path) => request(flags, "GET", path), out, writeJson);
     }
 
     case "workflows": {
-      if (legacy) throw new CliError("Unknown command workflows. Run littledb-agents help.");
       const decision = args[0] === "approve" || args[0] === "reject";
       const request = scopedLittleDbApi((flags) => directProjectConnection(flags, {
         projectKeyAcceptsSelector: false, projectKeyOnly: decision && flags.version === undefined,

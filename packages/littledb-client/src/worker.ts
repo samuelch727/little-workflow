@@ -13,8 +13,8 @@ export type EvalSubject = string | { readonly kind: SubjectKind; readonly slug: 
 export type EvalRun = {
   readonly runId: string;
   readonly experimentId: string;
-  /** The experiment's tool mode. Claims from older servers are live. */
-  readonly tools: NonNullable<ClaimedRun["tools"]>;
+  /** The experiment's tool mode. */
+  readonly tools: ClaimedRun["tools"];
   /** Send this run's spans to this trace; `trace` has it with the rest of the tags. */
   readonly traceId: string;
   readonly repetition: number;
@@ -199,9 +199,9 @@ export function createEvalWorker(
       abort.abort(new Error("LittleDB handed this run to another worker."));
     };
     // Every heartbeat and the completion name this claim, so LittleDB refuses them once the run is another worker's.
-    const claim = { workerId, ...(claimed.attempt === undefined ? {} : { attempt: claimed.attempt }) };
+    const claim = { workerId, attempt: claimed.attempt };
     const identity = { ...claim, traceId: claimed.traceId };
-    const tools = claimed.tools ?? "live";
+    const { tools } = claimed;
     const heartbeat = setInterval(() => {
       void deps.transport
         .request("POST", `/worker/runs/${encodeURIComponent(claimed.runId)}/heartbeat`, claim)

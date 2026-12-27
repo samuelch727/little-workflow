@@ -190,12 +190,9 @@ test("invalid success payloads and transport errors stay private", async () => {
   }
 });
 
-test("the top-level CLI advertises sites only in LittleDB mode", async () => {
+test("the top-level CLI advertises sites", async () => {
   await main(["--help"]);
   expect(output).toContain("sites list");
-  output = "";
-  await main(["--help"], true);
-  expect(output).not.toContain("sites list");
   expect(send).not.toHaveBeenCalled();
 });
 

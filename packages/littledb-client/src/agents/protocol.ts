@@ -239,15 +239,14 @@ export function manifestTriggers(manifest: Pick<AgentManifest, "triggers">): rea
   return manifest.triggers ?? [];
 }
 
-/** What `littledb-agents deploy` uploads beside the code. */
+/** What `littledb deploy` uploads beside the code. */
 export type AgentManifest = {
   readonly format: 1;
   /** The agent's tools, as the model sees them. `client` tools run in the website. */
   readonly tools: readonly ManifestTool[];
   readonly mcp?: readonly ManifestMcpServer[] | undefined;
   readonly skills: readonly string[];
-  /** Older deployments list ids only; they remain readable but cannot run until redeployed. */
-  readonly schedules: readonly (string | ScheduleSpec)[];
+  readonly schedules: readonly ScheduleSpec[];
   /** Older manifests omit triggers. Read the omission as an empty list. */
   readonly triggers?: readonly TriggerManifestEntry[];
   readonly workflows: readonly string[];
@@ -696,11 +695,11 @@ export const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
 export type ScheduleStatus = {
   readonly id: string;
-  readonly cron: string | null;
-  readonly timezone: string | null;
-  readonly session: string | null;
-  readonly catchUp: boolean | null;
-  readonly kind: "prompt" | "type" | null;
+  readonly cron: string;
+  readonly timezone: string;
+  readonly session: string;
+  readonly catchUp: boolean;
+  readonly kind: "prompt" | "type";
   readonly description?: string;
   readonly runnable: boolean;
   readonly reason?: string;

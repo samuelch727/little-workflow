@@ -38,7 +38,6 @@ export async function configuredApi<T = any>(
   path: string,
   body?: unknown,
   extraHeaders: Record<string, string> = {},
-  legacy = false,
 ): Promise<T> {
   const response = await configuredFetch(connection, method, path, body === undefined ? undefined : JSON.stringify(body), {
     ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -54,14 +53,11 @@ export async function configuredApi<T = any>(
       typeof data.error === "object"
         ? data.error?.message
         : (data.error ?? text);
-    if (response.status === 404 && !legacy) {
+    if (response.status === 404) {
       const name = /^\/agents\/([^/?#\s]+)(?:[/?#]|$)/.exec(path)?.[1];
       if (name !== undefined && NAME_PATTERN.test(name)) {
         const reason = `No agent named ${name}. Deploy it first: `;
-        const deploy = `deploy <folder> --name ${name}`;
-        if (detail === reason + commandHint(deploy, true)) {
-          detail = reason + commandHint(deploy);
-        }
+        if (detail?.startsWith(reason)) detail = reason + commandHint(`deploy <folder> --name ${name}`);
       }
     }
     const message = safeMessage(detail);
@@ -71,7 +67,7 @@ export async function configuredApi<T = any>(
         message,
       );
     const hint = scopeRefusal
-      ? ` Run ${commandHint("login", legacy)} and ask an organization owner or admin to approve the required scope.`
+      ? ` Run ${commandHint("login")} and ask an organization owner or admin to approve the required scope.`
       : "";
     throw new ApiError(response.status, `${response.status}: ${message}${hint}`);
   }

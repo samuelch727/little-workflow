@@ -39,7 +39,6 @@ export class CliError extends Error {
 }
 const file = () => join(homedir(), ".config", "littledb", "config.json");
 const pendingFile = () => join(dirname(file()), "login-pending.json");
-const legacyFile = () => join(dirname(file()), "agents.json");
 async function read<T>(path: string): Promise<T | undefined> {
   try {
     return JSON.parse(await readFile(path, "utf8")) as T;
@@ -61,11 +60,6 @@ async function save(path: string, value: unknown) {
   }
 }
 export const savedLogin = () => read<Login>(file());
-export async function savedConfig(legacy = false) {
-  const s = await savedLogin();
-  if (s) return { url: s.url, key: s.key, project: s.project?.slug };
-  return legacy ? ((await read<LegacyLogin>(legacyFile())) ?? {}) : {};
-}
 export function origin(value: string) {
   try {
     const u = new URL(value);
@@ -85,13 +79,7 @@ export function origin(value: string) {
     );
   }
 }
-function explicitKey(flags: Flags, legacy: boolean) {
-  return (
-    flags.key ||
-    process.env.LITTLEDB_MANAGEMENT_KEY ||
-    (legacy ? process.env.LITTLEDB_AGENTS_KEY : undefined)
-  );
-}
+const explicitKey = (flags: Flags) => flags.key || process.env.LITTLEDB_MANAGEMENT_KEY;
 export function assertSavedDestination(savedUrl: string, targetUrl: string) {
   if (origin(savedUrl) !== origin(targetUrl))
     throw new CliError(
@@ -234,111 +222,53 @@ export async function agentPullConnection({ url, project, interactive, report }:
 function assertSavedAgentsDestination(savedUrl: string, targetUrl: string) {
   if (origin(savedUrl) !== origin(targetUrl))
     throw new CliError(
-      `LITTLEDB_AGENTS_URL (or --url in littledb-agents) names another agents service than the one signed in to: ${origin(targetUrl)} instead of ${origin(savedUrl)}. Use an explicit key with --key or LITTLEDB_MANAGEMENT_KEY to use it.`,
+      `LITTLEDB_AGENTS_URL names another agents service than the one signed in to: ${origin(targetUrl)} instead of ${origin(savedUrl)}. Use an explicit key with --key or LITTLEDB_MANAGEMENT_KEY to use it.`,
     );
-}
-type LegacyLogin = { url: string; key: string; project?: string };
-async function legacyControlUrl(
-  old: LegacyLogin,
-  project = old.project,
-): Promise<string | undefined> {
-  // The saved service alone may designate the control plane for its saved key.
-  // Never query an override with this credential or follow a redirect.
-  const response = await fetch(origin(old.url) + "/v1/me", {
-    redirect: "error",
-    headers: {
-      authorization: `Bearer ${old.key}`,
-      ...(project ? { "x-littledb-project": project } : {}),
-    },
-  });
-  if (!response.ok)
-    throw new CliError(
-      "Could not discover LittleDB from the saved agents service.",
-    );
-  const me = (await response.json()) as { littledbUrl?: string };
-  return me.littledbUrl ? origin(me.littledbUrl) : undefined;
 }
 /** An agents key is never a control-plane credential. Saved keys stay origin-bound. */
 export async function boundControlKey(
   flags: Flags,
   url: string,
-  legacy = false,
 ): Promise<string | undefined> {
-  const agentsKey = legacy ? process.env.LITTLEDB_AGENTS_KEY : undefined;
   const management = [
     flags.key,
     process.env.LITTLEDB_MANAGEMENT_KEY,
-    agentsKey,
   ].find((key) => key?.startsWith("ldbm_"));
   if (management) return management;
   const projectKey = process.env.LITTLEDB_API_KEY;
   if (projectKey && !projectKey.startsWith("ldbak_")) return projectKey;
-  if (flags.key || agentsKey) return undefined;
+  if (flags.key) return undefined;
   const saved = await savedLogin();
   if (saved) {
     assertSavedDestination(saved.url, url);
     return saved.key.startsWith("ldbm_") ? saved.key : undefined;
   }
-  if (!legacy) return undefined;
-  const old = await read<LegacyLogin>(legacyFile());
-  if (old?.key?.startsWith("ldbm_")) {
-    const trustedUrl = await legacyControlUrl(
-      old,
-      flags.project || process.env.LITTLEDB_PROJECT || old.project,
-    );
-    if (!trustedUrl)
-      throw new CliError(
-        "The saved agents service did not name a LittleDB address.",
-      );
-    assertSavedDestination(trustedUrl, url);
-    return old.key;
-  }
   return undefined;
 }
 export async function config(
   flags: Flags,
-  legacy = false,
   { discover = true } = {},
 ): Promise<ServiceConfig> {
   const s = await savedLogin();
-  const old = legacy ? await read<LegacyLogin>(legacyFile()) : undefined;
   const url = flags.url || process.env.LITTLEDB_URL || s?.url;
-  const chosen = explicitKey(flags, legacy);
-  const key = chosen || s?.key || old?.key;
+  const chosen = explicitKey(flags);
+  const key = chosen || s?.key;
   const project =
     flags.project ||
     process.env.LITTLEDB_PROJECT ||
-    s?.project?.slug ||
-    old?.project;
-  if (!key && legacy)
-    throw new CliError(
-      "Not logged in. Run littledb-agents login --url <service> --key <key>, or set LITTLEDB_AGENTS_URL and LITTLEDB_AGENTS_KEY.",
-    );
+    s?.project?.slug;
   if (!key)
     throw new CliError(
       `Not signed in. Run littledb login${url && origin(url) !== HOSTED_ORIGIN ? ` --url ${origin(url)}` : ""}. Ask an organization owner or admin to approve.`,
     );
   let agentsUrl = process.env.LITTLEDB_AGENTS_URL || undefined;
-  if (legacy)
-    agentsUrl = flags.url || agentsUrl || old?.url || s?.agentsUrl || undefined;
-  if (!chosen) {
-    if (s) {
-      if (legacy && agentsUrl)
-        assertSavedAgentsDestination(s.agentsUrl ?? s.url, agentsUrl);
-      else if (url) assertSavedDestination(s.url, url);
-      if (process.env.LITTLEDB_AGENTS_URL && s.agentsUrl)
-        assertSavedAgentsDestination(
-          s.agentsUrl,
-          process.env.LITTLEDB_AGENTS_URL,
-        );
-      if (process.env.LITTLEDB_AGENTS_URL && !s.agentsUrl)
-        throw new CliError(
-          "Sign in to this agents service with an explicit key before overriding its address.",
-        );
-    } else if (old?.url) {
-      if (agentsUrl) assertSavedAgentsDestination(old.url, agentsUrl);
-      agentsUrl ??= old.url;
-    }
+  if (!chosen && s) {
+    if (url) assertSavedDestination(s.url, url);
+    if (agentsUrl && !s.agentsUrl)
+      throw new CliError(
+        "Sign in to this agents service with an explicit key before overriding its address.",
+      );
+    if (agentsUrl && s.agentsUrl) assertSavedAgentsDestination(s.agentsUrl, agentsUrl);
   }
   if (!agentsUrl && url) {
     const base = origin(url);
@@ -355,7 +285,6 @@ export async function config(
         undefined;
     }
   }
-  if (!agentsUrl && !url) agentsUrl = old?.url;
   if (!agentsUrl && !url)
     throw new CliError(
       "No LittleDB address is known for this key. Set LITTLEDB_URL, pass --url <LittleDB>, or run littledb login.",
@@ -366,9 +295,7 @@ export async function config(
     );
   if (key.startsWith("ldbm_") && !project)
     throw new CliError(
-      legacy
-        ? "A LittleDB management key needs the project: --project <slug>, or LITTLEDB_PROJECT."
-        : "Choose a project with --project <slug> or LITTLEDB_PROJECT, then run login again.",
+      "Choose a project with --project <slug> or LITTLEDB_PROJECT, then run login again.",
     );
   // The saved names describe the saved key and its own project, not whatever was chosen instead.
   const names = key === s?.key ? s : undefined;
@@ -579,12 +506,11 @@ export async function login(
     );
   }
 }
-export async function logout(out: (s: string) => void, legacy = false) {
+export async function logout(out: (s: string) => void) {
   const s = await savedLogin();
   const removed: string[] = [];
   for (const [path, name] of [
     [file(), "config.json"],
-    ...(legacy ? [[legacyFile(), "legacy agents.json"] as const] : []),
     [pendingFile(), "login-pending.json"],
   ] as const) {
     try {

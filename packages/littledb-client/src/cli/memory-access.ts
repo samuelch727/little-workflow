@@ -37,7 +37,7 @@ const table = z.strictObject({
   anyone: level,
 }).refine(access => new Set(access.roles.map(row => row.role)).size === access.roles.length);
 const layerView = z.object({ layer: z.object({
-  id: z.string(), personal: z.boolean(), access: table, legacySdk: z.boolean().optional(),
+  id: z.string(), personal: z.boolean(), access: table,
 }) });
 
 function readLayer(json: string | undefined, id: string) {
@@ -103,9 +103,7 @@ export async function layerAccess(
   const matches = (other: z.infer<typeof table>) =>
     access.signedIn === other.signedIn && access.anyone === other.anyone && rows.size === other.roles.length &&
     other.roles.every(({ role, level }) => rows.get(role) === level);
-  // Even an unchanged PATCH can switch a legacy SDK mount to table-based access.
   if (matches(layer.access)) return JSON.stringify({ layer });
-  if (layer.legacySdk) notice("Editing this table also applies it to direct SDK mounts of this layer.");
   const updated = readLayer(await requestApi(connection, "PATCH", target, JSON.stringify({ access })), id);
   if (updated.personal !== layer.personal || !matches(updated.access)) {
     throw new CliError("LittleDB did not confirm the requested access table.");

@@ -1,0 +1,44 @@
+---
+title: From the OpenAI Agents SDK
+description: Move a TypeScript agent and its function tools while keeping control of history, approvals and handoffs.
+---
+
+For a TypeScript `Agent` with a single `Runner` and function tools, start
+by identifying what happens between runs. If a handoff or approval must
+resume inside the runner, you can keep it there and connect the existing
+runtime to LittleDB.
+
+[Set up the migration skill](/docs/littledb/cli#set-up-an-agent-migration)
+in the project root. Your coding agent proposes a [route](/docs/littledb/migrate#choose-a-route)
+for you to confirm before edits. It asks separately whether you trust this
+checkout to run with your file and network access.
+
+## What moves
+
+| In the Agents SDK | In Little Harness and your app |
+| --- | --- |
+| `Agent` and `Runner.run` | Move the loop into an agent folder and the instructions into `instructions.md`. Review how the hosted runtime will select the model. |
+| Function tools | Port parameter schemas and handlers into tool modules. Mark a refund with `withEffect(tool, "write")` and substitute a fake during replay. |
+| `result.history` or stored sessions | Map conversation IDs in the app. Pass the whole history on the next local turn. Keep your session backend until you verify resume and isolation between users. |
+| Run IDs and spans | Correlate runs with LittleDB traces and spans in the app. Keep provider tracing off in local tests. |
+
+## What you decide
+
+Who approves a refund? What state must survive a pause, and what should the
+caller see if someone denies it? Give your coding agent cleaned examples of
+each outcome. Review the replies and tool calls in the
+[local report](/docs/littledb/migrate#follow-the-five-stages). Check that
+a denied request never reaches the write handler.
+
+Keep handoff routing, guardrail tripwires, approval and resume logic, hosted
+tools and Realtime sessions on the old runtime until you've specified and
+tested replacements. You handle credentials, live checks and the decision
+to switch traffic.
+
+## Tested on
+
+Claude Code and Codex each moved a small synthetic TypeScript support agent
+using `@openai/agents` 0.23.1, a scripted model and `result.history`. Both
+reached stage 5 with scripted replays on `0.2.0-alpha.22`. Codex used supplied
+observations because it couldn't rerun the old SDK offline. These runs
+covered move only. Connect, wrap and live behavior remain unverified.

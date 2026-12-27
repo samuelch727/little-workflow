@@ -81,7 +81,9 @@ export function contextSessionLogStore(input: {
       const current = await state(), attempt = current.attempts.get(checkpoint.attemptId);
       if (!attempt || attempt.status !== "reserved" || attempt.sourceRevision !== checkpoint.sourceRevision || !await input.isCurrent(checkpoint.sourceRevision)) return false;
       // Checkpoint first: on interrupted settlement its reservation remains conservative.
-      await append("harness.context.checkpoint", checkpoint.id, checkpoint);
+      // A tool's kept file is named by a URL in the view: the log keeps its text, and reading
+      // the checkpoint back makes it a URL again.
+      await append("harness.context.checkpoint", checkpoint.id, JSON.parse(JSON.stringify(checkpoint)));
       await append("harness.context.attempt", `${attempt.id}:committed`, { ...attempt, status: "committed", actualUsd: actual ? actual.usd : 0, ...(actual ? { inputTokens: actual.inputTokens, outputTokens: actual.outputTokens } : {}) });
       return true;
     }),

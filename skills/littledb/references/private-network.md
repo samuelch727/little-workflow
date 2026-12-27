@@ -53,7 +53,7 @@ import { littleDBFromEnv } from "@little-stack/littledb";
 
 export function internalClient(proxyAwareFetch?: typeof fetch) {
   return littleDBFromEnv({
-    lastKnownFile: ".little-harness/littledb.json",
+    dir: ".little-harness/littledb",
     ...(proxyAwareFetch ? { fetch: proxyAwareFetch } : {}),
     onError(error, context) {
       console.warn(context.operation, error instanceof Error ? error.message : "LittleDB error");
@@ -63,8 +63,9 @@ export function internalClient(proxyAwareFetch?: typeof fetch) {
 ```
 
 Protect retained content and memory with the app's filesystem permissions.
-`lastKnownFile` stores live content/version information, not a trace spool,
-provider credential or full application snapshot. Test restart behavior for
+`dir` holds the last live versions and the chats LittleDB has not taken, after
+`redact`; no key or provider credential. Leave it out if chats must not be on
+that disk. When you erase someone, empty its `unsent` too. Test restart behavior for
 the model configuration as well as the prompt. Await `db.shutdown()` after
 stopping workers when the service exits.
 
@@ -204,7 +205,8 @@ See [improve.md](improve.md) for pins, leases and shutdown behavior.
 Tracing uses an in-memory queue, normally batched about once a second, bounded
 to 10,000 items by default. The oldest overflow items drop; retryable batches
 get up to five attempts, non-retryable refusals fewer. `stats()` and `onError`
-report loss. A process crash loses the queue; `lastKnownFile` is not a spool.
+report loss. With a `dir`, a batch LittleDB did not take waits on disk and is sent
+later. A process crash still loses what is only in memory.
 
 Resolution caches ordinary answers about 30 seconds, sticky answers up to an
 hour, and revalidates open sessions about every 30 seconds on a turn. It keeps

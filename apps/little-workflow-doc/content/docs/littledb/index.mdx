@@ -112,7 +112,8 @@ const db = littleDBFromEnv();
 
 `littleDBFromEnv()` gives an offline client when `LITTLEDB_URL` is unset: every
 resolve answers your bootstrap and nothing is sent, so the same code runs with
-and without LittleDB. `createLittleDB({ url, apiKey })` takes the two values as
+and without LittleDB. A URL without `LITTLEDB_API_KEY` is offline too, with one
+warning, and `db.check()` throws. `createLittleDB({ url, apiKey })` takes the two values as
 arguments instead.
 
 [How your app connects](/docs/littledb/connect#what-the-api-key-needs) lists the
@@ -125,7 +126,8 @@ sent in batches in the background (retried, bounded, never thrown). `resolve`
 answers from a cache and falls back to the last live answer, then to the config
 in your code; after three failures in a row it stops asking for 30 seconds, so an
 outage adds no wait. Call `await db.shutdown()` before a short-lived process exits so the
-queue is sent; `db.flush()` sends it without stopping.
+queue is sent; `db.flush()` sends it without stopping. While LittleDB is away, both
+stop waiting after [five seconds without an accepted batch](/docs/littledb/harness#rollbacks-and-outages).
 
 Problems off the app's path (a dropped batch, an unreachable server) go to
 `onError`, which by default prints one `console.warn` a minute per kind of

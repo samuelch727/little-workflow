@@ -98,6 +98,9 @@ Feedback needs a `traceId` or a `sessionId`, and at least one of `thumbs`,
 or rating score. A trace does not have to be sent yet: a click can arrive before
 it. `db.feedback()` is sent at once, not queued; it returns `{ traceId, scores }`
 and throws `LittleDBError`, or `TypeError` for feedback it can tell is invalid.
+With a [`dir`](/docs/littledb/harness#a-folder-for-outages), feedback for a
+`traceId` waits on disk while LittleDB is away, and the answer says `waiting: true`
+(`202` from the handler below).
 
 The trace of a turn: right after the turn, `tracer.traceIdFor(sessionId)`; from
 the turn id every harness event carries, `tracer.traceIdForTurn(sessionId,

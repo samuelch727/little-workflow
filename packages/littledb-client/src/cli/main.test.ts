@@ -2293,7 +2293,7 @@ test("the built CLI prints exact context and model help without HTTP requests", 
   const run = contextCli(url);
   const usages = [
     ["models limits [--json]", "Show each allowed model's context window, output limit, and sources.", ["models", "limits"]],
-    ["models limit <provider/model> [--context <tokens|auto>] [--output <tokens|auto>]", "Set at least one model limit. Use auto to clear that override.", ["models", "limit"]],
+    ["models limit <provider/model> [--context <tokens|auto>] [--output <tokens|auto>] [--reason <text>] [--no-wait]", "Set at least one model limit. Use auto to clear that override. With a terminal sign-in, a person approves it in the browser.", ["models", "limit"]],
     ["models upkeep [--agent <ref>] [--json]", "Show effective rules, their sources, this month's test spend, and recent runs.", ["models", "upkeep"]],
     ["models upkeep set [--agent <ref>] [--preset never-worse|trade|better|current|ask|off] [--floor <pct>] [--paths cheaper,better,successor|none] [--discover list|providers] [--schedule on-change|daily|weekly|manual] [--quality <0-1|live>] [--cost <ratio>] [--latency <ratio>] [--prefer cheapest|best|newest] [--switch auto|ask] [--test-budget <usd|none>] [--reset <field>] [--inherit] [--yes] [--json]", "Apply a preset or adjust individual fields. Trade needs a percentage floor. Reset accepts comma-separated field names. Use --agent with --inherit to follow the project.", ["models", "upkeep", "set"]],
     ["models upkeep run --agent <ref> [--json]", "Start an upkeep pass now and show each candidate's outcome.", ["models", "upkeep", "run"]],
@@ -3632,7 +3632,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.23 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.24 status support",
   );
 });
 

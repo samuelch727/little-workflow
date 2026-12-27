@@ -1,5 +1,6 @@
 import { diagnoseNetworkError, safeMessage, type NetworkDiagnostic, type NetworkProblem } from "./network-diagnostics.js";
 import { retryAfterSeconds } from "./retry-after.js";
+import { isRecord } from "./util.js";
 
 /** A LittleDB request that failed: an HTTP error status, a timeout, or no connection at all. */
 export class LittleDBError extends Error {
@@ -30,8 +31,29 @@ export class LittleDBError extends Error {
 
   /** Worth trying again: no response, a timeout, 408, 429 or a 5xx. */
   get retryable(): boolean {
-    return this.status === 0 || this.status === 408 || this.status === 429 || this.status >= 500;
+    return retryableStatus(this.status);
   }
+}
+
+function retryableStatus(status: number): boolean {
+  return status === 0 || status === 408 || status === 429 || status >= 500;
+}
+
+/** LittleDB answers with a JSON object, and refuses with its own error code. A sign-in or block page in between does neither. */
+export function isLittleDBAnswer(status: number, body: unknown): boolean {
+  if (!isRecord(body)) return false;
+  return (status >= 200 && status < 300) || (isRecord(body.error) && typeof body.error.code === "string" && typeof body.error.message === "string");
+}
+
+/** For a request that is sent again until LittleDB itself takes or refuses it. A 413 is about the request, whoever says it. */
+export function requireLittleDBAnswer(status: number, body: unknown): void {
+  if (isLittleDBAnswer(status, body) || status === 413 || retryableStatus(status)) return;
+  throw new LittleDBError(`Something answered HTTP ${status}, but not as LittleDB does.`, status, "unexpected_response");
+}
+
+/** LittleDB did not take the request, but may later: no answer, one worth trying again, or one that isn't LittleDB's. */
+export function isAway(error: unknown): boolean {
+  return !(error instanceof LittleDBError) || error.retryable || error.code === "unexpected_response";
 }
 
 export type RequestOptions = {

@@ -47,7 +47,7 @@ export function structuralPlan(value: unknown): Record<string, unknown> {
 }
 
 /** One client owns this queue across all its tracing Worlds. No storage IO runs in appendEvent. */
-export function createPlanUploads(transport: Transport, onError: LittleDBErrorHandler): PlanUploads {
+export function createPlanUploads(transport: Transport, onError: LittleDBErrorHandler, signal?: AbortSignal): PlanUploads {
   const memory = new Map<string, "complete" | "incomplete" | "refused">();
   const pending = new Map<string, { complete: boolean; promise: Promise<void> }>();
   let closed = false;
@@ -70,7 +70,7 @@ export function createPlanUploads(transport: Transport, onError: LittleDBErrorHa
       const plan = input.complete ? raw : structuralPlan(raw);
       await transport.request("PUT", `/workflow-plans/${encodeURIComponent(input.hash)}`, {
         workflow: input.workflow, plan, complete: input.complete, workflowVersionId: input.workflowVersionId,
-      });
+      }, signal === undefined ? {} : { signal });
       remember(key, input.complete ? "complete" : "incomplete");
     } catch (error) {
       if (error instanceof LittleDBError && (error.status === 400 || error.status === 413)) remember(key, "refused");

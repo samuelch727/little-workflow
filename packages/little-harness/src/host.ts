@@ -38,6 +38,7 @@ export {
 } from "./local-host/paths.js";
 export { LocalSessionQueue, type LocalSessionQueueOptions } from "./local-host/queue.js";
 export { LocalSessionStore, type LocalHarnessSession } from "./local-host/session-store.js";
+export { sessionToolFileStore, type ToolFileStore } from "./tool-content.js";
 export { LocalTrace } from "./local-host/trace.js";
 export {
   doctorSession,

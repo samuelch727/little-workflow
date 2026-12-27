@@ -32,6 +32,7 @@ import type {
   PersistentDir,
 } from "../types.js";
 import type { VirtualHostPaths } from "./paths.js";
+import { sessionToolFileStore } from "../tool-content.js";
 
 export type { VirtualHostPaths } from "./paths.js";
 
@@ -187,6 +188,8 @@ export function virtualHost<TExtraBody = unknown>(
 
       return {
         files: session.files,
+        // A developer's own runtime keeps tools' files in the session's files, beside spooled results.
+        toolFiles: sessionToolFileStore(session.files),
         trace: session.trace,
         dataDir: hostPaths.dataRoot,
         dataFs: hostPaths.dataFs,

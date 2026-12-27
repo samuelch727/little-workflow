@@ -10,6 +10,7 @@ import { createEventId } from "../ids.js";
 import { mcpToolMetadata } from "../mcp-tool-metadata.js";
 import { assertOnceEffect, ONCE } from "../tool-effects.js";
 import type { ToolGateTrace } from "../tool-gate.js";
+import { isToolContent, unstoredToolContent } from "../tool-content.js";
 import type { HarnessToolExecutionContext } from "../types.js";
 import { canonicalJson, sha256Hex } from "../utils/canonical-hash.js";
 
@@ -95,7 +96,10 @@ export function withStepToolContext(
               await callerToolContext?.beforeInvocation?.();
               abortSignal?.throwIfAborted();
             }
-            return execute(input, { ...caller, ...refreshedToolContext?.(), ...stepContext, idempotencyKey, abortSignal });
+            const result = await execute(input, { ...caller, ...refreshedToolContext?.(), ...stepContext, idempotencyKey, abortSignal });
+            // A workflow step's tool can't show the model a file: its bytes go no further, gated
+            // or not, and a `once` record keeps the same small JSON.
+            return isToolContent(result) ? unstoredToolContent(result) : result;
           });
           if (policy === undefined) return run();
           const path = options.fs === undefined

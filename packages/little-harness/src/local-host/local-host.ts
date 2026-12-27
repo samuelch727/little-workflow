@@ -23,6 +23,7 @@ import { resolveLocalHostPaths, type LocalHostPathOptions } from "./paths.js";
 import { LocalSessionStore, type LocalHarnessSession } from "./session-store.js";
 import { LocalTrace } from "./trace.js";
 import { localSessionWorkspace } from "./workspace-spec.js";
+import { sessionToolFileStore } from "../tool-content.js";
 
 export type LocalHostOptions<TExtraBody = unknown> = LocalHostPathOptions &
   LocalSessionQueueOptions & {
@@ -100,6 +101,8 @@ export function localHost<TExtraBody = unknown>(
 
       return {
         files: session.files,
+        // A developer's own runtime keeps tools' files in the session's files, beside spooled results.
+        toolFiles: sessionToolFileStore(session.files),
         dataDir: paths.dataDir,
         trace: trace.ref,
         orchestration: durable,

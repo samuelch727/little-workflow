@@ -1,5 +1,6 @@
 import type { ModelMessage, StepResult, ToolSet } from "ai";
 import { canonicalJson, sha256Digest } from "../events/durability.js";
+import { isStoredToolContent, toolContentText } from "../tool-content.js";
 
 export function progressConversation(messages: readonly ModelMessage[]) {
   const chat: { role: "user" | "assistant"; text: string }[] = [];
@@ -26,7 +27,8 @@ export function progressStep(step: StepResult<ToolSet>) {
     finishReason: step.finishReason,
     calls: step.toolCalls.map(({ toolCallId, toolName, input }) => ({ toolCallId, toolName, input })),
     results: step.content.flatMap(part => {
-      if (part.type === "tool-result") return [{ toolCallId: part.toolCallId, status: "result", value: part.output }];
+      if (part.type === "tool-result") return [{ toolCallId: part.toolCallId, status: "result",
+        value: isStoredToolContent(part.output) ? toolContentText(part.output) : part.output }];
       if (part.type !== "tool-error") return [];
       const value = part.error instanceof Error ? { name: part.error.name, message: part.error.message } : part.error;
       return [{ toolCallId: part.toolCallId, status: "error", value }];

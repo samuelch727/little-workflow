@@ -60,8 +60,8 @@ import { z } from "zod";
 
 // `model` is your AI SDK model, and `lookup_employee` is your own tool.
 const db = littleDBFromEnv({
-  // Keeps the last approved version on disk, for a restart while LittleDB is unreachable.
-  lastKnownFile: ".little-harness/littledb.json",
+  // While LittleDB is unreachable: keeps the last approved version and unsent chats on disk.
+  dir: ".little-harness/littledb",
 });
 
 const hr = db.managedHarness({
@@ -81,7 +81,8 @@ export default createHarness({
 ```
 
 Set `LITTLEDB_URL` and `LITTLEDB_API_KEY` in the service's environment. Call
-`await db.shutdown()` before the process exits, so the queue is sent.
+`await db.shutdown()` before the process exits, so the queue is sent. If the
+service must not keep chats on its disk, leave `dir` out.
 
 ### How an approved change arrives
 
@@ -152,8 +153,9 @@ Any HTTP status means the network path works. Otherwise:
 Once the path works, the client's own messages are clear: `HTTP 401` means the
 key is wrong, and `HTTP 403` names the permission the key lacks.
 
-In the running service, `db.stats()` returns `{ queued, sent, dropped }`. A
-`dropped` count that grows means traces are not arriving. `onError` on the
+In the running service, `db.stats()` returns `{ queued, sent, dropped }`, and
+`saved` when you set `dir`. A `dropped` or `saved` count that grows means traces
+are not arriving. `onError` on the
 client hears each problem, so you can send it to your own logs.
 
 ### Clearer errors and `db.check()`
@@ -163,7 +165,7 @@ Connection errors identify common proxy, TLS and reachability problems.
 
 ```ts
 const db = littleDBFromEnv({
-  lastKnownFile: ".little-harness/littledb.json",
+  dir: ".little-harness/littledb",
 });
 
 try {
@@ -256,7 +258,7 @@ client queues or sends them.
 import { littleDBFromEnv, redactStrings } from "@little-stack/littledb";
 
 const db = littleDBFromEnv({
-  lastKnownFile: ".little-harness/littledb.json",
+  dir: ".little-harness/littledb",
   // Called for each string in the content.
   // Here: mask anything shaped like a national ID.
   redact: redactStrings((text) => text.replace(/[A-Z][12]\d{8}/g, "[id]")),
@@ -348,7 +350,9 @@ The worker asks every 2 seconds while it is running. Behind a proxy, raise
 ## When LittleDB is unreachable
 
 The agent keeps answering. Tracing never blocks a turn, and a failed `resolve`
-answers with the last approved version (from `lastKnownFile` after a restart),
-then with the prompt in your code. Traces queue in memory, up to 10,000 items,
-and a batch that fails five times is dropped. See
+answers within two seconds with the last approved version (from `dir` after a
+restart), then with the prompt in your code. Traces queue in memory, up to
+10,000 items. A batch that fails five times waits on disk when you set `dir`,
+and is dropped when you don't. The folder then holds what people wrote, after
+your masking: protect it, and when you erase someone, empty its `unsent` too. See
 [Rollbacks and outages](/docs/littledb/harness#rollbacks-and-outages).

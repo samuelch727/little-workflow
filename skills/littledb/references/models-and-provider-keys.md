@@ -86,6 +86,13 @@ changes the project default; it does not necessarily replace a version's
 explicit model. Removing the final choice is refused. Removing another choice
 does not force agents already running it to switch.
 
+With a terminal sign-in, the person who signed in approves each `models add`,
+`models rm` and `models limit` in the browser. They need to be an owner or
+admin. The command prints a link, opens the page and waits; the list changes
+only after they approve it there. Leave that decision to them. Use `--reason <text>` to say why. With `--no-wait` the command prints
+the link and exits, so check the result with `approvals status <id>`. An
+organization key that may change settings saves the list at once.
+
 Without `--branch`, use targets the harness (`--harness` or agent name),
 opening a proposal subject to evidence/policy. `--now` requests immediate
 promotion; if nothing is live, the service can record an initial setting.

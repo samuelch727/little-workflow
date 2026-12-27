@@ -1,5 +1,6 @@
 import { asSchema, gateway, streamText, wrapLanguageModel, type LanguageModel, type ModelMessage, type PrepareStepFunction } from "ai";
 import { buildChatModelMessages } from "../runtime/messages.js";
+import type { ToolFileView } from "../tool-content.js";
 import type { ContextCheckpointStore, ContextCompactionHost, ContextCompactionRuntime, ContextPolicy, ContextSourceSnapshot, ContextSummarizer, ContextSummaryTrigger } from "./types.js";
 import { contextSummaryReasoning } from "../reasoning.js";
 import { compactContext, ContextBudgetExceeded, inMemoryContextCheckpointStore, type RebuildContextView } from "./policy.js";
@@ -175,13 +176,14 @@ export async function firstContextStep(input: {
 export function contextPreparationRebuilder(input: Omit<Parameters<typeof firstContextStep>[0], "messages"> & {
   stagingNotices: readonly string[];
   stagedIds: () => Promise<readonly string[]>;
+  toolFiles?: ToolFileView | undefined;
 }): RebuildContextView {
   return async messages => {
     const files = messages.filter(message => message.role === "user" && message.parts.some(part => part.type === "file"));
     const staged = files.length ? new Set(await input.stagedIds()) : undefined;
     if (staged && files.some(message => !staged.has(message.id))) return;
     return firstContextStep({ ...input, messages: await buildChatModelMessages(messages, {
-      stripStagedFileParts: files.length > 0, stagingNotices: input.stagingNotices,
+      stripStagedFileParts: files.length > 0, stagingNotices: input.stagingNotices, toolFiles: input.toolFiles,
     }) });
   };
 }

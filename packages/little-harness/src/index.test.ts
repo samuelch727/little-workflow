@@ -64,6 +64,7 @@ describe("public exports", () => {
       "streamHarness",
       "subprocessSandbox",
       "tieredSandbox",
+      "toolContent",
       "toolEffect",
       "tryHarnessToolContext",
       "unfinishedTurns",

@@ -9,6 +9,7 @@ import type { BuildModelMessagesResult } from "../runtime/messages.js";
 import type { HarnessOrchestrationServices, HarnessSession, HarnessTurnMetadata } from "../types.js";
 import type { AgentContinuationPin } from "../sub-agents/turn.js";
 import { withCallsToRunAgain } from "./waiting-tools.js";
+import { showToolContent, type ToolFileView } from "../tool-content.js";
 
 /**
  * What a parked turn needs to continue: the system prompt and the conversation up to the tool call
@@ -184,6 +185,15 @@ export function resumedModelMessages(
     warnings: [],
     ...(output === undefined ? {} : { output }),
   };
+}
+
+/** A parked turn's messages, with each tool file it showed checked again against this turn. */
+export async function resumedWithToolFiles(
+  built: BuildModelMessagesResult,
+  view: ToolFileView | undefined,
+): Promise<BuildModelMessagesResult> {
+  await showToolContent(built.messages, view);
+  return built;
 }
 
 export function requireOrchestration(

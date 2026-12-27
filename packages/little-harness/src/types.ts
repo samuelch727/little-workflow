@@ -407,6 +407,8 @@ export type HarnessToolExecutionContext<TExtraBody = unknown> = {
   toolReplay?: {
     get(toolCallId: string | undefined): { replay: ToolReplay; callId?: string } | undefined;
   } | undefined;
+  /** @internal Where this turn keeps the files of tools' results, and what its model is shown. */
+  toolFileView?: import("./tool-content.js").ToolFileView | undefined;
   /**
    * Set when a workflow step calls one of the harness's tools, as in an ad-hoc plan, a workflow
    * the agent defined, or a configured workflow: the same for the same tool and input (or `once`
@@ -725,6 +727,13 @@ export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = 
   promptCaching?: boolean;
   trace?: HarnessTraceOptions;
   /**
+   * Which files the model takes inside a tool's result, for a tool that returns `toolContent`:
+   * `["image", "pdf"]`, `["image"]`, `[]`, or a function of the turn's model. Without it the
+   * harness knows Anthropic Messages, OpenAI Responses (images and PDFs) and DeepSeek (images).
+   * Set it for any other provider. A host's own setting wins.
+   */
+  toolFileInput?: import("./tool-content.js").ToolFileInput;
+  /**
    * Step, cost and time limits for every turn, unless a call or `turnOptions` passes its own.
    * See {@link import("./execution/turn-limits.js").HarnessTurnLimits}.
    */
@@ -886,6 +895,14 @@ export type PreparedTurn<TExtraBody = unknown> = {
   orchestration?: HarnessOrchestrationServices;
   /** Hosts without a resume consumer can offer turn-local shell controls or keep shell synchronous. */
   taskControlMode?: "in-turn" | "off" | undefined;
+  /**
+   * Where this turn keeps the files a tool returns with `toolContent`, for the model requests
+   * that show them. Without it the model gets `[file not shown to the model: <type>]` in their
+   * place. `localHost()` passes one over the session's files.
+   */
+  toolFiles?: import("./tool-content.js").ToolFileStore | undefined;
+  /** Which files the turn's model takes in a tool's result. Wins over the harness's `toolFileInput`. */
+  toolFileInput?: import("./tool-content.js").ToolFileInput | undefined;
   emit(event: Omit<HarnessEvent, "timestamp" | "sessionId">): Promise<HarnessEvent>;
   stageSkills(skills: ResolvedSkill[]): Promise<void>;
   loadPersistentDirs(options?: PersistentDirLoadEventOptions): Promise<void>;

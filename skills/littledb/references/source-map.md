@@ -7,9 +7,9 @@ The paths below are repository paths. An installed package has no `src/` and no 
 | Task | Source files |
 | --- | --- |
 | Public exports | `packages/littledb-client/src/index.ts` (root), `src/harness/index.ts`, `src/workflow/index.ts`, `src/models.ts`, `src/contract.ts`, `src/testing.ts`, `src/selection.ts`, `src/agents/` |
-| The client: `createLittleDB`, `littleDBFromEnv`, options, `check()`, `score`, `ingest`, `flush`, `shutdown`, `stats` | `src/client.ts`; transport and `LittleDBError` in `src/http.ts`; the background queue in `src/exporter.ts` |
+| The client: `createLittleDB`, `littleDBFromEnv`, options, `check()`, `score`, `ingest`, `flush`, `shutdown`, `stats` | `src/client.ts`; transport and `LittleDBError` in `src/http.ts`; the background queue in `src/exporter.ts`; `dir`, what waits on disk, in `src/outbox.ts` |
 | Connection diagnostics (proxy, TLS, reachability hints) | `src/network-diagnostics.ts`, `src/check.test.ts` |
-| Resolve: which version runs, cache, last-known file | `src/resolve.ts` |
+| Resolve: which version runs, cache, last live versions | `src/resolve.ts` |
 | Managed harness and workflow (`managedHarness`, `managedWorkflow`, `turnOptions`, pins) | `src/managed.ts` |
 | Model held by LittleDB (`createModelResolver`, `PROVIDER_KEYS`, `ModelUnavailableError`) | `src/models.ts` |
 | Harness tracer, agent-made workflow registry, outcome sink | `src/harness/` (`tracer.ts`, `registry.ts`, `outcome-sink.ts`) |

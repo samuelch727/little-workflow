@@ -5,7 +5,19 @@ description: Add version resolution, traces, feedback and an eval worker to an e
 
 Keep your existing entry point, tools and state. Add the LittleDB client on
 your server with `pnpm add @little-stack/littledb@alpha`. Each recipe runs
-offline with fictional support orders when `LITTLEDB_URL` is unset.
+offline with fictional support orders when `LITTLEDB_URL` is unset. Offline
+traces are dropped.
+
+**Who approves changes?** In the default `guarded` mode, a change can go live
+without a person. It must pass all required checks, stay within the risk limit
+(`autoPromote` defaults to `medium`) and have no review holds. If a change
+touches an active guardrail, or LittleDB is unsure the change respects it,
+a person must decide. Breaking an active guardrail blocks the change.
+
+To require approval every time, choose **A person approves every change**
+under **Going live** in the project or agent policy. This sets
+`policy.autonomy.mode` to `review`. Check for agent overrides if you set it
+at the project level. See [Guardrails and autonomy](/docs/littledb/guardrails).
 
 ## 1. Resolve the configuration
 
@@ -23,25 +35,54 @@ Pass `config` to your framework. Resolve with a bootstrap takes `read` and
 
 ## 2. Ingest a turn and its spans
 
-Keep one trace ID per turn. Convert the framework's model and tool callbacks
-to spans with that ID and submit them with the harness slug and resolved
-version. For app turns, the server supplies its default environment when the
-trace leaves the field unset.
+A trace with just IDs, names, status and timings shows which steps ran and
+how long they took. To review what went wrong in a reply, the reviewer needs
+the question and answer.
+
+- The four recipes capture fictional turn text, model messages and tool inputs
+  and outputs by default. Set `LITTLEDB_CAPTURE_CONTENT=false` to omit them or
+  `LITTLEDB_CAPTURE_CONTENT=true` to include them again. The recipes read this
+  variable themselves.
+- The [Harness tracer](/docs/littledb/harness#trace-a-harness) also captures
+  available content by default. Set `captureContent: false` in the options
+  for `db.harnessTracer()` to omit it, or `true` to include it.
+- With direct `db.ingest()`, your code chooses the fields. The client's
+  `captureContent` setting does not filter the batch.
+
+**Before capturing real conversations**, explain what you send to LittleDB
+and how the project's review models may use it. Keep content off unless the
+user opts in. Include only the text needed for review. Remove secrets and
+personal details from both the turn and its spans. Use opaque IDs and keep
+provider headers out of traces.
+
+Use one trace ID per turn. Convert the framework's model and tool callbacks
+to spans with that ID. Apply your app's `optedIn` check to both the trace and
+the spans. For app turns, the server supplies its default environment when
+the trace leaves the field unset.
 
 ```ts
 db.ingest({
   traces: [{
     id: traceId, kind: "turn", harness: subject.slug,
     versionId: resolution.versionId ?? undefined, sessionId, startTime, endTime,
+    ...(optedIn && { input: redactedQuestion, output: redactedReply }),
   }],
-  spans,
+  spans: optedIn ? redactedSpans : metadataOnlySpans,
 });
 ```
 
-The recipes capture timings, IDs and names by default. Set `LITTLEDB_CAPTURE_CONTENT=true`
-for the fictional content demo. In your app, use your own consent settings to
-control text capture and apply your redaction policy before sending content.
-Keep keys and provider metadata on the server. See [data and privacy controls](/docs/littledb/private-network).
+You can also [mask text by pattern](/docs/littledb/private-network#mask-by-pattern)
+when you create the client. This example masks only order IDs like `T-100`
+before the client queues traces and spans. It leaves session IDs and other
+structural fields unchanged.
+
+```ts
+import { littleDBFromEnv, redactStrings } from "@little-stack/littledb";
+
+const db = littleDBFromEnv({
+  redact: redactStrings((text) => text.replace(/\bT-\d+\b/g, "[order]")),
+});
+```
 
 ## 3. Save the user's feedback
 
@@ -53,6 +94,22 @@ await db.feedback({ traceId, thumbs: "down" });
 ```
 
 ## 4. Run an eval case on its pinned version
+
+Your worker defines the case format. For example, the four support recipes
+accept this fictional case. The worker reads the object containing `messages`
+from `run.item.input` and compares the reply with `run.item.expected`.
+
+```json
+{
+  "input": {
+    "messages": [{ "role": "user", "content": "Has order T-100 shipped?" }]
+  },
+  "expected": "Order T-100 has shipped."
+}
+```
+
+The recipes also accept a nonempty string as input. A message list must end
+with a user message.
 
 The worker receives the assigned trace ID, case and version. Inside the
 callback, `db.resolve()` for that subject returns the pinned version.

@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.23` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.24` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -142,6 +142,7 @@ littledb guardrails unlock agent/settings.json#model --subject harness:desk
 littledb settings request-outcomes '{"resolved":{"type":"success","matureAfterHours":24,"missing":"zero"}}'
 littledb settings request-reviewer-format-3 on
 littledb keys request-revoke <key-id>
+littledb models add <provider/model> --own-key
 littledb api --approve POST /v1/proposals/<id>/approve '{"note":"Ready for review"}'
 littledb approvals status <id> [--project <slug>]
 ```
@@ -223,11 +224,13 @@ Keep passwords, credentials and session data out of arguments, notes and reasons
 - `PATCH /v1/guardrails/<grd_id>` takes an edit to `text`, `checks`, `status`,
   `strict` or `subject` that loosens the rule. `DELETE /v1/guardrails/<grd_id>`
   takes an empty object. The project owner decides.
-- `PATCH /v1/settings` takes one field, either `outcomes` or
-  `reviewerCodeFormat3`. Outcomes replace the definitions, with `null` clearing
+- `PATCH /v1/settings` takes one field: `outcomes`, `reviewerCodeFormat3` or
+  `agentModels`. Outcomes replace the definitions, with `null` clearing
   them where policy allows. The browser requires an owner if the edit changes a
   definition used by policy. Changing the format 3 switch requires an owner and
-  a cell that offers format 3.
+  a cell that offers format 3. `agentModels` takes the whole list as
+  `{models,default?}` and needs an owner or admin. The request ends if someone
+  else saves the list first. `models add`, `models rm` and `models limit` send it for you.
 - `POST /v1/org/management-keys/<mkey_id>/revoke` takes an empty object
   inside `api --approve`. The named command takes the key ID and accepts
   `--project` and `--no-wait`. The existing browser handler permanently
@@ -1147,6 +1150,23 @@ Before saving, `set` previews the effect on recent results where measurements ar
 Use `--agent support` (or `--agent workflow:check` for a workflow) to select one agent. A policy edit then writes only that agent's override. An agent's list of score limits replaces the project list, so the first edit starts from the inherited list. `--use-shared` removes just the selected score's entry and uses the shared margin. Eval roles apply to the eval itself and cannot be overridden per agent.
 
 
+### Site settings
+
+On servers with site settings, start with `littledb sites list --project shop --json`. Check the project and copy the exact site ID before changing or removing a site. All four commands accept `--json`.
+
+```bash
+littledb sites add Shop --origin https://shop.example.test --repository sample/shop --project shop
+littledb sites set <site-id> --origin https://shop.example.test --origin http://localhost:4100 --project shop
+littledb sites set <site-id> --repository sample/shop --branch main --folder apps/shop --publish pull-request --project shop
+littledb sites remove <site-id> --project shop --yes
+```
+
+A saved terminal sign-in can list sites with project read access. Changes require an existing project admin key (`LITTLEDB_API_KEY`) or an organization key with `manage` access (`LITTLEDB_MANAGEMENT_KEY`). Use one key at a time. An organization key needs a project slug from `--project` or `LITTLEDB_PROJECT`. A project key selects its own project and the server checks any supplied slug. If the flag and the environment disagree, the command stops. A 403 ends the request without retry or browser approval.
+
+`add` uses the project's installed `site-editor` agent unless you choose another installed managed agent with `--agent`. The default is `--publishers admins`. Use `--publishers members` to include members. Give one to 16 unique exact HTTPS origins or HTTP on localhost, without paths or trailing slashes.
+
+`set` changes only the supplied fields. Use `--name` to rename a site. Repeated `--origin` values replace the entire list. **Supplying `--repository` or `--hosted` replaces the entire source.** Include every override you want to keep. GitHub defaults to branch `main`, folder `.` and `--publish pull-request`. Only `set` accepts `--publish merge`. The optional `--setup`, `--dev`, `--check` and `--port` values are stored as settings. These commands never run them or contact GitHub.
+
 ### Alerts
 
 With a saved terminal sign-in of a project admin, `littledb alerts` shows what LittleDB sends when a project needs a person, and where it goes.
@@ -1331,6 +1351,8 @@ npx @little-stack/littledb@alpha branch delete support dev
 
 **11. Choose a model.** Set `MODEL_ID` to a model in the `provider/model` format. The list marks the default with `*` and shows where each agent’s model comes from.
 
+With a terminal sign-in, you approve each `models add`, `models rm`, or `models limit` in your browser, and you need to be an owner or admin. The command opens a page that shows the change. The list stays as it is until you approve it there. See [Request browser approval](#request-browser-approval) for `--reason` and `--no-wait`. An organization key that may change settings saves the list at once.
+
 To add a new model with `--own-key`, first set up a provider connection with a project or organization key under **Settings** → **Model providers**. LittleDB also needs a price for the model. If it has none, add one under **Settings** → **Model prices**. If either prerequisite is missing, the command exits with status `1` and reports what to add.
 
 ```bash
@@ -1347,9 +1369,9 @@ npx @little-stack/littledb@alpha models rm "$MODEL_ID"
 | --- | --- |
 | `models [list]` | Lists models and current agent choices. |
 | `models limits [--json]` | Shows the context window and output limit for each allowed agent model, their sources, and the automatic values when a project override is saved. |
-| `models limit <provider/model> [--context <tokens\|auto>] [--output <tokens\|auto>]` | Changes the named limits for a model already on the list. Use `auto` to clear an override. |
-| `models add <provider/model> [--credits or --own-key] [--default]` | Adds or updates a model choice. |
-| `models rm <provider/model>` | Removes a choice. Keep at least one model on the list. |
+| `models limit <provider/model> [--context <tokens\|auto>] [--output <tokens\|auto>] [--reason <text>] [--no-wait]` | Changes the named limits for a model already on the list. Use `auto` to clear an override. |
+| `models add <provider/model> [--credits or --own-key] [--default] [--reason <text>] [--no-wait]` | Adds or updates a model choice. |
+| `models rm <provider/model> [--reason <text>] [--no-wait]` | Removes a choice. Keep at least one model on the list. |
 | `models use <provider/model> --agent <agent> [--harness <slug>] [-m <reason>] [--now]` | Proposes a production switch for a live agent. `--now` switches at once without the tests. A terminal sign-in can't use `--now`, so make that switch in the browser. With nothing live, this sets the model choice for the agent. |
 | `models use <provider/model-or-default> --agent <agent> --branch <branch>` | Sets a branch override that uses your key. Use `default` to clear the override. |
 | `models upkeep [--agent <ref>] [--json]` | Shows the project's upkeep rules, monthly test spend, and recent runs with each candidate's outcome. Use `--agent` for one agent and the source of each setting. |

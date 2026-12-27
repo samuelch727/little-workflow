@@ -55,6 +55,18 @@ describe("plan uploads", () => {
     expect(errors).toHaveBeenCalledTimes(1);
     expect(errors.mock.calls[0]?.[1]).toEqual({ operation: "plan" });
   });
+  it("ends an upload that LittleDB never answers when its client leaves", async () => {
+    const errors = vi.fn();
+    const leaving = new AbortController();
+    const fetch = vi.fn((_: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)); }));
+    const uploads = createPlanUploads(createTransport({ url: "http://littledb.test", apiKey: "ldb_test", fetch }), errors, leaving.signal);
+    uploads.enqueue(task());
+    const done = uploads.shutdown();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    leaving.abort();
+    await done;
+    expect(errors).toHaveBeenCalledExactlyOnceWith(expect.anything(), { operation: "plan" });
+  });
   it("retries transient failure only on a later run and silently ignores missing plans", async () => {
     const { fake, errors, uploads } = setup();
     fake.override((r) => r.method === "PUT" && r.path.startsWith("/v1/workflow-plans/") ? { status: 503, body: {} } : undefined);

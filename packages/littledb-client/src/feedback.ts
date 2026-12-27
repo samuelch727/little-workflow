@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { admitRedacted, RedactionError, type Redact } from "./redact.js";
 import {
   FeedbackRequestSchema,
@@ -5,13 +6,14 @@ import {
   FeedbackRetractedSchema,
   FeedbackSelectionSchema,
   type FeedbackRequest,
-  type FeedbackResult,
+  type FeedbackResult as FeedbackReceipt,
   type FeedbackRetracted,
   type FeedbackSelection,
   type FeedbackAnchor,
 } from "./contract.js";
 import type { Exporter, LittleDBErrorHandler } from "./exporter.js";
-import { LittleDBError, type Transport } from "./http.js";
+import { isAway, LittleDBError, requireLittleDBAnswer, type Transport } from "./http.js";
+import type { Outbox } from "./outbox.js";
 import { isRecord, sha256Hex } from "./util.js";
 
 /** One survey answer: yes or no, a number on a 2..10 scale, one of your choices, or free text. */
@@ -44,7 +46,8 @@ export type FeedbackInput = {
    * The order of changes to `id`, when a retry could arrive after a newer change: a whole number
    * that only grows (the time of the change in milliseconds, say), the same on every try.
    * LittleDB keeps the highest revision it has applied, a retraction's included, and answers an
-   * older one with `stale: true`, changing nothing.
+   * older one with `stale: true`, changing nothing. A client with a `dir` sends the time of the
+   * change when you give none.
    */
   readonly revision?: number | undefined;
   /** The score name for `thumbs` or `rating`. Default `thumbs` / `rating`. */
@@ -70,7 +73,9 @@ export type FeedbackInput = {
   readonly metadata?: Readonly<Record<string, unknown>> | undefined;
 };
 
-export type { FeedbackResult, FeedbackRetracted, FeedbackSelection, FeedbackAnchor };
+/** `waiting`: LittleDB was away, so nothing is recorded yet. The feedback is in the client's `dir` and is sent later. */
+export type FeedbackResult = FeedbackReceipt & { readonly waiting?: true };
+export type { FeedbackRetracted, FeedbackSelection, FeedbackAnchor };
 
 /**
  * A stable feedback id for one user and one thing they reacted to (a message id, or something
@@ -106,7 +111,22 @@ export type FeedbackApi = {
   retractFeedback(id: string, options?: RetractFeedbackOptions): Promise<FeedbackRetracted>;
 };
 
-export function createFeedbackApi(deps: { readonly transport: Transport; readonly exporter: Exporter; readonly redact?: Redact | undefined }): FeedbackApi {
+export function createFeedbackApi(deps: {
+  readonly transport: Transport;
+  readonly exporter: Exporter;
+  readonly redact?: Redact | undefined;
+  /** Where feedback waits when LittleDB is away. */
+  readonly outbox?: Promise<Outbox | undefined> | undefined;
+  /** How long to wait for LittleDB when there is an outbox. */
+  readonly timeoutMs?: number | undefined;
+}): FeedbackApi {
+  let changedAt = 0;
+  /**
+   * Feedback that waited arrives after newer changes to its id, so with an outbox every change
+   * says when it was made, a retraction too: LittleDB ignores one without a revision after one with.
+   */
+  const nextRevision = () => (changedAt = Math.max(Date.now(), changedAt + 1));
+
   return {
     async feedback(input) {
       let checked;
@@ -118,17 +138,32 @@ export function createFeedbackApi(deps: { readonly transport: Transport; readonl
       if (!checked.ok) throw new TypeError(`Invalid feedback: ${checked.error}`);
       // Mask the validated request and snapshot before any flush wait.
       const value = deps.redact === undefined ? checked.value : admitRedacted("feedback", checked.value, deps.redact);
+      const revision = value.revision ?? nextRevision();
       // With only a session, LittleDB picks the session's latest trace: send the queued traces
       // first, so the turn the user just saw is there. A trace id needs no such wait.
-      if (value.traceId === undefined) await deps.exporter.flush();
-      const raw = await deps.transport.request("POST", "/feedback", value);
+      if (value.traceId === undefined && !(await deps.exporter.flush())) {
+        throw new LittleDBError("LittleDB does not have this session's latest run yet, so feedback for the session could land on an earlier one. Send it again later, or give its traceId.", 0, "network");
+      }
+      const outbox = await deps.outbox;
+      if (outbox === undefined) return FeedbackResultSchema.parse(await deps.transport.request("POST", "/feedback", value));
+      const id = value.id ?? (value.traceId === undefined ? undefined : `fb_${randomUUID()}`);
+      const body = id === undefined ? value : { ...value, id, revision };
+      let raw: unknown;
+      try {
+        raw = await deps.transport.request("POST", "/feedback", body, deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }, requireLittleDBAnswer);
+      } catch (error) {
+        if (value.traceId === undefined || !isAway(error) || !outbox.save({ path: "/feedback", body })) throw error;
+        outbox.warn(error);
+        return { traceId: value.traceId, scores: [], waiting: true };
+      }
       return FeedbackResultSchema.parse(raw);
     },
     async retractFeedback(id, options = {}) {
       if (typeof id !== "string" || id.length === 0 || id.length > 200) {
         throw new TypeError("retractFeedback needs the feedback id it was sent with.");
       }
-      const { revision } = options;
+      const changed = nextRevision();
+      const revision = options.revision ?? ((await deps.outbox) === undefined ? undefined : changed);
       if (revision !== undefined && !(Number.isSafeInteger(revision) && revision >= 0)) {
         throw new TypeError("A retraction's revision is a whole number from 0.");
       }
@@ -254,7 +289,7 @@ export function createFeedbackHandler(
     const checked = checkFeedback(candidate);
     if (!checked.ok) return reply(400, problem("bad_request", checked.error));
     const result = await deps.feedback(checked.value);
-    return reply(result.stale === true ? 200 : 201, result);
+    return reply(result.waiting === true ? 202 : result.stale === true ? 200 : 201, result);
   }
 
   async function retract(request: Request, userId: string): Promise<Response> {

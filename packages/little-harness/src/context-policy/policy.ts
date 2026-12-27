@@ -1,4 +1,5 @@
 import { isAttachmentReference } from "../runtime/attachments.js";
+import { cloneWithToolFiles, isToolFileData } from "../tool-content.js";
 import type { ModelMessage, UIMessage } from "ai";
 import { contextCalibration, contextRequestBytes, validContextInputUsage } from "./calibration.js";
 import { summaryPlan } from "./summary.js";
@@ -49,7 +50,8 @@ export function validateContextPolicy(policy: false | ContextPolicy | undefined)
   }
 }
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
-const snapshot = <T>(value: T): T => structuredClone(value);
+// A tool's file goes by reference: the clone keeps that reference a URL, also from a saved checkpoint.
+const snapshot = <T>(value: T): T => cloneWithToolFiles(value);
 const limitKey = ({ sessionId, providerId, modelId }: ContextLearnedLimitKey) => JSON.stringify([sessionId, providerId, modelId]);
 
 /** Prefixes end only between whole tool rounds and before any pinned input. */
@@ -113,7 +115,9 @@ function hasOpaqueMedia(message: ModelMessage): boolean {
     if (part.type === "file") return typeof part.data !== "string" || !isAttachmentReference(part.data);
     if (part.type === "image" || part.type === "reasoning-file") return true;
     if (part.type !== "tool-result" || part.output.type !== "content") return false;
-    return part.output.value.some(item => /^(image|file|audio|video)(-|$)/.test(item.type));
+    // A tool's kept file is a reference too: it can be cut and summarised like the rest.
+    return part.output.value.some(item => /^(image|file|audio|video)(-|$)/.test(item.type) &&
+      !(item.type === "file" && isToolFileData(item.data)));
   });
 }
 function trimmed(messages: readonly ModelMessage[], boundary: number, currentResults: Set<number>): ModelMessage[] {

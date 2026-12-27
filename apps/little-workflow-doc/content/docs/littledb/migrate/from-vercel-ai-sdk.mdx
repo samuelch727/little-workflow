@@ -1,0 +1,47 @@
+---
+title: From the Vercel AI SDK
+description: Map an AI SDK tool loop to Little Harness while preserving the messages and stream your app expects.
+---
+
+If your app calls `generateText` and owns the conversation history, you can
+move the loop and keep the caller in place. If the app depends on custom
+stream parts or middleware, consider keeping the loop and connecting it
+to LittleDB first.
+
+[Set up the migration skill](/docs/littledb/cli#set-up-an-agent-migration)
+in the project root. Your coding agent checks the pinned `ai` version and
+proposes a [route](/docs/littledb/migrate#choose-a-route). You confirm the
+route before it changes code and decide separately whether it may run the
+checkout with your file and network access.
+
+## What moves
+
+| In your app | In Little Harness |
+| --- | --- |
+| `generateText`, `streamText` or `ToolLoopAgent` | Create an agent folder beside the existing entry point. Choose a generate or stream call to match the caller. |
+| Instructions and messages | Put stable instructions in `instructions.md`. Keep per-turn context and conversation history with the caller. |
+| `tool({ inputSchema, execute })` | Reuse compatible definitions in `tools/`. Preserve names, input validation and results. |
+| `stopWhen` and `prepareStep` | Identify when the loop stops and how it picks the next step. Test those decisions with a scripted model. |
+
+## What you decide
+
+Which stream events does your UI consume? Keep the old caller interface
+until you have checked tool-call IDs, errors and history across turns.
+Review provider settings, middleware and session storage individually.
+If you keep the loop, add LittleDB trace hooks there. For a moved loop,
+review the traces from Harness.
+
+Give your coding agent cleaned examples with the old replies and tool calls.
+For a refund, check both the request and the follow-up that confirms it.
+Mark `issue_refund` with `withEffect(tool, "write")` and use a fake handler.
+Check that the first turn asks for confirmation without issuing a refund.
+Compare both turns in the [local report](/docs/littledb/migrate#follow-the-five-stages)
+before you run live checks or switch traffic.
+
+## Tested on
+
+Claude Code and Codex each moved a small synthetic support agent using
+`ai` 7.1.3, `generateText` and two tools. Both reached stage 5 with scripted
+replays on `0.2.0-alpha.22`. Codex used supplied observations because it
+couldn't rerun the old SDK offline. These runs covered move only. Connect,
+wrap and live behavior remain unverified.

@@ -13,6 +13,7 @@ import {
 } from "../execution-snapshot.js";
 import { digest, textDigest } from "../harness-contract-v1/harness.js";
 import { localHost } from "../local-host/index.js";
+import { toolContent } from "../tool-content.js";
 import type { LegacyCodeIO, CodeRunner, CodeRunnerResult } from "../reviewer-code-contract.js";
 import { legacyCodeToolSnapshot } from "../test/legacy-code-tool-snapshot.js";
 import { withTempDir } from "../test/temp.js";
@@ -69,6 +70,8 @@ type Scenario = {
   turnDeadline?: number;
   maxToolCallsPerTurn?: number;
   required?: boolean;
+  /** What the raw tool returns, in place of its synthetic result. */
+  rawResult?: () => unknown;
 };
 
 async function fixture(dir: string, scenario: Scenario = {}) {
@@ -83,7 +86,7 @@ async function fixture(dir: string, scenario: Scenario = {}) {
         return result.status === "ok" ? result : { status: "fallback", reason: "tool_denied" };
       }),
   );
-  const effects = vi.fn(async () => ({ item: "synthetic host result" }));
+  const effects = vi.fn(async (): Promise<any> => scenario.rawResult?.() ?? { item: "synthetic host result" });
   const stub = vi.fn(async () => ({ item: "synthetic recorded result" }));
   const eventsForModel = (input: unknown) => {
     const prior = JSON.stringify(input);
@@ -135,7 +138,7 @@ async function fixture(dir: string, scenario: Scenario = {}) {
   const readItem = tool({
     description: "Read a synthetic item.",
     inputSchema: itemSchema,
-    outputSchema: itemSchema,
+    ...(scenario.rawResult ? {} : { outputSchema: itemSchema }),
     execute: effects,
   });
   const turnLimits = {
@@ -663,6 +666,28 @@ it("reports invalid native arguments and validates results before model disclosu
     expect(f.calls[1]).toContain(closed("invalid_output"));
     expect(f.calls[1]).not.toContain('"item":17');
     expect(f.effects).not.toHaveBeenCalled();
+  }));
+
+it("gives code the small JSON of a raw tool's file, with its text and no bytes", () =>
+  withTempDir(async (dir) => {
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+    let seen: unknown;
+    const f = await fixture(dir, {
+      rawResult: () => toolContent([{ type: "text", text: "synthetic chart text" }, { type: "file", data: png, mediaType: "image/png" }]),
+      run: async (_bundle, _entry, args, io) => {
+        const result = await io.callTool("read_item", args);
+        seen = result;
+        const value = result.status === "ok" ? result.value as { parts: Array<{ text?: string }> } : undefined;
+        return value ? { status: "ok", value: { item: value.parts[0]!.text! } } : { status: "fallback", reason: "tool_denied" };
+      },
+    });
+    expect(await testTurn(f, "generate")).toBe("done");
+    expect(seen).toEqual({ status: "ok", value: { type: "harness.tool_content", parts: [
+      { type: "text", text: "synthetic chart text" },
+      { type: "file", mediaType: "image/png", bytes: png.byteLength, sha256: expect.any(String), notShown: "no_store" },
+    ] } });
+    expect(f.calls[1]).toContain("synthetic chart text");
+    expect(f.calls[1]).not.toContain(Buffer.from(png).toString("base64"));
   }));
 
 it("refuses to hide an owner-required raw tool even when it is callable", () =>

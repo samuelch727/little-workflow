@@ -49,9 +49,9 @@ export type LittleDBOutcomeSink = {
   /**
    * Never throws: a failure is reported to `onError` and answered with `{ ok: false }`.
    * `stale: true`: LittleDB already holds this report's revision with a retraction, or a newer
-   * one, so nothing changed there.
+   * one, so nothing changed there. `waiting: true`: LittleDB was away, so the report waits in `dir`.
    */
-  deliver(event: HarnessOutcomeEventLike): Promise<{ ok: boolean; stale?: boolean }>;
+  deliver(event: HarnessOutcomeEventLike): Promise<{ ok: boolean; stale?: boolean; waiting?: true }>;
 };
 
 /** Outcome statuses remembered per report, for the polarity check on a retraction. */
@@ -132,7 +132,7 @@ export function createOutcomeSink(
         }
         remember(id, event.status);
         const sent = await deps.feedback(outcomeFeedback(event, id, feedbackName, target(event)));
-        return sent.stale === true ? { ok: true, stale: true } : { ok: true };
+        return { ok: true, ...(sent.stale === true ? { stale: true } : {}), ...(sent.waiting === true ? { waiting: true } : {}) };
       } catch (error) {
         deps.onError(error, { operation: "feedback" });
         return { ok: false };

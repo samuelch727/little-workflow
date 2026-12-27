@@ -66,7 +66,8 @@ type Write = (line: string) => void;
 type Connection = Awaited<ReturnType<typeof savedApiConnection>>;
 type Action = { method: string; path: string; body: unknown };
 type Automatic = { agent: string; tools: string[] | "all" | undefined };
-type Flags = { project?: string | undefined; noWait?: boolean | undefined; write: Write };
+/** `receipt` takes the finished request's JSON, for a command that says in words what happened. */
+type Flags = { project?: string | undefined; noWait?: boolean | undefined; write: Write; receipt?: Write };
 
 const approvalId = z.string().regex(/^apr_[a-f0-9]{96}$/);
 const plain = (max: number) => z.string().max(max).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*$/u);
@@ -127,6 +128,14 @@ const outcome = z.strictObject({
 const outcomeDefinitions = z.strictObject({ outcomes: z.record(
   plain(200).min(1).refine(name => name.trim() === name), outcome,
 ).nullable() });
+const modelId = bounded(400);
+const agentModels = z.strictObject({ agentModels: z.strictObject({
+  default: modelId.optional(),
+  models: z.array(z.strictObject({
+    id: modelId, paidBy: z.enum(["key", "credits"]), sweep: z.boolean(),
+    contextTokens: z.int().positive().nullable().optional(), outputTokens: z.int().positive().nullable().optional(),
+  })).min(1),
+}) });
 const catalogEventId = z.string().regex(/^mce_[0-9a-hjkmnp-tv-z]{26}$/);
 const eventPrice = z.strictObject({
   input: z.number(), output: z.number(), cacheRead: z.number().optional(), cacheWrite: z.number().optional(),
@@ -156,7 +165,7 @@ const modelWatchDetails = z.strictObject({
   }).nullable(),
   events: z.array(z.strictObject({ id: catalogEventId, model: shown, kind: shown, traceId: shown.nullable() })),
 });
-const reviewedChanges = z.enum(["guardrailEdit", "guardrailRemove", "outcomeDefinitions", "reviewerFormat3", "managementKeyRevoke"]);
+const reviewedChanges = z.enum(["guardrailEdit", "guardrailRemove", "outcomeDefinitions", "reviewerFormat3", "agentModels", "managementKeyRevoke"]);
 
 const versionId = z.string().regex(/^ver_[0-9a-hjkmnp-tv-z]{26}$/);
 const rolloutId = z.string().regex(/^rollout_[0-9a-hjkmnp-tv-z]{26}$/);
@@ -190,6 +199,7 @@ const routes = [
   { kind: "guardrailRemove", method: "DELETE", path: guardrailPath, body: z.strictObject({}) },
   { kind: "outcomeDefinitions", method: "PATCH", path: settingsPath, body: outcomeDefinitions },
   { kind: "reviewerFormat3", method: "PATCH", path: settingsPath, body: z.strictObject({ reviewerCodeFormat3: z.boolean() }) },
+  { kind: "agentModels", method: "PATCH", path: settingsPath, body: agentModels },
   { kind: "modelWatchDetails", method: "POST", path: /^\/v1\/model-watch\/details$/, body: z.strictObject({}) },
   { kind: "modelWatchRetain", method: "POST", path: /^\/v1\/model-watch\/events$/, body: catalogEvent },
   { kind: "modelWatchReassess", method: "POST", path: /^\/v1\/model-watch\/reassess$/, body: reassessment },
@@ -215,6 +225,8 @@ const rolloutConflictMessages = [
   "A recording this code was checked against was deleted. Run the review again.",
   "The approved reviewer code could not be verified for this rollout.",
 ];
+/** LittleDB asks nobody about a model list that is already saved. */
+export const unchangedModels = "The model list already says this.";
 const approvalErrorMessages = new Map([
   ["400:bad_request", new Set([
     "Review this large change directly.",
@@ -230,6 +242,8 @@ const approvalErrorMessages = new Map([
     "Catalog event identity must match its facts.",
     "Model watch does not follow this provider.",
     "A selected catalog event no longer exists.",
+    unchangedModels,
+    "Claude on LittleDB credits isn't open to this organization yet. Use your own Anthropic key.",
   ])],
   ["401:invalid_api_key", new Set(["Management key is invalid, expired or revoked.", "API key is invalid or revoked."])],
   ["401:unauthenticated", new Set(["Sign in or send an API key."])],
@@ -271,7 +285,19 @@ const approvalErrorMessages = new Map([
   ])],
 ]);
 
-async function safeApprovalError(response: Response, key: string): Promise<string | undefined> {
+const modelUse = String.raw`(?:project|agent harness:[a-z0-9_-]+) [a-zA-Z.]+(?: \([a-z ]+ v\d+\))?`;
+const modelsInUse = new RegExp(`^Update these settings before removing their models: ${modelUse}(?:, ${modelUse})*\\.$`);
+
+/** Refusals that name a model. Only the names this command sent are shown. */
+function modelRefusals(actions: Action[]): string[] {
+  return actions.flatMap(({ body }) => agentModels.safeParse(body).data?.agentModels.models ?? []).flatMap(({ id }) => [
+    `No ${id.split("/", 1)[0]} connection for "${id}". Add a project or organization connection first.`,
+    `No price for "${id}". Add it under Model prices first.`,
+    `LittleDB doesn't serve "${id}" on credits; use your own key.`,
+  ]);
+}
+
+async function safeApprovalError(response: Response, key: string, named: string[]): Promise<string | undefined> {
   const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (contentType !== "application/json" || ![400, 401, 403, 404, 409].includes(response.status)) {
     await response.body?.cancel().catch(() => undefined);
@@ -291,13 +317,15 @@ async function safeApprovalError(response: Response, key: string): Promise<strin
     }
     const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
     const parsed = approvalErrorEnvelope.safeParse(body);
-    if (!parsed.success || parsed.data.error.message.length > 240) return;
+    if (!parsed.success) return;
     const { code, message } = parsed.data.error;
+    // The list of settings that use a model can be long.
+    if (message.length > 240 && !modelsInUse.test(message)) return;
     const allowlist = approvalErrorMessages.get(`${response.status}:${code}`);
     if (!allowlist) return;
     const clean = message.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim();
     // The error envelope does not mark which messages are safe to display in the terminal.
-    return allowlist.has(clean) ? safeMessage(clean, [key]) : unknownApprovalRefusal;
+    return allowlist.has(clean) || named.includes(clean) || modelsInUse.test(clean) ? safeMessage(clean, [key]) : unknownApprovalRefusal;
   } catch {
     return;
   } finally {
@@ -307,7 +335,7 @@ async function safeApprovalError(response: Response, key: string): Promise<strin
 
 // Use the same saved sign-in for the deployment read, creation and every poll.
 // Only show fixed LittleDB error messages, even in verbose mode.
-async function exchange(connection: Connection, path: string, body?: string): Promise<unknown> {
+async function exchange(connection: Connection, path: string, body?: string, named: string[] = []): Promise<unknown> {
   const { key, project, url, organization } = connection;
   const response = await fetch(url + path, {
     method: body === undefined ? "GET" : "POST", redirect: "error", credentials: "omit",
@@ -320,7 +348,7 @@ async function exchange(connection: Connection, path: string, body?: string): Pr
     ...(body === undefined ? {} : { body }),
   }).catch(() => { throw new CliError("Could not confirm the LittleDB approval response. Do not resubmit automatically."); });
   if (response.status !== (body === undefined ? 200 : 201)) {
-    const message = await safeApprovalError(response, key);
+    const message = await safeApprovalError(response, key, named);
     const hint = response.status === 401 || message === terminalSignInRefusal
       ? " Check the requesting terminal sign-in and selected project. Ordinary keys cannot request approvals." : "";
     throw new CliError(`LittleDB approval request returned HTTP ${response.status}.${message ? ` ${message}` : ""}${hint}`);
@@ -560,7 +588,7 @@ export async function requestApproval(
   }
 
   const body = approvalEnvelope(connection, actions, reason);
-  const start = created.safeParse(await exchange(connection, "/v1/approvals", body));
+  const start = created.safeParse(await exchange(connection, "/v1/approvals", body, modelRefusals(actions)));
   if (!start.success) throw new CliError("Invalid approval response. Check the browser inbox before making another request.");
   const { id, url, expiresAt, interval } = start.data;
   const check = `Check with ${commandHint(`approvals status ${id} --project ${connection.project}`)}.`;
@@ -574,7 +602,7 @@ export async function requestApproval(
   openBrowser(url);
   const poll = async () => {
     await new Promise(resolve => setTimeout(resolve, interval * 1000));
-    return status(connection, id, flags.write, actions);
+    return status(connection, id, flags.receipt ?? flags.write, actions);
   };
   while (Date.now() < deadline) {
     if (await poll()) return;

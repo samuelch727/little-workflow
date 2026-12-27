@@ -1,0 +1,115 @@
+---
+title: Move an agent to LittleDB
+description: Choose what to keep, record how your agent responds and review a local replay before changing traffic.
+---
+
+Your own coding agent surveys the project and proposes what to move. You
+approve the route before it edits code, dependencies or configuration.
+LittleDB charges nothing for this work. Claude Code or Codex uses your
+existing account and its usage allowance.
+
+## Start in the project root
+
+Follow [Set up an agent migration](/docs/littledb/cli#set-up-an-agent-migration)
+in a working copy of the project. The `littledb migrate` command reads
+local manifests for framework hints and installs the bundled
+`littledb-migrate` skill for the coding agents it finds. Claude Code uses
+`.claude/skills/` and Codex uses `.agents/skills/`. If it finds neither, it
+installs both copies. Setup stops there.
+
+Open that folder in Claude Code and enter `/littledb-migrate`, or in Codex
+and enter `$littledb-migrate`. The [CLI reference](/docs/littledb/cli#set-up-an-agent-migration)
+also covers the optional `--run` launcher, its flags and permissions.
+
+## Choose a route
+
+The first question is where the loop that calls the model and tools needs
+to run. Your coding agent recommends a route and explains what stays behind.
+
+| Route | When to choose it | What changes |
+| --- | --- | --- |
+| [Connect](/docs/littledb/connect-existing-agent) | Keep the framework and host. | Add the LittleDB client for traces, version resolution or scores. Keep the loop, tools and state in place. |
+| Wrap | Tools must stay near private data. | Move the loop to Little Harness. Call the existing tools over HTTP or MCP and keep authorization on the tool server. |
+| Move | Both the loop and tools are portable. | Create a Little Harness agent folder alongside the old entry point. Port the instructions, tool schemas and handlers. |
+
+See what maps over from the [Vercel AI SDK](/docs/littledb/migrate/from-vercel-ai-sdk),
+[OpenAI Agents SDK](/docs/littledb/migrate/from-openai-agents-sdk) or
+[LangGraph](/docs/littledb/migrate/from-langgraph).
+
+## Follow the five stages
+
+The skill keeps its notes in `littledb-migration/`. You can review them as
+you go.
+
+1. **Survey.** Read `plan.md` for the entry point, model, tools, callers and
+   stored state. Confirm the proposed route or explain what needs to stay.
+2. **Record cases.** Your coding agent records 5 to 20 examples and
+   observed answers in `parity.jsonl`. Include a normal request, a failure,
+   a read, a fake write and a follow-up if the agent keeps history. Use synthetic data or cleaned
+   transcripts. If you already have a baseline, confirm where it came from
+   and whether it counts tool calls for the last turn or the whole exchange.
+   Leave missing answers pending.
+3. **Make the change.** Review the edits for your route. On a move, compare
+   the tools offered to the model and check that the old entry point still
+   works. If the old agent had no shell, set `runtime: { bash: false }`.
+   Mark tools that change state with `withEffect(tool, "write")`.
+   The label leaves them executable, so use fake handlers for tests.
+4. **Verify.** Read every check row, including warnings and skips. Replay
+   the examples separately with a scripted model, fake tools and no real keys.
+   Compare the replies and tool calls side by side. You decide which
+   differences matter.
+5. **Hand over.** Review `report.md` for what moved, what stayed, check
+   results, comparisons, missing evidence and how to go back. You handle
+   sign-in, keys, live checks, production deployment and traffic changes.
+
+## Know what the checks prove
+
+The [parity check](/docs/littledb/cli#check-a-migration) reads the case
+file at the project root. It checks the format and counts the cases.
+Only a replay shows how the new agent answers. Here's one recorded case
+from the support example.
+
+```jsonl title="littledb-migration/parity.jsonl"
+{"id":"ask-before-refund","input":"Could I get a refund for order T-100?","expected":{"output":"Please explicitly confirm the refund for T-100.","toolCalls":[]}}
+```
+
+The coding agent asks separately whether you trust this checkout. Until
+then it sticks to static checks. On a move or wrap it can check the
+agent folder, instructions and connectors without loading project code.
+
+Only approve `--run-project` if you trust the code with your file and network
+access. It enables build, typecheck and smoke checks. For a move or wrap,
+target the agent folder for the build and the project root for the TypeScript
+config and smoke script. See [Check a migration](/docs/littledb/cli#check-a-migration)
+for prerequisites and flags. You handle `login` and `tracing-key` separately.
+
+For each replay case, use a fresh data directory and reset shared tool
+state. Pass the whole conversation on follow-ups. Count tool calls over
+the same turns as the baseline.
+
+> From `0.2.0-alpha.23`,
+> the skill explains how to reset replay state and which turns to include
+> when comparing tool calls. The `0.2.0-alpha.22` guide leaves these
+> choices to you.
+
+## Preview what you would share
+
+The side-by-side review stays in `report.md`. Use
+[`littledb migrate report`](/docs/littledb/cli#preview-a-migration-report)
+in the project root to preview a separate JSON summary locally.
+
+Review the stage, check results, recorded usage and gaps in the guide.
+Check the free text for private details. Edit the gaps in
+`littledb-migration/status.json` and preview again if needed. The CLI sends
+the summary only if you choose to send it and confirm at the terminal.
+
+## Tested on
+
+With `0.2.0-alpha.22`, Claude Code and Codex each moved one small synthetic
+support agent from each of the three frameworks. All six moves reached
+stage 5 with scripted replays. Codex passed all selected checks on the first
+try. Claude Code needed retries for two typechecks and one smoke check.
+Codex used supplied observations because the old frameworks were unavailable
+offline. These runs covered **move** only.
+Connect, wrap, live deployment and behavior with a real model remain untested
+in this comparison.

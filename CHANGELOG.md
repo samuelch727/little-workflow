@@ -117,6 +117,47 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.24] - 2026-12-27
+
+### Little Harness
+
+- `toolContent([...])` lets a tool return text with an image or a PDF, and the
+  model sees the file inside the tool's result, in the next step and in later
+  turns. The journal, trace, UI stream and saved chat keep only a small JSON
+  with each file's type, size and SHA-256. `localHost()` and `virtualHost()`
+  keep the bytes in the session's files. Anthropic Messages and OpenAI Responses
+  take images and PDFs, DeepSeek takes images; other models get
+  `[file not shown to the model: <type>]` unless `toolFileInput` says they take
+  files. A hosted LittleDB agent gets that line until LittleDB supports it.
+
+### LittleDB client
+
+- **Breaking:** `dir` replaces `lastKnownFile`, and passing `lastKnownFile` throws. `dir` is a folder
+  that keeps the last live versions, and also the runs, scores and feedback LittleDB did not take,
+  with what people wrote in them. They are sent later, to the same address and key only. Without
+  `dir` nothing is written to disk.
+- **Breaking:** `flush()` and `shutdown()` stop waiting once LittleDB has accepted no batch for five
+  seconds (`flushTimeoutMs`). The clock starts again only when LittleDB accepts a batch. `shutdown()`
+  then drops what is left with a warning, or keeps it in `dir`.
+- **Breaking:** a resolve waits two seconds in all before it falls back, not five per request
+  (`resolveTimeoutMs`).
+- **Breaking:** `littleDBFromEnv()` with a URL but no key runs offline with a warning instead of
+  throwing; `db.check()` rejects with `code: "no_key"`.
+- With a `dir`, `db.feedback()` may answer `waiting: true`, `db.stats()` counts `saved`, feedback and
+  retractions carry a revision, and `db.chats.deleteUser()` sends what waits before it erases.
+- An answer that is not LittleDB's, such as a sign-in page, no longer counts as a delivery. The
+  client tries again.
+- The notice that your code's prompt changed goes to `console.warn`, not to standard output.
+- New: `hashUserId(id)` gives one of your user ids a stable form that is not the id itself.
+- `testLittleDB()` now stores feedback in `scores` and returns a score for each answer.
+
+### LittleDB CLI
+
+- `littledb models add`, `models rm` and `models limit` work with a terminal sign-in. An owner or admin
+  approves each change in their browser. `--reason` says why; `--no-wait` prints the link and exits.
+- `littledb sites list | add | set | remove` reads and changes a project's site
+  settings. They need a LittleDB with site settings.
+
 ## [0.2.0-alpha.23] - 2026-12-26
 
 ### Little Harness

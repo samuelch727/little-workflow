@@ -319,10 +319,16 @@ test.each(fixtureFiles(invalid).filter(name => name.startsWith("outcome-")))(
   },
 );
 
-test("names both sources of a project API key", () => {
-  expect(() => littleDBFromEnv({}, { LITTLEDB_URL: url })).toThrow(
-    /project settings in LittleDB, or use the tracing key printed by `littledb deploy`/,
-  );
+test("runs offline without a key, says so once, and names both sources of one", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const db = littleDBFromEnv({}, { LITTLEDB_URL: url });
+  const where = /project settings in LittleDB, or use the tracing key printed by `littledb deploy`/;
+  littleDBFromEnv({}, { LITTLEDB_URL: url });
+  expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(where));
+  expect(db.offline).toBe(true);
+  expect(await db.resolve({ kind: "harness", slug: "a", bootstrap: { system: "mine" } })).toMatchObject({ content: { system: "mine" } });
+  await expect(db.check()).rejects.toMatchObject({ code: "no_key", message: expect.stringMatching(where) });
+  warn.mockRestore();
 });
 
 type TokenVector = {

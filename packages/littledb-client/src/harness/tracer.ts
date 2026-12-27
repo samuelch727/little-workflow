@@ -96,7 +96,7 @@ export type HarnessTracer = {
   traceIdForTurn(sessionId: string, turnId: string): string;
   /** Every trace this tracer wrote for the session, oldest first (bounded). */
   traceIdsFor(sessionId: string): readonly string[];
-  /** Send what is queued now. */
+  /** Send what is queued now, however long LittleDB takes. What it does not take goes to `onError`, also when it waits in `dir`. */
   flush(): Promise<void>;
 };
 

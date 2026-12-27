@@ -10,6 +10,7 @@ import type { HarnessTurnLimits } from "./execution/turn-limits.js";
 import type { CodeHookHostIO, RunCodeHookHostPhase } from "./execution/code-hook-host-phase.js";
 import type { Format3CodeExecutionSnapshot } from "./reviewer-code-contract.js";
 import { DEFAULT_CODE_WALL_MS, LEGACY_STANDALONE_CODE_WALL_MS } from "./reviewer-code-limits.js";
+import { isToolContent, unstoredToolContent } from "./tool-content.js";
 import {
   admitCodeTools, codeContentParts, codeFileLimits, codeInstallationPins,
   codeToolCatalogBudget, resolveCodeBundle,
@@ -976,12 +977,15 @@ export async function createHarnessSnapshotRegistry(options: {
                 dispatched = true;
                 return execute(input, executionContext);
               };
-              const result = rawGuard
+              const returned = rawGuard
                 ? await rawGuard.dispatch(name, input, canonical.effect, context, liveHumanInput, attachedMemoryTool, invoke, (actual, usedStub) => {
                   effect = actual;
                   stubbed = usedStub;
                 })
                 : await invoke();
+              // An installed version keeps no tool files: a file becomes the small JSON, with its
+              // text, so the model reads the text and the fixed line, and code gets the JSON.
+              const result = isToolContent(returned) ? unstoredToolContent(returned) : returned;
               // Streaming tool outputs need a separate consumption receipt. Never certify one here.
               if (result && typeof result === "object" && Symbol.asyncIterator in result)
                 fail(

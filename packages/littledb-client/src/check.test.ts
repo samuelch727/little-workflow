@@ -177,7 +177,7 @@ test("check passes per-request timeout and cancellation through both probes", as
 });
 test.each([403, 503])("ingest loss reports actual dropped count and attempts for HTTP %s", async (status) => {
   const fake = fakeLittleDB();
-  fake.override(() => ({ status, body: {} }));
+  fake.override(() => ({ status, body: { error: { code: "refused", message: "no" } } }));
   const onError = vi.fn();
   const sleep = vi.fn(async () => {});
   const exporter = createExporter({ transport: createTransport({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch }), onError, sleep });
@@ -192,7 +192,7 @@ test.each([403, 503])("ingest loss reports actual dropped count and attempts for
 test("default warning reports real loss and distinguishes machine cause codes without keying on their messages", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const fake = fakeLittleDB();
-  fake.override((r) => r.path === "/v1/ingest" ? { status: 403, body: {} } : undefined);
+  fake.override((r) => r.path === "/v1/ingest" ? { status: 403, body: { error: { code: "forbidden", message: "no" } } } : undefined);
   const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch, flushIntervalMs: 60_000, breakerFailures: 100 });
   db.ingest({ traces: [{ id: "one", startTime: at }] });
   await db.flush();

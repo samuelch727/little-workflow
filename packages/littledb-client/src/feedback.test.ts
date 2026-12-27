@@ -32,7 +32,7 @@ describe("feedback", () => {
       comment: "Didn't say when I'd get my money",
       metadata: { surface: "web" },
     });
-    expect(result).toEqual({ traceId: "lh_turn_1", scores: [{ id: expect.any(String), name: "thumbs", value: 0, label: null }] });
+    expect(result).toEqual({ traceId: "lh_turn_1", scores: [{ id: expect.any(String), name: "thumbs", value: 0, label: "down" }] });
     const sent = fake.requests.find((request) => request.path === "/v1/feedback");
     expect(sent).toMatchObject({ method: "POST", authorization: `Bearer ${fake.apiKey}` });
     expect(sent?.body).toEqual({
@@ -67,7 +67,7 @@ describe("feedback", () => {
       ],
     });
     expect(result.scores.map((score) => [score.name, score.value, score.label])).toEqual([
-      ["resolved", 1, null],
+      ["resolved", 1, "yes"],
       ["ease", 0.75, null],
       ["reason", null, "too slow"],
       ["anything_else", null, "text"],

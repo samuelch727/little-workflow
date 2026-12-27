@@ -185,6 +185,86 @@ When the harness has `humanInput`, the context also has `ask`, for a tool that
 needs a person's approval or answer before it acts. See
 [Asking A Person](/docs/harness/v0.1.0-alpha/build-agents/asking-a-person#ask-from-your-own-tool).
 
+## Return an Image or a PDF
+
+A tool can show the model a picture or a document it made. Return `toolContent`
+from `execute`, with text and files in the order the model should read them. A
+file is its bytes and a media type. `toolContent` must be the whole return
+value: one inside an object or a list is not read as files.
+
+```ts
+import { toolContent } from "@little-stack/harness";
+
+const salesChart = tool({
+  description: "Draw monthly sales as a chart.",
+  inputSchema: z.object({ year: z.number() }),
+  execute: async ({ year }) => {
+    const png = await renderSalesChart(year); // a Uint8Array
+    return toolContent([
+      { type: "text", text: `Sales by month, ${year}` },
+      { type: "file", data: png, mediaType: "image/png" },
+    ]);
+  },
+});
+```
+
+The model reads the file inside the tool's result, in the next step and in later
+turns of the chat. Only the request to the model holds the bytes. The turn's
+journal, its trace, the UI stream and the saved conversation hold a small JSON
+in their place: each file's media type, size in bytes, SHA-256 and a reference.
+
+```json
+{
+  "type": "harness.tool_content",
+  "parts": [
+    { "type": "text", "text": "Sales by month, 2026" },
+    { "type": "file", "mediaType": "image/png", "bytes": 48213, "sha256": "…", "ref": "harness-tool-file:…" }
+  ]
+}
+```
+
+`localHost()` and `virtualHost()` keep the bytes in the session's files, under
+`/session/.tool-files/`. A file goes when the session's files go. If something
+changes a kept file's bytes, the model request that would send it fails: the
+harness sends only the bytes the tool made. If the store can't keep a file, the
+model gets the line below and `notShown` is `no_store`.
+
+The harness knows which files these routes take inside a tool's result. PNG,
+JPEG, WebP and GIF are images.
+
+| Route | Images | PDF |
+| --- | --- | --- |
+| Anthropic Messages | Yes | Yes |
+| OpenAI Responses | Yes | Yes |
+| DeepSeek | Yes | No |
+
+Any other model is shown the tool's text and one line in place of each file:
+`[file not shown to the model: image/png]`. A text-only model gets the same.
+If your model's adapter takes files in a tool's result, say so:
+
+```ts
+createHarness({ /* ... */ toolFileInput: ["image", "pdf"] });
+```
+
+`toolFileInput` can also be a function of the turn's model. The model gets the
+same line when the file's bytes are gone, for example when a later turn finds
+the session's files deleted. The small JSON says why a file was not shown in
+`notShown`: `route`, `no_store` or `gone`.
+
+A stand-in from a tool gate is never shown a file: a mock that returns
+`toolContent` gives the line. A tool with its own `toModelOutput` works as
+before, but `toolContent` is the supported way to return files. Remote tools,
+page tools and a workflow step's tools return JSON over a wire, so their files
+are the line too. A sub-agent's model also gets the line. Code in an installed
+version that calls the tool gets the small JSON, with the tool's text. An MCP
+tool's image stays inside its JSON result as it is.
+
+A custom host passes its store as `toolFiles` from `prepareTurn`;
+`sessionToolFileStore(files)` from `@little-stack/harness/host` is the one the
+built-in hosts use. A host that passes none sends the line. A hosted LittleDB
+agent shows its tools' files only on a LittleDB version that says it supports
+them. Until then its model gets the line.
+
 ## Refresh Session Parameters
 
 A tool can call `harnessToolContext(options).refreshParams()` when its API

@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { jsonSchema, tool, type ToolSet } from "ai";
 import { harnessToolContext } from "../connectors/tool-context.js";
 import { HarnessInputError, HarnessPersistenceError } from "../errors.js";
 import type { HarnessToolExecutionContext } from "../types.js";
+import { toolContent } from "../tool-content.js";
 import { once, runWithCallerToolContext, withStepToolContext } from "./step-tools.js";
 
 /** Set to make every file write fail, as on a full disk. */
@@ -56,6 +57,28 @@ function callStep(tools: ToolSet, name: string, input: unknown, stepPath = "reco
 }
 
 const decision = (letter: string): Decision => ({ applicationId: "APP-1012", letter });
+
+describe("a step tool that returns a file", () => {
+  it("gives the step the small JSON with no bytes, with no gate and with once", async () => {
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 9, 8, 7, 6]);
+    const chart = () => tool({
+      inputSchema: jsonSchema<Record<string, never>>({ type: "object" }),
+      execute: async () => toolContent([{ type: "text", text: "Sales by month" }, { type: "file", data: png, mediaType: "image/png" }]),
+    });
+    const { tools, onceDir } = await stepTools({ chart: chart(), chart_once: once(chart()) });
+    const small = { type: "harness.tool_content", parts: [
+      { type: "text", text: "Sales by month" },
+      { type: "file", mediaType: "image/png", bytes: png.byteLength, sha256: expect.any(String), notShown: "no_store" },
+    ] };
+    expect(await callStep(tools, "chart", {})).toEqual(small);
+    expect(await callStep(tools, "chart_once", {})).toEqual(small);
+    const [record] = await readdir(onceDir);
+    const kept = await readFile(join(onceDir, record!), "utf8");
+    expect(kept).toContain("Sales by month");
+    expect(kept).not.toContain(Buffer.from(png).toString("base64"));
+    expect(kept).not.toMatch(/"0":137/);
+  });
+});
 
 describe("once", () => {
   it("returns the recorded result when a step makes the same call again in the session", async () => {

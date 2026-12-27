@@ -245,9 +245,44 @@ when `apply` throws, for example on a model slot `models` does not have.
   then to your bootstrap. After three failures in a row the client stops asking
   for 30 seconds (`breakerFailures`, `breakerCooldownMs`), so an outage adds no
   wait to new sessions. A trial candidate is never used as a fallback.
-- **A restart during an outage.** `lastKnownFile: ".little-harness/littledb.json"`
-  on the client keeps each subject's last live answer on disk, so a process that
-  starts while LittleDB is down runs the version that was live, not the bootstrap.
+  A resolve waits two seconds in all, retries included. Set `resolveTimeoutMs`
+  on the client to change that; the general `timeoutMs` does not.
+- **Leaving during an outage.** `db.flush()` and `db.shutdown()` stop waiting
+  once LittleDB has accepted no batch for five seconds (`flushTimeoutMs`). The
+  clock starts again only when LittleDB accepts a batch. It is not a limit on the
+  whole wait: a long queue on a slow server takes as long as it takes. After
+  that, `shutdown()` drops what is left, with one warning.
+- **Keep what LittleDB did not take.** Set `dir: ".little-harness/littledb"` on
+  the client. See [below](#a-folder-for-outages).
+
+### A folder for outages
+
+```ts
+const db = littleDBFromEnv({ dir: ".little-harness/littledb" });
+```
+
+The folder holds the last live version of each harness and workflow, and the
+runs, scores and feedback LittleDB has not taken, with what people wrote in them
+(after `redact`). Without `dir` the client writes nothing to disk.
+
+- A process that starts while LittleDB is down runs the version that was live.
+- Runs and feedback that LittleDB did not take wait in `unsent`. One warning says
+  how many, and where. They go out with the app's next batch, `db.flush()` or
+  `db.shutdown()`, oldest first.
+- Files stay until LittleDB takes or refuses them. They do not expire, and there
+  is no size limit.
+- What waits belongs to one LittleDB address and one API key. With another
+  address or key the client neither sends nor deletes it, and warns once with
+  the folder's name. Before you replace a key, run the app once with the old
+  one, so it can send what waits.
+- `db.chats.deleteUser()` sends what waits first, so LittleDB erases that too. It
+  throws and erases nothing while something still waits. **When you erase someone
+  in another way, or the app runs on more than one machine, empty the folder's
+  `unsent` too.** LittleDB takes a run that arrives after the erasure as a new one.
+- A run on disk is not in LittleDB yet. `db.stats()` counts it as `saved`, not
+  `sent`, and `db.feedback()` answers with `waiting: true`.
+- Several processes on one machine may share the folder. Leave `dir` out where
+  the disk does not last.
 
 ### Tests
 
@@ -263,6 +298,9 @@ const support = littledb.db.managedHarness({ slug: "support-desk", bootstrap, sc
 // createHarness({ ..., turnOptions: support.turnOptions }), then run turns and check
 // littledb.traces, littledb.codeProposals("harness:support-desk"), ...
 ```
+
+For feedback, `await littledb.db.feedback(...)` returns a `scores` array.
+Look up each score by its ID in `littledb.scores` to check the stored details.
 
 `startTrial`, `rollback` and `setDown` drive the other cases. `littleDBFromEnv()`
 gives an offline client when `LITTLEDB_URL` is unset, so the same code runs in a

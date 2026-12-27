@@ -142,6 +142,8 @@ the person who authorized that sign-in can decide.
 - `littledb keys request-revoke <key-id> [--no-wait] [--project <slug>]` requests
   permanent revocation of one ordinary management key. Use its public key ID.
   Only the signing terminal's owner can type the confirmation in the browser.
+- `littledb models add`, `models rm` and `models limit` request approval of the
+  new model list from an owner or admin when the terminal sign-in may not save it.
 - `littledb api --approve <METHOD> <path> [json]` accepts the corresponding literal routes.
   Leave raw API use to the person. Keep credentials out of arguments.
 
@@ -436,11 +438,11 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha models [list]` | Inspect allowed models, payer and effective selection. |
 | `npx @little-stack/littledb@alpha models events [--since <date>] [--json]` | List catalog events with the assessment summary, any replacement model, and matching upkeep paths when available. |
 | `npx @little-stack/littledb@alpha models limits [--json]` | Inspect context and output limits, their sources, and automatic values for overridden models. |
-| `npx @little-stack/littledb@alpha models limit <provider/model> [--context <tokens\|auto>] [--output <tokens\|auto>]` | Set or clear the named project overrides for an allowed model. |
+| `npx @little-stack/littledb@alpha models limit <provider/model> [--context <tokens\|auto>] [--output <tokens\|auto>] [--reason <text>] [--no-wait]` | Set or clear the named project overrides for an allowed model. With a terminal sign-in, the person approves it in the browser. |
 | `npx @little-stack/littledb@alpha context [--agent <name>] [--json]` | Inspect effective context and output settings and their sources. Use JSON for full summary instructions. |
 | `npx @little-stack/littledb@alpha context set [--agent <name>] [--compress-at <tokens\|N%>] [--prepare-at <tokens\|N%\|off>] [--keep <tokens>] [--summaries on\|off] [--summary-model <id\|same>] [--summary-instructions <text\|none> \| --summary-instructions-file <path>] [--max-summary-cost <usd>] [--max-output <tokens\|none>] [--off\|--inherit]` | Update saved context settings at the project or agent level. |
-| `npx @little-stack/littledb@alpha models add <provider/model> [--credits\|--own-key] [--default]` | Add/update choice; select payer explicitly. |
-| `npx @little-stack/littledb@alpha models rm <provider/model>` | Remove choice; cannot remove the final model. |
+| `npx @little-stack/littledb@alpha models add <provider/model> [--credits\|--own-key] [--default] [--reason <text>] [--no-wait]` | Add/update choice; select payer explicitly. With a terminal sign-in, the person approves it in the browser. |
+| `npx @little-stack/littledb@alpha models rm <provider/model> [--reason <text>] [--no-wait]` | Remove choice; cannot remove the final model. With a terminal sign-in, the person approves it in the browser. |
 | `npx @little-stack/littledb@alpha models use <provider/model-or-default> --agent <agent> [--harness <slug>] [--now\|--branch <branch>] [-m <reason>]` | Propose, switch immediately, or set branch override. |
 | `npx @little-stack/littledb@alpha credits` | Read account, caps and usage. |
 | `npx @little-stack/littledb@alpha gateway-keys create --label <name>` | Create a key for model calls on project credits. Requires a browser-approved terminal sign-in with current deploy access. Save the key shown once in a backend secret store. |
@@ -451,6 +453,23 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha credits auto --below <usd> --amount <usd>` | Configure automatic top-up. |
 | `npx @little-stack/littledb@alpha credits auto off` | Disable automatic top-up. |
 | `npx @little-stack/littledb@alpha credits compute [off\|record\|credits]` | Read/request compute mode; service policy can refuse it. |
+
+### Site settings
+
+On servers with site settings, start with `littledb sites list --project shop --json`. Check the project and copy the exact site ID before changing or removing a site. All four commands accept `--json`.
+
+```bash
+littledb sites add Shop --origin https://shop.example.test --repository sample/shop --project shop
+littledb sites set <site-id> --origin https://shop.example.test --origin http://localhost:4100 --project shop
+littledb sites set <site-id> --repository sample/shop --branch main --folder apps/shop --publish pull-request --project shop
+littledb sites remove <site-id> --project shop --yes
+```
+
+A saved terminal sign-in can list sites with project read access. Changes require an existing project admin key (`LITTLEDB_API_KEY`) or an organization key with `manage` access (`LITTLEDB_MANAGEMENT_KEY`). Use one key at a time. An organization key needs a project slug from `--project` or `LITTLEDB_PROJECT`. A project key selects its own project and the server checks any supplied slug. If the flag and the environment disagree, the command stops. A 403 ends the request without retry or browser approval.
+
+`add` uses the project's installed `site-editor` agent unless you choose another installed managed agent with `--agent`. The default is `--publishers admins`. Use `--publishers members` to include members. Give one to 16 unique exact HTTPS origins or HTTP on localhost, without paths or trailing slashes.
+
+`set` changes only the supplied fields. Use `--name` to rename a site. Repeated `--origin` values replace the entire list. **Supplying `--repository` or `--hosted` replaces the entire source.** Include every override you want to keep. GitHub defaults to branch `main`, folder `.` and `--publish pull-request`. Only `set` accepts `--publish merge`. The optional `--setup`, `--dev`, `--check` and `--port` values are stored as settings. These commands never run them or contact GitHub.
 
 ### Alerts
 

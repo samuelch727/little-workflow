@@ -1,19 +1,14 @@
 import { createTestShapeStore } from "../testing-shapes.js";
 import { createTestPlanStore } from "../testing-plans.js";
-import { testFeedbackSelection } from "../testing-feedback.js";
+import { createTestFeedbackStore, type TestScore } from "../testing-feedback.js";
 // An in-memory stand-in for the LittleDB `/v1` API, served through a `fetch` function. It checks
 // request bodies against the contract and keeps what it was sent, so tests can assert on it.
 import {
   AgentWorkflowRegistrationSchema,
   CompleteRunSchema,
-  FeedbackRequestSchema,
   IngestBatchSchema,
   ResolveRequestSchema,
   type ClaimedRun,
-  type FeedbackRequest,
-  type FeedbackResult,
-  type FeedbackAnchor,
-  type FeedbackSelection,
   type ScoreInput,
   type SpanInput,
   type TraceInput,
@@ -22,81 +17,6 @@ import {
 export type FakeRequest = { readonly method: string; readonly path: string; readonly body: unknown; readonly authorization: string | null };
 
 type Handler = (request: FakeRequest) => { status: number; body: unknown } | undefined;
-
-/** A user-feedback score as the fake stores it, following the server's mapping. */
-export type FakeFeedbackScore = {
-  readonly id: string;
-  readonly traceId: string;
-  readonly spanId?: string;
-  readonly feedbackId?: string;
-  readonly name: string;
-  readonly value?: number;
-  readonly label?: string;
-  readonly comment?: string;
-  readonly author?: string;
-  readonly survey?: string;
-  readonly metadata?: Record<string, unknown>;
-  readonly selection?: FeedbackSelection;
-  readonly anchor?: FeedbackAnchor;
-  readonly tags?: string[];
-  readonly expected?: string;
-  readonly role?: string;
-};
-
-/** What a report says, as LittleDB's fence compares it: not where it lands, `at` or `metadata`. */
-function feedbackDigest(body: FeedbackRequest): string {
-  const comment = body.comment?.trim();
-  return JSON.stringify([
-    body.name, body.thumbs, body.rating, body.answers, comment === "" ? undefined : comment, body.survey, body.userId, body.spanId,
-    body.selection, body.tags, body.expected, body.role,
-  ]);
-}
-
-/** One score per answer, as LittleDB maps feedback: thumbs 1/0, ratings to 0..1, labels for the rest. */
-function feedbackScores(body: FeedbackRequest, traceId: string, nextId: () => string): FakeFeedbackScore[] {
-  const rows: Array<Omit<FakeFeedbackScore, "id" | "traceId">> = [];
-  const normalized = (value: number, scale: number) => (value - 1) / (scale - 1);
-  const withComment = body.thumbs !== undefined || body.rating !== undefined;
-  if (body.thumbs !== undefined) {
-    rows.push({ name: body.name ?? "thumbs", value: body.thumbs === "up" ? 1 : 0, ...(body.comment === undefined ? {} : { comment: body.comment }) });
-  }
-  if (body.rating !== undefined) {
-    const scale = body.rating.scale ?? 5;
-    rows.push({
-      name: body.name ?? "rating",
-      value: normalized(body.rating.value, scale),
-      metadata: { raw: body.rating.value, scale },
-      ...(body.comment === undefined || body.thumbs !== undefined ? {} : { comment: body.comment }),
-    });
-  }
-  if (body.comment !== undefined && !withComment) rows.push({ name: "comment", label: "comment", comment: body.comment });
-  for (const answer of body.answers ?? []) {
-    if ("choice" in answer) rows.push({ name: answer.question, label: answer.choice });
-    else if ("text" in answer) rows.push({ name: answer.question, label: "text", comment: answer.text });
-    else if (typeof answer.value === "boolean") rows.push({ name: answer.question, value: answer.value ? 1 : 0 });
-    else rows.push({ name: answer.question, value: normalized(answer.value, answer.scale), metadata: { raw: answer.value, scale: answer.scale } });
-  }
-  return rows.map((row) => ({
-    ...row,
-    id: body.id === undefined ? nextId() : `fbs_${body.id}_${row.name}`,
-    traceId,
-    ...(body.spanId === undefined ? {} : { spanId: body.spanId }),
-    ...(body.id === undefined ? {} : { feedbackId: body.id }),
-    ...(body.userId === undefined ? {} : { author: body.userId }),
-    ...(body.survey === undefined ? {} : { survey: body.survey }),
-    ...(body.selection === undefined ? {} : { selection: body.selection }),
-    ...(body.tags === undefined ? {} : { tags: body.tags }),
-    ...(body.expected === undefined ? {} : { expected: body.expected }),
-    ...(body.role === undefined ? {} : { role: body.role }),
-    metadata: {
-      ...body.metadata,
-      ...row.metadata,
-      ...(body.userId === undefined ? {} : { userId: body.userId }),
-      ...(body.id === undefined ? {} : { feedbackId: body.id }),
-      ...(body.survey === undefined ? {} : { survey: body.survey }),
-    },
-  }));
-}
 
 type AgentWorkflowVersion = {
   id: string;
@@ -114,11 +34,8 @@ export function fakeLittleDB(options: { readonly apiKey?: string; readonly scope
   const traces = new Map<string, TraceInput>();
   const spans = new Map<string, SpanInput>();
   const scores = new Map<string, ScoreInput>();
-  const feedback = new Map<string, FakeFeedbackScore>();
-  // LittleDB's fence (G24): per feedback id, the highest revision applied, whether it was a
-  // retraction, and what the report said.
-  const feedbackRevisions = new Map<string, { revision: number; retracted: boolean; digest?: string; answer?: FeedbackResult }>();
-  let feedbackCounter = 0;
+  const feedback = new Map<string, TestScore>();
+  const feedbackStore = createTestFeedbackStore(traces, spans, feedback);
   const ingestBatches: unknown[] = [];
   const agentWorkflows = new Map<string, { subjectId: string; description?: string; versions: AgentWorkflowVersion[]; trial?: Record<string, unknown> }>();
   const pendingRuns: ClaimedRun[] = [];
@@ -233,63 +150,8 @@ export function fakeLittleDB(options: { readonly apiKey?: string; readonly scope
         }),
       });
     }
-    if (method === "POST" && path === "/v1/feedback") {
-      const parsed = FeedbackRequestSchema.safeParse(body);
-      if (!parsed.success) return error(400, "bad_request", parsed.error.message);
-      const input = parsed.data;
-      const traceId =
-        input.traceId ?? [...traces.values()].filter((trace) => trace.sessionId === input.sessionId).at(-1)?.id;
-      if (traceId === undefined) return error(404, "not_found", "That session has no trace yet.");
-      const rows = feedbackScores(input, traceId, () => `fbs_${String(++feedbackCounter)}`);
-      const output = input.spanId === undefined
-        ? traces.get(traceId)?.output
-        : [...spans.values()].find((span) => span.traceId === traceId && span.id === input.spanId)?.output;
-      const selection = testFeedbackSelection(input.selection, output);
-      const answer: FeedbackResult = {
-        traceId,
-        scores: rows.map((row) => ({ id: row.id, name: row.name, value: row.value ?? null, label: row.label ?? null })),
-        ...(selection === undefined ? {} : { selection }),
-      };
-      if (input.id !== undefined) {
-        const fence = feedbackRevisions.get(input.id);
-        const digest = feedbackDigest(input);
-        if (fence !== undefined) {
-          // Without a revision, below every revision; at the one applied, remove wins, the same
-          // report again is a repeat, and a different one is refused.
-          const stale = json(200, { traceId, scores: [], stale: true, revision: fence.revision });
-          if (input.revision === undefined || fence.revision > input.revision) return stale;
-          if (fence.revision === input.revision) {
-            if (fence.retracted) return stale;
-            if (fence.digest === digest) return json(201, fence.answer ?? answer);
-            return error(409, "revision_conflict", "This revision of the feedback was already applied with different answers.");
-          }
-        }
-        if (input.revision !== undefined) feedbackRevisions.set(input.id, { revision: input.revision, retracted: false, digest, answer });
-      }
-      for (const row of rows) feedback.set(row.id, { ...row, ...(selection === undefined ? {} : { anchor: selection.anchor }) });
-      return json(201, answer);
-    }
-    const retract = /^\/v1\/feedback\/([^/?]+)(?:\?revision=(\d+))?$/u.exec(path);
-    if (method === "DELETE" && retract !== null) {
-      const id = decodeURIComponent(retract[1]!);
-      const fence = feedbackRevisions.get(id);
-      const revision = retract[2] === undefined ? undefined : Number(retract[2]);
-      if (fence !== undefined && (revision === undefined || fence.revision > revision)) {
-        return json(200, { removed: 0, stale: true, revision: fence.revision });
-      }
-      if (revision !== undefined) {
-        if (fence?.revision === revision && fence.retracted) return json(200, { removed: 0 });
-        feedbackRevisions.set(id, { revision, retracted: true });
-      }
-      let removed = 0;
-      for (const [key, row] of feedback) {
-        if (row.feedbackId === id) {
-          feedback.delete(key);
-          removed += 1;
-        }
-      }
-      return json(200, { removed });
-    }
+    const feedbackResponse = feedbackStore.route(method, path, body);
+    if (feedbackResponse) return feedbackResponse;
     if (method === "POST" && path === "/v1/worker/claim") {
       const limit = (body as { limit?: number }).limit ?? 4;
       return json(200, { runs: pendingRuns.splice(0, limit) });

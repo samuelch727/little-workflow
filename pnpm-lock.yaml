@@ -441,6 +441,15 @@ importers:
         specifier: ^4.4.3
         version: 4.4.3
     devDependencies:
+      '@ai-sdk/anthropic':
+        specifier: 4.0.71
+        version: 4.0.71(zod@4.4.3)
+      '@ai-sdk/deepseek':
+        specifier: ^3.0.58
+        version: 3.0.58(zod@4.4.3)
+      '@ai-sdk/openai':
+        specifier: 4.0.83
+        version: 4.0.83(zod@4.4.3)
       '@types/node':
         specifier: ^25.8.0
         version: 25.8.0

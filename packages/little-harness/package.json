@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/harness",
-  "version": "0.2.0-alpha.23",
+  "version": "0.2.0-alpha.24",
   "description": "Local-first agent runtime primitives for AI SDK sessions, tools, files, traces, persistence, and Little Workflow harness integration.",
   "license": "Apache-2.0",
   "repository": {
@@ -130,8 +130,11 @@
     "ai": "^7.0.0"
   },
   "devDependencies": {
-    "ai": "^7.0.126",
+    "@ai-sdk/anthropic": "4.0.71",
+    "@ai-sdk/deepseek": "^3.0.58",
+    "@ai-sdk/openai": "4.0.83",
     "@types/node": "^25.8.0",
+    "ai": "^7.0.126",
     "typescript": "^6.0.3",
     "vitest": "^4.1.6"
   }

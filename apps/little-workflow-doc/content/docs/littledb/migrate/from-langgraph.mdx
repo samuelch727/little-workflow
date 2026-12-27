@@ -1,0 +1,48 @@
+---
+title: From LangGraph
+description: Decide which parts of a Python graph can move to a Little Harness agent and which need to stay in LangGraph.
+---
+
+A Python graph that alternates between a model node and a tool node can
+be a candidate for a move. If a graph must resume at a checkpoint or run
+branches in parallel, keep that behavior in LangGraph while you decide
+how to handle it.
+
+[Set up the migration skill](/docs/littledb/cli#set-up-an-agent-migration)
+in the project root. Your coding agent asks you to confirm a
+[route](/docs/littledb/migrate#choose-a-route) before edits. For a move,
+plan for a TypeScript agent folder alongside the Python project. Review
+new dependencies and decide separately whether to run project code with
+your file and network access.
+
+## What moves
+
+| In LangGraph | In Little Harness and your app |
+| --- | --- |
+| Model node and `SystemMessage` | Port the simple loop to an agent folder and put stable instructions in `instructions.md`. |
+| `ToolNode` and LangChain schemas | Recreate simple tools in TypeScript. If Python tools must stay near their data, consider wrapping them over HTTP or MCP. |
+| `MessagesState` and thread ID | Map threads to authenticated app sessions. Pass the whole history in `messages` on each local follow-up. A thread ID alone cannot reconstruct it. |
+| LangSmith traces | If you keep the graph, check Python client support for the methods you need. An existing OTLP pipeline may be an option for traces alone. |
+
+## What you decide
+
+Does the next turn need only previous messages, or must it restore graph
+state? Keep reducers, checkpoints, interrupts, resume logic, parallel
+branches and time travel in the graph until you have tested a replacement.
+A trace cannot restore a checkpoint.
+
+For a refund, identify where Python stores the result and what a retry
+should do. Mark the Harness tool with `withEffect(tool, "write")` and use
+fake state. Supply a cleaned example of a repeated request. Check the
+[local report](/docs/littledb/migrate#follow-the-five-stages) for both calls
+and verify the second one didn't apply a second refund. You run live checks
+and decide when to switch traffic.
+
+## Tested on
+
+Claude Code and Codex each moved a small synthetic support agent using
+`langgraph` 1.3.0, `StateGraph(MessagesState)`, `ToolNode` and
+`tools_condition`. Both reached stage 5 with scripted replays on
+`0.2.0-alpha.22`. Codex used supplied observations because it couldn't rerun
+the old graph offline. These runs covered move with in-memory state only.
+Checkpoint migration, connect, wrap and live behavior remain unverified.

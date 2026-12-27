@@ -8,6 +8,13 @@ import type { Agents } from "../sub-agents/contract.js";
 import { HarnessInputError } from "../errors.js";
 import { isRepeatable, toolEffect } from "../tool-effects.js";
 import { runWithCallerToolContext } from "./step-tools.js";
+import {
+  isStoredToolContent,
+  isToolContent,
+  storeToolContent,
+  toolContentModelOutput,
+  withGoneFiles,
+} from "../tool-content.js";
 import type {
   FileRef,
   HarnessToolExecutionContext,
@@ -51,7 +58,7 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
   recorder?: ToolCallRecorder,
 ): TTools {
   const wrapped: Record<string, unknown> = {};
-  const { turnToolGate, emitStepTool: _emitStepTool, refreshedToolContext, ...toolOptions } = ctx;
+  const { turnToolGate, emitStepTool: _emitStepTool, refreshedToolContext, toolFileView, ...toolOptions } = ctx;
   const runTool = (name: string, options: unknown, run: () => Promise<unknown>) => withMemoryToolInvocation === undefined
     ? run()
     : withMemoryToolInvocation(name, combineToolSignals(ctx.abortSignal, isObject(options) ? options.abortSignal as AbortSignal | undefined : undefined), run);
@@ -64,11 +71,25 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
     const execute = original.execute;
     const toModelOutput = harnessTool.toModelOutput;
     const stubIds = toModelOutput === undefined ? undefined : new Set<string>();
+    // Calls whose result this wrapper made from toolContent. Anything else that only looks like
+    // it goes to the model as before.
+    const contentIds = new Set<string>();
+    const asContent = (toolCallId: string | undefined, value: unknown) => {
+      if (toolCallId !== undefined && isStoredToolContent(value)) contentIds.add(toolCallId);
+      return value;
+    };
     wrapped[name] = {
       ...original,
-      ...(toModelOutput === undefined ? {} : {
-        toModelOutput(this: typeof harnessTool, request: Parameters<typeof toModelOutput>[0]) {
-          if (stubIds?.has(request.toolCallId) !== true) return toModelOutput.call(this, request);
+      // A provider-run tool keeps the AI SDK's own output.
+      ...(toModelOutput === undefined && typeof execute !== "function" ? {} : {
+        toModelOutput(this: typeof harnessTool, request: { toolCallId: string; input: unknown; output: unknown }) {
+          if (contentIds.has(request.toolCallId) && isStoredToolContent(request.output)) {
+            return toolContentModelOutput(request.output, request.toolCallId, toolFileView);
+          }
+          if (toModelOutput !== undefined && stubIds?.has(request.toolCallId) !== true) {
+            return toModelOutput.call(this, request as Parameters<typeof toModelOutput>[0]);
+          }
+          // The AI SDK's own output for a tool without toModelOutput, and for a stand-in.
           return typeof request.output === "string"
             ? { type: "text", value: request.output }
             : { type: "json", value: JSON.parse(JSON.stringify(request.output) ?? "null") };
@@ -111,7 +132,9 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
               const recordedStep = recorder === undefined || toolCallId === undefined ? undefined : modelToolPosition?.modelStepId;
               const replayState = ctx.toolReplay?.get(toolCallId);
               if (replayState?.replay.kind === "completed") {
-                const { result, stubbed = false } = replayState.replay;
+                const { stubbed = false } = replayState.replay;
+                // A file the store no longer has is said, and the trace record says why.
+                const result = asContent(toolCallId, await withGoneFiles(replayState.replay.result, toolCallId, toolFileView));
                 if (recordedStep !== undefined) await recorder!.toolEnded(recordedStep, toolCallId!, { output: result, stubbed }, false);
                 await beforeDisclosure?.(name, false);
                 if (stubbed && toolCallId !== undefined) stubIds?.add(toolCallId);
@@ -146,7 +169,8 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                     await beforeDisclosure?.(name, false);
                     if (toolCallId !== undefined) stubIds?.add(toolCallId);
                     stubbed = true;
-                    return decision.result;
+                    // The gate kept no file of a stand-in's toolContent: the model gets the fixed line.
+                    return "content" in decision ? asContent(toolCallId, decision.result) : decision.result;
                   }
                 }
                 const result = await executeWithToolBudget(ctx, name, executionSignal, (abortSignal) => {
@@ -186,6 +210,8 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                     : run();
                 }, modelToolPosition === undefined ? undefined : toolCallId);
                 await beforeDisclosure?.(name, true);
+                // The bytes leave here, before the spool, the journal, the trace and the stream.
+                if (isToolContent(result)) return asContent(toolCallId, await storeToolContent(result, toolCallId, toolFileView));
                 return spoolToolResultIfNeeded(name, result, executeOptions, ctx);
               };
               if (recordedStep === undefined) return call();

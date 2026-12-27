@@ -286,8 +286,11 @@ export function createEvalWorker(
       toolStubReports.delete(run.signal);
       clearInterval(heartbeat);
       if (leaseLost) return false;
-      // The trace must be in LittleDB before the run is marked done.
-      await deps.exporter.flush();
+      // The trace must be in LittleDB before the run is marked done. One that waits on disk is not:
+      // leave the run open, and LittleDB hands it out again when its lease ends.
+      if (!(await deps.exporter.flush())) {
+        throw new Error(`Run ${claimed.runId} is not completed: its trace waits on disk until LittleDB takes it.`);
+      }
       if (failure !== undefined) {
         const { error } = failure;
         const reported = await complete(claimed.runId, () => ({

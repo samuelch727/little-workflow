@@ -1,5 +1,6 @@
 import { generateText, tool, type ToolSet } from "ai";
 import { json } from "../harness-contract-v1/harness.js";
+import { isStoredToolContent, toolContentLines } from "../tool-content.js";
 import type { AgentRunner, AgentRunnerIO, ResolvedAgentRun } from "./contract.js";
 import { validateOutput } from "./definitions.js";
 
@@ -21,6 +22,13 @@ export function inProcessAgentRunner(granted: ToolSet): Omit<AgentRunner, "run">
           inputSchema: definition.inputSchema,
           ...(definition.description === undefined ? {} : { description: definition.description }),
           execute: (input: unknown, { toolCallId }) => io.callTool(name, json(input), toolCallId),
+          // A sub-agent's model is not shown a tool's file: it reads the text and the fixed line.
+          toModelOutput: ({ output }) => {
+            const value = (output as { status?: unknown; value?: unknown } | undefined)?.value;
+            return (output as { status?: unknown })?.status === "ok" && isStoredToolContent(value)
+              ? { type: "text", value: toolContentLines(value) }
+              : { type: "json", value: json(output ?? null) };
+          },
         })];
       }));
       const effort = run.effort.level;

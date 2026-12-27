@@ -93,7 +93,7 @@ import type { HarnessParkedResult, StreamHarnessCompletedResult, StreamHarnessTu
 import { parkedResultFromSteps, parkedThisStep } from "./park-resume.js";
 import { recordWaitingPark, RERUN_STEP_ID, waitingPark } from "./waiting-tools.js";
 import { requiredRecords, settleRequiredRecords, type RequiredRecords } from "./required-records.js";
-import { closeParkedTurn, requireOrchestration, resumedModelMessages, saveParkedTurn } from "./parked-turns.js";
+import { closeParkedTurn, requireOrchestration, resumedModelMessages, resumedWithToolFiles, saveParkedTurn } from "./parked-turns.js";
 import { interruptedModelEvent, savedTurnDecision, turnContinuedEvent, turnRecording, withSavedTurn } from "./continue-turn.js";
 import { savedAsParkedTurn, type SavedTurn, type TurnRecorder } from "./turn-journal.js";
 import { stageChatMessages, type StageChatMessagesOptions } from "./stage-message.js";
@@ -106,6 +106,7 @@ import type { HarnessInbox } from "./inbox.js";
 import { logicalTurnBudget, modelInvocationGuard } from "./logical-turn-budget.js";
 import { createTurnLimiter, HarnessTurnLimitError, turnLimitCause } from "./turn-limits.js";
 import { resolveTurnMemory } from "../memory/turn-memory.js";
+import { toolFileAccepts, type ToolFileView } from "../tool-content.js";
 import { triggerMetadata } from "./turn-trigger.js";
 import { turnParams } from "./turn-params.js";
 
@@ -311,9 +312,12 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
   const snapshot = snapshotState(options);
   // A provider failure can echo data from its request. Keep it out of attachment turn errors.
   let attachmentRead = false;
+  // Where the turn keeps its tools' files, once its host prepared it.
+  let turnToolFiles: ToolFileView | undefined;
   const downloadFile = attachmentDownload(
     options.messages, options.downloadFile, snapshot !== undefined, options.codeFlow !== undefined,
     () => { attachmentRead = true; },
+    snapshot !== undefined || options.codeFlow !== undefined ? undefined : () => turnToolFiles,
   );
   if (options.codeFlow) assertCodeFlowTurnSupported(options, baseConfig);
   if (snapshot?.runFlow && (options.codeFlow || options.output || options.inbox || ("connector" in options && options.connector !== undefined)))
@@ -399,6 +403,11 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         persistentDirs: config.persistentDirs,
         extraBody: options.extraBody,
       });
+      turnToolFiles = {
+        // An execution snapshot or a code flow keeps no tool files: its model gets the fixed line.
+        store: snapshot === undefined && options.codeFlow === undefined ? prepared.toolFiles : undefined,
+        accepts: toolFileAccepts({ host: prepared.toolFileInput, option: config.toolFileInput, model: config.model }),
+      };
       options.abortSignal?.throwIfAborted();
       const checkInvocation = async (preparing: boolean) => {
         records.throwIfFailed();
@@ -603,7 +612,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         : { notices: [], stagedMessageIds: [], stripStagedFileParts: false };
 
       const built = resumed !== undefined
-        ? resumedModelMessages(resumed, config)
+        ? await resumedWithToolFiles(resumedModelMessages(resumed, config), turnToolFiles)
         : await buildModelMessages({
             harness: options.harness,
             config,
@@ -613,6 +622,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
             stagingNotices: staging.notices,
             stripStagedFileParts: staging.stripStagedFileParts,
             resolvedSkills: snapshot ? [] : resolvedSkills,
+            toolFiles: turnToolFiles,
             ...messageInputOptions(options),
           });
       // A resumed attached-memory turn renders memory again from its fresh checkout.
@@ -665,6 +675,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         toolReplay: {
           get: (toolCallId) => toolCallId === undefined ? undefined : toolReplayStates.get(toolCallId),
         },
+        toolFileView: turnToolFiles,
       };
       if (options.connector !== undefined) {
         toolContext.connector = options.connector;
@@ -785,6 +796,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         rebuildPreparation: contextPreparationRebuilder({
           model: guardedModel ?? turnModel, system, tools, prepareStep,
           stagingNotices: staging.notices, stagedIds: async () => (await session.status()).stagedMessageIds ?? [],
+          toolFiles: turnToolFiles,
         }),
         onPrepared: (stepNumber, request) => {
           contextStep = stepNumber;

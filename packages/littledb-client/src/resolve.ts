@@ -1,14 +1,12 @@
 import { resolveShapes, type ShapeUploads } from "./shape-uploads.js";
-import { readFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { z } from "zod";
 import { ResolveResponseSchema, type Caller, type CodeState, type DeclaredShapes, type ResolvedModel, type ShapeHash, type ResolveMode, type SubjectKind } from "./contract.js";
 import { withoutModel } from "./models.js";
 import { currentEvalContext, pinFor } from "./eval-context.js";
 import type { LittleDBErrorHandler } from "./exporter.js";
 import { LittleDBError, type Transport } from "./http.js";
-import { isRecord } from "./util.js";
+import type { LastLive } from "./outbox.js";
+import { atMost, isRecord } from "./util.js";
 
 /** Version content as LittleDB stores it: a plain JSON object. */
 export type Content = Readonly<Record<string, unknown>>;
@@ -88,7 +86,7 @@ export type ResolverOptions = {
   readonly transport: Transport;
   readonly shapeUploads?: ShapeUploads;
   readonly onError: LittleDBErrorHandler;
-  /** Hear when LittleDB opened a proposal for a change in your code. Default: one `console.info` per proposal. */
+  /** Hear when LittleDB opened a proposal for a change in your code. Default: one `console.warn` per proposal. */
   readonly onCodeChange?: ((change: CodeChange) => void) | undefined;
   /** How long an answer without a sticky key is reused. Default 30 s. */
   readonly cacheTtlMs?: number | undefined;
@@ -99,7 +97,7 @@ export type ResolverOptions = {
    * version was rolled back or pulled from its trial. Default 30 s.
    */
   readonly revalidateMs?: number | undefined;
-  /** Give up on LittleDB after this long and use the fallback. Default 5 s. */
+  /** The most a resolve waits for LittleDB before it answers from the fallback. Default 2 s. */
   readonly timeoutMs?: number | undefined;
   /** Cached answers kept. Default 1000. */
   readonly maxEntries?: number | undefined;
@@ -111,10 +109,10 @@ export type ResolverOptions = {
   /** Default 30 s. */
   readonly breakerCooldownMs?: number | undefined;
   /**
-   * A JSON file that keeps the last live answer of each subject, so a process that starts during
-   * an outage runs the version that was live instead of your bootstrap.
+   * Keeps the last live answer of each subject on disk, so a process that starts during an outage
+   * runs the version that was live instead of your bootstrap.
    */
-  readonly lastKnownFile?: string | undefined;
+  readonly lastLive?: Promise<LastLive | undefined> | undefined;
 };
 
 /** A change in your code's bootstrap that LittleDB turned into a proposal. */
@@ -128,6 +126,8 @@ export type CodeChange = {
 
 export type Resolver = {
   resolve<C = Content>(input: ResolveInput<C>): Promise<Resolution<C>>;
+  /** Finish a pending write of the last live answers, if any. */
+  flushSave(): Promise<void>;
   /** Forget cached answers, so the next resolve asks LittleDB. */
   clear(): void;
 };
@@ -189,7 +189,7 @@ export function createResolver(options: ResolverOptions): Resolver {
   const stickyTtlMs = options.stickyCacheTtlMs ?? 3_600_000;
   const revalidateMs = options.revalidateMs ?? 30_000;
   const maxEntries = options.maxEntries ?? 1_000;
-  const timeoutMs = options.timeoutMs ?? 5_000;
+  const timeoutMs = options.timeoutMs ?? 2_000;
   const breakerFailures = Math.max(1, options.breakerFailures ?? 3);
   const breakerCooldownMs = options.breakerCooldownMs ?? 30_000;
   const cache = new Map<string, Entry>();
@@ -198,13 +198,15 @@ export function createResolver(options: ResolverOptions): Resolver {
   const onCodeChange =
     options.onCodeChange ??
     ((change: CodeChange) =>
-      console.info(
+      // Not standard output: a command prints its answer there.
+      console.warn(
         `[littledb] ${change.kind}:${change.slug} changed in your code. LittleDB opened proposal ${change.proposalId ?? "(none)"} to carry the change onto the live version; until it ships, the live version keeps running.`,
       ));
   let failures = 0;
   let openUntil = 0;
-  let fileLoaded = false;
+  let loading: Promise<void> | undefined;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let saving = Promise.resolve();
 
   const remember = (key: string, entry: Entry) => {
     cache.delete(key);
@@ -218,44 +220,56 @@ export function createResolver(options: ResolverOptions): Resolver {
 
   const subjectKeyOf = (kind: string, slug: string, channel: string) => `${kind}\u0000${slug}\u0000${channel}`;
 
-  function loadFile(): void {
-    if (fileLoaded || options.lastKnownFile === undefined) return;
-    fileLoaded = true;
-    try {
-      const saved = JSON.parse(readFileSync(options.lastKnownFile, "utf8")) as { entries?: Record<string, unknown> };
-      for (const [key, value] of Object.entries(saved.entries ?? {})) {
-        if (!isRecord(value) || typeof value.versionId !== "string" || !isRecord(value.content)) continue;
-        if (!lastKnown.has(key)) lastKnown.set(key, value as unknown as Known);
+  /** Once: what an earlier process kept. */
+  function loadLastLive(): Promise<void> {
+    loading ??= (async () => {
+      try {
+        for (const [key, value] of Object.entries((await options.lastLive)?.read() ?? {})) {
+          if (!isRecord(value) || typeof value.versionId !== "string" || !isRecord(value.content)) continue;
+          if (!lastKnown.has(key)) lastKnown.set(key, value as unknown as Known);
+        }
+      } catch (error) {
+        options.onError(error, { operation: "resolve.lastLive" });
       }
-    } catch (error) {
-      if (!(isRecord(error) && error.code === "ENOENT")) options.onError(error, { operation: "resolve.lastKnownFile" });
-    }
+    })();
+    return loading;
   }
 
   function scheduleSave(): void {
-    const file = options.lastKnownFile;
-    if (file === undefined || saveTimer !== undefined) return;
-    saveTimer = setTimeout(() => {
-      saveTimer = undefined;
-      const entries = Object.fromEntries(
-        [...lastKnown].map(([key, r]) => [
-          key,
-          { kind: r.kind, slug: r.slug, channel: r.channel, subjectId: r.subjectId, versionId: r.versionId, number: r.number, status: r.status, mode: r.mode, content: r.content },
-        ]),
-      );
-      const tmp = `${file}.${process.pid}.tmp`;
-      void mkdir(dirname(file), { recursive: true })
-        .then(() => writeFile(tmp, `${JSON.stringify({ savedAt: new Date().toISOString(), entries }, null, 2)}\n`))
-        .then(() => rename(tmp, file))
-        .catch((error: unknown) => options.onError(error, { operation: "resolve.lastKnownFile" }));
-    }, 1_000);
+    if (options.lastLive === undefined || saveTimer !== undefined) return;
+    saveTimer = setTimeout(flushSave, 1_000);
     saveTimer.unref?.();
   }
 
-  function keepLive(subjectKey: string, value: Known): void {
+  function flushSave(): Promise<void> {
+    if (saveTimer === undefined) return saving;
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+    const entries = Object.fromEntries(
+      [...lastKnown].map(([key, r]) => [
+        key,
+        { kind: r.kind, slug: r.slug, channel: r.channel, subjectId: r.subjectId, versionId: r.versionId, number: r.number, status: r.status, mode: r.mode, content: r.content },
+      ]),
+    );
+    // A timer may already be writing. Join it or queue behind it.
+    saving = saving.then(async () => {
+      try {
+        await (await options.lastLive)?.write(entries);
+      } catch (error) {
+        try {
+          options.onError(error, { operation: "resolve.lastLive" });
+        } catch {
+          /* A diagnostic must not fail flush or shutdown. */
+        }
+      }
+    });
+    return saving;
+  }
+
+  async function keepLive(subjectKey: string, value: Known): Promise<void> {
     // Only a live answer is a safe fallback: a trial candidate or a held-out version is meant for a few keys.
     if (value.mode !== "live" || value.versionId === null) return;
-    loadFile();
+    await loadLastLive();
     if (lastKnown.get(subjectKey)?.versionId !== value.versionId) {
       lastKnown.set(subjectKey, value);
       scheduleSave();
@@ -297,8 +311,8 @@ export function createResolver(options: ResolverOptions): Resolver {
     return { ok: false, error: problem(result.error) };
   }
 
-  function unreachable(input: ResolveInput<unknown>, channel: string, message: string): Known {
-    loadFile();
+  async function unreachable(input: ResolveInput<unknown>, channel: string, message: string): Promise<Known> {
+    await loadLastLive();
     const known = lastKnown.get(subjectKeyOf(input.kind, input.slug, channel));
     if (known !== undefined) {
       const content = checked(input, known.content);
@@ -314,17 +328,19 @@ export function createResolver(options: ResolverOptions): Resolver {
     channel: string,
     shapeRequest: ReturnType<typeof resolveShapes>,
     currentVersionId?: string,
+    limitMs = timeoutMs,
   ): Promise<{ value: Known; ok: boolean; revoked?: boolean }> {
     const subjectKey = subjectKeyOf(input.kind, input.slug, channel);
     const now = Date.now();
     if (openUntil > now) {
       const seconds = Math.ceil((openUntil - now) / 1000);
-      return { value: unreachable(input, channel, `LittleDB is unreachable; asking again in ${seconds} s.`), ok: false };
+      return { value: await unreachable(input, channel, `LittleDB is unreachable; asking again in ${seconds} s.`), ok: false };
     }
     try {
       const schema = jsonSchemaOf(input);
       const { references, schemas } = shapeRequest;
-      const raw = await options.transport.request(
+      // The limit holds for the whole wait, also when the app's own `fetch` tries again by itself.
+      const answered = await atMost(options.transport.request(
         "POST",
         "/resolve",
         {
@@ -338,9 +354,10 @@ export function createResolver(options: ResolverOptions): Resolver {
           ...(currentVersionId === undefined ? {} : { currentVersionId }),
           ...(input.caller === undefined ? {} : { caller: input.caller }),
         },
-        { timeoutMs },
-      );
-      const parsed = ResolveResponseSchema.parse(raw);
+        { timeoutMs: limitMs },
+      ).then((raw) => ({ raw })), limitMs);
+      if (answered === undefined) throw new LittleDBError(`LittleDB POST /resolve timed out after ${limitMs} ms.`, 0, "timeout");
+      const parsed = ResolveResponseSchema.parse(answered.raw);
       failures = 0;
       openUntil = 0;
       const { current, code, model, unknownShapes, ...answer } = parsed;
@@ -376,7 +393,7 @@ export function createResolver(options: ResolverOptions): Resolver {
         ...(code == null ? {} : { code: { state: code.state, versionId: code.versionId ?? null, proposalId: code.proposalId ?? null } }),
         ...(model === undefined ? {} : { model }),
       };
-      keepLive(subjectKey, value);
+      await keepLive(subjectKey, value);
       return { value, ok: true, ...(current == null ? {} : { revoked: current.revoked }) };
     } catch (error) {
       options.onError(error, { operation: "resolve" });
@@ -384,7 +401,7 @@ export function createResolver(options: ResolverOptions): Resolver {
         failures += 1;
         if (failures >= breakerFailures) openUntil = Date.now() + breakerCooldownMs;
       }
-      return { value: unreachable(input, channel, error instanceof Error ? error.message : String(error)), ok: false };
+      return { value: await unreachable(input, channel, error instanceof Error ? error.message : String(error)), ok: false };
     }
   }
 
@@ -393,18 +410,22 @@ export function createResolver(options: ResolverOptions): Resolver {
     key: string, entry: Entry, input: ResolveInput<unknown>, channel: string, shapeRequest: ReturnType<typeof resolveShapes>,
   ): Promise<Resolution<unknown>> {
     entry.revalidating ??= (async () => {
+      const started = Date.now();
       const kept = await entry.value;
       try {
+        // The first answer may still have been on its way. Both together stay within one limit.
+        const left = timeoutMs - (Date.now() - started);
+        if (left <= 0) return kept;
         if (kept.versionId === null) {
           // Nothing was live when the session started: take what is live now.
-          const fresh = await fetchResolution(input, channel, shapeRequest);
+          const fresh = await fetchResolution(input, channel, shapeRequest, undefined, left);
           if (fresh.ok) {
             remember(key, { expires: Date.now() + stickyTtlMs, value: Promise.resolve(fresh.value), ok: true, checkedAt: Date.now() });
             return fresh.value;
           }
           return kept;
         }
-        const fresh = await fetchResolution(input, channel, shapeRequest, kept.versionId);
+        const fresh = await fetchResolution(input, channel, shapeRequest, kept.versionId, left);
         if (fresh.ok && fresh.revoked === true) {
           remember(key, { expires: Date.now() + stickyTtlMs, value: Promise.resolve(fresh.value), ok: true, checkedAt: Date.now() });
           return fresh.value;
@@ -468,6 +489,7 @@ export function createResolver(options: ResolverOptions): Resolver {
       remember(key, { expires: now + ttl, value, ok: true, checkedAt: now });
       return value as Promise<Resolution<C>>;
     },
+    flushSave,
     clear() {
       cache.clear();
     },

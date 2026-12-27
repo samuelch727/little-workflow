@@ -22,11 +22,25 @@ batches in the background (retried, bounded, never thrown). `resolve` is cached 
 to the last answer, then to the config in your code. Call `await db.shutdown()` before the
 process exits so the queue is sent.
 
+When LittleDB is away, a resolve answers after 2 seconds in all (`resolveTimeoutMs`). `flush()` and
+`shutdown()` stop waiting once LittleDB has accepted no batch for 5 seconds (`flushTimeoutMs`). The
+clock starts again only when LittleDB accepts a batch, so this is not a limit on the whole wait.
+What is left is dropped, unless you set `dir`:
+
+```ts
+const db = createLittleDB({ url, apiKey, dir: ".little-harness/littledb" });
+```
+
+The folder holds the last live versions, and the runs, scores and feedback LittleDB has not taken,
+with what people wrote in them (after `redact`). They stay there until LittleDB takes or refuses them, and go
+only to the address and key they were saved with. When you erase someone, empty the folder's
+`unsent` too.
+
 ## Installation and commands
 
-Install the client with `pnpm add @little-stack/littledb@0.2.0-alpha.6`.
-For agent bundling, install `@little-stack/harness@0.2.0-alpha.6 ai@^7` in your project;
-add `@little-stack/workflow@0.2.0-alpha.6` when using workflows. Harness and Workflow are
+Install the client with `pnpm add @little-stack/littledb@alpha`.
+For agent bundling, install `@little-stack/harness@alpha ai@^7` in your project;
+add `@little-stack/workflow@alpha` when using workflows. Harness and Workflow are
 optional peers so the tracing client and `littledb --help` work without them.
 Node.js 22 or newer is required. `esbuild` compiles agent folders and `typescript`
 reads their provenance, so both are runtime dependencies of the bundling command.
@@ -94,7 +108,7 @@ fails and the app runs its bootstrap. It creates or changes no project data;
 authentication can update the key's usage records and last-used time.
 The timeout applies to each request. Checks never retry, flush queued items or affect
 the resolve breaker. The offline client returns `{ ok: true, offline: true, url }`
-without a request.
+without a request; with a URL but no key it rejects with `code: "no_key"`.
 
 Connection failures keep `LittleDBError.status === 0`, `code` (`network` or `timeout`),
 and the original `cause`. The new readonly `problem` and `hint` give safe diagnostics:
@@ -720,7 +734,7 @@ not graded.
 `db.request(method, path, body)` calls any other `/v1` endpoint (datasets, experiments,
 proposals) and throws `LittleDBError` (`status`, `code`, `retryable`). `db.ingest(batch)` queues
 raw traces, spans and scores; `db.flush()` sends the queue now; `db.stats()` counts what was
-queued, sent and dropped. `onError` hears about problems off the app's path (by default a
+queued, sent and dropped, and with a `dir` what was saved to disk instead. `onError` hears about problems off the app's path (by default a
 `console.warn`, once a minute per operation and problem; a changed machine-readable cause
 code is shown immediately). HTTP failures are grouped by operation, status and code,
 so different run IDs or paths do not multiply warnings. Items withheld by `redact` are grouped

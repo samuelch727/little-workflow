@@ -6,6 +6,24 @@ export function sha256Hex(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/** One of your user ids as LittleDB should see it: always the same for one user, and not the id itself. */
+export function hashUserId(userId: string): string {
+  return `u_${sha256Hex(userId).slice(0, 32)}`;
+}
+
+/** The longest delay a timer takes; a longer one would fire at once. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** What `work` settles to, or undefined when that takes longer than `ms`. */
+export async function atMost<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), Math.min(ms, MAX_TIMER_MS)); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Attached backends use the same turn ID as Harness events, separate from legacy session links. */
 export function memoryTurnKey(sessionId: string, turnId: string): readonly [string, string] {
   return [sessionId, turnId];

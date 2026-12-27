@@ -34,7 +34,7 @@ plain tracing does not require them. Install the provider SDK your app uses.
 import { littleDBFromEnv } from "@little-stack/littledb";
 
 const db = littleDBFromEnv({
-  lastKnownFile: ".little-harness/littledb.json",
+  dir: ".little-harness/littledb", // keeps unsent chats on disk; leave out where that is not allowed
   onError(error, context) {
     console.warn(context.operation, error instanceof Error ? error.message : "LittleDB error");
   },
@@ -53,8 +53,8 @@ try {
 Set `LITTLEDB_URL` and `LITTLEDB_API_KEY` in the app's environment. With no URL,
 `littleDBFromEnv()` is offline: resolve returns bootstrap, traces, scores, feedback and
 session outcomes are not sent, and the SDK mounts no managed memory. For local folders use
-Harness's `memory: { sourceDir }`. A URL with no API key throws.
-`db.offline` distinguishes these cases.
+Harness's `memory: { sourceDir }`. A URL with no API key is offline too: it warns
+once, and `db.check()` throws `code: "no_key"`. `db.offline` is true in both cases.
 
 For explicit configuration, import `createLittleDB` from the package root and
 pass `{ url, apiKey }`; optional `fetch` selects your app's transport. Keep the
@@ -110,8 +110,26 @@ Traces and scores enter an in-memory, batched, retried, bounded queue. Delivery
 errors go to `onError`, not the turn; invalid caller input can still throw.
 `flush()` sends queued work; `shutdown()` flushes and stops the exporter and
 plan uploads. It is a best effort, not proof every item arrived: inspect
-`stats()` (`queued`, `sent`, `dropped`) and errors. Always await shutdown in
-scripts and after stopping workers on service termination.
+`stats()` (`queued`, `sent`, `dropped`, and `saved` with a `dir`) and errors. Always
+await shutdown in scripts and after stopping workers on service termination.
+
+### When LittleDB is away
+
+- A resolve waits 2 seconds in all, then falls back. `resolveTimeoutMs` changes it.
+- `flush()` and `shutdown()` stop waiting once LittleDB has accepted no batch for
+  5 seconds (`flushTimeoutMs`). The clock starts again only when LittleDB accepts
+  a batch. It is not a limit on the whole wait.
+- `dir` is a folder that holds the last live versions, and the runs, scores and
+  feedback LittleDB has not taken, with what people wrote in them (after
+  `redact`). Ask before you set it in an app that handles private data. Without
+  it nothing goes to disk and unsent runs are dropped with a warning.
+- Files stay until LittleDB takes or refuses them, and go only to the address and
+  key they were saved with.
+- `db.chats.deleteUser()` sends what waits, then erases; it throws while something
+  still waits. When a person is erased another way or on another machine, empty
+  the folder's `unsent` too.
+- With a `dir`, `db.feedback()` may answer `waiting: true`: not recorded yet.
+- `lastKnownFile` is gone. Passing it throws; use `dir`.
 
 ### Check the connection
 
@@ -365,6 +383,8 @@ or `db.request`. See [private-network.md](private-network.md) for boundaries.
 
 Test version changes, trials and outages with `testLittleDB()` using `setLive`,
 `startTrial`, `rollback`, `setDown` and a fresh `connect()` client. Inspect its
-`requests`, `traces`, `spansOf` and `scores`; it does not certify a hosted service.
+`requests`, `traces`, `spansOf` and `scores`. Each score ID returned by
+`db.feedback()` identifies a stored score in that test server's `scores` map.
+These in-memory checks do not certify a hosted service.
 See the live [Harness](https://little-stack.dev/docs/littledb/harness) and
 [Workflow](https://little-stack.dev/docs/littledb/workflow) guides.

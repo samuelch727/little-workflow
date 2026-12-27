@@ -5,7 +5,7 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.23`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.24`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
 
@@ -30,7 +30,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 | Need | Read | Use |
 | --- | --- | --- |
 | Start a project that uses LittleDB | [connect-and-trace.md](references/connect-and-trace.md) | `npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify`, then `npx @little-stack/littledb@alpha login --project <slug>` |
-| Connect an app | connect-and-trace | `createLittleDB({ url, apiKey })` or `littleDBFromEnv()` (reads `LITTLEDB_URL` and `LITTLEDB_API_KEY`; with no URL it runs offline and mounts no managed memory); `await db.shutdown()` before exit |
+| Connect an app | connect-and-trace | `createLittleDB({ url, apiKey })` or `littleDBFromEnv()` (reads `LITTLEDB_URL` and `LITTLEDB_API_KEY`; without both it runs offline and mounts no managed memory); `await db.shutdown()` before exit |
 | Give a Harness managed memory | connect-and-trace | Declare `db.memory.layers({ keys })` in `createHarness` with the `db.managedHarness` turn hook. Supply `subject` for a harness without that hook. Pass verified keys for future attachments. Custom hosts can use `db.memory.attached()` for one turn. |
 | Prove the connection | connect-and-trace | `await db.check()` returns `{ ok, url, ... }` or throws a `LittleDBError` naming the missing scope, a proxy, TLS or reachability problem |
 | Trace a Harness | connect-and-trace | Use `db.harnessTracer({ harness, resolution, userIdFor })` with `onEvent`, or opt into `db.managedHarness({ trace: { userId } })` with a per-turn callback that reads backend-authenticated context. |
@@ -47,7 +47,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 | Models and money | [models-and-provider-keys.md](references/models-and-provider-keys.md) | `models list\|add\|rm\|use\|limits\|limit` (`--credits` or `--own-key` for `add`), `credits`, provider keys in Settings → Model providers (project key, then organization, then the server's) |
 | Improve an agent or workflow | [improve.md](references/improve.md) | datasets, proposals and experiments in the app; `db.evalWorker({ subjects, run })` and `db.workflowEvalWorker(...)` run them inside your app; the experiment page shows each failed check's reason and marks the passage; `db.feedback`, `db.feedbackHandler`, `db.outcomeSink` for what users said; `db.agentWorkflowRegistry` puts agent-made workflows behind review |
 | Guardrails and autonomy | improve | project or harness mode `review` (nothing goes live without a person) vs automatic within the policy's thresholds |
-| Private network or company proxy | [private-network.md](references/private-network.md) | key with `ingest` + `read`, `review` mode, `HTTPS_PROXY`/`NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `lastKnownFile` for restarts while LittleDB is unreachable |
+| Private network or company proxy | [private-network.md](references/private-network.md) | key with `ingest` + `read`, `review` mode, `HTTPS_PROXY`/`NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `dir` keeps the last live versions and unsent chats on disk while LittleDB is unreachable |
 | Anything else on `/v1` | package-docs | `db.request(method, path, body)` throws `LittleDBError` (`status`, `code`, `retryable`); OTLP/HTTP at `<url>/v1/otlp/v1/traces` |
 
 Use `littledb memory --help` for People, shared-layer copies, and test environments. With project admin access, use `littledb memory layer set <layer> --learn off|daily|weekly` to set a shared layer’s learning cadence. Add `--finds save` to let its finds save themselves and correct wrong memories. `littledb memory learn list <layer>` shows each run, and `memory learn undo <layer> <run>` takes one back. Pass `--env <name>` to select the memory environment. For managed People Open and Forget, `--scope branch:<name>` is the older spelling of the same choice. Preview managed Forget with its agent slug and the intended `--env`. Confirm with `--yes` using an authorized management key or signed-in admin session. For your own SDK backend, `db.memory.layers({ environment })` overrides `LITTLEDB_MEMORY_ENV` from `littleDBFromEnv()`. Omitting both selects production. See the CLI reference for environment commands and credential requirements.
@@ -58,7 +58,7 @@ When a managed chat and its server support documents, a person can ask the agent
 
 ## Implementation Notes
 
-- Once connected, LittleDB stays off the app's critical path: traces and scores are queued and sent in batches (retried, bounded, never thrown); `resolve` is cached and falls back to the last answer, then to the config in code; `onError` hears about problems off the app's path. The one wait is an uncached `resolve`, which waits up to its timeout (5 s by default) before it falls back; after repeated failures a breaker skips that wait for a while.
+- Once connected, LittleDB stays off the app's critical path: traces and scores are queued and sent in batches (retried, bounded, never thrown); `resolve` is cached and falls back to the last answer, then to the config in code; `onError` hears about problems off the app's path. The one wait is an uncached `resolve`, which waits up to its timeout (2 s in all by default) before it falls back; after repeated failures a breaker skips that wait for a while. `flush()` and `shutdown()` stop waiting once LittleDB has accepted no batch for 5 s; what is left is dropped, or waits on disk when the app set `dir`.
 - A key for an app needs `ingest` to send traces and `read` to ask which version to run. Without `read`, the agent keeps the prompt in code and the client warns `HTTP 403: This needs the "read" permission.`
 - Entry points: `.` (`createLittleDB`, `littleDBFromEnv`, `LittleDBError`), `./harness`, `./workflow`, `./models`, `./contract`, `./testing`, `./selection`, `./agents/client` and `./agents/protocol` (browser), `./agents/bundle` (Node). The `/agents/cli*`, `/agents/bundle/plugins|provenance|workspace` subpaths are internal and may change.
 - `@little-stack/harness` and `@little-stack/workflow` are optional peers: the tracing client and `littledb --help` work without them; agent bundling (`build`, `deploy`) needs Harness installed.

@@ -1,15 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { CliError } from "./auth.js";
 import { NAME_PATTERN } from "../agents/protocol.js";
+import { modelApprovalFlags, type SaveAgentModels } from "./agent-models.js";
 
 export const modelLimitsUsage = "models limits [--json]";
-export const modelLimitUsage = "models limit <provider/model> [--context <tokens|auto>] [--output <tokens|auto>]";
+export const modelLimitUsage = `models limit <provider/model> [--context <tokens|auto>] [--output <tokens|auto>] ${modelApprovalFlags}`;
 export const contextUsage = "context [--agent <name>] [--json]";
 export const contextSetUsage = "context set [--agent <name>] [--compress-at <tokens|N%>] [--prepare-at <tokens|N%|off>] [--keep <tokens>] [--summaries on|off] [--summary-model <id|same>] [--summary-instructions <text|none> | --summary-instructions-file <path>] [--max-summary-cost <usd>] [--max-output <tokens|none>] [--off|--inherit]";
 
 const helpText = {
   [modelLimitsUsage]: "Show each allowed model's context window, output limit, and sources.",
-  [modelLimitUsage]: "Set at least one model limit. Use auto to clear that override.",
+  [modelLimitUsage]: "Set at least one model limit. Use auto to clear that override. With a terminal sign-in, a person approves it in the browser.",
   [contextUsage]: "Show the project or agent context policy, output cap, and their sources.",
   [contextSetUsage]: [
     "Change the named settings. Use --off to turn compression off, --inherit alone to clear the policy and output cap, or --max-output none to clear only the project output cap.",
@@ -113,7 +114,7 @@ function showLimit(limit: Limit | undefined): string {
   return `${tokens} tokens (${source}, checked ${checkedAt}${url === undefined ? "" : `, ${url}`})`;
 }
 
-export async function runModelLimits(args: string[], flags: Flags, api: Request, out: Output): Promise<void> {
+export async function runModelLimits(args: string[], flags: Flags, api: Request, save: SaveAgentModels, out: Output): Promise<void> {
   const [action, id] = args;
   if (action === "limits") {
     if (args.length !== 1) throw new CliError(`Usage: littledb ${modelLimitsUsage}`);
@@ -141,7 +142,7 @@ export async function runModelLimits(args: string[], flags: Flags, api: Request,
     throw new CliError(`Usage: littledb ${modelLimitUsage}`);
   }
   if (!isModelId(id)) throw new CliError("Name the model as provider/model, such as deepseek/deepseek-flash.");
-  checkFlags(flags, ["context", "output"]);
+  checkFlags(flags, ["context", "output", "reason", "no-wait"]);
   const overrides = {
     ...(flags.context === undefined ? {} : { contextTokens: overrideTokens("context", flags.context) }),
     ...(flags.output === undefined ? {} : { outputTokens: overrideTokens("output", flags.output) }),
@@ -159,14 +160,12 @@ export async function runModelLimits(args: string[], flags: Flags, api: Request,
     ...(choice.id === id ? overrides : {}),
   }));
   const stored = settings?.agentModels;
-  await api(flags, "PATCH", "/settings", {
-    agentModels: {
-      ...(stored?.default === undefined ? {} : { default: stored.default }),
-      ...(stored?.newModelCheck === undefined ? {} : { newModelCheck: stored.newModelCheck }),
-      models,
-    },
+  const saved = await save(flags, {
+    ...(stored?.default === undefined ? {} : { default: stored.default }),
+    ...(stored?.newModelCheck === undefined ? {} : { newModelCheck: stored.newModelCheck }),
+    models,
   });
-  out(`Updated model limits for ${id}.`);
+  if (saved) out(`Updated model limits for ${id}.`);
 }
 
 function compressionPoint(flag: "compress-at" | "prepare-at", value: string): number | string {

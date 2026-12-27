@@ -5,6 +5,7 @@ import { MEMORY_SKILL_NAME } from "../memory/skill.js";
 import { LOAD_SKILL_TOOL_NAME } from "../skills/load-skill-tool.js";
 import { resolveSkillsWithWarnings } from "../skills/skill.js";
 import { isAttachmentReference } from "./attachments.js";
+import { showToolContent, type ToolFileView } from "../tool-content.js";
 import type {
   FileWriter,
   Harness,
@@ -27,6 +28,8 @@ export type BuildModelMessagesOptions<TExtraBody = unknown> = {
   stagingNotices?: string[];
   stripStagedFileParts?: boolean;
   resolvedSkills?: ResolvedSkill[];
+  /** The turn's tool files: earlier tool results that kept a file show it again. */
+  toolFiles?: ToolFileView | undefined;
 };
 
 export type BuildModelMessagesResult = {
@@ -140,8 +143,12 @@ export async function buildModelMessages<TExtraBody>(
 export async function buildChatModelMessages(messages: UIMessage[], staging: {
   stripStagedFileParts?: boolean;
   stagingNotices?: readonly string[];
+  toolFiles?: ToolFileView | undefined;
 }): Promise<ModelMessage[]> {
   const converted = await convertToModelMessages(staging.stripStagedFileParts ? stripFileParts(messages) : messages);
+  // Converted without the tools, so a tool's own toModelOutput applies only in its own turn, as
+  // before. The harness's own small JSON is shown as its text and files on every turn.
+  await showToolContent(converted, staging.toolFiles);
   for (const message of converted) {
     if (message.role !== "user" || !Array.isArray(message.content)) continue;
     for (const part of message.content) {

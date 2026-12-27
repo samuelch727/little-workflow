@@ -7,7 +7,7 @@ function recorder(captureContent = true, fixed = false) {
   const uploads: unknown[] = [];
   const inner: WorldLike = { appendEvent: async (runId, event) => ({ runId, ...event, recordedAt: new Date().toISOString() }) };
   const world = createTracingWorld(inner, { workflow: "returns", captureContent, ...(fixed ? { traceId: "fixed" } : {}), metadata: { planHash: "wrong" } }, {
-    exporter: { enqueue: (b) => batches.push(b), flush: async () => {}, shutdown: async () => {}, stats: () => ({ queued: 0, sent: 0, dropped: 0 }) },
+    exporter: { enqueue: (b) => batches.push(b), flush: async () => true, shutdown: async () => {}, stats: () => ({ queued: 0, sent: 0, dropped: 0 }) },
     onError: () => { throw new Error("callback"); },
     plans: { enqueue: (x: unknown) => uploads.push(x), flush: async () => {}, shutdown: async () => {} },
   });

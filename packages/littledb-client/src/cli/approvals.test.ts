@@ -898,3 +898,107 @@ test("a successful proposal approval can return a proposal that is still evaluat
   expect(await done).toBe("ok");
   expect(JSON.parse(output.trim().split("\n").at(-1)!)).toEqual(result);
 });
+
+const oldModel = { id: "fixture/old", paidBy: "key", sweep: false, contextTokens: 64000 };
+const mainModel = { id: "fixture/main", paidBy: "key", sweep: true };
+const noConnection = 'No fixture connection for "fixture/new". Add a project or organization connection first.';
+/** `models` with the saved terminal sign-in, which LittleDB refuses to change the list for. */
+const modelList = (status = 403) => {
+  for (const name of ["LITTLEDB_SESSION_TOKEN", "LITTLEDB_MANAGEMENT_KEY", "LITTLEDB_API_KEY"]) vi.stubEnv(name, undefined);
+  fetchMock.mockReset()
+    .mockResolvedValueOnce(Response.json({ settings: { agentModels: { default: mainModel.id, newModelCheck: false } },
+      agentModels: { choices: [oldModel, mainModel] } }))
+    .mockResolvedValueOnce(Response.json({ error: { code: "forbidden", message: "Synthetic refusal" } }, { status }));
+};
+const asked = [["GET", `${origin}/v1/settings`], ["PATCH", `${origin}/v1/settings`], ["POST", create]];
+
+test.each([
+  { name: "add", args: ["add", "fixture/new", "--credits", "--default"],
+    agentModels: { default: "fixture/new", models: [oldModel, mainModel, { id: "fixture/new", paidBy: "credits", sweep: true }] },
+    says: "fixture/new is on the list, paid with LittleDB credits, and is the default." },
+  { name: "rm", args: ["rm", mainModel.id], agentModels: { models: [oldModel] },
+    says: "Removed fixture/main. Agents running it keep it until they switch." },
+  { name: "limit", args: ["limit", oldModel.id, "--context", "auto"],
+    agentModels: { default: mainModel.id, models: [{ ...oldModel, contextTokens: null }, mainModel] },
+    says: "Updated model limits for fixture/old." },
+])("models $name asks a person when the terminal sign-in may not change the list", async ({ args, agentModels, says }) => {
+  modelList();
+  fetchMock.mockResolvedValueOnce(started())
+    .mockResolvedValueOnce(Response.json({ status: "approved", results: [{ index: 0, status: 200, json: { change: "agentModels" } }] }));
+  const { done } = await waiting(["models", ...args, "--reason", "Synthetic reason"]);
+  const bodyJson = JSON.stringify({ agentModels });
+  expect(envelope(2)).toEqual({ reason: "Synthetic reason",
+    requests: [{ method: "PATCH", path: "/v1/settings", bodyJson, bodySha256: digest(bodyJson) }] });
+  expect(output).toContain(url);
+  expect(output).not.toContain(says);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await done).toBe("ok");
+  expect(calls()).toEqual([...asked, ["GET", poll]]);
+  // The sentence of the command is the result, not the receipt.
+  expect(output.trim().split("\n").at(-1)).toBe(says);
+  expect(output).not.toContain('"change"');
+});
+
+test("models add never says that a list was saved before a person approved it", async () => {
+  modelList();
+  fetchMock.mockResolvedValueOnce(started());
+  await main(["models", "add", "--no-wait", "fixture/new"]);
+  expect(calls()).toEqual(asked);
+  expect(output).toContain(id);
+  expect(output).not.toContain("on the list");
+  expect(openBrowser).not.toHaveBeenCalled();
+
+  modelList();
+  output = "";
+  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json({ status: "denied", results: [] }));
+  const { done } = await waiting(["models", "add", "fixture/new"]);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await done).toContain("denied");
+  expect(output).not.toContain("on the list");
+});
+
+test("models add asks nobody when LittleDB already has that list", async () => {
+  modelList();
+  fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "bad_request", message: approvals.unchangedModels } }, { status: 400 }));
+  await main(["models", "add", mainModel.id]);
+  expect(calls()).toEqual(asked);
+  expect(output).toBe("fixture/main is on the list, paid with your own key.\n");
+  expect(openBrowser).not.toHaveBeenCalled();
+});
+
+test.each([
+  [["add", "fixture/new"], noConnection],
+  [["add", "fixture/new"], 'No price for "fixture/new". Add it under Model prices first.'],
+  [["add", "fixture/new", "--credits"], `LittleDB doesn't serve "fixture/new" on credits; use your own key.`],
+  [["rm", oldModel.id], "Update these settings before removing their models: project contextPolicy.summaryModel, "
+    + Array.from({ length: 8 }, (_, index) => `agent harness:desk-${index} model (live version v${index + 1})`).join(", ") + "."],
+])("models %j says what LittleDB needs first", async (args, message) => {
+  modelList();
+  fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "bad_request", message } }, { status: 400 }));
+  await expect(main(["models", ...args])).rejects.toThrow(message);
+  expect(openBrowser).not.toHaveBeenCalled();
+});
+
+test("models add shows no refusal about a model that this command didn't name", async () => {
+  for (const message of [noConnection.replace("fixture/new", "fixture/other"), `${noConnection} ${key}`,
+    "Update these settings before removing their models: synthetic private note."]) {
+    modelList();
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "bad_request", message } }, { status: 400 }));
+    await expect(main(["models", "add", "fixture/new"])).rejects.toThrow(unknownApprovalRefusal);
+  }
+});
+
+test("only the saved terminal sign-in asks a person about the model list", async () => {
+  const direct = asked.slice(0, 2);
+  modelList();
+  vi.stubEnv("LITTLEDB_URL", origin);
+  vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", "ldbm_synthetic_other");
+  await expect(main(["models", "add", "fixture/new"])).rejects.toThrow("LittleDB 403: Synthetic refusal");
+  expect(calls()).toEqual(direct);
+  // Another refusal is no missing right.
+  modelList(400);
+  await expect(main(["models", "add", "fixture/new"])).rejects.toThrow("LittleDB 400: Synthetic refusal");
+  expect(calls()).toEqual(direct);
+  await expect(main(["models", "add", "fixture/new", "--reason"])).rejects.toThrow("--reason needs a value.");
+  expect(calls()).toEqual(direct);
+});

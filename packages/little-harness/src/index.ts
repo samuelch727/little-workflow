@@ -25,6 +25,17 @@ export type {
 // Workflow and plan steps get the same tool once per session and input.
 export { once, type OnceOptions } from "./runtime/step-tools.js";
 export { repeatable, toolEffect, withEffect, withMock, type ToolEffect, type ToolMock, type ToolMockContext } from "./tool-effects.js";
+// A tool returns text and files to the model. A host's store for them is on /host.
+export {
+  toolContent,
+  type HarnessToolContent,
+  type StoredToolContent,
+  type StoredToolFile,
+  type ToolContentPart,
+  type ToolFileInput,
+  type ToolFileKind,
+  type ToolFileNotShown,
+} from "./tool-content.js";
 export { safeToolGate, type SafeToolGateOptions, type ToolGate, type ToolGateCall, type ToolGateDecision, type ToolGateOrigin } from "./tool-gate.js";
 export {
   harnessToolContext,

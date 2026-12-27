@@ -87,7 +87,7 @@ export type {
   WorkflowEvalWorkerOptions,
 } from "./workflow/eval-worker.js";
 export type { EvalResult, EvalRun, EvalSubject, EvalWorker, EvalWorkerOptions, EvalWorkerSummary } from "./worker.js";
-export { toLittleDBUsage } from "./util.js";
+export { hashUserId, toLittleDBUsage } from "./util.js";
 export type {
   Caller,
   ClaimedPin,

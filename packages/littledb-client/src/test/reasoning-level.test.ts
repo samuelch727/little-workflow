@@ -91,7 +91,7 @@ function fixture(model: MockLanguageModelV3, options: {
     onError,
     exporter: {
       enqueue: (batch) => { spans.push(...(batch.spans ?? [])); },
-      flush: async () => {},
+      flush: async () => true,
       shutdown: async () => {},
       stats: () => ({ queued: 0, sent: 0, dropped: 0 }),
     },

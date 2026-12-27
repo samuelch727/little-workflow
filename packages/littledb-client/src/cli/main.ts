@@ -27,6 +27,7 @@ import {
   type ModelSetting,
   type ModelSettingsView,
 } from "./context-settings.js";
+import { modelApprovalFlags, saveAgentModels, type SaveAgentModels } from "./agent-models.js";
 import { modelUpkeepHelp, modelUpkeepUsage, runModelUpkeep } from "./model-upkeep.js";
 import { outcomesHelp, outcomesUsage, runOutcomes } from "./outcomes.js";
 import { dollars } from "./format.js";
@@ -42,6 +43,7 @@ import { agentNetworkUsage, showAgentNetwork } from "./agent-network.js";
 import { codeChangeAfterDeploy } from "./agent-code-change.js";
 import { personalUsage, runPersonal } from "./personal.js";
 import { reviewUsage, runReview } from "./review.js";
+import { runSites, sitesUsage } from "./sites.js";
 import { alertsUsage, runAlerts } from "./alerts.js";
 import { gatesUsage, runGates } from "./gates.js";
 import { policyUsage, runPolicy } from "./policy.js";
@@ -155,7 +157,7 @@ const help = (legacy: boolean) => `littledb: sign in, deploy agents and send run
   ${contextSetUsage}
   ${legacy ? "" : `${outcomesUsage.join("\n  ")}\n  `}settings show <agent> [--branch <b>]${legacy ? "" : "  (JSON: connection and agent settings)"}
   settings set <agent> --memory-keys <json> [--branch <b>]
-  ${agentAttachmentUsage}  (production only)${legacy ? "" : `\n  ${connectionRolesUsage}\n  ${paramsRefreshUrlUsage}\n  ${turnCallbackUrlUsage}\n  ${testParamsUsage}\n  ${agentAccessUsage}  (production only)\n  ${subAgentCodeUsage}\n  ${reviewerScheduleUsage}\n  ${policyUsage.join("\n  ")}\n  ${gatesUsage.join("\n  ")}\n  ${alertsUsage.join("\n  ")}\n  ${reviewUsage.join("\n  ")}\n  ${improvementUsage.join("\n  ")}\n  ${traceCompareUsage}\n  ${traceRerunUsage.join("\n  ")}`}
+  ${agentAttachmentUsage}  (production only)${legacy ? "" : `\n  ${connectionRolesUsage}\n  ${paramsRefreshUrlUsage}\n  ${turnCallbackUrlUsage}\n  ${testParamsUsage}\n  ${agentAccessUsage}  (production only)\n  ${subAgentCodeUsage}\n  ${reviewerScheduleUsage}\n  ${policyUsage.join("\n  ")}\n  ${gatesUsage.join("\n  ")}\n  ${alertsUsage.join("\n  ")}\n  ${sitesUsage.join("\n  ")}\n  ${reviewUsage.join("\n  ")}\n  ${improvementUsage.join("\n  ")}\n  ${traceCompareUsage}\n  ${traceRerunUsage.join("\n  ")}`}
   ${testUserUsage(legacy)}
   ${chatUsage}${legacy ? "" : `\n  ${personalUsage.join("\n  ")}`}
   schedules <agent> | schedules run|pause|resume <agent> <id>
@@ -193,6 +195,7 @@ const BOOLEAN_FLAGS = new Set([
   "enable",
   "disable",
   "no-callbacks",
+  "no-wait",
   "littledb",
   "credits",
   "own-key",
@@ -290,8 +293,9 @@ async function littledbApi<T = any>(
   method: string,
   path: string,
   body?: unknown,
-  { errorDetails = false, scopedConnection, signal, onStatus }: {
+  { errorDetails = false, scopedConnection, signal, onStatus, responseError }: {
     errorDetails?: boolean;
+    responseError?: (status: number, error: unknown) => Error;
     scopedConnection?: Config;
     signal?: AbortSignal;
     onStatus?: (status: number) => void;
@@ -320,7 +324,8 @@ async function littledbApi<T = any>(
     throw new ApiError(response.status, `LittleDB ${response.status}: Expected a JSON response.`);
   }
   if (!response.ok) {
-    const { error } = data;
+    const { error } = data ?? {};
+    if (responseError) throw responseError(response.status, error);
     const message = typeof error === "object" ? error?.message : error ?? text;
     const details = errorDetails && typeof error === "object" ? error?.details : undefined;
     const lines = Array.isArray(details) ? details.flatMap((detail) =>
@@ -432,6 +437,7 @@ function scopedLittleDbApi(resolveConnection = directProjectConnection) {
   let connection: Promise<Config> | undefined;
   return async <T>(flags: Flags, method: string, path: string, body?: unknown, options: {
     errorDetails?: boolean;
+    responseError?: (status: number, error: unknown) => Error;
     signal?: AbortSignal;
     onStatus?: (status: number) => void;
   } = {}) =>
@@ -924,6 +930,15 @@ async function runMain(
     const request = scopedLittleDbApi(flags => savedApiConnection(flags.project));
     return runImprovement(improvement, argv, request,
       line => process.stdout.write(`${line}\n`), line => process.stderr.write(`${line}\n`));
+  }
+  if (!legacy && argv[0] === "sites") {
+    const secrets: string[] = [];
+    const request = scopedLittleDbApi(async flags => {
+      const connection = await directProjectConnection(flags);
+      secrets.push(connection.key);
+      return connection;
+    });
+    return runSites(argv.slice(1), request, line => process.stdout.write(`${safeMessage(line, secrets)}\n`));
   }
   if (!legacy && argv[0] === "alerts") {
     const request = scopedLittleDbApi(flags => savedApiConnection(flags.project));
@@ -2414,6 +2429,7 @@ async function runMain(
       if (args[0] === "upkeep" || args[0] === "events") {
         return runModelUpkeep(args, flags, missingValues, littledbApi, out, writeJson);
       }
+      if (missingValues.has("reason")) throw new CliError("--reason needs a value.");
       return models(args, flags);
 
     case "context":
@@ -2568,11 +2584,15 @@ type ModelChoice = ModelSetting & {
   default: boolean;
 };
 
+const saveModels: SaveAgentModels = (flags, agentModels) => saveAgentModels(
+  flags, agentModels, () => littledbApi(flags, "PATCH", "/settings", { agentModels }), () => littledbConnection(flags), out,
+);
+
 /** `models`: the list lives in LittleDB's settings; a production switch is a LittleDB version, a branch's is its secret. */
 async function models(args: string[], flags: Flags): Promise<void> {
   const [action, id] = args;
   if (action === "limit" || action === "limits") {
-    return runModelLimits(args, flags, littledbApi, out);
+    return runModelLimits(args, flags, littledbApi, saveModels, out);
   }
   if (action === undefined || action === "list") {
     const list = await littledbApi<{
@@ -2612,7 +2632,7 @@ async function models(args: string[], flags: Flags): Promise<void> {
     return;
   }
   if (action === "add" || action === "rm") {
-    const model = need(id, `models ${action} <provider/model>`).toLowerCase();
+    const model = need(id, `models ${action} <provider/model>${action === "add" ? " [--credits|--own-key] [--default]" : ""} ${modelApprovalFlags}`).toLowerCase();
     if (!isModelId(model))
       throw new CliError(
         `Name the model as provider/model, such as deepseek/deepseek-flash.`,
@@ -2650,13 +2670,12 @@ async function models(args: string[], flags: Flags): Promise<void> {
         : stored === model
           ? undefined
           : stored;
-    await littledbApi(flags, "PATCH", "/settings", {
-      agentModels: {
-        ...(defaultModel === undefined ? {} : { default: defaultModel }),
-        ...(newModelCheck === undefined ? {} : { newModelCheck }),
-        models: next,
-      },
+    const saved = await saveModels(flags, {
+      ...(defaultModel === undefined ? {} : { default: defaultModel }),
+      ...(newModelCheck === undefined ? {} : { newModelCheck }),
+      models: next,
     });
+    if (!saved) return;
     if (action === "rm")
       return out(
         `Removed ${model}. Agents running it keep it until they switch.`,

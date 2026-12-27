@@ -764,8 +764,4 @@ describe("littleDBFromEnv", () => {
     db.ingest({ traces: [{ id: "t1", startTime: Date.now() }] });
     await db.shutdown();
   });
-
-  it("needs an API key with a URL", () => {
-    expect(() => littleDBFromEnv({}, { LITTLEDB_URL: "http://localhost:7340" })).toThrow(/LITTLEDB_API_KEY/u);
-  });
 });

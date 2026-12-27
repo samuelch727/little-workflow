@@ -2,6 +2,7 @@ import type { ToolSet } from "ai";
 import { HarnessInputError } from "./errors.js";
 import { toolEffect, toolMock, type ToolEffect, type ToolMock } from "./tool-effects.js";
 import { isParkedToolOutput } from "./execution/park-resume.js";
+import { isToolContent, unstoredToolContent } from "./tool-content.js";
 
 export type ToolGateOrigin = "agent" | "mcp" | "builtin" | "host";
 
@@ -77,7 +78,7 @@ export function createTurnToolGate(gate: ToolGate, origins: ReadonlyMap<string, 
       id: string | undefined,
       checkCurrent: () => Promise<void>,
       record: (trace: ToolGateTrace) => void = (trace) => { if (id !== undefined) calls.set(id, trace); },
-    ): Promise<ToolGateDecision> {
+    ): Promise<ToolGateDecision | { action: "stub"; result: unknown; reason: string; content: true }> {
       const origin = origins.get(name) ?? "agent";
       const mcpEffect = origin === "mcp" ? mcpGateEffects.get(tools[name]!) : undefined;
       const effect = origin === "mcp"
@@ -99,13 +100,16 @@ export function createTurnToolGate(gate: ToolGate, origins: ReadonlyMap<string, 
       if (tools[name]?.type === "provider") {
         throw new HarnessInputError("toolGate cannot stand in for a provider-defined tool.", { toolName: name });
       }
-      const result = structuredClone(decision.result);
+      // A stand-in's files are never kept, and its bytes go no further: the model gets the fixed line.
+      const stand = decision.result;
+      const content = isToolContent(stand);
+      const result = isToolContent(stand) ? unstoredToolContent(stand) : structuredClone(stand);
       if (isParkedToolOutput(result) ||
           (result !== null && typeof result === "object" && "type" in result && result.type === "little.mcp.connect")) {
         throw new HarnessInputError("A tool gate stand-in cannot issue a continuation or connection request.", { toolName: name });
       }
       record({ effect, stubbed: true, stubReason: decision.reason });
-      return { action: "stub", result, reason: decision.reason };
+      return { action: "stub", result, reason: decision.reason, ...(content ? { content } : {}) };
     },
   };
 }

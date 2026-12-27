@@ -345,7 +345,9 @@ it("covers direct score, feedback handler, outcomeSink and testLittleDB/connect/
   const t = testLittleDB({ redact: mask });
   t.db.ingest({ traces: [{ id: "t", startTime: at, sessionId: "s", output: secret }] });
   t.db.score({ traceId: "t", name: "quality", value: 1, comment: secret, metadata: { [secret]: secret } });
+  await t.db.flush(); // With both traceId and sessionId, the service checks the stored trace.
   await t.db.feedback(fixtures.feedback as never);
+  expect(JSON.stringify([...t.scores.values()])).not.toContain(secret);
   const handler = t.db.feedbackHandler({ authorize: () => ({ userId: "u" }) });
   const response = await handler(new Request("http://app.test/feedback", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(fixtures.feedback) }));
   expect(response.status).toBe(201);

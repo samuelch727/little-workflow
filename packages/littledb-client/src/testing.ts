@@ -1,7 +1,7 @@
 import { createTestShapeStore } from "./testing-shapes.js";
 import { createTestOutcomeStore, type TestOutcome } from "./testing-outcomes.js";
 import { createTestPlanStore } from "./testing-plans.js";
-import { testFeedbackSelection } from "./testing-feedback.js";
+import { createTestFeedbackStore, type TestScore } from "./testing-feedback.js";
 import type { StoredWorkflowPlan } from "./contract.js";
 // `@little-stack/littledb/testing`: LittleDB in memory, for your app's tests. It answers the same
 // `/v1` requests the client sends, so `managedHarness`, `resolve`, tracing, feedback and outcomes run as
@@ -9,11 +9,9 @@ import type { StoredWorkflowPlan } from "./contract.js";
 // or takes LittleDB down.
 import { createLittleDB, type LittleDB, type LittleDBOptions } from "./client.js";
 import {
-  FeedbackRequestSchema,
   IngestBatchSchema,
   ResolveRequestSchema,
   type ClaimedRun,
-  type ScoreInput,
   type SpanInput,
   type TraceInput,
 } from "./contract.js";
@@ -22,6 +20,7 @@ import { modelOfContent } from "./models.js";
 import { bucket, sha256Hex } from "./util.js";
 import type { MemoryStoreFile } from "./memory.js";
 
+export type { TestScore } from "./testing-feedback.js";
 export type { TestOutcome } from "./testing-outcomes.js";
 
 /** A version as the test server keeps it. */
@@ -121,7 +120,8 @@ export type TestLittleDB = {
   /** Stored workflow plans, keyed by JSON.stringify([workflow, hash]). */
   readonly plans: ReadonlyMap<string, StoredWorkflowPlan>;
   spansOf(traceId: string): SpanInput[];
-  readonly scores: ReadonlyMap<string, ScoreInput>;
+  /** Ingested scores and user feedback, keyed by score id. */
+  readonly scores: ReadonlyMap<string, TestScore>;
   /** Visible session outcomes, keyed by receipt id. */
   readonly outcomes: ReadonlyMap<string, TestOutcome>;
   /** Every request the client made: method, path and body. */
@@ -161,7 +161,8 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
   const traces = new Map<string, TraceInput>();
   const outcomeStore = createTestOutcomeStore(traces);
   const spans = new Map<string, SpanInput>();
-  const scores = new Map<string, ScoreInput>();
+  const scores = new Map<string, TestScore>();
+  const feedbackStore = createTestFeedbackStore(traces, spans, scores);
   const requests: { method: string; path: string; body: unknown }[] = [];
   const runs: ClaimedRun[] = [];
   let down = false;
@@ -468,17 +469,8 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
       for (const score of parsed.data.scores ?? []) scores.set(score.id ?? nextId("scr"), score);
       return json(200, { traces: parsed.data.traces?.length ?? 0, spans: parsed.data.spans?.length ?? 0, scores: parsed.data.scores?.length ?? 0 });
     }
-    if (method === "POST" && path === "/v1/feedback") {
-      const parsed = FeedbackRequestSchema.safeParse(body);
-      if (!parsed.success) return json(400, { error: { code: "bad_request", message: parsed.error.message } });
-      const traceId = parsed.data.traceId ?? [...traces.values()].filter((t) => t.sessionId === parsed.data.sessionId).at(-1)?.id;
-      if (traceId === undefined) return json(404, { error: { code: "not_found", message: "That session has no trace yet." } });
-      const output = parsed.data.spanId === undefined
-        ? traces.get(traceId)?.output
-        : [...spans.values()].find((span) => span.traceId === traceId && span.id === parsed.data.spanId)?.output;
-      const selection = testFeedbackSelection(parsed.data.selection, output);
-      return json(201, { traceId, scores: [], ...(selection === undefined ? {} : { selection }) });
-    }
+    const feedbackResponse = feedbackStore.route(method, path, body);
+    if (feedbackResponse) return json(feedbackResponse.status, feedbackResponse.body);
     if (method === "GET" && path.startsWith("/v1/agent-workflows")) return json(200, { workflows: [] });
     if (method === "POST" && path === "/v1/worker/claim") {
       const limit = (body as { limit?: number } | undefined)?.limit ?? 1;

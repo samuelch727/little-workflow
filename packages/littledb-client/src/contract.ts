@@ -464,9 +464,9 @@ export const ClaimedRunSchema = z.object({
   itemId: z.string().optional(),
   versionId: z.string().optional(),
   repetition: z.number(),
-  tools: z.enum(["safe", "live"]).optional(),
-  /** Which claim of the run this is; heartbeats and the completion send it back. Older servers leave it out. */
-  attempt: z.number().int().optional(),
+  tools: z.enum(["safe", "live"]),
+  /** Which claim of the run this is; heartbeats and the completion send it back. */
+  attempt: z.number().int(),
   leaseUntil: z.string(),
   subject: z.object({ kind: SubjectKindSchema, slug: z.string() }).nullable(),
   version: z

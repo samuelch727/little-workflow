@@ -23,7 +23,7 @@ import {
 import type {
   Harness,
 } from "./entries/internals.js";
-import { runWorkflowWithLegacyPlannerAdapter } from "./runtime.js";
+import { runWorkflowWithPlanner } from "./runtime.js";
 import type { PlannerAdapter } from "./compiler.js";
 import { cleanupTempDirs, workerScopedTempPrefix } from "./test-temp.js";
 
@@ -118,7 +118,7 @@ describe("run label resolution", () => {
 describe("RunStarted label/tags stamp", () => {
   it("stamps per-run label and tags into the RunStarted event payload", async () => {
     const world = await tempWorld();
-    const result = await runWorkflowWithLegacyPlannerAdapter({
+    const result = await runWorkflowWithPlanner({
       world,
       workflows: labelWorkflow,
       input: { value: "hello" },
@@ -137,7 +137,7 @@ describe("RunStarted label/tags stamp", () => {
 
   it("defaults label to the workflow id when no per-run label or definition label is set", async () => {
     const world = await tempWorld();
-    const result = await runWorkflowWithLegacyPlannerAdapter({
+    const result = await runWorkflowWithPlanner({
       world,
       workflows: labelWorkflow,
       input: { value: "hello" },
@@ -172,7 +172,7 @@ describe("RunStarted label/tags — outer-loop path", () => {
       }),
     };
 
-    const result = await runWorkflowWithLegacyPlannerAdapter({
+    const result = await runWorkflowWithPlanner({
       world,
       workflows: labelWorkflow,
       input: { value: "hello" },
@@ -230,8 +230,8 @@ describe("RunStarted trigger", () => {
       runId,
       trigger,
     };
-    const first = await runWorkflowWithLegacyPlannerAdapter(options);
-    const again = await runWorkflowWithLegacyPlannerAdapter(options);
+    const first = await runWorkflowWithPlanner(options);
+    const again = await runWorkflowWithPlanner(options);
 
     expect(again.output).toEqual(first.output);
     const started = (await listEvents(world, runId)).filter((e) => e.type === "RunStarted");
@@ -242,7 +242,7 @@ describe("RunStarted trigger", () => {
 
   it("leaves RunStarted without a trigger when the run has none", async () => {
     const world = await tempWorld();
-    const result = await runWorkflowWithLegacyPlannerAdapter({
+    const result = await runWorkflowWithPlanner({
       world,
       workflows: labelWorkflow,
       input: { value: "hello" },
@@ -256,7 +256,7 @@ describe("RunStarted trigger", () => {
   it("records it on a run that fails before it starts", async () => {
     const world = await tempWorld();
     const runId = "run_trigger_bad_input";
-    await expect(runWorkflowWithLegacyPlannerAdapter({
+    await expect(runWorkflowWithPlanner({
       world,
       workflows: labelWorkflow,
       input: { value: 123 } as never,
@@ -285,7 +285,7 @@ describe("RunStarted trigger", () => {
         return { result: (input as { value: string }).value };
       },
     });
-    await Promise.all(["a", "b"].map((value) => runWorkflowWithLegacyPlannerAdapter({
+    await Promise.all(["a", "b"].map((value) => runWorkflowWithPlanner({
       world,
       workflows: labelWorkflow,
       input: { value },

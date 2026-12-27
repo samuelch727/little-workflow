@@ -78,23 +78,12 @@ export function findModelReplay<TResponse = unknown>(
     readonly scope?: Record<string, unknown>;
     readonly step?: unknown;
   },
-  // Durable tool REFS (as produced by `toolRefsForDurableRequest` / `durableModelRequest`, i.e.
-  // `{ toolName, descriptionHash?, inputSchemaHash?, outputSchemaHash? }`) for the abstract
-  // (execute-less) tools filtered out of `request.tools` before this run reached the model.
-  // Recordings made BEFORE that filter hashed those tools into the prompt, so they are fed to
-  // `legacyModelReplayRequests` to reconstruct — full request shape and all — the exact
-  // `durableModelRequest` a pre-filter recorder produced from the un-filtered toolset.
-  hiddenAbstractToolRefs: readonly Record<string, unknown>[] = [],
 ): ModelReplay<TResponse> {
   const currentHash = hashHarnessPrompt(request);
-  const legacyHashes = new Set<string>();
-  for (const legacyRequest of legacyModelReplayRequests(request, hiddenAbstractToolRefs)) {
-    legacyHashes.add(hashHarnessPrompt(legacyRequest));
-  }
   const called = events
     .filter((event) =>
       event.type === "harness.model.called" &&
-      modelCallMatchesRequest(event.payload, request, currentHash, legacyHashes)
+      stringProperty(event.payload, "promptHash") === currentHash
     )
     .sort((left, right) => left.sequence - right.sequence);
 
@@ -108,7 +97,7 @@ export function findModelReplay<TResponse = unknown>(
       continue;
     }
     const turn = numberProperty(current.payload, "turn") ?? 1;
-    const callId = stringProperty(current.payload, "callId") ?? `legacy-turn:${turn}`;
+    const callId = stringProperty(current.payload, "callId") ?? `turn:${turn}`;
     const nextCalledSequence = called[index + 1]?.sequence ?? Number.POSITIVE_INFINITY;
     const responded = events.find((event) =>
       event.sequence > current.sequence &&
@@ -156,7 +145,7 @@ export function findSingleCompletedModelReplay<TResponse = unknown>(
     return { kind: "none" };
   }
   const turn = numberProperty(current.payload, "turn") ?? 1;
-  const callId = stringProperty(current.payload, "callId") ?? `legacy-turn:${turn}`;
+  const callId = stringProperty(current.payload, "callId") ?? `turn:${turn}`;
   const failed = events.find((event) =>
     event.sequence > current.sequence &&
     event.type === "harness.model.failed" &&
@@ -188,22 +177,9 @@ export function findToolReplay(
   identity: ToolReplayIdentity = {},
 ): ToolReplay {
   const replayHash = hashHarnessToolCall(candidate);
-  const legacyReplayHash =
-    candidate.callIndex === undefined || candidate.callIndex === 1
-      ? hashHarnessToolCall({
-          caller: candidate.caller,
-          toolName: candidate.toolName,
-          args: candidate.args,
-          ...(candidate.caller === "model" ? { turn: candidate.turn } : {}),
-          ...(candidate.scope === undefined ? {} : { scope: candidate.scope }),
-        })
-      : undefined;
   const started = events
     .filter((event) => event.type === "harness.tool_call.started")
-    .filter((event) => {
-      const hash = hashHarnessToolCallFromEvent(event);
-      return hash === replayHash || (legacyReplayHash !== undefined && hash === legacyReplayHash);
-    })
+    .filter((event) => hashHarnessToolCallFromEvent(event) === replayHash)
     .sort((left, right) => left.sequence - right.sequence);
 
   const own = identity.callId === undefined
@@ -271,31 +247,6 @@ function replayOfStarted(
   return { kind: "none" };
 }
 
-function modelCallMatchesRequest(
-  payload: Record<string, unknown>,
-  request: {
-    readonly scope?: Record<string, unknown>;
-    readonly step?: unknown;
-  },
-  currentHash: string,
-  legacyHashes: ReadonlySet<string>,
-): boolean {
-  const promptHash = stringProperty(payload, "promptHash");
-  if (promptHash === currentHash) {
-    return true;
-  }
-  if (promptHash === undefined || !legacyHashes.has(promptHash)) {
-    return false;
-  }
-  if (!hasReplayScope(request)) {
-    return true;
-  }
-
-  const storedRequest = recordProperty(payload, "request");
-  return durableEqual(recordProperty(storedRequest, "scope"), request.scope) &&
-    durableEqual(propertyValue(storedRequest, "step"), request.step);
-}
-
 function hashHarnessToolCallFromEvent(event: DurableHarnessEvent): string | undefined {
   const caller = stringProperty(event.payload, "caller");
   const toolName = stringProperty(event.payload, "toolName");
@@ -347,63 +298,6 @@ function modelResponseMatchesCall(
     return responseCallId === callId;
   }
   return numberProperty(payload, "turn") === turn;
-}
-
-function legacyModelReplayRequests(
-  request: {
-    readonly model: string;
-    readonly messages: readonly unknown[];
-    readonly tools: readonly unknown[];
-    readonly [key: string]: unknown;
-  },
-  hiddenAbstractToolRefs: readonly Record<string, unknown>[] = [],
-): readonly Record<string, unknown>[] {
-  // Each candidate reuses EVERY other field of `request` (model, system, messages, settings, scope,
-  // step) and swaps only `tools`, because a pre-filter recorder stored
-  // `hashHarnessPrompt(durableModelRequest(...))` — the FULL request shape with system + per-tool
-  // descriptionHash/inputSchemaHash, name-sorted — so only a full-shape candidate can ever match.
-  //
-  // Base tool-ref list: the current model-facing refs. When abstract tools were filtered out of this
-  // run, a second variant MERGES their durable refs back in and re-sorts by name, reconstructing
-  // byte-for-byte the `tools` array `durableModelRequest(preFilterToolset)` produced. This is the
-  // mirror image of the `bash` removal below (bash was ADDED to requests at some point, so old
-  // recordings match with it removed).
-  const toolLists: (readonly unknown[])[] = [request.tools];
-  if (hiddenAbstractToolRefs.length > 0) {
-    toolLists.push(sortToolRefsByName([...request.tools, ...hiddenAbstractToolRefs]));
-  }
-  const requests: Record<string, unknown>[] = [];
-  for (const tools of toolLists) {
-    requests.push({ ...request, tools });
-    if (tools.some((tool) => stringProperty(tool, "toolName") === "bash")) {
-      requests.push({ ...request, tools: tools.filter((tool) => stringProperty(tool, "toolName") !== "bash") });
-    }
-  }
-  return requests;
-}
-
-function sortToolRefsByName(refs: readonly unknown[]): unknown[] {
-  return [...refs].sort((left, right) =>
-    (stringProperty(left, "toolName") ?? "").localeCompare(stringProperty(right, "toolName") ?? ""),
-  );
-}
-
-function hasReplayScope(request: { readonly scope?: unknown; readonly step?: unknown }): boolean {
-  return request.scope !== undefined || request.step !== undefined;
-}
-
-function durableEqual(left: unknown, right: unknown): boolean {
-  if (left === undefined && right === undefined) {
-    return true;
-  }
-  if (left === undefined || right === undefined) {
-    return false;
-  }
-  try {
-    return canonicalJson(left) === canonicalJson(right);
-  } catch {
-    return false;
-  }
 }
 
 function propertyValue(value: unknown, key: string): unknown {

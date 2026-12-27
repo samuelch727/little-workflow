@@ -23,7 +23,7 @@ const fixtures = {
 } as const;
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const valueOf = (kind: Kind) => clone(fixtures[kind]) as unknown as Record<string, unknown>;
-const claimed = (): ClaimedRun => ({ runId: "r", experimentId: "e", traceId: "t", repetition: 0, attempt: 2, leaseUntil: at, subject: null, version: null, item: null });
+const claimed = (): ClaimedRun => ({ runId: "r", experimentId: "e", traceId: "t", repetition: 0, tools: "live", attempt: 2, leaseUntil: at, subject: null, version: null, item: null });
 const safeError = (error: unknown) => {
   expect(error).toBeInstanceOf(RedactionError);
   expect(String(error)).not.toContain(secret);

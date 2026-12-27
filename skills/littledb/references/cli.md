@@ -49,8 +49,8 @@ does not authenticate every agent-management command.
 
 `whoami` shows URL, organization, project and scopes, never the key. With saved
 login alone it displays saved information; explicit destination/key selection
-can validate it remotely. Logout removes `config.json`, `login-pending.json`
-and compatibility `agents.json` from `~/.config/littledb`. It does not revoke
+can validate it remotely. Logout removes `config.json` and `login-pending.json`
+from `~/.config/littledb`. It does not revoke
 remote keys or clear credentials injected into the environment.
 
 ## Help and command inventory
@@ -193,8 +193,7 @@ and give it to an agent with `littledb memory layer attach <layer> --agent <slug
 Repeat `--role name=level` or `--remove-role name` for distinct roles. Choose
 `none`, `read`, `suggest` or `write`. Personal layers cannot take suggestions.
 Removing a row allows other roles or the fallback to apply. Avoid concurrent
-edits because the CLI reads and replaces the full table. Editing a `legacySdk`
-layer applies the table to direct SDK mounts too. `littledb memory changes [--waiting] [--env <name>]`
+edits because the CLI reads and replaces the full table. `littledb memory changes [--waiting] [--env <name>]`
 lists waiting summaries for the selected environment, defaulting to production. Leave decisions to a person in Memory → Review.
 
 `settings set <agent> --turn-callback-url <https-url> [--branch <branch>]` names the
@@ -214,20 +213,16 @@ Use `littledb memory layer set <layer> --learn off|daily|weekly` with a shared
 layer ID or slug and project admin access. A shared layer made in LittleDB starts with
 `daily` and `--finds save`: findings save themselves, and learning also corrects
 or removes memories that later chats show to be wrong. With `--finds wait` they
-wait for a person to approve them and nothing is corrected. Older layers and
-layers that code declares start with `off` and `wait`. `memory learn list <layer>` shows what each run did.
+wait for a person to approve them and nothing is corrected. Older layers
+start with `off` and `wait`. `memory learn list <layer>` shows what each run did.
 `memory learn undo <layer> <run>` takes one run back. Undo the newest run first.
 
-Use `littledb agents sub-agents <agent>` for named definitions, workflows, and
+Use `littledb agents sub-agents <agent>` for the agent's named sub-agents, workflows, and
 one-offs. Add `--all` to follow one-off pages and keep first-page metrics.
-Use `agents sub-agent <agent> <name>` to inspect a definition, `agents
-sub-agent-runs <agent> <name>` or `--one-off <specHash>` for run history, and
-`agents sub-agent-sources <agent> <name> --source evals|proposals|trials` for
-improvement records. Use `traces sub-agents <traceId>` to list child runs and
+Use `agents sub-agent-runs <agent> <name>` or `--one-off <specHash>` for run
+history. Use `traces sub-agents <traceId>` to list child runs and
 `traces sub-agent <traceId> <runId>` to inspect a retained occurrence.
-`agents sub-agent-evidence <agent> <name>` requires `--version`, `--trace-id`,
-`--run-id`, `--source offline|proposal|trial`, and `--source-id` for a pinned
-occurrence. These are project-read commands. Add `--json` for the response,
+These are project-read commands. Add `--json` for the response,
 and use `--limit` and `--cursor` on lists. Reopen the first page after a
 continuation conflict.
 

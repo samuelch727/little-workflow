@@ -225,7 +225,7 @@ describe("how long it waits", () => {
 });
 
 describe("who needs a run to be in LittleDB", () => {
-  const claim = { runId: "run", experimentId: "exp", traceId: "one", attempt: 1, repetition: 1, leaseUntil: "2099-01-01T00:00:00Z", subject: null, version: null, item: null };
+  const claim = { runId: "run", experimentId: "exp", traceId: "one", tools: "live", attempt: 1, repetition: 1, leaseUntil: "2099-01-01T00:00:00Z", subject: null, version: null, item: null };
   const claims = (ingest: () => ReturnType<typeof answer>) => (request: Seen) =>
     request.path === "/v1/worker/claim" ? { body: { runs: [claim] } } : request.path === "/v1/ingest" ? ingest() : { body: { ok: true } };
 

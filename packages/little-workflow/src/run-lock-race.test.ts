@@ -60,7 +60,7 @@ import type {
   WorkflowRunTarget,
 } from "./entries/internals.js";
 import type { PlannerAdapter } from "./compiler.js";
-import { runWorkflowWithLegacyPlannerAdapter } from "./runtime.js";
+import { runWorkflowWithPlanner } from "./runtime.js";
 
 const tempDirs: string[] = [];
 
@@ -164,15 +164,15 @@ function plannerFor(lwir: LwirWorkflow): PlannerAdapter {
   };
 }
 
-type RunWorkflowLegacyPlannerOptions<TWorkflow extends WorkflowRunTarget> =
+type RunWorkflowPlannerOptions<TWorkflow extends WorkflowRunTarget> =
   RunWorkflowRequest<TWorkflow> & {
     readonly planner?: PlannerAdapter;
   };
 
 async function runWorkflow<TWorkflow extends WorkflowRunTarget>(
-  options: RunWorkflowLegacyPlannerOptions<TWorkflow>,
+  options: RunWorkflowPlannerOptions<TWorkflow>,
 ): Promise<RunResult<InferWorkflowOutput<TWorkflow>>> {
-  return runWorkflowWithLegacyPlannerAdapter(options) as Promise<
+  return runWorkflowWithPlanner(options) as Promise<
     RunResult<InferWorkflowOutput<TWorkflow>>
   >;
 }

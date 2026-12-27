@@ -496,7 +496,7 @@ process.exitCode = await runMigration(["--run", "--agent", "claude", "--trust-pr
 test("CLI dispatch exposes all three migrate help forms and refuses unknown args without echoing them", async () => {
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   try {
-    await main(["migrate", "--help"], false, { migrationLauncher: deps });
+    await main(["migrate", "--help"], { migrationLauncher: deps });
     const help = stdout.mock.calls.map(([entry]) => entry).join("");
     expect(help).toContain("littledb migrate [folder] [--agent");
     expect(help).toContain("littledb migrate [folder] --run");

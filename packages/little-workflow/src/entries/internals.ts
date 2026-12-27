@@ -138,7 +138,6 @@ export {
   errorEnvelope,
   hashHarnessPrompt,
   hashHarnessToolCall,
-  normalizeHarnessEventType,
   runWorkflowHarnessWithSession,
   workflowHarness,
   WORKFLOW_HARNESS_ID,

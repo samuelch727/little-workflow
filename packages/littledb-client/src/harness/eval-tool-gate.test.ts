@@ -13,7 +13,7 @@ function fixture(mode: "safe" | "live", subject: ClaimedRun["subject"] = { kind:
   const onError = vi.fn();
   const db = createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch, onError, captureContent: true });
   const claim: ClaimedRun = {
-    runId: "run", traceId: "trace", experimentId: "experiment", repetition: 0, tools: mode,
+    runId: "run", traceId: "trace", experimentId: "experiment", repetition: 0, tools: mode, attempt: 1,
     leaseUntil: "2026-10-01T00:10:00.000Z", subject, version: null, item: null,
   };
   fake.pendingRuns.push(claim);

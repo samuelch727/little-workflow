@@ -85,7 +85,6 @@ import {
   createHarnessEventRecorder,
   errorEnvelope as harnessErrorEnvelope,
 } from "./harness/event-recorder.js";
-import { normalizeHarnessEventType } from "./harness/event-names.js";
 import {
   runWorkflowHarnessWithSession,
   workflowHarness,
@@ -720,7 +719,7 @@ class WorkflowPause extends Error {
   constructor(readonly stepPath: string) { super(`Paused before step '${stepPath}'.`); }
 }
 
-type RunWorkflowLegacyPlannerOptions<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget> =
+type RunWorkflowPlannerOptions<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget> =
   RunWorkflowRequest<TWorkflow> & ToolStepObservationOptions & { readonly planner?: PlannerAdapter };
 
 /**
@@ -737,24 +736,25 @@ export async function runWorkflow<TWorkflow extends WorkflowRunTarget = Workflow
   return runWorkflowInternal(options, false);
 }
 
-export async function runWorkflowWithLegacyPlannerAdapter<
+/** For tests that bring their own planner; not exported from the package. */
+export async function runWorkflowWithPlanner<
   TWorkflow extends WorkflowRunTarget = WorkflowRunTarget,
 >(
-  options: RunWorkflowLegacyPlannerOptions<TWorkflow>,
+  options: RunWorkflowPlannerOptions<TWorkflow>,
 ): Promise<RunResult<InferWorkflowOutput<TWorkflow>>> {
   return runWorkflowInternal(options, true) as Promise<RunResult<InferWorkflowOutput<TWorkflow>>>;
 }
 
 async function runWorkflowInternal<TWorkflow extends WorkflowRunTarget = WorkflowRunTarget>(
-  requested: RunWorkflowLegacyPlannerOptions<TWorkflow>,
-  allowLegacyPlannerAdapter: boolean,
+  requested: RunWorkflowPlannerOptions<TWorkflow>,
+  allowPlannerOption: boolean,
 ): Promise<RunResult<InferWorkflowOutput<TWorkflow>> | PausedRunResult> {
   // How the run started goes on its own RunStarted, whichever path below records it.
   let options = requested.trigger === undefined
     ? requested
-    : { ...requested, world: worldWithRunTrigger(requested.world, requested.trigger) } as RunWorkflowLegacyPlannerOptions<TWorkflow>;
-  if (!allowLegacyPlannerAdapter) {
-    assertNoLegacyPlannerOption(options);
+    : { ...requested, world: worldWithRunTrigger(requested.world, requested.trigger) } as RunWorkflowPlannerOptions<TWorkflow>;
+  if (!allowPlannerOption) {
+    assertNoPlannerOption(options);
     if (options.plan === undefined) assertWorkflowModelsOption(options.workflows);
   }
   if (options.maxOuterCycles !== undefined) {
@@ -786,8 +786,8 @@ async function runWorkflowInternal<TWorkflow extends WorkflowRunTarget = Workflo
     if (options.plan !== undefined) {
       throw new TypeError("A kept plan requires a single workflow cycle.");
     }
-    let outerLoopPlanner = allowLegacyPlannerAdapter
-      ? legacyPlannerAdapterFromRunWorkflowOptions(options) ??
+    let outerLoopPlanner = allowPlannerOption
+      ? plannerFromRunWorkflowOptions(options) ??
         plannerAdapterFromWorkflowSupervise(workflow)
       : plannerAdapterFromWorkflowSupervise(workflow);
     if (outerLoopPlanner === undefined && options.outerLoopId !== undefined) {
@@ -921,7 +921,7 @@ function assertWorkflowModelsOption(workflows: unknown): void {
   }
 }
 
-function legacyPlannerAdapterFromRunWorkflowOptions(
+function plannerFromRunWorkflowOptions(
   options: unknown,
 ): PlannerAdapter | undefined {
   if (!isRecord(options)) {
@@ -973,7 +973,7 @@ function replayOnlyOuterLoopPlannerAdapter(): PlannerAdapter {
   };
 }
 
-function assertNoLegacyPlannerOption(options: unknown): void {
+function assertNoPlannerOption(options: unknown): void {
   if (!isRecord(options) || !Object.hasOwn(options, "planner")) {
     return;
   }
@@ -1388,8 +1388,7 @@ function createRuntimeHarnessContext(options: {
         const queryType = query?.type;
         return queryType === undefined
           ? events as never
-          : events.filter((event) => isEventEnvelope(event) && normalizeHarnessEventType(event.type) ===
-            normalizeHarnessEventType(queryType)) as never;
+          : events.filter((event) => isEventEnvelope(event) && event.type === queryType) as never;
       },
     },
     abortSignal: options.abortSignal,
@@ -1438,7 +1437,7 @@ function eventWithSessionWarnings<TEvent extends {
 ): TEvent {
   if (
     event.payload === undefined ||
-    normalizeHarnessEventType(event.type) !== "harness.session.started" ||
+    event.type !== "harness.session.started" ||
     warnings === undefined ||
     warnings.length === 0 ||
     propertyValue(event.payload, "warnings") !== undefined
@@ -2935,13 +2934,12 @@ function isPlanningLifecycleEvent(event: EventEnvelope): boolean {
     event.type === "WorkflowValidationFailed" ||
     event.type === "WorkflowValidationSucceeded" ||
     event.type === "PlannerReuseDecisionRecorded" ||
-    event.type.startsWith("Harness") ||
-    normalizeHarnessEventType(event.type).startsWith("harness.") ||
+    event.type.startsWith("harness.") ||
     isPlannerHarnessSessionEvent(event);
 }
 
 function isPlannerHarnessSessionEvent(event: EventEnvelope): boolean {
-  const eventType = normalizeHarnessEventType(event.type);
+  const eventType = event.type;
   if (eventType === "harness.session.started") {
     return event.payload.role === "planner";
   }
@@ -3049,10 +3047,6 @@ function terminalRunWorkflowCauseCode(
   if (isRunFailedCauseCode((state.error as JsonRecord).causeCode)) {
     return causeCode;
   }
-  const legacyCauseCode = legacyPreRuntimeTerminalCauseCode(state, events);
-  if (legacyCauseCode !== undefined) {
-    return legacyCauseCode;
-  }
   if (
     events.some((event) => event.type === "RunFailed") &&
     events.some((event) => event.type === "StepFailed")
@@ -3085,33 +3079,6 @@ function outputSchemaFromMode(output: NormalizedOutputMode): NormalizedSchemaDes
     case "json":
       return output.schema ?? true;
   }
-}
-
-function legacyPreRuntimeTerminalCauseCode(
-  state: MaterializedRunState,
-  events: readonly EventEnvelope[],
-): RunFailedCauseCode | undefined {
-  if (
-    state.workflowVersionId !== "uncompiled" ||
-    events.some((event) => event.type === "StepFailed")
-  ) {
-    return undefined;
-  }
-  const runFailed = [...events].reverse().find((event) => event.type === "RunFailed");
-  if (runFailed?.payload.workflowVersionId !== "uncompiled") {
-    return undefined;
-  }
-  const error = isRecord(runFailed.payload.error) ? runFailed.payload.error : {};
-  if (isRunFailedCauseCode(error.causeCode)) {
-    return error.causeCode;
-  }
-  if (error.name === "AbortError") {
-    return "cancelled";
-  }
-  if (error.name === "TimeoutError") {
-    return "timeout";
-  }
-  return undefined;
 }
 
 function failedRunResultFromState(
@@ -5909,7 +5876,7 @@ function fixerAttemptsForStep(
   stepPath: string,
 ): number {
   return events.filter((event) => {
-    if (normalizeHarnessEventType(event.type) !== "harness.session.started" || event.payload.role !== "fixer") {
+    if (event.type !== "harness.session.started" || event.payload.role !== "fixer") {
       return false;
     }
     const manifest = propertyValue(event.payload, "manifest");

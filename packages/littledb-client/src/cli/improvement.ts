@@ -60,7 +60,7 @@ const agentDetail = z.object({ agent: z.object({
 }) });
 const tester = z.object({
   user: z.string().regex(/^u:littledb-test:.+$/),
-  token: z.string().max(24_000).regex(/^(?:lut3\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}|lut4\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{64})$/),
+  token: z.string().max(24_000).regex(/^lut4\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{64}$/),
   expiresAt: z.iso.datetime(), memoryEnv: nonempty, connection,
   chatId: z.string().regex(/^try-memory:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/),
 });

@@ -6,7 +6,6 @@ import type {
   MaterializedStepState,
   RunId,
 } from "./world.js";
-import { normalizeHarnessEventType } from "./harness/event-names.js";
 import { type UsageTotals, addPricedCall, emptyUsageTotals, priceModelCall } from "./pricing.js";
 
 type JsonRecord = Record<string, unknown>;
@@ -109,7 +108,7 @@ function validateEventLogShape(runId: RunId, events: readonly EventEnvelope[]): 
 
 function applyEvent(state: MutableRunState, event: EventEnvelope): void {
   const payload = event.payload;
-  const eventType = normalizeHarnessEventType(event.type);
+  const eventType = event.type;
   switch (eventType) {
     case "WorkflowVersionRegistered":
     case "RunStarted": {

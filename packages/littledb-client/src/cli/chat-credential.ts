@@ -3,7 +3,7 @@ import { configuredFetch } from "./service-api.js";
 
 const renewBeforeMs = 60_000;
 const retryAfterMs = 15_000;
-const scopedTesterToken = /^(?:lut3\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}|lut4\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{64})$/;
+const scopedTesterToken = /^lut4\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{64}$/;
 
 /** One connection and tester identity for the life of the terminal chat. */
 export function chatCredential(service: ServiceConfig, path: string, connection: string, params?: Record<string, unknown>) {

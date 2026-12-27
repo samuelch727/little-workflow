@@ -79,7 +79,6 @@ import {
   modelCalledEventData,
   modelFailedEventData,
   modelRespondedEventData,
-  toolRefsForDurableRequest,
 } from "./model-events.js";
 import { modelRequestSettings } from "./model-request-settings.js";
 import { turnReasoning } from "./turn-reasoning.js";
@@ -558,8 +557,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         warnings.push(abstractToolHiddenWarning(hiddenTool));
       }
       // Durable refs for the hidden abstract tools, in the same shape `durableModelRequest` records.
-      // Threaded into `findModelReplay` so it can reconstruct a pre-abstract-filter recording's hash.
-      const hiddenAbstractToolRefs = toolRefsForDurableRequest(hiddenAbstractTools);
 
       if (!contextOnly && config.mcp !== undefined && options.prepareStep === undefined) {
         const replayedOutput = replayedSimpleModelOutput<TOutput>(
@@ -848,7 +845,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
             traceOptions,
             settings: modelRequestSettings(closingStep ? { ...options, toolChoice: "none" } : options),
           }),
-          hiddenAbstractToolRefs,
         );
         return replayedSimpleModelOutput<TOutput>(replay, outputSpec);
       };
@@ -940,7 +936,6 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
               traceOptions,
               settings,
             }),
-            hiddenAbstractToolRefs,
           );
           const inflightReplay = stepReplay.kind === "inflight" ? stepReplay : undefined;
           const callId = inflightReplay?.callId ?? recorded?.callId ?? createEventId();
@@ -1057,7 +1052,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           const callId = replay.kind === "inflight" ? replay.callId : event.toolCall.toolCallId;
           const originalOccurrence = toolOccurrenceIdFor(priorEvents as readonly DurableHarnessEvent[], callId);
           const occurrenceId = replay.kind === "none" ? toolOccurrenceId(event) : originalOccurrence ?? toolOccurrenceId(event);
-          // Keep event occurrence behavior unchanged. A legacy unfinished replay's replacement
+          // Keep event occurrence behavior unchanged. The replacement of an unfinished replay's missing
           // occurrence is not safe to expose as the original write's deduplication identity.
           const invocationId = replay.kind === "none" ? occurrenceId : originalOccurrence;
           toolReplayStates.set(event.toolCall.toolCallId, { replay, callId, occurrenceId, invocationId });

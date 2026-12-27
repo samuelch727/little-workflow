@@ -273,46 +273,6 @@ describe("checkHarnessManifestDrift", () => {
     await expect(checkHarnessManifestDrift(world, runId, manifest)).resolves.toBeUndefined();
   });
 
-  it("checks legacy HarnessSessionStarted events for manifest drift", async () => {
-    const world = await tempWorld();
-    const runId = "run_manifest_dotted_drift";
-    const stored = workerManifest({
-      harnessId: "workflowHarness@1.0.0",
-      workflowDefinitionHash: "sha256:wf",
-      workflowVersionId: "wfver_abc",
-      stepPath: "summarize",
-      stepConfig: { uses: "tool.call", with: { tool: "summarize" } },
-      allowedTools: ["summarize"],
-      memoryStoreIds: ["org"],
-    });
-    await appendEvent(world, runId, {
-      type: "HarnessSessionStarted" as never,
-      payload: {
-        runId,
-        role: "worker.tool-call",
-        task: { kind: "execute_step" },
-        manifest: stored,
-        manifestHash: hashHarnessManifest(stored),
-      },
-    });
-
-    const current = workerManifest({
-      harnessId: "workflowHarness@1.0.0",
-      workflowDefinitionHash: "sha256:wf",
-      workflowVersionId: "wfver_abc",
-      stepPath: "summarize",
-      stepConfig: { uses: "tool.call", with: { tool: "summarize_v2" } },
-      allowedTools: ["summarize"],
-      memoryStoreIds: ["org"],
-    });
-
-    await expect(checkHarnessManifestDrift(world, runId, current)).rejects.toMatchObject({
-      name: "CapabilityDriftError",
-      causeCode: "capability_drift",
-      diff: expect.arrayContaining([expect.stringContaining("$.stepConfigHash")]),
-    } satisfies Partial<CapabilityDriftError>);
-  });
-
   it("scopes drift checks by manifest category so fixer and worker sessions do not collide", async () => {
     const world = await tempWorld();
     const runId = "run_manifest_worker_fixer";

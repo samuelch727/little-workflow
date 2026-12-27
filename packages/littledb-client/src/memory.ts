@@ -62,7 +62,6 @@ export type LoadedMemory = {
 export type PersonMemory = {
   readonly spaces: readonly {
     readonly space: string;
-    readonly description: string | null;
     readonly files: readonly { readonly path: string; readonly summary: string | null; readonly content: string; readonly updatedAt: string | null }[];
   }[];
 };
@@ -434,9 +433,9 @@ const attachedAnswer = z.object({
         posix.normalize(folder) === folder && !/[\\\p{Cc}]/u.test(folder),
       ),
       writable: z.boolean(),
-      level: z.enum(["read", "suggest", "write"]).optional(),
-      waits: z.boolean().optional(),
-      pinsWait: z.boolean().optional(),
+      level: z.enum(["read", "suggest", "write"]),
+      waits: z.boolean(),
+      pinsWait: z.boolean(),
       review: z.enum(["person", "after", "none"]).optional(),
       sharedBy: z.string().optional(),
       belongs: z.string().max(2000).optional(),
@@ -447,7 +446,7 @@ const attachedAnswer = z.object({
       copy: z.unknown().optional(),
       receipt: z.unknown().optional(),
     }).refine(layer => layer.level !== "read" || !layer.writable),
-    // A misplaced reference must not be mistaken for a legacy response.
+    // A reference belongs inside `layer`. One out here makes the answer unusable for the cache.
     copy: z.unknown().optional(),
     files: strings,
     revisions: strings,
@@ -655,8 +654,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
           const misplaced = entry.copy !== undefined;
           const copy = !misplaced && typeof reference === "string" && ATTACHED_COPY_REFERENCE.test(reference)
             ? reference : undefined;
-          // An invalid reference cannot take the legacy path. For valid and legacy
-          // responses alike, completeFiles also checks the exact offered snapshot.
+          // An invalid reference is never cached. completeFiles also checks the exact offered snapshot.
           const cacheable = !misplaced && (reference === undefined || copy !== undefined);
           const previous = have?.get(entry.layer.id);
           const held = cacheable && previous?.copy === copy ? previous : undefined;
@@ -707,11 +705,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
           harnessDir: folder,
           description,
           canWrite: () => canWrite,
-          // Only the current load describes review. Older loads have review and personal.
-          ...(canWrite ? { savePolicy: {
-            waits: layer.level === "suggest" || (layer.waits ?? (!personal && layer.review === "person")),
-            pinsWait: layer.pinsWait ?? !personal,
-          } } : {}),
+          ...(canWrite ? { savePolicy: { waits: layer.waits, pinsWait: layer.pinsWait } } : {}),
           maxIndexBytes: listing?.bytes ?? listBytes,
           pins: pins?.files ?? [],
           ...(pins === undefined ? {} : { maxPinned: pins.maxPinned, maxPinnedBytes: pins.maxPinnedBytes }),
@@ -1007,22 +1001,22 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
           const query = new URLSearchParams({ user: who.user, ...(who.org === undefined ? {} : { org: who.org }) });
           const url = new URL(request.url, "http://localhost");
           if (request.method === "GET") {
-            const raw = await deps.transport.request<{ spaces: { space: { slug: string; description: string | null }; files: { path: string; summary: string | null; content: string; updatedAt: string | null }[] }[] }>(
+            const raw = await deps.transport.request<{ spaces: { space: { slug: string }; files: { path: string; summary: string | null; content: string; updatedAt: string | null }[] }[] }>(
               "GET",
               `/memory/person?${query}`,
             );
             const out: PersonMemory = {
               spaces: raw.spaces.map((s) => ({
                 space: s.space.slug,
-                description: s.space.description,
                 files: s.files.map((f) => ({ path: f.path, summary: f.summary, content: f.content, updatedAt: f.updatedAt })),
               })),
             };
             return reply(200, out);
           }
           const path = url.searchParams.get("path");
-          if (path !== null) {
-            query.set("space", url.searchParams.get("space") ?? "me");
+          const space = url.searchParams.get("space");
+          if (path !== null && space !== null) {
+            query.set("space", space);
             query.set("path", path);
             await deps.transport.request("DELETE", `/memory/person/files?${query}`);
             return reply(200, { forgotten: path });

@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.26` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.27` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -445,8 +445,7 @@ matching roles or the fallback apply. Use `none` to keep a row that grants no ac
 When no role matches, `--signed-in` covers signed-in users and `--anyone` covers everyone else.
 
 Editing requires project admin access. The CLI reads the current table and writes
-the full table with your edits, so avoid simultaneous edits. On a layer marked
-`legacySdk`, the first edit also applies the table to direct SDK mounts.
+the full table with your edits, so avoid simultaneous edits.
 
 `littledb memory changes [--waiting] [--env <name>]` lists waiting changes without
 printing chat text or file contents. It defaults to production. For example, use
@@ -1026,17 +1025,13 @@ The CLI can read the same sub-agent runs and history as the Sub-agents pages. Us
 
 ```bash
 littledb agents sub-agents support --window 7 --all --json
-littledb agents sub-agent support Check --version "$VERSION_ID"
 littledb agents sub-agent-runs support Check
 littledb agents sub-agent-runs support --one-off "$SPEC_HASH"
-littledb agents sub-agent-sources support Check --source proposals
 littledb traces sub-agents "$TRACE_ID"
 littledb traces sub-agent "$TRACE_ID" "$RUN_ID"
-littledb agents sub-agent-evidence support Check --version "$VERSION_ID" \
-  --trace-id "$TRACE_ID" --run-id "$RUN_ID" --source proposal --source-id "$PROPOSAL_ID"
 ```
 
-List commands accept `--limit` and `--cursor`. Reopen the first page if a continuation returns 409. The overview's `--all` option follows one-off pages while keeping the first page's summary, named metrics and workflow metrics. The trace list shows child cost and whether pricing was complete. The parent's total already includes child costs. Scoped evidence selects the pinned occurrence for an offline experiment, proposal, or trial.
+List commands accept `--limit` and `--cursor`. Reopen the first page if a continuation returns 409. The overview's `--all` option follows one-off pages while keeping the first page's summary, named metrics and workflow metrics. The trace list shows child cost and whether pricing was complete. The parent's total already includes child costs.
 
 Compare two existing runs from one project with `littledb traces compare "$A" "$B"`.
 Use `--json` for the aligned steps as JSON.

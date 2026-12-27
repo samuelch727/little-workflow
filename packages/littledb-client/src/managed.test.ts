@@ -207,6 +207,8 @@ describe("managedHarness", () => {
     await generateHarness({ harness, prompt: "Hi", session: "warmup" });
     userId.mockClear();
     const run: ClaimedRun = {
+      tools: "live",
+      attempt: 1,
       runId: "run_1",
       experimentId: "exp_1",
       traceId: "trc_run_1",

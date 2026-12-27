@@ -377,24 +377,6 @@ test("npx sign-in hints use this package version", async () => {
   );
 });
 
-test("only operator logout removes the saved operator sign-in", async () => {
-  await storeLogin();
-  await writeFile(
-    join(home, ".config/littledb/agents.json"),
-    JSON.stringify({ key: "ldbak_once_shown" }),
-  );
-  const lines: string[] = [];
-  await logout((line) => lines.push(line));
-  expect(lines[0]).toContain("Removed config.json.");
-  await expect(readFile(join(home, ".config/littledb/agents.json"), "utf8"))
-    .resolves.toContain("ldbak_once_shown");
-  await logout((line) => lines.push(line), true);
-  expect(lines[1]).toContain("legacy agents.json");
-  await expect(
-    readFile(join(home, ".config/littledb/agents.json")),
-  ).rejects.toThrow();
-});
-
 test("redaction matches complete key shapes, preserving ordinary agent and branch names", () => {
   expect(safeMessage("ldb_demo ldbm_feature ldbak_local")).toBe(
     "ldb_demo ldbm_feature ldbak_local",

@@ -309,16 +309,15 @@ test.each([
 });
 
 test("resolves a People Open slug inside the project with only --env", async () => {
-  request.mockResolvedValueOnce(Response.json({ environments: [{ name: "demo.qa" }] }));
   request.mockResolvedValueOnce(Response.json({ agent: { name: "support.desk", id: "agt_fixture" } }));
   await main(["memory", "people", "open", "invented-person", "--agent", "support.desk",
     "--env", "demo.qa", "--project", "fixture-project"]);
   expect(request.mock.calls.map(([target]) => String(target))).toEqual([
-    `${origin}/v1/memory/environments`, `${origin}/v1/agents/support.desk`, `${origin}/v1/memory/people/open`,
+    `${origin}/v1/agents/support.desk`, `${origin}/v1/memory/people/open`,
   ]);
   expect(request.mock.calls.every(([, init]) =>
     new Headers(init?.headers).get("x-littledb-project") === "fixture-project")).toBe(true);
-  expect(JSON.parse(String(request.mock.calls[2]?.[1]?.body))).toEqual({
+  expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({
     user: "invented-person", keys: { agent: "agt_fixture", scope: "branch:demo.qa" }, env: "demo.qa",
   });
   expect(write.mock.calls[0]).toEqual(["This memory open is recorded in the audit log.\n"]);
@@ -350,8 +349,8 @@ describe.each([
   },
   {
     operation: "environment-scoped forget", args: ["memory", "people", "forget", "invented-person", "--env", "demo.qa", "--yes"],
-    requests: [["GET", "/v1/memory/environments"], ["POST", "/v1/memory/people/forget"]],
-    lookup: { environments: [{ name: "demo.qa" }] }, result: { files: 12 }, pendingLine: forgetPending,
+    requests: [["POST", "/v1/memory/people/forget"]],
+    result: { files: 12 }, pendingLine: forgetPending,
   },
   {
     operation: "managed forget", args: [...managedForget, "--yes"],
@@ -392,36 +391,31 @@ test.each([
 ])("uses $credential for confirmed, scoped managed Forget", async ({ credential, token }) => {
   vi.stubEnv("LITTLEDB_URL", origin);
   vi.stubEnv(credential, token);
-  request.mockResolvedValueOnce(Response.json({ environments: [{ name: "demo.qa" }] }));
   request.mockResolvedValueOnce(Response.json(managedIdentity));
   await main([...managedForget, "--scope", "branch:demo.qa", "--env", "demo.qa", "--org", "fixture-org", "--project", "fixture-project", "--yes"]);
   expect(request.mock.calls.map(([target]) => String(target))).toEqual([
-    `${origin}/v1/memory/environments`, `${origin}/v1/agents/demo-agent`, `${origin}/v1/memory/people/forget`,
+    `${origin}/v1/agents/demo-agent`, `${origin}/v1/memory/people/forget`,
   ]);
   expect(request.mock.calls.every(([, init]) => {
     const headers = new Headers(init?.headers);
     return headers.get("authorization") === `Bearer ${token}` && headers.get("x-littledb-project") === "fixture-project";
   })).toBe(true);
-  expect(JSON.parse(String(request.mock.calls[2]?.[1]?.body))).toEqual({
+  expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({
     user: "invented-person", org: "fixture-org", keys: { agent: "agt_fixture", scope: "branch:demo.qa" }, env: "demo.qa",
   });
   expect(write.mock.calls[0]).toEqual(["This managed memory forget is recorded in the audit log.\n"]);
 });
 
 test.each([
-  { args: ["--env", "demo.qa"], scope: "branch:demo.qa", env: "demo.qa", checkCatalog: true },
-  { args: ["--env", "production"], scope: "production", env: "production", checkCatalog: false },
-  { args: ["--scope", "branch:dev"], scope: "branch:dev", env: "dev", checkCatalog: false },
-  { args: ["--scope", "production"], scope: "production", env: "production", checkCatalog: false },
-])("confirms managed Forget with the single selector $args", async ({ args, scope, env, checkCatalog }) => {
-  if (checkCatalog) {
-    request.mockResolvedValueOnce(Response.json({ environments: [{ name: env }] }));
-  }
+  { args: ["--env", "demo.qa"], scope: "branch:demo.qa", env: "demo.qa" },
+  { args: ["--env", "production"], scope: "production", env: "production" },
+  { args: ["--scope", "branch:dev"], scope: "branch:dev", env: "dev" },
+  { args: ["--scope", "production"], scope: "production", env: "production" },
+])("confirms managed Forget with the single selector $args", async ({ args, scope, env }) => {
   request.mockResolvedValueOnce(Response.json(managedIdentity));
   await main([...managedForget, ...args, "--yes"]);
   expect(request.mock.calls.map(([target]) => String(target))).toEqual(
     [
-      ...(checkCatalog ? [`${origin}/v1/memory/environments`] : []),
       `${origin}/v1/agents/demo-agent`,
       `${origin}/v1/memory/people/forget`,
     ],
@@ -438,13 +432,6 @@ test.each([
   const failure = await main([...args, "--env", "demo.qa", "--scope", "branch:dev"]).catch((error: unknown) => error);
   expect(formatCliError(failure)).toBe("Error: --scope must match the selected memory environment.");
   expect(request).not.toHaveBeenCalled();
-  expect(write).not.toHaveBeenCalled();
-});
-
-test("refuses scoped managed Forget on an older cell", async () => {
-  request.mockResolvedValueOnce(Response.json({ error: { code: "not_found" } }, { status: 404 }));
-  await expect(main([...managedForget, "--env", "demo.qa", "--yes"])).rejects.toThrow("HTTP 404");
-  expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/memory/environments", origin), expect.objectContaining({ method: "GET" }));
   expect(write).not.toHaveBeenCalled();
 });
 
@@ -553,24 +540,14 @@ test.each([
     method: "POST", path: "/people/open", body: { user: "invented-person", keys: { agent: "agt_demo", scope: "branch:demo.qa" }, env: "demo.qa" } },
   { args: ["people", "forget", "invented-person", "--yes"],
     method: "POST", path: "/people/forget", body: { org: "default", user: "invented-person", env: "demo.qa" } },
-])("scopes $args to the selected environment after checking the cell's contract", async ({ args, method, path, body }) => {
+])("scopes $args to the selected environment", async ({ args, method, path, body }) => {
   vi.stubEnv("LITTLEDB_URL", origin);
   vi.stubEnv("LITTLEDB_SESSION_TOKEN", "synthetic-session");
-  request.mockResolvedValueOnce(Response.json({ environments: [{ name: "demo.qa" }], unassigned: [] }));
   await main(["memory", ...args, "--env", "demo.qa", "--project", "demo-project"]);
   const headers = expect.objectContaining({ authorization: "Bearer synthetic-session", "x-littledb-project": "demo-project" });
-  expect(request).toHaveBeenCalledTimes(2);
-  expect(request).toHaveBeenNthCalledWith(1, new URL("/v1/memory/environments", origin), expect.objectContaining({ method: "GET", headers }));
-  expect(request).toHaveBeenNthCalledWith(2, new URL(`/v1/memory${path}`, origin), expect.objectContaining({
+  expect(request).toHaveBeenCalledExactlyOnceWith(new URL(`/v1/memory${path}`, origin), expect.objectContaining({
     method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }));
-});
-
-test("refuses a scoped forget on a cell without memory environments", async () => {
-  request.mockResolvedValueOnce(Response.json({ error: { code: "not_found" } }, { status: 404 }));
-  await expect(main(["memory", "people", "forget", "invented-person", "--env", "demo.qa", "--yes"])).rejects.toThrow("HTTP 404");
-  expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/memory/environments", origin), expect.objectContaining({ method: "GET" }));
-  expect(write).not.toHaveBeenCalled();
 });
 
 test("reports server authorization errors for environment changes", async () => {
@@ -672,11 +649,11 @@ describe("memory layer access", () => {
   const layer = { id, personal: false, access };
   const set = (...flags: string[]) => main(["memory", "layer", "set", id, ...flags]);
 
-  test("shows only the requested table and the legacy SDK marker", async () => {
-    request.mockResolvedValueOnce(Response.json({ layer: { ...layer, legacySdk: true, examples: [sample] } }));
+  test("shows only the requested table", async () => {
+    request.mockResolvedValueOnce(Response.json({ layer: { ...layer, examples: [sample] } }));
     await main(["memory", "layer", "access", id]);
     expect(request).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ method: "GET" }));
-    expect(JSON.parse(write.mock.calls[0]![0])).toEqual({ layer: { ...layer, legacySdk: true } });
+    expect(JSON.parse(write.mock.calls[0]![0])).toEqual({ layer });
   });
 
   test("edits distinct rows without dropping other roles or changing either fallback", async () => {
@@ -693,12 +670,12 @@ describe("memory layer access", () => {
     expect(JSON.parse(write.mock.calls[0]![0]).layer.access).toEqual(updated);
   });
 
-  test("an unchanged edit leaves legacy SDK access alone", async () => {
-    const legacy = { ...layer, legacySdk: true, access: { roles: [], signedIn: "write", anyone: "read" } };
-    request.mockResolvedValueOnce(Response.json({ layer: legacy }));
+  test("an unchanged edit sends nothing", async () => {
+    const open = { ...layer, access: { roles: [], signedIn: "write", anyone: "read" } };
+    request.mockResolvedValueOnce(Response.json({ layer: open }));
     await set("--anyone", "read");
     expect(request).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ method: "GET" }));
-    expect(JSON.parse(write.mock.calls[0]![0])).toEqual({ layer: legacy });
+    expect(JSON.parse(write.mock.calls[0]![0])).toEqual({ layer: open });
   });
 
   test.each([
@@ -953,13 +930,9 @@ test.each([
   { args: ["--person", "fixture-user", "--key", "org=clinic", "--key", "agent=agt_fixture", "--key", "scope=branch:demo.qa", "--env", "demo.qa"],
     path: "/v1/memory/spaces/msp_demo/tidy?env=demo.qa", body: { org: "clinic", user: "fixture-user", keys: { agent: "agt_fixture", scope: "branch:demo.qa" } } },
 ])("requests a tidy of the exact selected copy ($args)", async ({ args, path, body }) => {
-  const environment = args.some(arg => arg === "--env");
-  if (environment) request.mockResolvedValueOnce(Response.json({ environments: [{ name: "demo.qa" }] }));
   request.mockResolvedValueOnce(Response.json({ tidy: "tidy_fixture", user: sample, keys: { team: sample } }, { status: 202 }));
   await main(["memory", "tidy", "msp_demo", ...args, "--project", "fixture-project"]);
-  expect(request.mock.calls.map(([url]) => String(url))).toEqual([
-    ...(environment ? [`${origin}/v1/memory/environments`] : []), `${origin}${path}`,
-  ]);
+  expect(request.mock.calls.map(([url]) => String(url))).toEqual([`${origin}${path}`]);
   expect(request).toHaveBeenLastCalledWith(new URL(path, origin), expect.objectContaining({
     method: "POST", body: JSON.stringify(body), headers: expect.objectContaining({ authorization: `Bearer ${key}`, "x-littledb-project": "fixture-project" }),
   }));
@@ -992,12 +965,11 @@ const tidySpace = { id: "msp_demo", slug: "demo" };
 const tidyUndo = { at: tidyEntry.at, by: "admin-fixture", restored: 0, left: 0, running: true };
 
 test("lists tidy counts for one shared copy using the files-route selector", async () => {
-  request.mockResolvedValueOnce(Response.json({ environments: [{ name: "demo.qa" }] }));
   request.mockResolvedValueOnce(Response.json({ tidies: [tidyEntry] }));
   await main(["memory", "tidy", "list", "msp_demo", "--key", "org=clinic", "--key", "team=demo & blue", "--env", "demo.qa"]);
   const path = "/v1/memory/spaces/msp_demo/tidies?org=clinic&keys=%7B%22team%22%3A%22demo+%26+blue%22%7D&env=demo.qa";
   expect(request.mock.calls.map(([url, init]) => [String(url), init?.method, init?.body])).toEqual([
-    [`${origin}/v1/memory/environments`, "GET", undefined], [`${origin}${path}`, "GET", undefined],
+    [`${origin}${path}`, "GET", undefined],
   ]);
   expect(write).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify({ tidies: [tidyEntry] })}\n`);
 });
@@ -1026,7 +998,6 @@ test("shows shared before and after revisions and the stopped-part-way counts", 
 test("shows personal tidy counts and pending undo without printing copy selectors, folders or text", async () => {
   const tidy = { ...tidyEntry, undo: tidyUndo };
   const space = { ...tidySpace, layer: "user" };
-  request.mockResolvedValueOnce(Response.json({ environments: [{ name: "demo.qa" }] }));
   request.mockResolvedValueOnce(Response.json({
     tidy: { ...tidy, coveredFolders: [sample], counts: { ...tidy.counts, content: sample }, user: sample },
     space: { ...space, user: sample }, org: sample, keys: { team: sample }, changes: [{ before: [{ content: sample }] }],
@@ -1034,7 +1005,7 @@ test("shows personal tidy counts and pending undo without printing copy selector
   }));
   await main(["memory", "tidy", "show", "tidy_fixture", "--env", "demo.qa"]);
   expect(request.mock.calls.map(([url, init]) => [String(url), init?.method, init?.body])).toEqual([
-    [`${origin}/v1/memory/environments`, "GET", undefined], [`${origin}/v1/memory/tidy/tidy_fixture?env=demo.qa`, "GET", undefined],
+    [`${origin}/v1/memory/tidy/tidy_fixture?env=demo.qa`, "GET", undefined],
   ]);
   expect(write).toHaveBeenCalledOnce();
   expect(JSON.parse(write.mock.calls[0]![0])).toEqual({ tidy, space });
@@ -1067,12 +1038,10 @@ test.each([
   { args: ["round_fixture", "--round"], path: "/v1/memory/tidy/rounds/round_fixture/undo", receipt: { copies: 4, restored: 8, left: 2 } },
 ])("undoes only the selected tidy or round and reports counts as potentially interim ($args)", async ({ args, path, receipt }) => {
   const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-  const environment = args.includes("--env");
-  if (environment) request.mockResolvedValueOnce(Response.json({ environments: [{ name: "demo.qa" }] }));
   request.mockResolvedValueOnce(Response.json({ ...receipt, org: sample, user: sample, keys: { team: sample }, content: sample }));
   await main(["memory", "tidy", "undo", ...args]);
   expect(request.mock.calls.map(([url, init]) => [String(url), init?.method, init?.body])).toEqual([
-    ...(environment ? [[`${origin}/v1/memory/environments`, "GET", undefined]] : []), [`${origin}${path}`, "POST", undefined],
+    [`${origin}${path}`, "POST", undefined],
   ]);
   expect(write).toHaveBeenCalledOnce();
   expect(JSON.parse(write.mock.calls[0]![0])).toEqual(receipt);

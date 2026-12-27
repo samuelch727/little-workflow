@@ -59,7 +59,7 @@ type MemoryRequest = {
   purge?: keyof typeof purgeMessages;
 };
 type ManagedForget = { org: string; user: string; keys: { agent: string; scope: string }; env: string };
-type MemorySelection = { project?: string | undefined; verifyEnvironments?: boolean };
+type MemorySelection = { project?: string | undefined };
 type MemoryOperation =
   | { request: MemoryRequest }
   | { access: LayerAccessCommand }
@@ -99,7 +99,7 @@ function resolveManagedMemorySelection(scope: string | undefined, env: string | 
   if (scope !== undefined && scope !== expectedScope) {
     throw new CliError("--scope must match the selected memory environment.");
   }
-  return { env: environment, scope: expectedScope, verifyEnvironments: env !== undefined && env !== "production" };
+  return { env: environment, scope: expectedScope };
 }
 
 function checkAgent(agent: string | undefined): string {
@@ -180,11 +180,11 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
   const [command, action, ...operands] = positionals;
   const { layer, q, org, agent, scope, key, yes, project, env, branch } = values;
   // Validate the whole command locally. Only bind the layer ID once we have its connection.
-  const forLayer = (value: string, build: (id: string) => MemoryOperation, verifyEnvironments = env !== undefined): MemoryCommand =>
-    ({ project, layer: checkLayer(value), build, verifyEnvironments });
-  const forPeople = (build: (id?: string) => MemoryRequest, verifyEnvironments = env !== undefined): MemoryCommand =>
-    layer === undefined ? { project, verifyEnvironments, request: build() }
-      : forLayer(layer, id => ({ request: build(id) }), verifyEnvironments);
+  const forLayer = (value: string, build: (id: string) => MemoryOperation): MemoryCommand =>
+    ({ project, layer: checkLayer(value), build });
+  const forPeople = (build: (id?: string) => MemoryRequest): MemoryCommand =>
+    layer === undefined ? { project, request: build() }
+      : forLayer(layer, id => ({ request: build(id) }));
   const accepts = (flags: readonly string[]) =>
     Object.keys(values).every(flag => ["project", "verbose", ...flags].includes(flag));
 
@@ -260,7 +260,6 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
   }
 
   if (env !== undefined) checkEnvironment(env);
-  const verifyEnvironments = env !== undefined;
   if (command === "documents") {
     const [id, localPath] = operands;
     const { out, summary, revision, "memory-path": memoryPath, "content-type": contentType, "no-wait": noWait = false } = values;
@@ -333,14 +332,14 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     if ((action === "show" || action === "undo") && operand && operands.length === 1 && accepts(round ? ["round"] : ["env"])) {
       const id = checkTidyId(operand);
       if (action === "show") {
-        return { project, verifyEnvironments, request: round
+        return { project, request: round
           ? { method: "GET", path: "/v1/memory/layers", formatResult: json => showTidyRound(json, id) }
           : { method: "GET", path: withQuery(`/v1/memory/tidy/${id}`, { env }), formatResult: showTidy } };
       }
       const path = `/v1/memory/tidy/${round ? `rounds/${id}` : id}/undo`;
       const show = round ? "littledb memory tidy show <round> --round for the layer's latest round"
         : "littledb memory tidy show <tidy> in the same environment";
-      return { project, verifyEnvironments, request: {
+      return { project, request: {
         method: "POST", path: withQuery(path, { env }), formatResult: json => tidyUndoReceipt(json, round === true),
         notice: `Undo counts may be interim. Use ${show} to check progress.`,
       } };
@@ -387,7 +386,7 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     return forPeople(layer => ({
       ...request, body: { user, org, layer, keys: { agent, scope: managed.scope }, env: managed.env },
       ...(agentLookup === undefined ? {} : { agentLookup }),
-    }), managed.verifyEnvironments);
+    }));
   }
   if (action === "forget" && accepts(["org", "agent", "scope", "yes", "env"])) {
     if (agent !== undefined) {
@@ -398,14 +397,14 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
         throw new CliError("Supply a valid person ID and memory organization.");
       }
       return {
-        project, verifyEnvironments: managed.verifyEnvironments, confirmed: yes === true,
+        project, confirmed: yes === true,
         forget: { org: memoryOrg, user, keys: { agent, scope: managed.scope }, env: managed.env },
       };
     }
     if (scope !== undefined) throw new CliError("Supply --agent when using --scope.");
     if (yes !== true) throw new CliError("Add --yes to confirm forgetting this person's memory.");
     if (env !== undefined) {
-      return { project, verifyEnvironments, request: {
+      return { project, request: {
         method: "POST", path: "/v1/memory/people/forget", body: { org: org ?? "default", user, env }, purge: "forget",
       } };
     }
@@ -422,14 +421,6 @@ async function resolveMemoryAgentId(connection: MemoryConnection, slug: string):
     throw new CliError("Could not resolve the managed agent in the selected project.");
   }
   return agent.id;
-}
-
-async function requireMemoryEnvironments(connection: MemoryConnection) {
-  // Older servers may silently ignore env on an existing route.
-  const catalog = await requestApi(connection, "GET", apiUrl(connection.url, environmentsPath));
-  if (catalog === undefined || !Array.isArray(JSON.parse(catalog)?.environments)) {
-    throw new CliError("LittleDB did not return a memory environment catalog.");
-  }
 }
 
 function reportPendingPurge(json: string, purge: keyof typeof purgeMessages, notice: (line: string) => void) {
@@ -481,7 +472,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
     ].join("\n"));
   }
   if ("forget" in parsed) {
-    const { forget, project, verifyEnvironments } = parsed;
+    const { forget, project } = parsed;
     if (!parsed.confirmed) {
       const selectedProject = project ?? (process.env.LITTLEDB_PROJECT || (await memoryApiConnection(undefined).catch(() => undefined))?.project);
       const target = { project: selectedProject ?? "(select a project)", user: forget.user, agent: forget.keys.agent, scope: forget.keys.scope, org: forget.org, env: forget.env };
@@ -489,7 +480,6 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
     }
     const connection = await memoryApiConnection(project);
     if (connection.key.startsWith("ldb_")) throw new CliError("Managed Forget needs an organization management key with manage scope or a signed-in admin session.");
-    if (verifyEnvironments) await requireMemoryEnvironments(connection);
     const agentId = await resolveMemoryAgentId(connection, forget.keys.agent);
     const target = apiUrl(connection.url, "/v1/memory/people/forget");
     const json = await requestApi(connection, "POST", target, JSON.stringify({ ...forget, keys: { ...forget.keys, agent: agentId } }));
@@ -498,7 +488,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
     write(json);
     return reportPendingPurge(json, "forget", notice);
   }
-  const { project, verifyEnvironments } = parsed;
+  const { project } = parsed;
   if ("upload" in parsed) {
     const saved = await uploadDocument(await savedApiConnection(project, { approval: true }), parsed.upload, notice);
     if (saved) write(JSON.stringify(saved));
@@ -511,7 +501,6 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
   if ("attachment" in operation) return write(await changeLayerAttachment(connection, operation.attachment, notice));
   const { request } = operation;
   const target = apiUrl(connection.url, request.path);
-  if (verifyEnvironments) await requireMemoryEnvironments(connection);
   const body = request.agentLookup === undefined ? request.body : {
     ...request.body,
     keys: { agent: await resolveMemoryAgentId(connection, request.agentLookup.slug), scope: request.agentLookup.scope },

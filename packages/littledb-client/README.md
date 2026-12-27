@@ -870,16 +870,13 @@ These commands use the LittleDB control API with project read access. Sign in to
 
 | Command | Result |
 | --- | --- |
-| `littledb agents sub-agents <agent> [--window 1\|7\|30] [--version <id>] [--sort recent\|count]` | Overview with the window summary, named definitions and metrics, workflows, and retained one-offs. The default window is 7 days and the default sort is recent. |
-| `littledb agents sub-agent <agent> <name> [--version <id>]` | A named definition and the tools or flow that call it. |
+| `littledb agents sub-agents <agent> [--window 1\|7\|30] [--sort recent\|count]` | Overview with the window summary, named sub-agents and their metrics, workflows, and retained one-offs. The default window is 7 days and the default sort is recent. |
 | `littledb agents sub-agent-runs <agent> <name>` | Named run history and its effort and model/effort selection counts across versions. |
 | `littledb agents sub-agent-runs <agent> --one-off <specHash>` | Retained runs for one exact spec hash. |
-| `littledb agents sub-agent-sources <agent> <name> --source evals\|proposals\|trials [--version <id>]` | Existing improvement records scoped to the named definition. Standalone evals are reported as unavailable. |
 | `littledb traces sub-agents <traceId>` | Child runs and `childCostUsd` and `childCostComplete` for the trace. The parent's total already includes child costs. |
 | `littledb traces sub-agent <traceId> <runId>` | An occurrence and its retained instructions, prompt, output and output schema, subject to capture policy. |
-| `littledb agents sub-agent-evidence <agent> <name> --version <id> --trace-id <id> --run-id <id> --source offline\|proposal\|trial --source-id <id>` | The pinned occurrence and its scoped evidence payload. For `offline`, use the experiment ID as the source ID. |
 
-The overview, run lists, and source lists accept `--limit <n>` and `--cursor <cursor>`. To fetch the next page, quote the returned `nextCursor` and keep the same filters. A source page can be empty and still have a continuation. A 409 on a continuation means you should reopen the first page.
+The overview and the run lists accept `--limit <n>` and `--cursor <cursor>`. To fetch the next page, quote the returned `nextCursor` and keep the same filters. A 409 on a continuation means you should reopen the first page.
 
 To fetch all one-off pages and keep the first page's summary, named metrics and workflow metrics, run `littledb agents sub-agents <agent> --all --json`. When paging manually, save the first page's metrics and append the continuation's `inline` groups.
 

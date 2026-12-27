@@ -1,5 +1,6 @@
 import type { AgentTrigger } from "@little-stack/littledb/agents/client";
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
+import { helperChat, isTask, taskMessage } from "../agents/assistant/helper-chat.ts";
 import { startedBy } from "./assistant.ts";
 
 /** One thing on the screen in a conversation. `id` is unique in it. */
@@ -7,15 +8,25 @@ export type Entry = { id: string } & (
   | { kind: "away" }
   | { kind: "you"; text: string }
   /** `from` is the watch that made the assistant write. Its title is known when it was set in this conversation. */
-  | { kind: "assistant"; text: string; message: UIMessage; from?: { id: string; at?: string; title?: string } }
-  | { kind: "did"; what: "read" | "remembered" | "changed" | "declined"; text: string }
+  | { kind: "assistant"; text: string; writing: boolean; message: UIMessage; from?: { id: string; at?: string; title?: string } }
+  /** An interface the assistant drew, in the place where it began to. `ui` is its name in this message. */
+  | { kind: "view"; ui: string; title: string; part: UIMessage["parts"][number]; message: UIMessage; writing: boolean }
+  /** An interface that was kept as a page, or a page that the assistant opened. */
+  | { kind: "page"; page: string; title: string; version: number }
+  /** One part of the work, in a conversation of its own. `task` is the assistant's message there. `answer` is missing until it has one. */
+  | { kind: "helper"; chat: string; task: string; name: string; answer?: string; now?: boolean }
+  /** What the assistant asked a helper to do. It stands in the helper's conversation. */
+  | { kind: "task"; text: string }
+  /** `now` while it still does this. */
+  | { kind: "did"; what: "read" | "remembered" | "changed" | "ran"; text: string; now?: boolean }
+  /** A job that the assistant can run again, in every conversation of this person. */
+  | { kind: "workflow"; title: string; text: string }
   | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"] }
-  /** `call` is the question's name in `State.questions`. */
-  | { kind: "ask"; call: string; order: string; note: string }
-  | { kind: "expired"; order: string; note: string }
+  /** The assistant asks before it writes. `call` is the question's name in `State.questions`, for as long as `answer` is `waiting`. */
+  | { kind: "ask"; call: string; order: string; note: string; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
 );
 
-type Tool = { call: string; name: string; state: string; input: Record<string, any>; output: Record<string, any> };
+type Tool = { call: string; name: string; title?: string; state: string; input: Record<string, any>; output: Record<string, any> };
 
 /** What a tool call looks like while it runs and when it is done. A tool that is not here leaves no line. */
 const words: Record<string, [doing: string, done: string]> = {
@@ -23,45 +34,110 @@ const words: Record<string, [doing: string, done: string]> = {
   stock_levels: ["Checking the stock", "Checked the stock"],
   staff_directory: ["Looking people up", "Looked people up"],
   company_calendar: ["Reading the calendar", "Read the calendar"],
+  save_page: ["Saving the page", "Saved the page"],
+  open_page: ["Looking through your pages", "Looked through your pages"],
+  run_ad_hoc_plan: ["Working through a plan", "Worked through a plan"],
 };
 
-/** Turns the messages into what the page draws, the oldest first. `asked` are the questions this page can still answer. */
-export function entriesOf(messages: UIMessage[], { away, asked }: { away?: string; asked: (toolCallId: string) => boolean }) {
+type Known = {
+  away?: string;
+  /** The questions this page can still answer. */
+  asked: (toolCallId: string) => boolean;
+  /** The assistant is answering, so what is unfinished in the last message goes on now. */
+  working?: boolean;
+};
+
+/** Turns the messages into what the page draws, the oldest first. */
+export function entriesOf(messages: UIMessage[], { away, asked, working = false }: Known) {
   const entries: Entry[] = [];
   const titles = new Map<string, string>();
-  let from: { id: string; at?: string; title?: string } | undefined;
+  let from: { id: string; at?: string; title?: string } | undefined, request = "";
   for (const message of messages) {
     if (message.role === "user") {
       // Nobody wrote this one. It is the instruction a watch carries for the assistant.
       const started = startedBy(message);
       from = started && { ...started, title: titles.get(started.id) ?? titles.get(started.id.replace(/\.[^.]*$/u, "")) };
-      if (!from) entries.push({ id: message.id, kind: "you", text: textOf(message) });
+      if (!from) entries.push({ id: message.id, kind: isTask(message) ? "task" : "you", text: request = textOf(message) });
       continue;
     }
     if (message.id === away) entries.push({ id: "away", kind: "away" });
+    const now = working && message === messages.at(-1);
+    const kept = keptIn(message);
     message.parts.forEach((part, index) => {
       const id = `${message.id}-${index}`;
+      const ui = drawnIn(part);
+      if (ui && !kept.has(ui)) {
+        const call = message.parts.slice(0, index).findLast(isToolUIPart);
+        entries.push({ id, kind: "view", ui, title: call && toolOf(call).input.title || request, part, message, writing: now && isWriting(message, ui) });
+      }
       if (part.type === "text" && part.text.trim()) {
-        entries.push({ id, kind: "assistant", text: part.text, message, from });
+        entries.push({ id, kind: "assistant", text: part.text, writing: part.state === "streaming" && now, message, from });
         from = undefined;
       }
-      const entry = isToolUIPart(part) && toolEntry(toolOf(part), asked(part.toolCallId));
-      if (entry && entry.kind === "watch") titles.set(entry.watch, entry.title);
-      const last = entries.at(-1);
-      if (entry && !(entry.kind === "did" && last?.kind === "did" && last.text === entry.text)) entries.push({ id, ...entry });
+      if (!isToolUIPart(part)) return;
+      const tool = toolOf(part);
+      const page = [...kept.values()].find(({ call }) => call === tool.call);
+      if (page) return void entries.push({ id, kind: "page", ...page.shown });
+      const entry = toolEntry(tool, asked(part.toolCallId), now);
+      if (!entry) return;
+      if (entry.kind === "watch") titles.set(entry.watch, entry.title);
+      // The same thing twice in a row is one line. A workflow that the assistant changes after its first run keeps its one card.
+      const before = entries.findLastIndex((each, at) => entry.kind === "workflow"
+        ? each.kind === "workflow" && each.title === entry.title && each.id.startsWith(message.id)
+        : entry.kind === "did" && each.kind === "did" && at === entries.length - 1 && (each.text === entry.text || words[tool.name]?.includes(each.text)));
+      if (before >= 0) entries[before] = { ...entry, id: entries[before]!.id };
+      else entries.push({ id, ...entry });
     });
     from = undefined;
   }
   return entries;
 }
 
-/** What the assistant does right now, for the line under the conversation. */
-export function doingNow(messages: UIMessage[]) {
-  const last = messages.at(-1);
-  const part = last?.role === "assistant" ? last.parts.at(-1) : undefined;
-  if (part?.type === "text") return undefined;
-  const running = part && isToolUIPart(part) && part.state.startsWith("input");
-  return running && words[getToolName(part)]?.[0] || "Thinking";
+/** The name of the interface that begins with this part. little-ui adds such parts to the assistant's messages. */
+function drawnIn(part: UIMessage["parts"][number]) {
+  if (part.type !== "data-little-ui") return;
+  const { type, uiId } = part.data as { type: string; uiId: string };
+  return type === "ui-start" ? uiId : undefined;
+}
+
+/** The assistant writes this interface now, or changes it. The person sees it grow. */
+function isWriting({ parts }: UIMessage, ui: string) {
+  const last = parts.findLast(isToolUIPart);
+  if (!last || last.state !== "input-streaming") return false;
+  const { name, input } = toolOf(last);
+  // The one it writes from the start is the one that came last.
+  return name === "edit_ui" ? input.uiId === ui : name === "show_ui" && parts.map(drawnIn).findLast(Boolean) === ui;
+}
+
+/**
+ * The interfaces of a message that are pages, with the call that saved or opened each one last. A page has its own
+ * place beside the conversation, so the message shows only a card for it.
+ */
+function keptIn({ parts }: UIMessage) {
+  const kept = new Map<string, { call: string; shown: { page: string; title: string; version: number } }>();
+  for (const { call, name, input, output } of parts.filter(isToolUIPart).map(toolOf)) {
+    const ui = name === "save_page" ? input.uiId : output.uiId;
+    const { pageId: page, title, version } = output;
+    if (page && ui) kept.set(ui, { call, shown: { page, title, version } });
+    // It was changed after that, and the page was not.
+    else if (name === "edit_ui") kept.delete(input.uiId);
+  }
+  return kept;
+}
+
+/** True while the assistant works and nothing else on the page shows it: no word comes in, no line says what it does. */
+export function isThinking(entries: Entry[], messages: UIMessage[]) {
+  const last = entries.at(-1);
+  if (last?.kind === "view" && last.writing) return false;
+  if (entries.some(entry => entry.kind === "helper" && entry.now)) return false;
+  if (last?.kind === "did" && last.now || last?.kind === "ask" && last.answer !== "allowed" && last.answer !== "declined") return false;
+  return messages.at(-1)?.role !== "assistant" || messages.at(-1)!.parts.at(-1)?.type !== "text";
+}
+
+/** What the assistant called this helper when it asked it something. */
+export function helperName(messages: UIMessage[], chat: string): string | undefined {
+  const calls = messages.flatMap(({ parts }) => parts.filter(isToolUIPart).map(toolOf)).filter(({ name }) => name === "ask_helper");
+  return calls.findLast(({ call, input }) => helperChat(call, input.helper) === chat)?.input.name;
 }
 
 export function textOf({ parts }: UIMessage) {
@@ -69,26 +145,48 @@ export function textOf({ parts }: UIMessage) {
 }
 
 function toolOf(part: Extract<UIMessage["parts"][number], { toolCallId: string }>): Tool {
-  const { state, input, output } = part as { state: string; input?: Tool["input"]; output?: Tool["output"] };
-  return { call: part.toolCallId, name: getToolName(part), state, input: input ?? {}, output: output ?? {} };
+  const { state, title, input, output } = part as { state: string; title?: string; input?: Tool["input"]; output?: Tool["output"] };
+  return { call: part.toolCallId, name: getToolName(part), title, state, input: input ?? {}, output: output ?? {} };
 }
 
 type Drawn = Entry extends infer Each ? Each extends Entry ? Omit<Each, "id"> : never : never;
 
-function toolEntry({ call, name, state, input, output }: Tool, open: boolean): Drawn | undefined {
+function toolEntry({ call, name, title, state, input, output }: Tool, open: boolean, now: boolean): Drawn | undefined {
   const done = state === "output-available" && !output.error;
   if (name === "add_order_note") {
     const { order, note } = input as { order: string; note: string };
     if (state === "input-streaming") return;
-    if (!done) return open ? { kind: "ask", call, order, note } : { kind: "expired", order, note };
-    return output.saved ? { kind: "did", what: "changed", text: `Added the note to ${order}` } : { kind: "did", what: "declined", text: "Left it as it was" };
+    const unfinished = open ? "waiting" : now && state === "input-available" ? "saving" : "none";
+    return { kind: "ask", call, order, note, answer: !done ? unfinished : output.saved ? "allowed" : "declined" };
   }
-  if (!done) return;
+  if (name === "ask_helper") {
+    const { name: called, helper } = input as { name?: string; helper?: string };
+    // A call without a conversation is one that a helper made, and it got none.
+    if (state === "input-streaming" || !called || state === "output-available" && !output.helper) return;
+    return { kind: "helper", chat: helperChat(call, helper), task: taskMessage(call), name: called, ...done && { answer: output.answer }, ...now && !state.startsWith("output") && { now } };
+  }
+  if (name === "define_workflow") {
+    if (!done) return now ? { kind: "did", what: "ran", text: "Making a workflow", now } : undefined;
+    return output.status === "defined" ? { kind: "workflow", title: jobName(input.id), text: input.description } : undefined;
+  }
+  // A workflow that the assistant made is a tool with a name of its own. Its title is the workflow's id.
+  if (title && title.replaceAll(".", "_") === name && !words[name] || output.runId?.startsWith(`run_${name}`)) {
+    const job = jobName(title ?? name);
+    if (!done) return now ? { kind: "did", what: "ran", text: `Running ${job}`, now } : undefined;
+    return output.status === "completed" ? { kind: "did", what: "ran", text: `Ran ${job}` } : undefined;
+  }
+  if (!done) return now && state.startsWith("input") && words[name] ? { kind: "did", what: "read", text: words[name][0], now } : undefined;
   if (name === "set_trigger") return output.status === "armed" ? { kind: "watch", watch: input.id, title: input.description ?? input.id, when: input.when } : undefined;
   if (name === "remove_trigger") return { kind: "did", what: "changed", text: "Stopped watching" };
   const saved = remembered(input);
   if (saved) return { kind: "did", what: "remembered", text: `Remembered: ${saved}` };
   return words[name] && { kind: "did", what: "read", text: words[name][1] };
+}
+
+/** `monday_briefing` is "Monday briefing" on the page. */
+function jobName(id: string) {
+  const name = id.replace(/[._]+/gu, " ");
+  return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 /** The assistant's memory is a folder of notes, each with one line that says what is in it. */

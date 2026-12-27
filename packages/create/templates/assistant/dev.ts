@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { startAgentServer, type AgentServer } from "@little-stack/harness/server";
 import { eq } from "drizzle-orm";
 import { agentFolder, localAssistant } from "./agents/assistant/local.ts";
+import { signAppToken } from "./lib/app-token.ts";
 import { db } from "./lib/db.ts";
 import { connection } from "./lib/littledb.ts";
 import { assistantFolder, pageAnswer, saveTriggerAnswer } from "./lib/local.ts";
@@ -35,11 +36,12 @@ if (!connection()) {
     loadHarness: () => localAssistant({
       dataDir: assistantFolder,
       // For real answers, install a provider such as @ai-sdk/anthropic and put its model here.
-      model: standInModel(),
+      model: standInModel({ slow: true }),
       teamNotes: person => {
         const row = db().select({ team: user.team }).from(user).where(eq(user.id, person)).get();
         return row && notesOf(row.team);
       },
+      helpers: person => ({ url: `${process.env.APP_URL}/api/agent`, token: signAppToken(person) }),
       askPage: pageAnswer,
       onAnswer: saveTriggerAnswer,
     }),

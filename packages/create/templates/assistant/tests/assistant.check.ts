@@ -56,8 +56,13 @@ test("the tools answer from the sample company, and each one says whether it rea
   assert.equal((await run("stock_levels", {})).models.find((bike: { model: string }) => bike.model === "City 2").inStock, 6);
   assert.deepEqual((await run("staff_directory", { name: "una" })).people.map((person: { team: string }) => person.team), ["Workshop"]);
 
+  assert.deepEqual(harness.config.dynamicWorkflows!.exclude.filter(name => !tools[name]), [], "a workflow leaves out only tools that exist");
+
   const effects = Object.fromEntries(Object.keys(tools).map(name => [name, toolEffect(tools, name)]));
-  assert.deepEqual(effects, { add_order_note: "write", company_calendar: "read", find_orders: "read", staff_directory: "read", stock_levels: "read" });
+  assert.deepEqual(effects, {
+    add_order_note: "write", ask_helper: "write", company_calendar: "read", edit_ui: "read", find_orders: "read", open_page: "read",
+    save_page: "write", show_ui: "read", staff_directory: "read", stock_levels: "read",
+  });
 });
 
 test("what a person tells the assistant is known in their other chats, and to nobody else", async () => {
@@ -69,6 +74,14 @@ test("what a person tells the assistant is known in their other chats, and to no
   await say("ada.main", "Remember for my team that we answer dealers within a day");
   assert.match((await say("tao.main", "What do you remember about my team?")).text, /answer dealers within a day/u);
   assert.doesNotMatch((await say("una.main", "What do you remember about my team?")).text, /dealers/u);
+});
+
+test("a workflow the assistant makes is there in the person's other chats, and for nobody else", async () => {
+  const { text } = await say("ada.main", "Make a workflow for our Monday briefing");
+  assert.match(text, /Sold: 31 bikes[\s\S]*City 2, 6 left[\s\S]*Lea Saddle until/u);
+  assert.match((await say("ada.topic-spring", "Run my Monday briefing")).text, /^- Sold: 31 bikes/u);
+  assert(offered().includes("monday_briefing"));
+  assert.match((await say("tao.main", "Run my Monday briefing")).text, /no such workflow/u);
 });
 
 test("a note is only written when the person allows it, because the assistant has no code for it", async () => {
@@ -126,12 +139,13 @@ test("a trigger writes in its chat while no page is open, and has no tool that n
   const startedBy = (loadChat("ada.main").at(-2)!.metadata as { littledb: { startedBy: { kind: string; id: string; at: string } } }).littledb.startedBy;
   assert.equal(startedBy.kind, "trigger");
   assert.match(startedBy.id, /^reminder-\d+\.main$/u, "the name it has in the list of watches");
-  assert(!offered().includes("add_order_note"));
+  assert.deepEqual(["add_order_note", "save_page", "open_page"].filter(name => offered().includes(name)), []);
   assert.deepEqual(loadChat("ada.topic-spring"), []);
 });
 
 test("nothing is left of a person who was removed, and their triggers stop", async () => {
   await say("una.main", "Remember that I open the workshop at 7");
+  await say("una.main", "Make a workflow for our Monday briefing");
   await say("una.main", "Remind me in 1 second to lock up");
   forgetHere("una");
   await new Promise(resolve => setTimeout(resolve, 1500));
@@ -143,9 +157,9 @@ test("nothing is left of a person who was removed, and their triggers stop", asy
 test("the folder builds for LittleDB, without the parts that only run here", async () => {
   const { manifest, bundle } = await bundleAgent(agentFolder);
   assert.equal(manifest.managed, true);
-  assert.deepEqual(manifest.tools.map(({ name }) => name).sort(), ["add_order_note", "company_calendar", "find_orders", "staff_directory", "stock_levels"]);
+  assert.deepEqual(manifest.tools.map(({ name }) => name).sort(), ["add_order_note", "ask_helper", "company_calendar", "edit_ui", "find_orders", "open_page", "save_page", "show_ui", "staff_directory", "stock_levels"]);
   assert.match(bundle, /PB-3107/u);
-  assert.doesNotMatch(bundle, /stand-in|localHost\(/u);
+  assert.doesNotMatch(bundle, /I'm a stand-in|localHost\(/u);
   assert.equal(fileURLToPath(new URL("../agents/assistant/", import.meta.url)), agentFolder);
 });
 

@@ -1171,7 +1171,11 @@ function aiLoopFromAiSdkModule(aiSdkModule: AiSdkModuleLike | undefined): AiLoop
 
   return {
     async generate(options): Promise<AiLoopResult> {
-      const outputSpec = aiSdkOutputSpec(aiSdkModule, outputSpecForAiSdkStep(options.step));
+      const output = outputSpecForAiSdkStep(options.step);
+      // The AI SDK asks OpenAI for strict outputs, and OpenAI refuses a schema that its strict mode can't hold.
+      // Such a schema goes without strict: the workflow checks the output against it anyway.
+      const schema = closedSchema(output.schema);
+      const strict = isOpenaiStrictSchema(schema);
       const effort = isRecord(options.step) && options.step.uses === "ai.generate" && isRecord(options.step.with)
         ? options.step.with.effort as HarnessReasoning | undefined
         : undefined;
@@ -1186,17 +1190,18 @@ function aiLoopFromAiSdkModule(aiSdkModule: AiSdkModuleLike | undefined): AiLoop
         messages: toAiSdkMessages(options),
         tools: modelFacingTools(options.tools, aiSdkModule.jsonSchema),
         abortSignal: options.signal,
-        output: outputSpec,
+        output: aiSdkOutputSpec(aiSdkModule, strict ? { ...output, schema } : output),
+        providerOptions: output.schema === undefined || strict ? undefined : { openai: { strictJsonSchema: false } },
       });
       const rawResult = await callAiSdkGenerate(aiSdkModule, request);
       const result = isRecord(rawResult) ? rawResult : {};
       const text = safeRead(result, "text");
       const reasoning = safeRead(result, "reasoningText");
-      const output = outputFromAiSdkResult(result);
+      const generated = outputFromAiSdkResult(result);
       const toolCalls = toolCallsFromAiSdkRaw(result);
       const usage = normalizeAiSdkUsage(result);
       return {
-        ...(output === undefined ? {} : { output }),
+        ...(generated === undefined ? {} : { output: generated }),
         ...(typeof text === "string" ? { text } : {}),
         ...(typeof reasoning === "string" && reasoning.length > 0 ? { reasoning } : {}),
         ...(toolCalls === undefined ? {} : { toolCalls }),
@@ -1297,6 +1302,41 @@ function aiSdkOutputSpec(aiSdkModule: AiSdkModuleLike, output: JsonObject): unkn
     name: output.name,
     description: output.description,
   }));
+}
+
+const OPENAI_STRICT_KEYS = new Set([
+  "additionalProperties", "anyOf", "const", "description", "enum", "items", "properties", "required", "title", "type",
+]);
+
+/**
+ * An object that lists its properties and says nothing about others gets no others from a model. What a closed
+ * schema allows, the open one allows too.
+ */
+function closedSchema(schema: unknown): unknown {
+  if (!isRecord(schema)) return schema;
+  const closed: Record<string, unknown> = { ...schema };
+  if (isRecord(schema.properties)) {
+    closed.properties = Object.fromEntries(Object.entries(schema.properties).map(([name, each]) => [name, closedSchema(each)]));
+    closed.additionalProperties ??= false;
+  }
+  if (schema.items !== undefined) closed.items = closedSchema(schema.items);
+  if (Array.isArray(schema.anyOf)) closed.anyOf = schema.anyOf.map(closedSchema);
+  return closed;
+}
+
+/** OpenAI's strict mode wants every object closed and every property required, and knows few keywords. */
+function isOpenaiStrictSchema(schema: unknown): boolean {
+  if (!isRecord(schema) || Object.keys(schema).some((key) => !OPENAI_STRICT_KEYS.has(key))) return false;
+  const properties = isRecord(schema.properties) ? schema.properties : {};
+  if (schema.type === "object" || schema.properties !== undefined) {
+    const required = Array.isArray(schema.required) ? schema.required : [];
+    if (schema.additionalProperties !== false || Object.keys(properties).some((name) => !required.includes(name))) return false;
+  }
+  return [
+    ...Object.values(properties),
+    ...(schema.items === undefined ? [] : [schema.items]),
+    ...(Array.isArray(schema.anyOf) ? schema.anyOf : []),
+  ].every(isOpenaiStrictSchema);
 }
 
 function requiredAiSdkOutputHelper(

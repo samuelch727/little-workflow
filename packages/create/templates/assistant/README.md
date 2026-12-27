@@ -9,23 +9,29 @@ Use Node 22.18 or later.
 ```sh
 npm create @little-stack@alpha my-assistant -- --template assistant --install
 cd my-assistant
-npm test
-npm run dev
+npm start
 ```
+
+The first `npm start` connects the app to LittleDB. You approve the sign-in in your browser. The terminal then makes a project, deploys the assistant there and gives it a memory, which takes about two minutes. After that `npm start` only starts the app. You need no model key: LittleDB credits, or a model provider you add in LittleDB, pay for the answers.
 
 Open http://127.0.0.1:3000 and make the first account. It is the admin. On the People page, invite a second person and open the link in another browser to see the app as a member.
 
-You need no keys and no other account. A stand-in model with a small script plays the assistant, so say one of these:
+To look at it without LittleDB, use `npm run dev`. That needs no account at all, because a stand-in model with a small script plays the assistant. Say one of these:
 
 - How did we sell this week?
 - Remind me in 1 minute to call Velo Parts
 - Tell me when any bike drops below 5
 - Remember for my team that we answer dealers within a day
 - Add a note to order PB-3107: please deliver on 27 December
+- Show me our sales as a chart
+- Make me a page that shows what to order
+- Get me ready for Monday's meeting
+- Make a workflow for our Monday briefing
+- Run my Monday briefing
 
 `npm run practice` plays 26 made-up chats with the same stand-in. More about them under [Connect LittleDB](#connect-littledb).
 
-Everything the app keeps is in the `data` folder: the accounts, the chats, the assistant's memory and its triggers. Delete the folder to start again.
+Everything the app keeps is in the `data` folder. That is the accounts, and with the stand-in also the chats, the assistant's memory and its triggers. Delete the folder to start again.
 
 Email is off. Invitations and password links are printed in the terminal until you call your mail provider in `lib/mail.ts`.
 
@@ -41,11 +47,17 @@ Email is off. Invitations and password links are printed in the terminal until y
 | `drizzle/` | Each change to the tables, written by `npm run db:generate` |
 | `world/` | What only the sample needs: the stand-in model, company memory and the calendar |
 
-`npm run dev` starts two programs, the app and the assistant beside it. The assistant's triggers go on when no page is open.
+Without LittleDB, `npm run dev` starts two programs, the app and the assistant beside it. The assistant's triggers go on when no page is open. Once LittleDB runs the assistant, only the app runs here.
 
-**Conversations.** Each person has one main conversation that goes on for good, and topics beside it. A blue dot means that the assistant wrote something the person has not read, for example after a reminder.
+**Conversations.** Each person has one main conversation that goes on for good, and topics beside it. The plus sign starts a topic. A person can name it there, or later with a click on its name. A topic without a name is called by its first message. A blue dot means that the assistant wrote something the person has not read, for example after a reminder.
 
 **Watching** shows what the assistant looks after for this person. They can pause or remove each watch, and ask the assistant to change one. The app tells the assistant the browser's time zone, so "at 9" means 9 where the person is.
+
+**Pages.** The assistant can answer with a live view: a chart, a table, or something to try, such as how many weeks of stock to cover. "Save as a page" under it keeps it, and the assistant does the same when asked for a page. A page opens beside the conversation, reads its data again each time, and keeps every version. At first only its maker can open it. They share it with their team or with everyone, and each person who opens it sees only the data they may see. More under [Pages](#pages).
+
+**Helpers.** The assistant shares out a larger job. Each helper is another copy of it that does one part, and they work at the same time. A list in the conversation shows what each one does. Click one to open its conversation beside yours, read along, and tell it something else while it works. The assistant goes on with what you told it. A helper has no helpers of its own. The tool is `agents/assistant/helpers.ts`.
+
+**Workflows.** Ask the assistant to make a workflow of a job you repeat. It writes down what goes in, what comes out and which tools the job uses, runs it once, and shows a card with a Run button. The workflow is there in all of that person's conversations, and a watch can run it at set times. LittleDB plans the steps once in each conversation, so the first run there takes longer, about 40 seconds. `agents/assistant/made-workflows.ts` lists the tools a workflow can't use, such as those that need an answer on the page. It runs on [Little Workflow](https://little-stack.dev).
 
 **Memory** has three parts. Each person has their own, each team has one, and one is for the whole company. The assistant saves by itself, and nobody has to approve a note. The Memory page shows the notes and can take one out. To add or change one, tell the assistant. On your computer the company's part is the folder `world/company`, which only you change.
 
@@ -69,9 +81,26 @@ An admin can let a team read another team's notes, on the Teams tab. LittleDB ke
 3. Replace the sample tools. There are three ways to add one:
    - A file in `agents/assistant/tools/`. It runs inside the assistant, like `find_orders.ts`. Mark it with `withEffect` as a read or a write. A check can use only reads.
    - A tool that runs in this app, next to your database, like `company_calendar`. Its contract is in `agents/assistant/calendar.ts` and its answer in `app/api/tools/route.ts`. Each call proves which person it is for.
-   - An MCP server. `agents/assistant/agent.ts` has an example, switched off.
+   - An MCP server, in `agents/assistant/agent.ts`. The assistant uses MCP servers once LittleDB runs it, and not on your computer. With an address of its own, it has this app's server, `app/api/mcp/route.ts`, which shows each person what they saved here. The app signs a key for each person itself, so LittleDB holds no secret of yours for it. Two more are there, switched off: Exa's public web search, and a server that needs your company's own account.
 4. Write what your team does often as a skill, a folder with a `SKILL.md` in `agents/assistant/skills/`.
 5. Add tables of your own in `lib/schema.ts`, then run `npm run db:generate`. It writes the change to `drizzle/`, and the app makes it when it starts.
+
+### Pages
+
+The assistant writes each view as a small program of components, with little-ui. The program runs in a sandbox in the browser, with no network and no way into your app, except to ask for the data you list.
+
+1. `agents/assistant/interfaces.ts` lists the components and the data. The assistant and the app both read it.
+2. The assistant calls `show_ui` with a program. The view appears in the chat while the assistant still writes it. If the program has a mistake, the assistant is told and corrects it.
+3. The view asks `app/api/ui/route.ts` for its data, as the person who looks. The answers are in `lib/sources.ts`.
+4. A saved page goes into the tables `page` and `page_version`. `lib/pages.ts` decides who can open, change and share it.
+
+**Show your own data.** Describe it in `sources` in `interfaces.ts`, answer it in `lib/sources.ts`, and deploy the assistant. The assistant wrote the question and nobody checked it, so check it there, answer only what this person may see, and change nothing.
+
+**Add a component.** It has two halves. Describe it with `defineComponentSpec` from `@little-ui/catalog`, and add that to the `catalog` in `interfaces.ts` with `defineCatalog`. The assistant reads the description, so say when to use it. Then write the React component with `defineComponent` from `@little-ui/react`, and add it to the `catalog` in `lib/interfaces.ts` with `defineReactCatalog`. Its props come from a model, so don't put them into HTML.
+
+**Change how views look.** The colors of the charts are `--chart-1` to `--chart-5` in `app/globals.css`. What a good view has, and in which order, is in the skill `show-and-keep`.
+
+A view only reads. For something that changes data, let the assistant ask first, as the order note does.
 
 The app's data is in one SQLite file, through [Drizzle](https://orm.drizzle.team). `npx drizzle-kit studio` shows what is in it. Drizzle is pinned to a release candidate, because its stable version can't open the SQLite that comes with Node.js.
 
@@ -79,7 +108,7 @@ For real answers on your computer, install a model provider such as `@ai-sdk/ant
 
 ## Connect LittleDB
 
-LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. Use a new project for this, with only the sample company in it.
+LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. `npm start` does steps 1 to 3 the first time, in a new project with the name of your folder. Set `LITTLEDB_PROJECT` for another name. If something stops it halfway, `npm run connect` goes on from there. These are the same steps by hand.
 
 **1. Deploy the assistant.** Approve the sign-in in your browser. The first message makes LittleDB start to track the assistant, so say anything, then send an empty line to stop.
 
@@ -110,7 +139,7 @@ npx littledb url assistant
 npx littledb user-secret assistant
 ```
 
-Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page and the thumbs under an answer need a key. An owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's notes, so keep it on your server. Then start `npm run dev` again.
+Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page and the thumbs under an answer need a key. An owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's notes, so keep it on your server. `npm run connect` asks for it too. Then start the app again.
 
 **4. Add the checks.** They are 35 questions with known answers, three evals and two guardrails. Set `LITTLEDB_API_KEY` in your terminal to a second key that can **read and write** the project, and keep that key out of `.env.local`.
 
@@ -136,11 +165,19 @@ You don't have to fix it. LittleDB reads the thumbs and the comments, opens an i
 
 ### With an address of its own
 
-The calendar tool needs the app at an address LittleDB can reach. Give the assistant that address and a secret that both sides know:
+The calendar tool and the app's own MCP server need the app at an address LittleDB can reach. Give the assistant that address and a secret that both sides know:
 
 ```sh
 npx littledb secrets set assistant APP_URL
 npx littledb secrets set assistant APP_TOOL_SECRET
+```
+
+LittleDB connects only to the MCP servers it saw at the deploy, so deploy once more with the address, and again whenever it changes. The last command lets a trigger's turn use the app's server too:
+
+```sh
+APP_URL=https://<your app> npx littledb deploy agents/assistant --branch dev
+npx littledb promote assistant dev
+npx littledb settings set assistant --params-refresh-url https://<your app>/api/agent-params
 ```
 
 The app can email people what the assistant wrote to them after a reminder or a watch. Send real mail in `lib/mail.ts`, then give LittleDB the address to call when that happens:
@@ -149,7 +186,7 @@ The app can email people what the assistant wrote to them after a reminder or a 
 npx littledb settings set assistant --turn-callback-url https://<your app>/api/assistant-acted
 ```
 
-On a server, also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`, and keep that folder between releases. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.
+On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`, and keep that folder between releases. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.
 
 ## What you should see
 

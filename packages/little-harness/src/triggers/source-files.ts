@@ -77,7 +77,8 @@ async function readOnDarwin(directory: string, parts: readonly string[], path: s
   }
   const expected = await lstat(target, { bigint: true });
   if (!expected.isFile() || expected.nlink !== 1n) throw new TriggerFileError("Check sources must be regular files with one link.");
-  const file = await open(target, confinedFlags | DARWIN_O_NOFOLLOW_ANY);
+  // macOS refuses the two together. This one also covers what O_NOFOLLOW does.
+  const file = await open(target, (confinedFlags & ~constants.O_NOFOLLOW) | DARWIN_O_NOFOLLOW_ANY);
   try {
     const actual = await file.stat({ bigint: true });
     async function verify() {

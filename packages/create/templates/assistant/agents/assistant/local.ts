@@ -1,10 +1,16 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createHarness, loadHarness, localDir, localHost, projectDir, type HarnessEventHandler, type HarnessMemoryBackend,
 } from "@little-stack/harness";
+import { virtualWorld, type World } from "@little-stack/workflow";
 import { wrapLanguageModel, type LanguageModelMiddleware, type ToolExecutionOptions, type ToolSet } from "ai";
+import { ReadWriteFs } from "just-bash";
 import { calendarTool } from "./calendar.ts";
-import { clockOf, instructions } from "./instructions.ts";
+import { helperTool, type HelperAccess } from "./helpers.ts";
+import { clockOf, helperInstructions, instructions } from "./instructions.ts";
+import { workflows } from "./made-workflows.ts";
 
 export const agentFolder = fileURLToPath(new URL(".", import.meta.url));
 
@@ -17,6 +23,8 @@ type Options = {
   model: Parameters<typeof wrapLanguageModel>[0]["model"];
   /** The name of the notes this person's team reads. */
   teamNotes: (person: string) => string | undefined;
+  /** Lets the assistant begin conversations with helpers for this person. Without it, the assistant does everything itself. */
+  helpers?: (person: string) => HelperAccess;
   /** Waits for the open page to answer a tool that has no code, such as `add_order_note`. */
   askPage: (toolCallId: string, signal?: AbortSignal) => Promise<unknown>;
   /** Called when a trigger made the assistant write while nobody was asking. */
@@ -32,11 +40,18 @@ export function personIn(session: string) {
  * The assistant on your computer, with no LittleDB and no keys. It has the same tools, skills and
  * instructions as `agent.ts`. Its memory is three folders of files instead of LittleDB's three layers.
  */
-export async function localAssistant({ dataDir, model, teamNotes, askPage, onAnswer }: Options) {
+export async function localAssistant({ dataDir, model, teamNotes, helpers, askPage, onAnswer }: Options) {
   const agent = await loadHarness(agentFolder);
   const found: ToolSet = agent.config.tools;
   const forThePage = Object.keys(found).filter(name => !found[name]!.execute);
-  const tools: ToolSet = { ...found, company_calendar: calendarTool(call => personIn(call.sessionId)) };
+  const tools: ToolSet = {
+    ...found,
+    company_calendar: calendarTool(call => personIn(call.sessionId)),
+    ask_helper: helperTool(({ session }) => {
+      const person = personIn(session.id);
+      return person ? helpers?.(person) : undefined;
+    }),
+  };
   for (const name of forThePage) {
     tools[name] = { ...found[name], execute: (_input: unknown, { toolCallId, abortSignal }: ToolExecutionOptions<unknown>) => askPage(toolCallId, abortSignal) } as ToolSet[string];
   }
@@ -50,16 +65,32 @@ export async function localAssistant({ dataDir, model, teamNotes, askPage, onAns
     tools,
     skills: agent.config.skills,
     triggers: true,
+    dynamicWorkflows: workflows(run => runsIn(join(dataDir, personal(run.sessionId) ?? "nobody", "workflow-runs"))),
     memory: [
       { harnessDir: "/persistent/memory/personal", description: "What this person told you about themselves and how they like to work.", backend: files("memory", personal) },
       { harnessDir: "/persistent/memory/team", description: "What this person's team shares.", backend: files("memory", team) },
       { harnessDir: "/persistent/memory/company", description: "What everyone at Pebble Bikes shares.", sourceDir: projectDir("world/company"), commit: "read-only" },
     ],
-    // The checks the assistant writes for its triggers.
-    persistentDirs: [{ harnessDir: "/persistent/checks", commit: "after-turn", ...files("checks", personal) }],
+    persistentDirs: [
+      // The checks the assistant writes for its triggers.
+      { harnessDir: "/persistent/checks", commit: "after-turn", ...files("checks", personal) },
+      // The workflows it makes.
+      { harnessDir: "/persistent/dynamic-plans", commit: "after-turn", ...files("workflows", personal) },
+    ],
     trace: { content: { previewBytes: 1_000_000 } },
     onEvent: triggerAnswers(onAnswer),
   });
+}
+
+const runs = new Map<string, World>();
+/** Keeps workflow runs as plain files. `localWorld` keeps them in SQLite and needs a native build for it, which this app does without. */
+function runsIn(folder: string) {
+  const known = runs.get(folder);
+  if (known) return known;
+  mkdirSync(folder, { recursive: true });
+  const world = virtualWorld({ fs: new ReadWriteFs({ root: folder }) });
+  runs.set(folder, world);
+  return world;
 }
 
 /** A name of its own for each person and team, safe to use as a folder. */
@@ -79,14 +110,15 @@ function files(name: string, folder: (session: string) => string | undefined): H
   };
 }
 
-/** Nobody has a page open when a trigger starts a turn, so the tools a page answers are left out, as on LittleDB. */
+/** Nobody has a page open when a trigger or the assistant starts a turn, so the tools a page answers are left out, as on LittleDB. */
 function withoutPage(names: string[]): LanguageModelMiddleware {
   return {
     specificationVersion: "v3",
     transformParams: async ({ params }) => {
       const asked = params.prompt.findLast(({ role }) => role === "user")?.content.at(-1);
       const byTrigger = typeof asked === "object" && asked.type === "text" && /\n```json\n\{[\s\S]*"trigger":[\s\S]*\}\n```$/u.test(asked.text);
-      return byTrigger ? { ...params, tools: params.tools?.filter(({ name }) => !names.includes(name)) } : params;
+      const byAssistant = typeof asked === "object" && asked.type === "text" && asked.text.startsWith(helperInstructions);
+      return byTrigger || byAssistant ? { ...params, tools: params.tools?.filter(({ name }) => !names.includes(name)) } : params;
     },
   };
 }

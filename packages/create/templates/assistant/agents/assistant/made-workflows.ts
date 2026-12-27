@@ -1,0 +1,12 @@
+import { dynamicWorkflows, type DynamicWorkflowWorld } from "@little-stack/workflow";
+
+/**
+ * Lets the assistant turn a job it will do again into a workflow: `define_workflow` keeps it for this person, and in
+ * every later conversation it is a tool. The steps are planned once, on the first run. `world` says where runs are kept.
+ *
+ * A workflow runs without the page and the person, so it can't use what needs one of them.
+ */
+export const workflows = (world?: DynamicWorkflowWorld) => dynamicWorkflows({
+  exclude: ["add_order_note", "ask_helper", "show_ui", "edit_ui", "save_page", "open_page"],
+  ...world && { world },
+});

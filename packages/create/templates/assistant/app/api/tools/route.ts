@@ -1,7 +1,7 @@
 import { remoteToolHandler, serveRemoteTools } from "@little-stack/harness/remote-tools";
 import { calendarContract, readPerson } from "../../../agents/assistant/calendar.ts";
 import { activePerson } from "../../../lib/people.ts";
-import calendar from "../../../world/calendar.json" with { type: "json" };
+import { eventsFor } from "../../../lib/sources.ts";
 
 /** Tools that run here, next to your database. The assistant calls this address, never the browser. */
 export const POST = serveRemoteTools({
@@ -10,9 +10,5 @@ export const POST = serveRemoteTools({
     const id = secret && await readPerson(secret, request.headers.get("x-person"));
     return id ? activePerson(id) : undefined;
   },
-  tools: [remoteToolHandler(calendarContract, ({ from, through }, { principal }) => ({
-    today: calendar.today,
-    events: calendar.events.filter(({ date, who }) =>
-      (who === "everyone" || who === principal.team) && (!from || date >= from) && (!through || date <= through)),
-  }))],
+  tools: [remoteToolHandler(calendarContract, (dates, { principal }) => eventsFor(principal.team as string, dates))],
 });

@@ -9,3 +9,7 @@ export const firstTeam = "Office";
 export function memoryRoles(role: Role) {
   return role === "admin" ? ["executive"] : ["staff"];
 }
+
+/** Who can open a page besides the person who made it. Only that person can change it. */
+export const sharings = ["me", "team", "all"] as const;
+export type Sharing = (typeof sharings)[number];

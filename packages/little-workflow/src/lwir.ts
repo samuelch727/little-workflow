@@ -261,7 +261,7 @@ function nonStringPropertyNameType(keySchema: unknown): string | undefined {
   }
   return undefined;
 }
-const SUPPORTED_JSON_SCHEMA_KEYS = new Set([
+export const SUPPORTED_JSON_SCHEMA_KEYS: ReadonlySet<string> = new Set([
   "additionalProperties",
   "anyOf",
   "const",

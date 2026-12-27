@@ -26,8 +26,12 @@ export function mcpEndpoint(url: string, server: string): URL {
   return endpoint;
 }
 
-/** Checks static sign-in configuration without loading the MCP SDK or a transport. */
-export function validateMcpAuthConfig(config: HarnessMcpConfig | undefined, configuredToolNames: readonly string[] = []): void {
+/**
+ * Checks static sign-in configuration without loading the MCP SDK or a transport. createHarness checks the shape
+ * only: LittleDB supplies the resolver for a deployed agent, so it is needed first when a turn connects.
+ */
+export function validateMcpAuthConfig(config: HarnessMcpConfig | undefined, configuredToolNames: readonly string[] = [],
+  { requireResolver = true }: { readonly requireResolver?: boolean } = {}): void {
   if (config === undefined) return;
   const occupied = new Set(configuredToolNames);
   for (const name of [config.gateway?.listToolName, config.gateway?.callToolName]) {
@@ -74,8 +78,8 @@ export function validateMcpAuthConfig(config: HarnessMcpConfig | undefined, conf
       }
       continue;
     }
-    if (typeof config.auth !== "function") {
-      throw new HarnessInputError(`MCP server ${server.id} declares auth. Pass an mcp.auth resolver to createHarness.`, details);
+    if (requireResolver && typeof config.auth !== "function") {
+      throw new HarnessInputError(`MCP server ${server.id} declares auth. Pass an mcp.auth resolver to createHarness, or deploy the agent to LittleDB, which signs it in.`, details);
     }
     if ("agent" in auth) {
       const agent = auth.agent;

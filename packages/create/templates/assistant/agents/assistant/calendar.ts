@@ -2,14 +2,16 @@ import { withEffect } from "@little-stack/harness";
 import { remoteTool, remoteTools, type RemoteToolClientCall } from "@little-stack/harness/remote-tools";
 import { z } from "zod";
 
+export const dates = z.object({
+  from: z.iso.date().optional().describe("First day, such as 2026-12-14"),
+  through: z.iso.date().optional().describe("Last day, included"),
+});
+
 /** What the assistant can ask the app. The app answers in `app/api/tools/route.ts`. */
 export const calendarContract = remoteTool({
   name: "company_calendar",
   description: "Dates at Pebble Bikes: the company's and the person's own team's.",
-  inputSchema: z.object({
-    from: z.iso.date().optional().describe("First day, such as 2026-12-14"),
-    through: z.iso.date().optional().describe("Last day, included"),
-  }),
+  inputSchema: dates,
   outputSchema: z.object({
     today: z.string(),
     events: z.array(z.object({ date: z.string(), title: z.string(), who: z.string() })),

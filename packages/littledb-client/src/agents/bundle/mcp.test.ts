@@ -47,6 +47,24 @@ it("inspects MCP configuration in an agent folder without resolving auth or usin
   }
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
+it("bundles a shared key without a resolver, as a managed agent declares it", async () => {
+  const directory = await mkdtemp(join(process.cwd(), ".fixture-mcp-shared-key-"));
+  try {
+    await writeFile(join(directory, "agent.ts"), `
+      import { createHarness, virtualHost } from "@little-stack/harness";
+      export default createHarness({
+        host: virtualHost(),
+        mcp: { servers: [{ id: "courier", description: "Courier tools", transport: { type: "http", url: "https://courier.example.test/mcp" }, auth: { agent: { bearer: "FIXTURE_COURIER_TOKEN" } } }] },
+      });
+    `);
+    const { manifest } = await bundleAgent(directory);
+    expect(manifest.mcp).toEqual([{ id: "courier", description: "Courier tools", transport: "http", url: "https://courier.example.test/mcp",
+      auth: { mode: "agent", header: "authorization", scheme: "bearer", secret: "FIXTURE_COURIER_TOKEN" } }]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
 it("reads old manifests and refuses unknown modes and URL userinfo without echoing them", () => {
   expect(parseManifestMcp(undefined)).toEqual([]);
   const base = { id: "tasks", description: "Task tools", transport: "http", url: "https://tasks.example.test/mcp" };

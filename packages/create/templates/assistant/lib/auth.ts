@@ -26,7 +26,7 @@ export const openAuthPaths = new Set([
 function create() {
   return betterAuth({
     database: drizzleAdapter(db(), { provider: "sqlite", schema }),
-    secret: process.env.BETTER_AUTH_SECRET ?? localSecret(),
+    secret: appSecret(),
     // On a server, set BETTER_AUTH_URL to the app's address, such as https://assistant.example.com.
     baseURL: process.env.BETTER_AUTH_URL ?? {
       allowedHosts: ["127.0.0.1:*", "localhost:*"], fallback: "http://127.0.0.1:3000", protocol: "http",
@@ -66,7 +66,12 @@ export function auth() {
   return shared.appAuth ??= create();
 }
 
-/** Signs the cookies on this computer. A server needs its own BETTER_AUTH_SECRET. */
+/** Signs the cookies, and the keys in `app-token.ts`. A server needs its own BETTER_AUTH_SECRET. */
+export function appSecret() {
+  return process.env.BETTER_AUTH_SECRET ?? localSecret();
+}
+
+/** The secret on this computer. */
 function localSecret() {
   const file = join(dataFolder, "auth-secret");
   try {

@@ -1,27 +1,45 @@
 import { MockLanguageModelV3 } from "ai/test";
+import { byCity, orderPlan, weeklySales } from "./drawings.ts";
 
 /**
  * A stand-in for a language model, so the app runs with no keys. It follows the small script in
  * `answer` and calls the same tools a model would. To use a real one, see `dev.ts`.
+ * With `slow` it takes the time a model takes to think and to write.
  */
-export function standInModel() {
+export function standInModel({ slow = false } = {}) {
+  const wait = (ms: number) => slow && new Promise(resolve => setTimeout(resolve, ms));
   return new MockLanguageModelV3({
     provider: "stand-in", modelId: "scripted",
     doGenerate: async ({ prompt }) => {
       const step = answer(prompt as Message[]);
-      return { content: [content(step)], finishReason: finish(step), usage, warnings: [] };
+      return { content: contents(step), finishReason: finish(step), usage, warnings: [] };
     },
     doStream: async ({ prompt }) => {
       const step = answer(prompt as Message[]);
-      const part = content(step);
       return { stream: new ReadableStream({
-        start(controller) {
+        async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
-          if (part.type === "text") {
-            controller.enqueue({ type: "text-start", id: "text" });
-            for (const delta of part.text.split(/(?<=\s)/u)) controller.enqueue({ type: "text-delta", id: "text", delta });
-            controller.enqueue({ type: "text-end", id: "text" });
-          } else controller.enqueue(part);
+          await wait(900);
+          for (const part of contents(step)) {
+            if (part.type === "text") {
+              controller.enqueue({ type: "text-start", id: "text" });
+              for (const delta of part.text.split(/(?<=\s)/u)) {
+                controller.enqueue({ type: "text-delta", id: "text", delta });
+                await wait(35);
+              }
+              controller.enqueue({ type: "text-end", id: "text" });
+            } else {
+              // A model writes the input of a tool too, so an interface grows on the page.
+              const { toolCallId: id, toolName, input } = part;
+              controller.enqueue({ type: "tool-input-start", id, toolName });
+              for (const delta of input.match(/[\s\S]{1,24}/gu)!) {
+                controller.enqueue({ type: "tool-input-delta", id, delta });
+                await wait(12);
+              }
+              controller.enqueue({ type: "tool-input-end", id });
+              controller.enqueue(part);
+            }
+          }
           controller.enqueue({ type: "finish", finishReason: finish(step), usage });
           controller.close();
         },
@@ -32,27 +50,33 @@ export function standInModel() {
 
 type Part = { type: string; text?: string; toolName?: string; output?: { type: string; value: unknown } };
 type Message = { role: string; content: string | Part[] };
-type Step = string | { tool: string; input: object };
+type Call = { tool: string; input: object };
+type Step = string | Call | Call[];
 
 const usage = {
   inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 0, text: 0, reasoning: 0 },
 };
-const content = (step: Step) => typeof step === "string" ? { type: "text" as const, text: step }
-  : { type: "tool-call" as const, toolCallId: crypto.randomUUID(), toolName: step.tool, input: JSON.stringify(step.input) };
+const contents = (step: Step) => typeof step === "string" ? [{ type: "text" as const, text: step }]
+  : [step].flat().map(({ tool, input }) => ({ type: "tool-call" as const, toolCallId: crypto.randomUUID(), toolName: tool, input: JSON.stringify(input) }));
 const finish = (step: Step) => typeof step === "string" ? { unified: "stop" as const, raw: "stop" } : { unified: "tool-calls" as const, raw: "tool-calls" };
 
 const parts = (message?: Message): Part[] => typeof message?.content === "string" ? [{ type: "text", text: message.content }] : message?.content ?? [];
 const text = (message?: Message) => parts(message).map(part => part.text ?? "").join(" ");
 
-/** The next step of this turn: some words, or one tool call. */
+/** The next step of this turn: some words, or tool calls. */
 function answer(prompt: Message[]): Step {
   const asked = prompt.findLastIndex(({ role }) => role === "user");
-  const request = text(prompt[asked]);
+  // A helper's instructions stand in front of its task.
+  const request = text(prompt[asked]).replace(/^# You are a helper[\s\S]*\n# Your part\n\n/u, "");
   const results = prompt.slice(asked + 1).filter(({ role }) => role === "tool").flatMap(parts).filter(({ type }) => type === "tool-result");
   const system = prompt.filter(({ role }) => role === "system").map(message => text(message)).join("\n");
   const values = results.map(({ output }) => output?.value as any);
   const result = values.at(-1);
+
+  // The same model plans the steps of a workflow, and then takes the step that writes its result.
+  if (system.includes(planning)) return JSON.stringify(briefingPlan(system));
+  if (request.startsWith(briefingStep)) return briefing(JSON.parse(request.slice(request.indexOf("{"))));
 
   // A trigger started this turn. What the check found stands under its prompt.
   const fired = /^([\s\S]*)\n```json\n([\s\S]*)\n```$/u.exec(request);
@@ -64,7 +88,8 @@ function answer(prompt: Message[]): Step {
   }
   return "I can't answer that. I'm a stand-in with a small script, not a language model. Try one of these:\n\n"
     + "- How did we sell this week?\n- Remember that I like short answers\n- What do you remember about me?\n- Remember for my team that we answer dealers within a day\n- Tell me when any bike drops below 5\n"
-    + "- Remind me in 1 minute to call Velo Parts\n- Add a note to order PB-3107: please deliver on 27 December\n- Who is away?\n- What is on the calendar?";
+    + "- Remind me in 1 minute to call Velo Parts\n- Add a note to order PB-3107: please deliver on 27 December\n- Who is away?\n- What is on the calendar?\n- Get me ready for Monday's meeting\n- Make a workflow for our Monday briefing\n- Run my Monday briefing\n"
+    + "- Show me our sales as a chart\n- Make me a page of our sales, week by week\n- Make me a page that shows what to order\n- Change my page \"Weekly sales\": show the cities too";
 }
 
 type Turn = { match: RegExpExecArray; step: number; result: any; results: any[]; system: string };
@@ -73,6 +98,9 @@ const euros = (amount: number) => `€${amount.toLocaleString("en-GB")}`;
 const sum = (orders: Order[], what: "quantity" | "totalEur") => orders.reduce((total, order) => total + order[what], 0);
 const bikes = ["City 2", "Trail 5", "Cargo 1", "Kids 20"];
 const bike = new RegExp(bikes.join("|"), "u");
+
+/** It follows the instructions, as a model would: every order counts until they leave refunds out. */
+const leavesRefundsOut = (system: string) => /refund/iu.test(system);
 
 /** The days a question is about. The sample ends on Thursday 24 December 2026. */
 function days(request: string) {
@@ -86,7 +114,77 @@ function days(request: string) {
   return { from: /December/u.test(request) ? "2026-12-01" : "2026-11-02", through: today };
 }
 
+/** The parts of a larger job. The assistant gives each one to a helper, and a helper finds its task in the script below. */
+const meeting: [name: string, task: string][] = [
+  ["Sales", "How did we sell in November and December, bike by bike?"],
+  ["Stock", "Which bikes are lowest in the warehouse?"],
+  ["Calendar", "What is on the calendar?"],
+  ["Team", "Who is away, and until when?"],
+];
+
+const week = { from: "2026-12-21", through: "2026-12-24" };
+const briefingWorkflow = {
+  id: "monday_briefing",
+  description: "What to know on Monday: the week's sales, what is low in the warehouse and who is away.",
+  inputSchema: { type: "object", properties: { from: { type: "string" }, through: { type: "string" } }, required: ["from", "through"], additionalProperties: false },
+  outputSchema: { type: "string" },
+  tools: ["find_orders", "stock_levels", "staff_directory"],
+  runWith: week,
+};
+const planning = "Return ONLY the LWIR JSON";
+const briefingStep = "Write the Monday briefing.";
+
+/** Asks the tools side by side, then writes. The planner is shown a plan with one tool and the writing step. */
+function briefingPlan(system: string) {
+  const start = system.indexOf("\n{", system.indexOf(planning));
+  const plan = JSON.parse(system.slice(start, system.indexOf("\n}", start) + 2));
+  const { tools } = briefingWorkflow;
+  const days = { from: "{{ input.from }}", through: "{{ input.through }}" };
+  return { ...plan, steps: [
+    ...tools.map(tool => ({ id: tool, uses: "tool.call", with: { tool, args: tool === "find_orders" ? days : {} }, output: { mode: "json", schema: true } })),
+    { ...plan.steps.at(-1), needs: tools, input: Object.fromEntries(tools.map(tool => [tool, `{{ steps.${tool}.output }}`])), with: { ...plan.steps.at(-1).with, prompt: briefingStep } },
+  ] };
+}
+
+function briefing({ find_orders: sales, stock_levels: stock, staff_directory: staff }: Record<string, any>) {
+  const [low] = (stock.models as { model: string; inStock: number }[]).toSorted((a, b) => a.inStock - b.inStock);
+  const away = (staff.people as { name: string; away?: { until: string } }[]).filter(person => person.away);
+  return `- Sold: ${sum(sales.orders, "quantity")} bikes for ${euros(sum(sales.orders, "totalEur"))}\n- Lowest in stock: ${low!.model}, ${low!.inStock} left\n`
+    + `- Away: ${away.map(({ name, away }) => `${name} until ${away!.until}`).join(", ")}`;
+}
+
 const script: [RegExp, (turn: Turn) => Step][] = [
+  [/\bmake\b.*\bworkflow\b.*\bbriefing\b/iu, ({ step, result }) => {
+    if (step === 0) return { tool: "define_workflow", input: briefingWorkflow };
+    return result.run?.status === "completed" ? `${result.run.output}\n\nSay "Run my Monday briefing" when you want the next one, here or in another conversation.` : refused(result.run ?? result);
+  }],
+  [/\brun\b.*\bbriefing\b/iu, ({ step, result }) => {
+    if (step === 0) return { tool: "monday_briefing", input: week };
+    return result?.status === "completed" ? result.output : "There is no such workflow yet. Ask me to make a workflow for the Monday briefing.";
+  }],
+  [/\bready for\b.*\bmeeting\b/iu, ({ step, results }) => {
+    if (step === 0) return meeting.map(([name, task]) => ({ tool: "ask_helper", input: { name, task } }));
+    const found = (results as { answer?: string }[]).map(({ answer }, index) => `**${meeting[index]![0]}**\n\n${answer ?? "This one was stopped."}`);
+    return `Here is what to know for Monday.\n\n${found.join("\n\n")}`;
+  }],
+  [/^change my page "(.+?)":/iu, ({ match: [, title], step, results, result }) => {
+    const [list, opened] = results;
+    if (step === 0) return { tool: "open_page", input: {} };
+    const pageId = (list.pages as { pageId: string; title: string }[]).find(page => page.title === title)?.pageId;
+    if (!pageId) return `I can't find a page called "${title}".`;
+    if (step === 1) return { tool: "open_page", input: { pageId } };
+    if (!(opened.source as string).includes(byCity.find) || opened.source.includes(byCity.replace)) return "I can only add the cities to the sales. I'm a stand-in with a small script.";
+    if (step === 2) return { tool: "edit_ui", input: { uiId: opened.uiId, edits: [byCity] } };
+    if (step === 3) return { tool: "save_page", input: { uiId: result.uiId, title, pageId } };
+    return "It shows the cities too now, with their share of the total.";
+  }],
+  [/\b(page|chart|show me)\b.*\b(?:(sales|sell|sold)|stock|order)\b/iu, ({ match: [, how, sales], step, result, system }) => {
+    const title = sales ? "Weekly sales" : "What to order";
+    if (step === 0) return { tool: "show_ui", input: { title, source: sales ? weeklySales({ withoutRefunds: leavesRefundsOut(system) }) : orderPlan } };
+    if (step === 1 && how!.toLowerCase() === "page") return { tool: "save_page", input: { uiId: result.uiId, title } };
+    return sales ? "This is the best week since the start of November. Switch to euros to see what it brought in."
+      : "Move the slider to cover more weeks. The order comes from what sold in the last four.";
+  }],
   [/remind me in (\d+) (second|minute|hour)s? to (.+?)[.?!]*$/iu, ({ match: [, count, unit, what], step, result }) => {
     const seconds = Number(count) * { second: 1, minute: 60, hour: 3600 }[unit!.toLowerCase() as "second" | "minute" | "hour"];
     if (step === 0) return { tool: "set_trigger", input: {
@@ -129,8 +227,7 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     const calls = model ? [{ model }] : Date.parse(through) - Date.parse(from) > 13 * 86_400_000 ? bikes.map(model => ({ model })) : [{}];
     if (step < calls.length) return { tool: "find_orders", input: { kind: "sale", from, through, ...calls[step] } };
     const city = /\bin (Amsterdam|Copenhagen|Ghent|Hamburg|Utrecht)\b/u.exec(request)?.[1];
-    // It follows the instructions, as a model would: every order counts until they leave refunds out.
-    const withoutRefunds = /refund/iu.test(system);
+    const withoutRefunds = leavesRefundsOut(system);
     const sold = results.flatMap(({ orders }) => orders as Order[]).filter(order => (!city || order.city === city) && !(withoutRefunds && order.status === "refunded"));
     const rows = [...Map.groupBy(sold, ({ model }) => model)].map(([model, orders]) => ({ model, count: sum(orders, "quantity") }));
     return `From ${from} through ${through} you sold ${sum(sold, "quantity")} bikes for ${euros(sum(sold, "totalEur"))}${withoutRefunds ? ", without refunds" : ""}.\n\n`

@@ -2,35 +2,33 @@
 
 import { useChat, type Chat } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
-import { ArrowUpIcon, BookmarkIcon, EyeIcon, SquareIcon, TrendingUpIcon } from "lucide-react";
+import { BookmarkIcon, EyeIcon, TrendingUpIcon, UsersIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { useAssistant } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
-import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
-import {
-  MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport,
-} from "@/components/ui/message-scroller";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cutOff, isClosed } from "@/lib/assistant";
 import { assistant as name } from "@/lib/brand";
-import { doingNow, entriesOf, textOf } from "@/lib/entries";
+import { entriesOf, textOf } from "@/lib/entries";
 import { chatTitle, newTopic } from "@/lib/topics";
 import { cn } from "@/lib/utils";
-import { Row } from "./entry";
+import { Beside } from "./beside";
+import { Composer, toMessage } from "./composer";
+import { Messages } from "./messages";
+import { NewTopic, TopicName } from "./topic-name";
 
 /** One conversation with the assistant: the main one, or a topic. */
 export function Conversation({ id }: { id: string }) {
   const { assistant, state, place } = useAssistant();
   const [failed, setFailed] = useState(false);
   const opened = state.opened[id];
-  const summary = state.chats.find(chat => chat.id === id);
+  const title = chatTitle(state, id);
   const current = id === state.main.at(-1);
   const off = place.kind === "none";
 
@@ -43,34 +41,30 @@ export function Conversation({ id }: { id: string }) {
 
   const working = state.working.includes(id);
   const watching = state.watches.some(({ status }) => status === "armed");
-  return <>
-    <PageHeader title={current ? name : summary ? chatTitle(summary) : "New topic"} mark={current ? working ? "working" : watching ? "watching" : "idle" : undefined} />
-    {off ? <NotConnected />
-      : opened ? <Talk chat={opened.chat} away={opened.away} />
-        : failed ? <Problem onAgain={() => setFailed(false)}>The conversation could not be loaded.</Problem>
-          : <Loading />}
-  </>;
+  return <div className="flex min-h-0 flex-1">
+    <div className="flex min-w-0 flex-1 flex-col">
+      <PageHeader title={current ? name : id.startsWith("main") ? title : <TopicName id={id} name={title} />} mark={current ? working ? "working" : watching ? "watching" : "idle" : undefined} />
+      {off ? <NotConnected />
+        : opened ? <Talk chat={opened.chat} away={opened.away} />
+          : failed ? <Problem onAgain={() => setFailed(false)}>The conversation could not be loaded.</Problem>
+            : <Loading />}
+    </div>
+    <Beside chat={id} opened={opened?.chat} />
+  </div>;
 }
 
-/** How many entries are drawn at first, and how many more each time the person scrolls to the top. */
-const page = 60;
-
 function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
-  const { state } = useAssistant();
-  const { messages, sendMessage, regenerate, stop, status, error, setMessages, clearError } = useChat({ chat });
-  const [shown, setShown] = useState(page);
+  const { assistant, state } = useAssistant();
+  const router = useRouter();
+  const { messages, sendMessage, regenerate, status, error, setMessages, clearError } = useChat({ chat });
   const { id } = chat;
   const closed = isClosed(state, id);
   const busy = state.working.includes(id);
-  const entries = entriesOf(messages, { away, asked: call => call in state.questions });
-  const asking = entries.some(({ kind }) => kind === "ask");
-  const doing = busy && !asking ? doingNow(messages) : undefined;
-  const lastReply = entries.findLast(({ kind }) => kind === "assistant")?.id;
+  const entries = entriesOf(messages, { away, asked: call => call in state.questions, working: busy });
+  const last = entries.at(-1);
+  const asking = last?.kind === "ask" && last.answer === "waiting";
   // A question that ran out of time says so itself, and offers to ask again.
-  const expired = entries.at(-1)?.kind === "expired";
-  const lastAsked = entries.findLastIndex(({ kind }) => kind === "you");
-  // The one row the page moves to. A mark on older rows makes the scroller jump back to them.
-  const anchor = entries.findLast(({ kind }) => kind === "you" || kind === "away")?.id;
+  const expired = last?.kind === "ask" && last.answer === "none";
   const earlier = id === state.main.at(-1) ? state.main.at(-2) : undefined;
 
   function send(text: string) {
@@ -80,6 +74,12 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
     return true;
   }
 
+  /** The helpers stop with the assistant. */
+  function halt() {
+    const helpers = entries.flatMap(entry => entry.kind === "helper" && entry.now && state.opened[entry.chat] ? entry.chat : []);
+    for (const each of [id, ...helpers]) void assistant.halt(each).catch(() => {});
+  }
+
   // LittleDB took no message here. The words go to the new topic, so nothing is lost.
   const unsent = closed && messages.at(-1)?.role === "user" && status === "error" ? textOf(messages.at(-1)!) : undefined;
 
@@ -87,28 +87,14 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   return <>
     {empty ? <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       {earlier && <Fresh earlier={earlier} className="pt-6" />}
-      {id === state.main.at(-1) && <Hello onSend={text => void send(text)} />}
-    </div> : <MessageScrollerProvider autoScroll defaultScrollPosition={away ? "last-anchor" : "end"}>
-      <MessageScroller className="flex-1">
-        <MessageScrollerViewport className="scrollbar-gutter-both" onScroll={event => { if (event.currentTarget.scrollTop < 600 && shown < entries.length) setShown(shown + page); }}>
-          <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-5 px-4 py-6">
-            {earlier && shown >= entries.length && <Fresh earlier={earlier} />}
-            {entries.slice(-shown).map(entry => <MessageScrollerItem key={entry.id} messageId={entry.id} scrollAnchor={entry.id === anchor} className="[content-visibility:visible]">
-              <Row entry={entry} chat={id} newest={!busy && entry.id === lastReply} onAsk={closed || busy || entries.indexOf(entry) < lastAsked ? undefined : text => void send(text)} />
-            </MessageScrollerItem>)}
-            {doing && <MessageScrollerItem messageId="doing">
-              <Marker role="status"><MarkerIcon className="size-5"><AssistantMark presence="working" className="size-5!" /></MarkerIcon><MarkerContent className="shimmer">{doing}</MarkerContent></Marker>
-            </MessageScrollerItem>}
-          </MessageScrollerContent>
-        </MessageScrollerViewport>
-        <MessageScrollerButton />
-      </MessageScroller>
-    </MessageScrollerProvider>}
+      {id === state.main.at(-1) ? <Hello onSend={text => void send(text)} /> : <NewTopic id={id} toMessage={() => toMessage(messageBox)} />}
+    </div> : <Messages id={id} messages={messages} entries={entries} busy={busy} closed={closed} away={away} top={earlier && <Fresh earlier={earlier} />}
+      onSend={text => { if (closed) router.push(newTopic(text)); else send(text); }} />}
     <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-2.5 px-4 pb-4">
       {!closed && !busy && !empty && !expired && (error
         ? <Again onAgain={() => void regenerate()} serious>{name} couldn't answer. Your message is still here.</Again>
         : cutOff(messages) && !asking && <Again onAgain={() => void regenerate()}>The answer was cut off.</Again>)}
-      <Foot closed={closed} unsent={unsent} busy={busy} onSend={send} onStop={() => void stop()} onLeave={() => { if (unsent) setMessages(messages.slice(0, -1)); }} />
+      <Foot closed={closed} unsent={unsent} busy={busy} onSend={send} onStop={halt} onLeave={() => { if (unsent) setMessages(messages.slice(0, -1)); }} />
     </div>
   </>;
 }
@@ -121,40 +107,28 @@ function Foot({ closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
   const [draft, setDraft] = useDraft();
   if (closed) return <Closed say={unsent ?? draft} onLeave={onLeave} />;
   return <>
-    <Composer value={draft} onChange={setDraft} busy={busy} onSend={() => { if (onSend(draft)) setDraft(""); }} onStop={onStop} />
+    <Composer id={messageBox} to={name} value={draft} onChange={setDraft} busy={busy} onSend={() => { if (onSend(draft)) setDraft(""); }} onStop={onStop} />
     {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">A stand-in model is answering from sample data.</p>}
   </>;
 }
 
+const messageBox = "message";
+
 /** What is in the message box. A link such as "Ask Pebble to change it" can start the message. */
 function useDraft() {
-  const say = useSearchParams().get("say") ?? "";
+  const params = useSearchParams();
+  const say = params.get("say") ?? "";
   const path = usePathname();
   const router = useRouter();
   const [draft, setDraft] = useState(say);
   useEffect(() => {
     if (!say) return;
     setDraft(say);
-    router.replace(path);
-  }, [say, path, router]);
+    const others = new URLSearchParams(params);
+    others.delete("say");
+    router.replace(others.size ? `${path}?${others}` : path);
+  }, [say, params, path, router]);
   return [draft, setDraft] as const;
-}
-
-function Composer({ value, busy, onChange, onSend, onStop }: { value: string; busy: boolean; onChange: (value: string) => void; onSend: () => void; onStop: () => void }) {
-  return <form onSubmit={event => { event.preventDefault(); onSend(); }}>
-    <InputGroup>
-      <InputGroupTextarea aria-label={`Message ${name}`} placeholder={`Message ${name}`} rows={1} className="max-h-48 min-h-12 py-3.5" value={value}
-        // The cursor goes behind a message that was started for the person.
-        ref={box => { if (box && box.value && document.activeElement === document.body) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); } }}
-        onChange={event => onChange(event.target.value)}
-        onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); onSend(); } }} />
-      <InputGroupAddon align="inline-end" className="self-end pb-2">
-        {busy
-          ? <InputGroupButton type="button" variant="default" size="icon-sm" aria-label="Stop" onClick={onStop}><SquareIcon className="size-3 fill-current" /></InputGroupButton>
-          : <InputGroupButton type="submit" variant="default" size="icon-sm" aria-label="Send"><ArrowUpIcon /></InputGroupButton>}
-      </InputGroupAddon>
-    </InputGroup>
-  </form>;
 }
 
 function Again({ serious, onAgain, children }: { serious?: boolean; onAgain: () => void; children: ReactNode }) {
@@ -182,6 +156,7 @@ function Fresh({ earlier, className }: { earlier: string; className?: string }) 
 
 const starters = [
   { icon: TrendingUpIcon, text: "How did we sell this week?" },
+  { icon: UsersIcon, text: "Get me ready for Monday's meeting." },
   { icon: EyeIcon, text: "Tell me when any bike drops below 5 in stock." },
   { icon: BookmarkIcon, text: "Remember that I like short answers." },
 ];
@@ -190,19 +165,21 @@ function Hello({ onSend }: { onSend: (text: string) => void }) {
   const { me } = useAssistant();
   return <Empty>
     <EmptyHeader>
-      <EmptyMedia><AssistantMark presence="watching" className="size-20" /></EmptyMedia>
-      <EmptyTitle className="text-2xl">Hi {me.name.split(" ")[0]}, I'm {name}</EmptyTitle>
-      <EmptyDescription className="text-base">Ask me something, or ask me to keep an eye on it.</EmptyDescription>
+      <EmptyMedia className="enter"><AssistantMark presence="watching" className="size-20" /></EmptyMedia>
+      <EmptyTitle className="enter text-2xl [--i:1]">Hi {me.name.split(" ")[0]}, I'm {name}</EmptyTitle>
+      <EmptyDescription className="enter text-base [--i:2]">Ask me something, or ask me to keep an eye on it.</EmptyDescription>
     </EmptyHeader>
     <EmptyContent>
-      {starters.map(({ icon: Icon, text }) => <Button key={text} variant="outline" className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" onClick={() => onSend(text)}><Icon className="text-muted-foreground" />{text}</Button>)}
+      {starters.map(({ icon: Icon, text }, index) => <div key={text} className="enter" style={{ "--i": index + 3 } as CSSProperties}>
+        <Button variant="secondary" className="h-auto min-h-11 gap-2.5 rounded-full px-4 py-2 text-left text-[15px] whitespace-normal active:scale-98" onClick={() => onSend(text)}><Icon className="text-muted-foreground" />{text}</Button>
+      </div>)}
     </EmptyContent>
   </Empty>;
 }
 
 function Loading() {
   return <div role="status" aria-label="Loading" className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end gap-5 px-4 pb-24">
-    <Skeleton className="h-10 w-1/2 self-end" /><Skeleton className="h-4 w-4/5" /><Skeleton className="h-4 w-3/5" />
+    <Skeleton className="h-10 w-1/2 self-end rounded-2xl rounded-br-md" /><Skeleton className="h-4 w-4/5" /><Skeleton className="h-4 w-3/5" />
   </div>;
 }
 

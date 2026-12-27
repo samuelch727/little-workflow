@@ -243,7 +243,7 @@ function normalizeAiSdkSchemaAt(
   const jsonSchema = "value" in jsonSchemaDescriptor
     ? jsonSchemaDescriptor.value
     : jsonSchemaDescriptor.get?.call(value);
-  return normalizeSchemaAt(jsonSchema, root, `${path}.jsonSchema`);
+  return normalizeSchemaAt(omitGeneratedJsonSchemaDialect(jsonSchema), root, `${path}.jsonSchema`);
 }
 
 function getZod(): typeof Zod {
@@ -831,6 +831,10 @@ function cloneJsonValue(
     const propertyPath = pathForKey(path, key);
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (descriptor === undefined) {
+      continue;
+    }
+    // Zod hangs its validator on the JSON Schema it makes. It says nothing about the schema itself.
+    if (key === "~standard" && !descriptor.enumerable) {
       continue;
     }
     if (!("value" in descriptor)) {

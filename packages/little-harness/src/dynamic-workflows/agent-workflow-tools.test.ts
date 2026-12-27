@@ -318,6 +318,7 @@ describe("createAgentWorkflowTools", () => {
     const { tools, warnings } = createAgentWorkflowTools(config(stub.factory, { records: [record({ revision: 3 })] }));
     expect(warnings).toEqual([]);
     expect(Object.keys(tools)).toEqual(["lending_preapproval"]);
+    expect(tools.lending_preapproval?.title).toBe("lending.preapproval");
     expect(tools.lending_preapproval?.description).toContain("Pre-approve one application.");
     expect(tools.lending_preapproval?.description).toContain("revision 3");
     const result = await tools.lending_preapproval!.execute!({ applicationId: "APP-2" }, { toolCallId: "call_0" } as never);

@@ -1,6 +1,6 @@
 "use client";
 
-import { BookmarkIcon, ChevronsUpDownIcon, EyeIcon, LogOutIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react";
+import { BookmarkIcon, ChevronsUpDownIcon, EyeIcon, LayoutGridIcon, LogOutIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
@@ -54,11 +54,15 @@ function AppSidebar() {
   const pages = [
     { href: "/watching", label: "Watching", icon: EyeIcon, count: armed },
     { href: "/memory", label: "Memory", icon: BookmarkIcon },
+    { href: "/pages", label: "Pages", icon: LayoutGridIcon },
     ...me.role === "admin" ? [{ href: "/people", label: "People", icon: UsersIcon }] : [],
   ];
   const current = chats.find(({ id }) => id === main.at(-1));
   const presence: Presence = news.has(main.at(-1)!) ? "new" : working.length ? "working" : armed ? "watching" : "idle";
-  const topics = chats.filter(chat => chat !== current).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const topics = chats.filter(chat => chat !== current).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(({ id }) => id);
+  // A topic with no message yet is not in the list. While it is on the screen, it stands on top.
+  const here = path.startsWith("/t/") ? path.slice(3) : undefined;
+  if (here && state.opened[here] && !chats.some(({ id }) => id === here)) topics.unshift(here);
   return <Sidebar>
     <SidebarHeader className="h-14 justify-center px-4"><Brand /></SidebarHeader>
     <SidebarContent>
@@ -84,9 +88,9 @@ function AppSidebar() {
         <SidebarGroupAction aria-label="New topic" onClick={() => { close(); router.push(newTopic()); }}><PlusIcon /></SidebarGroupAction>
         <SidebarGroupContent>
           <SidebarMenu>
-            {topics.map(topic => <SidebarMenuItem key={topic.id}>
-              <SidebarMenuButton isActive={path === `/t/${topic.id}`} render={<Link href={`/t/${topic.id}`} onClick={close} />} className="max-md:h-10"><span>{chatTitle(topic)}</span></SidebarMenuButton>
-              {news.has(topic.id) && <SidebarMenuBadge className="max-md:top-2.5!"><Dot label="New message" /></SidebarMenuBadge>}
+            {topics.map(id => <SidebarMenuItem key={id}>
+              <SidebarMenuButton isActive={id === here} render={<Link href={`/t/${id}`} onClick={close} />} className="max-md:h-10"><span>{chatTitle(state, id) ?? "New topic"}</span></SidebarMenuButton>
+              {news.has(id) && <SidebarMenuBadge className="max-md:top-2.5!"><Dot label="New message" /></SidebarMenuBadge>}
             </SidebarMenuItem>)}
           </SidebarMenu>
         </SidebarGroupContent>

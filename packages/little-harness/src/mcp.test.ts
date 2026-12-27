@@ -809,20 +809,34 @@ describe("resolveHarnessMcpGateway", () => {
     expect(createClient).not.toHaveBeenCalled();
   });
 
-  it("closes already opened clients when a later server fails", async () => {
+  it("leaves a server that fails out of the turn, closes it, and keeps the others", async () => {
     const close = vi.fn(async () => {});
-    await expect(resolveHarnessMcpGateway({
+    const failedClose = vi.fn(async () => {});
+    const onUnavailable = vi.fn();
+    const gateway = await resolveHarnessMcpGateway({
       servers: [
         { id: "one", description: "One.", transport: { type: "http", url: "https://one.example.com/mcp" } },
         { id: "two", description: "Two.", transport: { type: "http", url: "https://two.example.com/mcp" } },
+        { id: "three", description: "Three.", transport: { type: "http", url: "https://three.example.com/mcp" } },
       ],
     }, {
+      onUnavailable,
       createClient: async (_server, index) => {
-        if (index === 1) throw new Error("connect failed");
+        if (index === 1) throw Object.assign(new Error("connect failed"), { statusCode: 403 });
+        if (index === 2) return { tools: async () => { throw new Error("list failed"); }, close: failedClose };
         return { tools: async () => ({}), close };
       },
-    })).rejects.toThrow("connect failed");
+    });
+    expect(gateway.manifest.servers.map(({ id, state }) => [id, state])).toEqual([["one", undefined], ["two", "unavailable"], ["three", "unavailable"]]);
+    expect(onUnavailable.mock.calls).toEqual([
+      [{ server: "two", reason: "The MCP server answered HTTP 403 when asked for its tools." }],
+      [{ server: "three", reason: "The MCP server could not be reached." }],
+    ]);
+    expect(failedClose).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    await gateway.close();
     expect(close).toHaveBeenCalledTimes(1);
+    expect(failedClose).toHaveBeenCalledTimes(1);
   });
 
   it("closes opened clients when guide skill generation fails", async () => {
@@ -855,18 +869,16 @@ describe("resolveHarnessMcpGateway", () => {
     await expect(resolveHarnessMcpGateway({
       servers: [
         { id: "one", description: "One.", transport: { type: "http", url: "https://one.example.com/mcp" } },
-        { id: "two", description: "Two.", transport: { type: "http", url: "https://two.example.com/mcp" } },
+        {
+          id: "two", description: "Two.", transport: { type: "http", url: "https://two.example.com/mcp" },
+          guide: { description: "Use Two.", body: "Use Two.", files: { "SKILL.md": "bad" } },
+        },
       ],
     }, {
       createClient: async (_server, index) => index === 0
         ? { tools: async () => ({}), close: firstClose as never }
-        : {
-          tools: async () => {
-            throw new Error("schema discovery failed");
-          },
-          close: secondClose,
-        },
-    })).rejects.toThrow("schema discovery failed");
+        : { tools: async () => ({}), close: secondClose },
+    })).rejects.toBeInstanceOf(HarnessInputError);
 
     expect(firstClose).toHaveBeenCalledTimes(1);
     expect(secondClose).toHaveBeenCalledTimes(1);

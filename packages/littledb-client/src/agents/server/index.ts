@@ -35,10 +35,7 @@ export async function sendAgentEvent(
   options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
 ): Promise<Response> {
   if (!secret) throw new TypeError("A non-empty WEBHOOK_SECRET is required.");
-  const url = new URL(connectionUrl);
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new TypeError("Use an HTTP or HTTPS connection URL.");
-  if (url.username || url.password || url.search || url.hash) throw new TypeError("Use the connection URL without credentials, query or fragment.");
-  url.pathname = `${url.pathname.replace(/\/+$/, "")}/webhooks/http`;
+  const url = connectionRoute(connectionUrl, "/webhooks/http");
   const body = JSON.stringify({ id: event.id, event: event.event, data: event.data, userToken: event.userToken });
   const timestamp = String(Math.floor(Date.now() / 1000));
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-384" }, false, ["sign"]);
@@ -49,12 +46,58 @@ export async function sendAgentEvent(
     ...(options.signal === undefined ? {} : { signal: options.signal }) });
 }
 
+function connectionRoute(connectionUrl: string | URL, path: string): URL {
+  const url = new URL(connectionUrl);
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new TypeError("Use an HTTP or HTTPS connection URL.");
+  if (url.username || url.password || url.search || url.hash) throw new TypeError("Use the connection URL without credentials, query or fragment.");
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}${path}`;
+  return url;
+}
+
+export type ShareWorkflowOptions = {
+  /** The signed-in user, whose own workflow it is. */
+  readonly user: string;
+  /** The user's keys, as in their chat token. */
+  readonly keys?: Readonly<Record<string, string>> | undefined;
+  /** The name that people see beside the workflow. */
+  readonly name?: string | undefined;
+  /** The workflow's name, as `agent.workflows.list()` gives it. */
+  readonly workflow: string;
+  /**
+   * Who may use it: everyone who uses the agent, the people who have these keys, or nobody else (`null`).
+   * A user can share only with keys that they have themselves.
+   */
+  readonly people: "everyone" | Readonly<Record<string, string>> | null;
+  /** Other agents of the project that may offer it to those people. */
+  readonly agents?: readonly string[] | undefined;
+};
+
+/**
+ * Share a user's workflow, or change who may use it. With `people: null` and no agents, it is the user's own again.
+ * Call it from a server, after your own check that this user may share: a chat token can't do this.
+ * The response is 409 while the user has not run the workflow yet, or when someone shares another one with this name.
+ */
+export async function shareWorkflow(
+  connectionUrl: string | URL,
+  secret: string,
+  { user, keys, name, workflow, people, agents = [] }: ShareWorkflowOptions,
+  options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<Response> {
+  const url = connectionRoute(connectionUrl, `/workflows/${encodeURIComponent(workflow)}/share`);
+  const connection = /\/c\/([^/]+)\/workflows\/[^/]+\/share$/.exec(url.pathname)?.[1] ?? "";
+  const token = await signUserToken(secret, { user, connection, use: "share", keys, name, expiresInSeconds: 60 });
+  return (options.fetch ?? fetch)(url, { method: "POST", redirect: "error", body: JSON.stringify({ people, agents }),
+    headers: { "content-type": "application/json", "x-little-user": token },
+    ...(options.signal === undefined ? {} : { signal: options.signal }) });
+}
+
 export type SignUserTokenOptions = {
   user: string;
   connection: string;
   expiresInSeconds?: number;
   jti?: string;
-  use?: "chat" | "delete";
+  /** What the token is good for: `chat` (the default), deleting the user's data, or sharing their workflows. */
+  use?: "chat" | "delete" | "share";
   op?: string;
   /** Layer keys from the application's authenticated backend. */
   keys?: Readonly<Record<string, string>> | undefined;
@@ -361,8 +404,9 @@ export async function signUserToken(
     !isWholeSecond(nowSeconds) || !isWholeSecond(expiresInSeconds) ||
     expiresInSeconds < 1 || expiresInSeconds > 3_600 ||
     (jti !== undefined && !isIdentifier(jti)) ||
-    (use !== "chat" && use !== "delete") ||
-    (use === "delete" ? !isIdentifier(op) || params !== undefined : op !== undefined) ||
+    (use !== "chat" && use !== "delete" && use !== "share") ||
+    (use === "delete" ? !isIdentifier(op) : op !== undefined) ||
+    (use !== "chat" && params !== undefined) ||
     (name !== undefined && (typeof name !== "string" || name.length < 1 || name.length > 200 || /\p{Cc}/u.test(name)))
   ) {
     throw new Error(invalidClaims);
@@ -378,7 +422,7 @@ export async function signUserToken(
     iat: nowSeconds,
     exp: expiresAt,
     jti,
-    use: use === "delete" ? use : undefined,
+    use: use === "chat" ? undefined : use,
     op,
     keys: checkedMemoryKeys(options.keys),
     name,

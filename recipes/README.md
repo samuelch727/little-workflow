@@ -7,14 +7,15 @@ into an existing app.
 1. Resolve the instructions and model name before a turn. Supply the
    configuration already in your app as the bootstrap and fallback.
 2. Observe your framework's model calls and tool executions. Use the resolve
-   slug and version ID on the trace. Content capture is opt-in.
+   slug and version ID on the trace. These fixtures capture fictional
+   content by default. Keep real content off until users opt in.
 3. Store the trace ID with the reply and attach the user's feedback to it.
 4. Use an eval worker to run a case on the version assigned to that run.
    Return the output and a score computed by code.
 
 | Framework | Recipe | Keyless model path |
 | --- | --- | --- |
-| Vercel AI SDK | [connect-ai-sdk](./connect-ai-sdk/README.md) | Scripted language model |
+| Vercel AI SDK | [connect-ai-sdk](./connect-ai-sdk/README.md) | `db.aiSDK` with a scripted model and local tools |
 | OpenAI Agents SDK | [connect-openai-agents](./connect-openai-agents/README.md) | Scripted model inside the Agents SDK runner |
 | LangGraph.js | [connect-langgraph](./connect-langgraph/README.md) | Fake chat model inside a compiled graph |
 | Claude Agent SDK | [connect-claude-agent-sdk](./connect-claude-agent-sdk/README.md) | Fictional SDK messages and hooks replayed through the adapter |

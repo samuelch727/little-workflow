@@ -16,6 +16,7 @@ import { timeWords, whenWords } from "@/lib/dates";
 import type { Entry } from "@/lib/entries";
 import { send, useWork } from "@/lib/send";
 import { cn } from "@/lib/utils";
+import { workflowPage } from "@/lib/workflows";
 import { Interface, PageCard } from "./interface";
 import { Rate } from "./rate";
 
@@ -24,19 +25,22 @@ type DidEntry = Extract<Entry, { kind: "did" }>;
 
 /** What the assistant did, as small labels in one row. `before` are the ones that were there when the page opened. */
 export function Did({ entries, before }: { entries: Entry[]; before: Set<string> }) {
+  const { place } = useAssistant();
   const label = "flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 text-[13px] arrive";
   return <div className="flex flex-wrap gap-1.5">
     {entries.map(entry => {
-      const { id, what, text, now } = entry as DidEntry;
+      const { id, what, text, now, workflow } = entry as DidEntry;
       const Icon = did[what];
       const content = <>
         <span className="swap *:size-3.5"><LoaderIcon data-off={!now || undefined} className="animate-spin text-assistant" /><Icon data-off={now || undefined} /></span>
         <span className="truncate">{text}</span>
       </>;
       const still = before.has(id) && "animate-none!";
-      return what === "remembered"
-        ? <Link key={id} href="/memory" className={cn(label, "bg-assistant-soft text-assistant outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50", still)}>{content}</Link>
-        : <span key={id} className={cn(label, "bg-muted/50 text-muted-foreground inset-ring inset-ring-border", still)}>{content}</span>;
+      const quiet = "bg-muted/50 text-muted-foreground inset-ring inset-ring-border";
+      const href = what === "remembered" ? "/memory" : workflow && place.kind === "deployed" ? workflowPage(workflow) : undefined;
+      return href
+        ? <Link key={id} href={href} className={cn(label, what === "remembered" ? "bg-assistant-soft text-assistant" : quiet, "outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50", still)}>{content}</Link>
+        : <span key={id} className={cn(label, quiet, still)}>{content}</span>;
     })}
   </div>;
 }
@@ -82,10 +86,13 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
       <ItemContent><ItemTitle>{entry.title}</ItemTitle><ItemDescription>{whenWords(entry.when)}</ItemDescription></ItemContent>
       <ItemActions><ChevronRightIcon className="size-4 text-muted-foreground" /></ItemActions>
     </Item>;
-    case "workflow": return <Item className="max-w-md rounded-xl bg-card shadow-raised">
+    case "workflow": return <Item className={cn("relative max-w-md rounded-xl bg-card shadow-raised", place.kind === "deployed" && "hover:bg-muted/50")}>
       <ItemMedia className="size-8 rounded-lg bg-assistant-soft text-assistant"><WorkflowIcon className="size-4" /></ItemMedia>
-      <ItemContent><ItemTitle>{entry.title}</ItemTitle><ItemDescription>{entry.text}</ItemDescription></ItemContent>
-      {onAsk && <ItemActions><Button size="sm" variant="outline" onClick={() => onAsk(`Run my workflow "${entry.title}"`)}><PlayIcon />Run</Button></ItemActions>}
+      <ItemContent>
+        <ItemTitle>{place.kind === "deployed" ? <Link href={workflowPage(entry.name)} className="outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50">{entry.title}</Link> : entry.title}</ItemTitle>
+        <ItemDescription>{entry.text}</ItemDescription>
+      </ItemContent>
+      {onAsk && <ItemActions className="relative"><Button size="sm" variant="outline" onClick={() => onAsk(`Run my workflow "${entry.title}"`)}><PlayIcon />Run</Button></ItemActions>}
     </Item>;
     case "ask": return <Ask entry={entry} onAnswer={answer => state.questions[entry.call]?.answer(answer)} onAsk={onAsk} />;
     // Several of these share a row, in `Did` and in `Helpers`.

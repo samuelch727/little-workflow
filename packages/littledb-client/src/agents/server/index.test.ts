@@ -9,7 +9,7 @@ import { build } from "esbuild";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { CLI_OR_BUNDLE_TEST_TIMEOUT_MS } from "../../test/cli-bundle-timeout.js";
-import { paramsRefreshRoute, sendAgentEvent, signUserToken, turnCallbackRoute } from "./index.js";
+import { paramsRefreshRoute, sendAgentEvent, shareWorkflow, signUserToken, turnCallbackRoute } from "./index.js";
 
 // Synthetic SHA-384 vectors using the same claims as plan #348 vectors 1 and 3.
 const secret = "test-user-secret-not-a-real-one";
@@ -175,6 +175,24 @@ it("signs the exact event bytes and surfaces a retryable response without follow
   });
   expect(response.status).toBe(503);
   expect(response.headers.get("Retry-After")).toBe("7");
+});
+
+it("shares a workflow with a token that is good for that only", async () => {
+  const requests: Request[] = [];
+  const send = (connection: string, share: Partial<Parameters<typeof shareWorkflow>[2]> = {}) => shareWorkflow(connection, secret,
+    { user: "user-1", keys: { team: "office" }, name: "Mei", workflow: "monday_briefing", people: { team: "office" }, ...share },
+    { fetch: async (input, init) => { requests.push(new Request(input, init)); return Response.json({ shared: null }); } });
+  expect((await send("https://agents.example/c/lc_fixture/")).status).toBe(200);
+  await send("https://agents.example/c/lc_fixture", { people: null, agents: ["desk"] });
+  expect(requests.map(({ url, method, redirect }) => [url, method, redirect])).toEqual(
+    Array(2).fill(["https://agents.example/c/lc_fixture/workflows/monday_briefing/share", "POST", "error"]));
+  expect(await Promise.all(requests.map(request => request.json()))).toEqual([
+    { people: { team: "office" }, agents: [] }, { people: null, agents: ["desk"] }]);
+  const claims = JSON.parse(Buffer.from(requests[0]!.headers.get("x-little-user")!.split(".")[1]!, "base64url").toString()) as Record<string, number>;
+  expect(claims).toMatchObject({ sub: "user-1", aud: "lc_fixture", use: "share", keys: { team: "office" }, name: "Mei" });
+  expect(claims.exp! - claims.iat!).toBe(60);
+  await expect(send("https://agents.example/other")).rejects.toThrow(invalidClaims);
+  await expect(signUserToken(secret, { ...options, use: "share", params: {} })).rejects.toThrow(invalidClaims);
 });
 
 describe("signUserToken", () => {

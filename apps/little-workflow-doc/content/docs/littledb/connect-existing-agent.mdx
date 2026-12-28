@@ -19,6 +19,75 @@ under **Going live** in the project or agent policy. This sets
 `policy.autonomy.mode` to `review`. Check for agent overrides if you set it
 at the project level. See [Guardrails and autonomy](/docs/littledb/guardrails).
 
+## Connect an AI SDK app
+
+Use this in place of steps 1, 2 and 4 below. Keep the server's existing
+client, project key and access checks. The app still chooses the model,
+tools, limits and cancellation.
+
+```ts
+import { generateText } from "ai";
+import { hashUserId } from "@little-stack/littledb";
+
+const support = db.aiSDK({
+  slug: "support",
+  bootstrap: { system: instructions },
+  captureContent: optedIn,
+});
+const turn = await support.turn({ sessionId, userId: hashUserId(userId) });
+const result = await generateText({
+  ...existingOptions,
+  instructions: turn.content.system,
+  messages,
+  telemetry: turn.telemetry,
+});
+```
+
+Use a server-verified session ID and a fresh turn for each reply. Save
+`turn.traceId` with the reply for [feedback](#3-save-the-users-feedback).
+Use `schema` on the agent to validate a resolved version. The same
+resolution timeout and last live version apply as with `db.resolve`.
+
+AI SDK 7 accepts the same telemetry on `streamText` and `ToolLoopAgent`.
+Pass it only to calls for this reply. In a stream, flush after consumption.
+For AI SDK 6, use `system: turn.content.system` and
+`experimental_telemetry: turn.experimental_telemetry`. Call
+`turn.fail(error)` in the catch block and rethrow. Version 6 lacks call IDs,
+so use the telemetry sequentially and keep it out of tools' nested calls.
+If your app already sets `experimental_telemetry`, keep yours:
+`{ ...yours, ...turn.experimental_telemetry }`.
+
+An error in the middle of a stream reaches only `streamText`'s own callback,
+in both versions. Pass `onError: ({ error }) => turn.fail(error)`.
+
+The root span holds the last user message and the last top-level call's
+reply. Model spans hold the conversation and token usage. Local tools have
+their own spans. An error stays on the call that failed, or on its own span,
+so a successful fallback can finish the reply as OK.
+
+Content is on by default. Check consent on your server before including it.
+`captureContent: false` on the client or agent leaves out messages,
+reasoning, tool data, metadata and error text. It also turns off
+`recordInputs` and `recordOutputs` for the call, which your other
+integrations follow. To keep content for those, pass
+`{ ...turn.telemetry, recordInputs: true, recordOutputs: true }`.
+
+The client's `redact` hook applies before queueing. The bytes and links of
+files, a request's `headers`, and values under keys such as `password` and
+`apiKey` are never sent. Keep keys and personal information out of IDs and
+tags. Call `db.shutdown()` before a command exits.
+
+To let LittleDB try a version on recorded chats, run a worker with your own
+answer function. Inside it, `support.turn()` gives the version under test:
+
+```ts
+const worker = support.evalWorker({
+  safeRuns: true, // Only while the tools change nothing outside a test.
+  answer: (messages, run) => answer(messages, run.signal),
+});
+await worker.start();
+```
+
 ## 1. Resolve the configuration
 
 Use the prompt and model name in your existing code as the bootstrap. Save
@@ -95,9 +164,10 @@ await db.feedback({ traceId, thumbs: "down" });
 
 ## 4. Run an eval case on its pinned version
 
-Your worker defines the case format. For example, the four support recipes
-accept this fictional case. The worker reads the object containing `messages`
-from `run.item.input` and compares the reply with `run.item.expected`.
+A case is one question, or a chat that ends with one. `caseMessages` from
+`@little-stack/littledb` reads both from `run.item.input`, also for the real
+chats that LittleDB records. The four support recipes use it, and compare the
+reply with `run.item.expected`. This is a fictional case:
 
 ```json
 {
@@ -108,8 +178,7 @@ from `run.item.input` and compares the reply with `run.item.expected`.
 }
 ```
 
-The recipes also accept a nonempty string as input. A message list must end
-with a user message.
+The input can also be a string. A message list must end with a user message.
 
 The worker receives the assigned trace ID, case and version. Inside the
 callback, `db.resolve()` for that subject returns the pinned version.
@@ -131,7 +200,7 @@ await worker.runOnce();
 
 | Framework | Example | Trace source |
 | --- | --- | --- |
-| Vercel AI SDK | [connect-ai-sdk](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-ai-sdk) | Model and local tool callbacks |
+| Vercel AI SDK | [connect-ai-sdk](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-ai-sdk) | `db.aiSDK` telemetry |
 | OpenAI Agents SDK | [connect-openai-agents](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-openai-agents) | A local trace processor |
 | LangGraph.js | [connect-langgraph](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-langgraph) | Model and tool stream events |
 | Claude Agent SDK | [connect-claude-agent-sdk](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-claude-agent-sdk) | SDK messages and tool hooks, with offline replay |

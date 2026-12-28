@@ -134,7 +134,7 @@ export function createDefineWorkflowTool(config: AgentWorkflowToolsConfig): Tool
 
   return {
     [DEFINE_WORKFLOW_TOOL_NAME]: withEffect(tool({
-      description: defineDescription(modelSlots, config.dynamic.registry?.resolve !== undefined),
+      description: defineDescription(modelSlots, config.dynamic.registry?.resolve !== undefined && config.dynamic.registry.reviews !== false),
       inputSchema: defineInputSchema(allowedTools, modelSlots),
       execute: async (args, executeOptions: ToolExecutionOptions<unknown> & { files?: unknown }) => {
         const handle = handleFor(args.id);
@@ -272,7 +272,7 @@ export function createAgentWorkflowTools(
         // A page gets the title with the call, so it can name the workflow while it runs.
         title: record.id,
         description:
-          `${record.description}\n\n(A workflow you defined with define_workflow, revision ${record.revision}. ` +
+          `${record.description}\n\n(A saved workflow, revision ${record.revision}. ` +
           "Its first run planned the steps; later runs reuse them.)",
         inputSchema: jsonSchema(record.inputSchema as JSONSchema7),
         execute: async (input, executeOptions) =>

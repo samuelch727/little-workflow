@@ -8,7 +8,8 @@ export type KeptWorkflowPlan = {
   readonly lwir: LwirWorkflow;
   readonly hash: `sha256:${string}`;
   readonly lock: WorkflowVersionLockEnvelope;
-  readonly planningInput: JsonValue;
+  /** The input the steps were planned for. Left out of a plan that other people may read. */
+  readonly planningInput?: JsonValue;
   readonly inputShape: `sha256:${string}`;
   readonly outputShape: `sha256:${string}`;
 };

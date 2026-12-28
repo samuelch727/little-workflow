@@ -2,6 +2,7 @@ import type { AgentTrigger } from "@little-stack/littledb/agents/client";
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import { helperChat, isTask, taskMessage } from "../agents/assistant/helper-chat.ts";
 import { startedBy } from "./assistant.ts";
+import { workflowTitle } from "./workflows.ts";
 
 /** One thing on the screen in a conversation. `id` is unique in it. */
 export type Entry = { id: string } & (
@@ -17,10 +18,10 @@ export type Entry = { id: string } & (
   | { kind: "helper"; chat: string; task: string; name: string; answer?: string; now?: boolean }
   /** What the assistant asked a helper to do. It stands in the helper's conversation. */
   | { kind: "task"; text: string }
-  /** `now` while it still does this. */
-  | { kind: "did"; what: "read" | "remembered" | "changed" | "ran"; text: string; now?: boolean }
+  /** `now` while it still does this. `workflow` is the name of the one that ran. */
+  | { kind: "did"; what: "read" | "remembered" | "changed" | "ran"; text: string; now?: boolean; workflow?: string }
   /** A job that the assistant can run again, in every conversation of this person. */
-  | { kind: "workflow"; title: string; text: string }
+  | { kind: "workflow"; name: string; title: string; text: string }
   | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"] }
   /** The assistant asks before it writes. `call` is the question's name in `State.questions`, for as long as `answer` is `waiting`. */
   | { kind: "ask"; call: string; order: string; note: string; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
@@ -167,13 +168,13 @@ function toolEntry({ call, name, title, state, input, output }: Tool, open: bool
   }
   if (name === "define_workflow") {
     if (!done) return now ? { kind: "did", what: "ran", text: "Making a workflow", now } : undefined;
-    return output.status === "defined" ? { kind: "workflow", title: jobName(input.id), text: input.description } : undefined;
+    return output.status === "defined" ? { kind: "workflow", name: output.tool, title: workflowTitle(input.id), text: input.description } : undefined;
   }
   // A workflow that the assistant made is a tool with a name of its own. Its title is the workflow's id.
   if (title && title.replaceAll(".", "_") === name && !words[name] || output.runId?.startsWith(`run_${name}`)) {
-    const job = jobName(title ?? name);
-    if (!done) return now ? { kind: "did", what: "ran", text: `Running ${job}`, now } : undefined;
-    return output.status === "completed" ? { kind: "did", what: "ran", text: `Ran ${job}` } : undefined;
+    const job = workflowTitle(title ?? name);
+    if (!done) return now ? { kind: "did", what: "ran", text: `Running ${job}`, now, workflow: name } : undefined;
+    return output.status === "completed" ? { kind: "did", what: "ran", text: `Ran ${job}`, workflow: name } : undefined;
   }
   if (!done) return now && state.startsWith("input") && words[name] ? { kind: "did", what: "read", text: words[name][0], now } : undefined;
   if (name === "set_trigger") return output.status === "armed" ? { kind: "watch", watch: input.id, title: input.description ?? input.id, when: input.when } : undefined;
@@ -181,12 +182,6 @@ function toolEntry({ call, name, title, state, input, output }: Tool, open: bool
   const saved = remembered(input);
   if (saved) return { kind: "did", what: "remembered", text: `Remembered: ${saved}` };
   return words[name] && { kind: "did", what: "read", text: words[name][1] };
-}
-
-/** `monday_briefing` is "Monday briefing" on the page. */
-function jobName(id: string) {
-  const name = id.replace(/[._]+/gu, " ");
-  return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 /** The assistant's memory is a folder of notes, each with one line that says what is in it. */

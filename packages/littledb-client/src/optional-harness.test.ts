@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { it } from "vitest";
 
-it("imports the built client from a consumer without the Harness peer", () => {
+it("imports the built client from a consumer without the Harness or AI SDK peer", () => {
   const root = mkdtempSync(join(tmpdir(), "littledb-no-harness-"));
   try {
     const consumerModules = join(root, "node_modules");
@@ -18,9 +18,14 @@ it("imports the built client from a consumer without the Harness peer", () => {
     }
     execFileSync(process.execPath, ["--input-type=module", "--eval", `
       import assert from "node:assert/strict";
-      import { createLittleDB } from "@little-stack/littledb";
+      import { createLittleDB, littleDBFromEnv } from "@little-stack/littledb";
       assert.throws(() => import.meta.resolve("@little-stack/harness"), { code: "ERR_MODULE_NOT_FOUND" });
+      assert.throws(() => import.meta.resolve("ai"), { code: "ERR_MODULE_NOT_FOUND" });
       assert.equal(typeof createLittleDB, "function");
+      const db = littleDBFromEnv({}, {});
+      const turn = await db.aiSDK({ slug: "desk", bootstrap: { system: "Hello" } }).turn();
+      assert.equal(turn.content.system, "Hello");
+      await db.shutdown();
     `], { cwd: root });
   } finally {
     rmSync(root, { recursive: true, force: true });

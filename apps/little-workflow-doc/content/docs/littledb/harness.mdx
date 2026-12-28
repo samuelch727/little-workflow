@@ -430,9 +430,12 @@ pins the candidate. Calling `generateHarness` inside `run` traces the turn into
 the experiment run's trace and automatically guards managed turns in safe runs.
 
 ```ts
+import { caseMessages } from "@little-stack/littledb";
+
 const worker = support.evalWorker({
   run: async (run) => {
-    const result = await generateHarness({ harness, prompt: String(run.item?.input), session: `eval-${run.runId}` });
+    const messages = caseMessages(run.item?.input).map(({ role, content }, i) => ({ id: `${i}`, role, parts: [{ type: "text" as const, text: content }] }));
+    const result = await generateHarness({ harness, messages, session: `eval-${run.runId}` });
     return { output: result.status === "completed" ? result.text : undefined };
   },
 });

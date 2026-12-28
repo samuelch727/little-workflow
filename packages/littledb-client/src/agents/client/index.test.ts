@@ -1,6 +1,6 @@
 import { createUIMessageStreamResponse, readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
-import { littleAgent, LittleAgentError, MessageBuilder, type AgentTrigger, type ChatPage, type ChatSummary, type ChatUpdate } from "./index.js";
+import { littleAgent, LittleAgentError, MessageBuilder, type AgentTrigger, type AgentWorkflow, type AgentWorkflowDetails, type ChatPage, type ChatSummary, type ChatUpdate } from "./index.js";
 import { MAX_TOOL_INPUT_PREVIEW_LENGTH } from "./partial-json.js";
 import { PARAMS_REFRESH_CHUNK_TYPE, type ParamsRefreshChunk } from "../protocol.js";
 
@@ -559,4 +559,24 @@ describe("the signed-in user's triggers", () => {
     const { agent } = fakeAgent(() => Response.json({ error: "No such trigger." }, { status: 404 }));
     await expect(agent.triggers.get("someone-elses")).rejects.toMatchObject({ name: "LittleAgentError", status: 404, message: "No such trigger." });
   });
+});
+
+it("lists, opens and removes the signed-in user's workflows", async () => {
+  const workflow = {
+    name: "monday_briefing", id: "monday.briefing", description: "Last week's sales", revision: 2, changedAt: "2026-12-27T01:00:00.000Z", tools: ["sales"],
+    lastRun: { at: "2026-12-27T02:00:00.000Z", status: "completed" }, agent: "assistant", from: null, shared: { people: { team: "office" }, agents: [], revision: 2 },
+  } satisfies AgentWorkflow;
+  const details = { ...workflow, inputSchema: {}, outputSchema: {}, steps: [{ id: "sales", uses: "tool.call", needs: [], tool: "sales" }], runs: [] } satisfies AgentWorkflowDetails;
+  const seen: string[] = [];
+  const { agent } = fakeAgent((request) => {
+    expect(request.headers.get("x-little-user")).toBe(user);
+    const path = new URL(request.url).pathname.slice("/c/lc_test".length);
+    seen.push(`${request.method} ${path}`);
+    if (request.method === "DELETE") return Response.json({ deleted: true });
+    return Response.json(path === "/workflows" ? { workflows: [workflow] } : details);
+  });
+  await expect(agent.workflows.list()).resolves.toEqual([workflow]);
+  await expect(agent.workflows.get("monday_briefing")).resolves.toEqual(details);
+  await expect(agent.workflows.remove("monday_briefing")).resolves.toBeUndefined();
+  expect(seen).toEqual(["GET /workflows", "GET /workflows/monday_briefing", "DELETE /workflows/monday_briefing"]);
 });

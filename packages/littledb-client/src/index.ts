@@ -86,6 +86,10 @@ export type {
   WorkflowEvalWorkerOptions,
 } from "./workflow/eval-worker.js";
 export type { EvalResult, EvalRun, EvalSubject, EvalWorker, EvalWorkerOptions, EvalWorkerSummary } from "./worker.js";
+export type {
+  AISDKAgent, AISDKEvalWorkerOptions, AISDKOptions, AISDKTelemetry, AISDKTurn, AISDKTurnOptions,
+} from "./ai-sdk.js";
+export { caseMessages, type CaseMessage } from "./case.js";
 export { hashUserId, toLittleDBUsage } from "./util.js";
 export type {
   Caller,

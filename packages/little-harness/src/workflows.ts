@@ -5,6 +5,7 @@ import { withEffect } from "./tool-effects.js";
 import { HarnessInputError } from "./errors.js";
 import { tryHarnessToolContext } from "./connectors/tool-context.js";
 import type { TriggerEventSink } from "./triggers/contract.js";
+import type { JsonObject } from "./types.js";
 import {
   runWithWorkflowRunSlot,
   WorkflowQueueOverflowError,
@@ -146,6 +147,11 @@ export type HarnessWorkflowToolStepObservation = {
   readonly value: unknown;
 };
 
+export type HarnessKeptWorkflowPlan = {
+  load(): Promise<unknown>;
+  save(plan: JsonObject): Promise<void>;
+};
+
 export type HarnessWorkflowRunContext = {
   readonly protocolVersion: 1;
   readonly workflowId: string;
@@ -162,6 +168,12 @@ export type HarnessWorkflowRunContext = {
     readonly dataDir: string;
     readonly fs?: IFileSystem;
   };
+  /**
+   * Where the host keeps the steps of a workflow the agent defined, for a host whose sessions don't
+   * share one store. A run uses what `load` returns while it fits the workflow's tools and models and
+   * the run's input. Otherwise it plans, and gives the new steps to `save` once it has completed.
+   */
+  readonly keptPlan?: HarnessKeptWorkflowPlan;
   readonly abortSignal?: AbortSignal | undefined;
   /** Host-owned event publishing for a workflow running inside a verified live turn. */
   readonly emitTriggerEvent?: TriggerEventSink;

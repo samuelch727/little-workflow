@@ -72,6 +72,24 @@ export function concreteInputStructure(value: unknown): ConcreteInputStructure {
   }
 }
 
+/**
+ * True when steps planned for an input of the first structure know every part of the second: it has
+ * no field, list entry or type of value that the planner never saw.
+ */
+export function inputStructureCovers(planned: ConcreteInputStructure, actual: ConcreteInputStructure): boolean {
+  if (planned.kind === "object" && actual.kind === "object") {
+    const fields = new Map(planned.fields);
+    return actual.fields.every(([key, entry]) => {
+      const known = fields.get(key);
+      return known !== undefined && inputStructureCovers(known, entry);
+    });
+  }
+  if (planned.kind === "array" && actual.kind === "array") {
+    return actual.elements.every((entry) => planned.elements.some((known) => inputStructureCovers(known, entry)));
+  }
+  return planned.kind === actual.kind;
+}
+
 export function concreteInputStructureHash(value: unknown): string {
   return sha256Digest(concreteInputStructure(value));
 }

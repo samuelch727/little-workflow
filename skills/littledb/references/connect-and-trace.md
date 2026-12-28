@@ -151,6 +151,38 @@ A `401` means wrong credential; a `403` names missing permission;
 proxy/filter page). Network errors retain status `0`, code and a safe hint.
 See [private-network.md](private-network.md) for connection diagnostics.
 
+## Trace an existing AI SDK app
+
+Keep the app's own AI SDK calls, authorization, deadlines, budgets, tool
+policy and cancellation. Use its configured client and one turn per reply.
+Only pass the returned telemetry to the calls that belong to that reply.
+
+```ts
+const support = db.aiSDK({ slug: "support", bootstrap: { system: instructions }, captureContent: optedIn });
+const turn = await support.turn({ sessionId });
+const result = await generateText({ ...options, instructions: turn.content.system, messages, telemetry: turn.telemetry });
+```
+
+AI SDK 7 also takes this telemetry on `streamText` and `ToolLoopAgent`.
+AI SDK 6 uses `system` and `experimental_telemetry: turn.experimental_telemetry`.
+Report errors with `turn.fail(error)` and rethrow them. In both versions pass
+`onError: ({ error }) => turn.fail(error)` to `streamText`, because an error in
+the middle of a stream reaches only that callback. In 6, use this
+telemetry sequentially and never pass it inside tools because it lacks
+call IDs. The optional peer does not change Harness or Workflow requirements.
+
+Use opaque session IDs and `hashUserId` for an optional user ID. Store
+`turn.traceId` with the reply and authorize feedback on the server.
+Content defaults on. Get consent first, redact sensitive data and set
+`captureContent: false` on the agent or client for structure and usage
+only. The root span holds the latest question and reply. Check the first
+model span for history. Flush after the stream ends.
+
+The optional `support.evalWorker({ safeRuns, answer })` tries versions on
+recorded chats with the app's own `answer(messages, run)`. Pass `run.signal`
+through. Set `safeRuns: true` only when the answer changes nothing outside the
+test. Without it, only experiments made with `tools: "live"` run. See `recipes/connect-ai-sdk/worker.ts`.
+
 ## Trace a Harness turn without a service
 
 This complete synthetic example uses a mock model and the in-memory client.

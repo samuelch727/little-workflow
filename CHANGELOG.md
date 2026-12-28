@@ -117,6 +117,42 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.28] - 2026-12-28
+
+### Little Harness
+
+- A registry for workflows that an agent makes can say that nobody reviews them: `reviews: false`.
+  The agent then tells the person that a workflow is ready, not that it waits for approval.
+- When every MCP server of a turn has no `auth`, a server left out of the turn now gets the warning
+  `mcp_server_unavailable` and the event `harness.mcp.server_unavailable` too. In alpha.26 and alpha.27
+  such a server was left out with neither, so nothing said why its tools were missing.
+
+### Little Workflow
+
+- A host whose sessions don't share one store can keep the steps of a workflow that an agent
+  defined: `runForHarness` takes `keptPlan`, with `load` and `save`. The first run plans, and later
+  runs in any session take the same steps, until a tool, a model or the shape of the input changes.
+
+### LittleDB client
+
+- `db.aiSDK` resolves the version for a reply and traces model calls, local tools and usage
+  in apps using AI SDK 6 or 7. Content follows the client's capture and redaction settings.
+  The AI SDK remains an optional peer. See [the recipe](recipes/connect-ai-sdk/README.md).
+- `caseMessages` reads the messages of a test case, also of a real chat that LittleDB recorded.
+  The connection recipes failed on such a chat, and now use it.
+- `agent.workflows` lists, opens and removes the workflows that a managed agent made for the
+  signed-in user, with their steps and that user's own runs.
+- `shareWorkflow` in `@little-stack/littledb/agents/server` lets a user share one with everyone, with
+  the people who have the same keys, or with other agents of the project. `signUserToken` and Python's
+  `sign_user_token` take `use: "share"` for it.
+
+### Starter templates
+
+- The assistant template has a Workflows page: the steps of each workflow, what they got and gave in the
+  person's runs, and who else can run it. It needs an assistant that LittleDB runs.
+- The assistant template's sign-in picture breathes, and after a sign-in it opens into the app with a
+  view transition. With reduced motion the app opens at once.
+
 ## [0.2.0-alpha.27] - 2026-12-27
 
 ### Little Harness

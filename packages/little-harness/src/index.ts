@@ -318,6 +318,7 @@ export type {
   HarnessWorkflowInputSchema,
   HarnessWorkflowMountDeclaration,
   HarnessWorkflowPrepareContext,
+  HarnessKeptWorkflowPlan,
   HarnessWorkflowRunContext,
   HarnessWorkflowSkillPolicy,
   HarnessWorkflowToolStepObservation,

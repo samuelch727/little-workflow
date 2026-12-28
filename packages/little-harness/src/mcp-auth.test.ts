@@ -502,6 +502,23 @@ it("leaves a no-auth server out when it fails, without asking the resolver", asy
   expect(auth).not.toHaveBeenCalled();
 });
 
+it.each(["generate", "stream"] as const)("says on a %s turn why a server without auth was left out", async (mode) => {
+  await withTempDir(async (dir) => {
+    const events: HarnessEvent[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response("Method Not Allowed", { status: 405 }));
+    const mcp: HarnessMcpConfig = { servers: [{ ...publicServer, transport: { type: "http", url, fetch } }] };
+    const harness = createHarness({ host: localHost({ dataDir: dir }), model: scriptedModel(), runtime: { bash: false }, mcp, onEvent: event => { events.push(event); } });
+    const reason = "The MCP server answered HTTP 405 when asked for its tools.";
+    const options = { harness, session: "fixture", prompt: "Continue" };
+    const result = await (mode === "generate" ? generateHarness(options) : streamHarness(options).finished);
+    expect(result.status).toBe("completed");
+    expect(result.warnings).toContainEqual({ code: "mcp_server_unavailable", message: reason, metadata: { server: "public", reason } });
+    expect(fetch).toHaveBeenCalled();
+    expect(events).toContainEqual(expect.objectContaining({ type: "harness.mcp.server_unavailable", metadata: { server: "public", reason } }));
+    expect(events.some(({ type }) => type === "harness.session.failed")).toBe(false);
+  });
+});
+
 it("still fails a turn that was stopped while a server listed its tools", async () => {
   const controller = new AbortController();
   const stopped = Object.assign(new Error("stopped"), { name: "AbortError" });

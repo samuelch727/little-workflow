@@ -117,6 +117,22 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.34] - 2026-12-28
+
+### LittleDB client
+
+- `db.check()` works with a key "For an app". It asks for `resolve` in place of `read`, so a key that can't
+  read chats passes. `testLittleDB()` answers `POST /v1/resolve/batch` too.
+- When nothing answers at a local address, the client and the CLI say so. Before, they gave advice about a
+  company proxy.
+
+### LittleDB CLI
+
+- `littledb keys create <name> --save-to .env.local` makes a key for an app and writes it with LittleDB's
+  address to the file, without printing it. The key sends runs and gets the live version, and it can't read
+  chats. `littledb keys list --project <slug>` shows the project's keys. An owner's or admin's sign-in may do
+  this, on a LittleDB from 28 December or later.
+
 ## [0.2.0-alpha.33] - 2026-12-28
 
 ### LittleDB CLI

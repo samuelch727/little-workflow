@@ -17,7 +17,8 @@ The key selects the project. For example, a key created in `my-project` can make
 | --- | --- |
 | `ingest` | Send traces, spans and application scores. This scope also grants `feedback`. |
 | `feedback` | Send or withdraw end-user feedback. |
-| `read` | Read project data and resolve a version. |
+| `resolve` | Ask which version to run, and nothing else. A key for an app holds `ingest` and `resolve`. |
+| `read` | Read project data. This scope also grants `resolve`. |
 | `write` | Change project data, such as a dataset or issue. |
 | `memory` | Read, save and remove notes in every memory layer, people’s own included, and nothing else in the project. See [Show memory in your app](/docs/littledb/memory#show-memory-in-your-app). |
 | `admin` | Grants every scope in this table, so an `admin` key can open people’s own notes too. |
@@ -63,8 +64,8 @@ curl --fail-with-body --silent --show-error \
 
 | Route | Scope | What you send or get |
 | --- | --- | --- |
-| `POST /v1/resolve` | `read`. Add `ingest` to send `bootstrap` or `schema`. | Send a subject’s `kind` and `slug`. The result includes the selected version and its `content`. |
-| `POST /v1/resolve/batch` | `read`. Add `ingest` if any item sends `bootstrap` or `schema`. | Send `{"items":[...]}` with 1–100 resolve requests. You get a result per item in request order. |
+| `POST /v1/resolve` | `resolve`. Add `ingest` to send `bootstrap` or `schema`. | Send a subject’s `kind` and `slug`. The result includes the selected version and its `content`. |
+| `POST /v1/resolve/batch` | `resolve`. Add `ingest` if any item sends `bootstrap` or `schema`. | Send `{"items":[...]}` with up to 100 resolve requests. You get a result per item in request order. |
 
 Use `harness` or `workflow` for `kind`. Pass a stable `stickyKey`, such as your session ID, to keep a conversation on the same side of a trial. See [Resolve: which version to run](/docs/littledb#resolve-which-version-to-run) for bootstrap behavior.
 

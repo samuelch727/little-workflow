@@ -44,9 +44,9 @@ beforeAll(async () => {
     requests.push({ method: req.method!, path: req.url!, body });
     res.setHeader("content-type", "application/json");
     if (req.headers.authorization !== `Bearer ${apiKey}`) { res.writeHead(401); res.end('{"error":{"code":"unauthorized","message":"Bad key"}}'); return; }
-    // Deliberately stream the read proof, so the transport must consume the complete body.
-    if (req.url === "/v1/subjects") {
-      res.write('{"subjects":');
+    // Deliberately stream the resolve proof, so the transport must consume the complete body.
+    if (req.url === "/v1/resolve/batch") {
+      res.write('{"items":');
       setTimeout(() => res.end("[]}"), streamDelay);
     } else res.end("{}");
   });
@@ -81,8 +81,8 @@ if (mode) await (await fetch(${JSON.stringify(origin + "/warmup")}, { headers: {
 const db = createLittleDB({ url: ${JSON.stringify(origin)}, apiKey: ${JSON.stringify(apiKey)}, timeoutMs: 1500,
   ...(mode === "abort" ? { fetch: async (input, init) => {
     const response = await fetch(input, init);
-    // Cancel only once subjects headers arrived, proving this is a response-body abort.
-    if (String(input).endsWith("/subjects")) setTimeout(() => controller.abort(), 0);
+    // Cancel only once the batch headers arrived, proving this is a response-body abort.
+    if (String(input).endsWith("/resolve/batch")) setTimeout(() => controller.abort(), 0);
     return response;
   } } : {}),
 });
@@ -156,7 +156,7 @@ test("E: encoded Basic credentials and NODE_EXTRA_CA_CERTS send through HTTPS; c
   expect(result).toMatchObject({ result: { ok: true }, stats: { sent: 1, dropped: 0 } });
   expect(requests.slice(0, 2)).toEqual([
     { method: "POST", path: "/v1/ingest", body: "{}" },
-    { method: "GET", path: "/v1/subjects", body: "" },
+    { method: "POST", path: "/v1/resolve/batch", body: '{"items":[]}' },
   ]);
   expect(requests.map((r) => r.path)).not.toContain("/v1/resolve");
 });
@@ -192,7 +192,7 @@ test.each(["timeout", "abort"])("real response-body %s rejects without retrying 
     expect(result).toMatchObject({ code: mode === "timeout" ? "timeout" : "network", status: 0 });
     if (mode === "timeout") expect(result.message).toContain("after 35 ms");
     expect(requests.filter((r) => r.path === "/v1/ingest")).toHaveLength(1);
-    expect(requests.filter((r) => r.path === "/v1/subjects")).toHaveLength(1);
+    expect(requests.filter((r) => r.path === "/v1/resolve/batch")).toHaveLength(1);
     expect(requests.some((r) => r.body.includes("synthetic-trace"))).toBe(false);
   } finally { streamDelay = 15; }
 });

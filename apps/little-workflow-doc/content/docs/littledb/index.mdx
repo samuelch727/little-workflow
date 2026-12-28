@@ -83,7 +83,7 @@ Use your LittleDB URL for the web app and the API under `/v1`.
 Sign in, choose a project, and create project API keys under **Settings → API keys**.
 
 Apps authenticate with a project API key, sent as `Authorization: Bearer <key>`.
-A key belongs to one project and carries scopes (`ingest`, `read`, `write`,
+A key belongs to one project and carries scopes (`ingest`, `resolve`, `read`, `write`,
 `admin`, `memory` for a memory page in your app, and `feedback`, which can only
 send and withdraw user feedback).
 Find route scopes and request examples in the [HTTP API](/docs/littledb/api).
@@ -102,7 +102,7 @@ Set two variables on your server, and make the client from them:
 | Variable | Value |
 | --- | --- |
 | `LITTLEDB_URL` | The address you sign in at, such as `https://your-littledb.example` |
-| `LITTLEDB_API_KEY` | A project API key from **Settings → API keys** |
+| `LITTLEDB_API_KEY` | A project API key from **Settings → API keys**, or from [`littledb keys create`](/docs/littledb/cli#make-a-key-for-an-app) |
 
 ```ts
 import { littleDBFromEnv } from "@little-stack/littledb";
@@ -139,6 +139,7 @@ problem. The API key is never logged.
 | --- | --- | --- |
 | `db.managedHarness()` | A harness whose prompt and model LittleDB manages: one `turnOptions` hook resolves, applies and traces each turn's version | [Harness](/docs/littledb/harness#let-littledb-manage-the-prompt) |
 | `db.managedWorkflow()` | The same for a workflow's step prompts and models | [Workflow](/docs/littledb/workflow#with-a-managed-workflow) |
+| `db.aiSDK()` | The same for an app that calls the AI SDK itself: one turn for each reply gives the live instructions and traces the calls | [An agent you already have](/docs/littledb/connect-existing-agent) |
 | `db.resolve()` | Which version of a harness or workflow to run | [Below](#resolve-which-version-to-run) |
 | `db.harnessTracer()` | A Harness `onEvent` hook that sends each turn as a trace | [Harness](/docs/littledb/harness) |
 | `db.memory.attached()` | Loads the memory layers you defined in LittleDB for one turn: one for each person, project, customer or any key of yours. | [Managed memory](/docs/littledb/memory#define-layers-in-littledb) |

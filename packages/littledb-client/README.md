@@ -98,13 +98,14 @@ const result = await db.check({ timeoutMs: 5_000 }); // optional AbortSignal: si
 console.log(result.url); // API base ending in /v1
 ```
 
-`check()` sends `POST /v1/ingest` with `{}`, then `GET /v1/subjects` without filters.
-It proves that the key can both send (`ingest`) and read (`read`) from a JSON object
-for ingest and a JSON object with a `subjects` array for read. An intercepted page or
+`check()` sends `POST /v1/ingest` with `{}`, then `POST /v1/resolve/batch` with no items.
+It proves that the key can send runs (`ingest`) and ask which version to run (`resolve`)
+from a JSON object for ingest and a JSON object with an `items` array for resolve. A key
+made "For an app" holds both, and reads no chat. An intercepted page or
 an unexpected response shape rejects with `code: "unexpected_response"`, preserving
 the HTTP status and giving URL/proxy/filter guidance without printing the body.
-A wrong key rejects with HTTP 401; LittleDB's `forbidden` error names the missing permission. Without `read`, resolve
-fails and the app runs its bootstrap. It creates or changes no project data;
+A wrong key rejects with HTTP 401; LittleDB's `forbidden` error names the missing permission. Without `resolve`, the
+app runs its own prompt. It creates or changes no project data;
 authentication can update the key's usage records and last-used time.
 The timeout applies to each request. Checks never retry, flush queued items or affect
 the resolve breaker. The offline client returns `{ ok: true, offline: true, url }`
@@ -918,7 +919,8 @@ After `littledb login`, run `littledb projects` to list the projects in the save
 littledb orgs show
 littledb projects show --project sandbox
 littledb projects members --project sandbox
-littledb keys list
+littledb keys list --project sandbox
+littledb keys create shop --project sandbox --save-to .env.local
 littledb audit --limit 20
 littledb audit --project sandbox --about keys --since 7d --limit 20
 littledb spend --by-day --project sandbox --from 2026-01-01 --to 2026-01-31
@@ -929,7 +931,7 @@ littledb model-connections presets --org
 
 `orgs show` reports the saved organization's identity and the credential's access role. `workflows graph` reads topology for the exact branch version. `model-connections list` displays connection status and stored model IDs. `list` and `presets` default to the selected project and accept `--org` for the saved organization.
 
-Members are grouped by role. `keys list` shows organization key metadata only and requires a current owner or admin's browser-approved terminal sign-in. Admins can page through organization or project audit summaries with `--cursor <nextCursor>`. Daily project spend uses inclusive UTC dates and defaults to 30 days.
+Members are grouped by role. `keys create <name>` makes a key for an app. It sends runs and gets the live version, and it can't read chats. `--save-to .env.local` writes `LITTLEDB_URL` and `LITTLEDB_API_KEY` to that file, keeps its other lines and never prints the key. Without it the key is printed once. `keys list --project <slug>` shows the project's keys, and `keys list` the organization's. All of them require a current owner or admin's browser-approved terminal sign-in. Admins can page through organization or project audit summaries with `--cursor <nextCursor>`. Daily project spend uses inclusive UTC dates and defaults to 30 days.
 
 With admin access, use `littledb projects create "Sandbox" --slug sandbox`, `littledb projects rename "Experiments" --project sandbox` or `littledb orgs rename "Example team"`. Renames preserve slugs. `littledb orgs create "Example lab" [--slug example-lab]` checks the terminal approver's current admin role, signup eligibility and ownership limits. It creates a default project and leaves the existing sign-in on the original organization.
 
@@ -997,7 +999,7 @@ where the browser's policy validation allows it.
 Management key revocation requests take one ordinary organization key ID.
 The signing terminal's owner types that ID in the browser to confirm permanent
 revocation across the organization. The CLI accepts the key ID, project selector,
-and `--no-wait`. Use the browser for terminal sign-in revocation and key creation.
+and `--no-wait`. Use the browser to revoke a terminal sign-in or a project key, and to make any key that isn't for an app.
 
 ### Personal commands
 

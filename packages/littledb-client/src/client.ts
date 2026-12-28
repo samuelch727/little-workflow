@@ -354,21 +354,21 @@ function createLittleDBClient(options: LittleDBOptions, offline: boolean, memory
     },
     workflows: createHostedWorkflows(transport),
     async check(checkOptions = {}) {
-      for (const [method, path, scope] of [["POST", "/ingest", "ingest"], ["GET", "/subjects", "read"]] as const) {
+      for (const [path, scope] of [["/ingest", "ingest"], ["/resolve/batch", "resolve"]] as const) {
         try {
-          await transport.request(method, path, method === "POST" ? {} : undefined, checkOptions, (status, body) => {
+          await transport.request("POST", path, scope === "resolve" ? { items: [] } : {}, checkOptions, (status, body) => {
             // LittleDB's own refusal passes, with its details.
-            if (isLittleDBAnswer(status, body) && (status >= 300 || scope === "ingest" || (isRecord(body) && Array.isArray(body.subjects)))) return;
+            if (isLittleDBAnswer(status, body) && (status >= 300 || scope === "ingest" || (isRecord(body) && Array.isArray(body.items)))) return;
             let origin = "LittleDB", host = "the LittleDB host";
             try { const target = new URL(transport.baseUrl); origin = target.origin; host = target.host; } catch { /* Never echo an invalid URL. */ }
             throw new LittleDBError(safeMessage(`LittleDB check: ${origin} answered HTTP ${status}, but not as LittleDB does. Something on the network may be answering for it: check the URL, and ask for ${host} to be allowed through the proxy or filter.`, [options.apiKey]), status, "unexpected_response");
           });
         } catch (error) {
           if (error instanceof LittleDBError && error.code === "forbidden") {
-            const consequence = scope === "read"
-              ? "Without read, resolve fails and the app runs its bootstrap."
+            const consequence = scope === "resolve"
+              ? "Without resolve, the app runs its own prompt."
               : "Without ingest, traces, spans and scores cannot be sent.";
-            throw new LittleDBError(`LittleDB check needs the "${scope}" permission. ${consequence} Create a project key with both ingest and read.`, error.status, error.code, error.details);
+            throw new LittleDBError(`LittleDB check needs the "${scope}" permission. ${consequence} Make a key with "For an app".`, error.status, error.code, error.details);
           }
           throw error;
         }

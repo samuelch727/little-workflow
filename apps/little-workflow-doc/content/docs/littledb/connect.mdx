@@ -10,7 +10,8 @@ parts reach each other. Two walk-throughs then build each shape file by file.
 ## Two shapes
 
 Both shapes use a `createHarness` agent and the AI SDK's `useChat` on the page.
-They differ in who runs the agent.
+They differ in who runs the agent. If you already have an agent on the AI SDK or
+another framework, [connect that one](/docs/littledb/connect-existing-agent).
 
 | | Managed agent | Your own backend |
 | --- | --- | --- |
@@ -134,15 +135,18 @@ A project API key carries scopes. Pick them when you create the key.
 | Your server uses | The key needs |
 | --- | --- |
 | `db.harnessTracer()`, `db.score()` | `ingest` |
-| `db.managedHarness()`, `db.resolve()` | `ingest` and `read` |
+| `db.aiSDK()`, `db.managedHarness()`, `db.managedWorkflow()`, `db.resolve()` | `ingest` and `resolve` |
+| `db.agentWorkflowRegistry()` | `ingest` and `read`, because drafts can hold what people wrote |
 | `db.memory.layers()`, `db.memory.attached()`, `db.memory.forPerson()` | `ingest` |
 | `db.memory.manage()` | `memory` |
 | `db.evalWorker()` | `ingest` |
 | `db.feedbackHandler()`, `db.feedback()` | `feedback`, which `ingest` includes |
 
-The **For an app** preset holds `ingest` only. Add `read` when LittleDB manages
-the prompt. Without it the agent keeps running the prompt in your code, and the
-client warns `HTTP 403: This needs the "read" permission.` The
+The **For an app** preset holds `ingest` and `resolve`, and so does a key from
+[`littledb keys create`](/docs/littledb/cli#make-a-key-for-an-app). It can't read
+chats. `read` includes `resolve`. Without either the agent keeps running the
+prompt in your code, and the client warns
+`HTTP 403: This needs the "resolve" permission.` The
 [HTTP API](/docs/littledb/api#1-authenticate-from-your-backend) lists every scope.
 
 ## Install
@@ -161,7 +165,7 @@ runs the model. Install from the `alpha` tag: the examples on this site need it.
 ## Check the connection
 
 For your own backend, `db.check()` proves that the URL and the key work, with
-`ingest` and `read`, without changing project data:
+`ingest` and `resolve`, without changing project data:
 
 ```ts
 import { littleDBFromEnv } from "@little-stack/littledb";

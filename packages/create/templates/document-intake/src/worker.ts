@@ -26,7 +26,7 @@ export function intakeWorker(db: LittleDB, models: IntakeModels, seed: Accounts)
 
 async function main() {
   const db = connect();
-  if (db.offline) throw new Error("Set LITTLEDB_URL and the ingest/read key before starting the worker.");
+  if (db.offline) throw new Error("Set LITTLEDB_URL and LITTLEDB_API_KEY before starting the worker.");
   try {
     const worker = intakeWorker(db, await modelSet(false), await readSeeds());
     let stopping: Promise<void> | undefined;

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { diagnoseNetworkError, errorCauses, safeMessage } from "./network-diagnostics.js";
+import { diagnoseNetworkError, errorCauses, formatNetworkError, NetworkRequestError, safeMessage } from "./network-diagnostics.js";
 import { createTransport, LittleDBError } from "./http.js";
 
 const url = "https://littledb.invalid:8443/v1";
@@ -17,6 +17,18 @@ test.each(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", 
   expect(result.hint).toContain("NODE_USE_ENV_PROXY=1");
   expect(result.hint).toContain("22.21+");
   expect(result.hint).toContain("24.5+");
+});
+test.each(["http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"])("a refused %s is a program that isn't running, not a proxy problem", (local) => {
+  const refused = Object.assign(coded("ECONNREFUSED"), { address: "127.0.0.1", port: 8080 });
+  expect(diagnose(nested(refused), { url: `${local}/v1` })).toMatchObject({ problem: "unreachable", hint: `Cannot reach ${local}. Check that it is running.` });
+  for (const env of [{}, { HTTPS_PROXY: proxy }]) {
+    const lines = formatNetworkError(new NetworkRequestError(local, nested(refused)), { env });
+    expect(lines).toContain(`Nothing answers at ${local}. Check that it is running.`);
+    expect(lines).not.toMatch(/HTTPS_PROXY|company proxy/);
+  }
+  // The proxy itself can be on this computer too.
+  const viaProxy = Object.assign(coded("ECONNREFUSED"), { address: "127.0.0.1", port: 18888 });
+  expect(formatNetworkError(new NetworkRequestError("https://littledb.example", nested(viaProxy)), { env: { HTTPS_PROXY: proxy } })).toContain("Check the proxy user/password");
 });
 test.each(["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"])("detects %s without printing its value", (name) => {
   const result = diagnose(coded("ENOTFOUND"), { env: { [name]: proxy } });

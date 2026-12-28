@@ -80,7 +80,8 @@ Use the saved login at its original origin. Check `whoami` before a requested ch
 | `projects [list]` | Projects in the signed-in organization. |
 | `projects show [--project <slug>]` | Project identity and role. |
 | `projects members [--project <slug>]` | Organization membership counts by role, without personal details. |
-| `keys list` | Organization key metadata only. Requires an owner or admin terminal sign-in. Keep key creation and revocation in the app. |
+| `keys list [--project <slug>]` | Organization key metadata, or the project's keys with `--project`. Requires an owner or admin terminal sign-in. |
+| `keys create <name> [--project <slug>] [--save-to <path>]` | Make a key for an app (`ingest` and `resolve`), which can't read chats. Always pass `--save-to .env.local`: it writes `LITTLEDB_URL` and `LITTLEDB_API_KEY` to the file and keeps the key off the screen. Requires an owner or admin terminal sign-in. Other keys, and revoking one, stay in the browser. |
 | `audit [--project <slug>] [--about <group>] [--since <time>] [--limit <n>] [--cursor <cursor>]` | Admin audit summaries for the organization by default. Explicitly select a project for its history. `--about` accepts `anything`, `agents`, `versions`, `proposals`, `issues`, `evals`, `memory`, `models`, `keys`, `settings`, `deleted` or `reads`. Filters apply to each page of redacted results. `--since 7d` starts at UTC midnight seven days ago. Use a fixed date such as `--since 2026-12-01` to keep paging after that cutoff would change. Repeat the same scope and filters with the returned next cursor. Limit 1–100, default 50. |
 | `spend --by-day [--project <slug>] [--from YYYY-MM-DD] [--to YYYY-MM-DD]` | Project spend for inclusive UTC days, defaulting to the past 30 days. |
 | `workflows graph <slug> <branch> --version <id> [--project <slug>]` | Topology for one exact branch version. |

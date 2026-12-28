@@ -48,11 +48,12 @@ Set `LITTLEDB_PROJECT` in this shell to the project's slug.
    its own. `npx littledb credits` shows your caps, and
    `npx littledb credits caps --project-month 5` stops each project at $5 a month.
 
-3. Copy `.env.example` to `.env.local`. Fill in the gateway URL and key, your
-   LittleDB address, and a project API key with **ingest + read** from
-   Settings, API keys. Then register the workflow. This makes no model call.
+3. Copy `.env.example` to `.env.local` and fill in the gateway URL and key. Then
+   add your LittleDB address and a key for the app, which can't read chats, and
+   register the workflow. This makes no model call.
 
    ```sh
+   npx littledb keys create document-intake --project "$LITTLEDB_PROJECT" --save-to .env.local
    npm run register
    ```
 
@@ -75,7 +76,7 @@ Set `LITTLEDB_PROJECT` in this shell to the project's slug.
 6. Run `npm run practice` in the first terminal. The script plays the fictional
    invoices, sends thumbs on their run traces, and reports the `booked-right`
    outcome on each session. Each practice run has a fresh ledger. The app and
-   worker use the ingest/read key from `.env.local`.
+   worker use the app's key from `.env.local`.
 
 ## The flaw we planted
 

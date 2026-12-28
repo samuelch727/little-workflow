@@ -50,10 +50,15 @@ Use a fresh project. Set `LITTLEDB_PROJECT` in this shell to its slug.
    key has no limit of its own. `npx littledb credits` shows your caps, and
    `npx littledb credits caps --project-month 5` stops each project at $5 a month.
 
-2. Copy `.env.example` to `.env.local`. Fill in the gateway URL and key, your
-   LittleDB address, and a project API key with **ingest + read** from Settings,
-   API keys. Start `npm run dev` again and ask one question, so LittleDB learns
-   about the assistant. All four stay on the server.
+2. Copy `.env.example` to `.env.local` and fill in the gateway URL and key. Then
+   add your LittleDB address and a key for the app, which can't read chats:
+
+   ```sh
+   npx littledb keys create company-data --project "$LITTLEDB_PROJECT" --save-to .env.local
+   ```
+
+   Start `npm run dev` again and ask one question, so LittleDB learns about the
+   assistant. All four stay on the server.
 
 3. Import the test questions and their expected answers. Set `LITTLEDB_CHECKS_KEY`
    in your shell to a second API key with **read + write**, and keep it out of

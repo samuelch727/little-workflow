@@ -54,17 +54,22 @@ pnpm add @little-stack/harness@alpha @little-stack/littledb@alpha ai@^7 zod @ai-
 
 ## 1. Connect your server to LittleDB
 
-In LittleDB, open **Settings → API keys** and select **Create key**. Under
-**Access**, choose **For an app**, then also tick `read`. The key then holds
-`ingest` and `read`:
-[What the API key needs](/docs/littledb/connect#what-the-api-key-needs) says what
-each one allows. Copy the key when it is shown. LittleDB shows it once.
+Sign in and make a key in your app's folder:
 
-Put the address you sign in at and the key in your server's environment:
+```sh
+npx littledb login --project <project>
+npx littledb keys create my-app --save-to .env.local
+```
+
+The key sends your app's runs and gets the live version. It can't read chats.
+You can also make it in LittleDB: open **Settings → API keys**, select **Create
+key** and, under **Access**, choose **For an app**. LittleDB shows the key once.
+
+Your server's environment then holds the address you sign in at and the key:
 
 ```text title=".env.local"
 LITTLEDB_URL=https://your-littledb.example
-LITTLEDB_API_KEY=<the key you copied>
+LITTLEDB_API_KEY=<your key>
 ```
 
 Both stay on the server. Never give either a name your framework sends to the

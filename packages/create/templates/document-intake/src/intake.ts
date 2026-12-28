@@ -25,11 +25,11 @@ async function main(args: string[]) {
   try {
     const seed = await readSeeds();
     if (argument === "--register") {
-      if (db.offline) throw new Error("Set LITTLEDB_URL and the ingest/read key before registering workflow:intake.");
+      if (db.offline) throw new Error("Set LITTLEDB_URL and LITTLEDB_API_KEY before registering workflow:intake.");
       const { data } = isolatedWorld(seed);
       const run = await prepareIntake(db, await modelSet(true), data);
       if (run.resolution.fallback || !run.version.subjectId || !run.version.versionId) {
-        throw new Error("LittleDB did not confirm registration. Check the project URL and ingest/read key.");
+        throw new Error("LittleDB did not confirm registration. Check LITTLEDB_URL and LITTLEDB_API_KEY.");
       }
       console.log("Registered workflow:intake.");
     } else {

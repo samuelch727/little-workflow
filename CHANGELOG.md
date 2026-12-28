@@ -117,6 +117,20 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.32] - 2026-12-28
+
+### LittleDB client
+
+- `littledb gates set latency none` takes away the limit on how much slower a change may make an
+  agent's answers. New projects start without that limit. It needs a LittleDB server with that default.
+  `littledb gates set cost none` leaves the cost to each agent's own budget.
+- `littledb agents settings <agent>` lists what an agent runs with, what each setting is for and who
+  changes it. `--budget <usd>` sets what an answer may cost on average, `--max-steps <n>` how many steps
+  it may take.
+- **Breaking:** `littledb limits` no longer takes `--max-steps`. Use
+  `littledb agents settings <agent> --max-steps <n>`.
+- `littledb budgets` shows what a project's tests, reviews and judges cost this month, and sets their budgets.
+
 ## [0.2.0-alpha.31] - 2026-12-28
 
 ### LittleDB client

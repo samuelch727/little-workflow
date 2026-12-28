@@ -8,7 +8,7 @@ import { ApiError } from "./service-api.js";
 export const gatesUsage = [
   "gates [--agent <agent>] [--project <slug>] [--json]",
   "gates show <gate> [--agent <agent>] [--project <slug>] [--json]",
-  "gates set <gate> <limit|on|off|stop|show> [--agent <agent>] [--project <slug>] [--dry-run]",
+  "gates set <gate> <limit|none|on|off|stop|show> [--agent <agent>] [--project <slug>] [--dry-run]",
   "gates set <gate> --use-shared [--agent <agent>] [--project <slug>] [--dry-run]",
   "gates add eval <name> | outcome <name>[=<margin>] | guardrail [--project <slug>]",
 ];
@@ -19,7 +19,7 @@ type Gate = {
   kind: "drop" | "min" | "max" | "pair";
   set_by: "people" | "littledb"; mode: Mode;
   shown_because?: "untrusted" | "out_of_service";
-  limit?: number; unit?: "point" | "percent" | "x" | "own" | "bytes" | "count";
+  limit?: number | undefined; unit?: "point" | "percent" | "x" | "own" | "bytes" | "count";
   setting?: string; source: { type: "policy" | "eval" | "guardrail" | "outcome" | "littledb"; id?: string };
   agent: string | null; own: { agent: string; limit?: number; mode?: Mode }[];
 };
@@ -56,7 +56,15 @@ function measured(unit: Gate["unit"], measure: Measure) {
   return String(unit === "point" ? scaled(value) : value);
 }
 
+/** What decides where a project leaves a measure without a limit of its own. */
+const WITHOUT_LIMIT: Record<string, string> = { "gates.maxLatencyRatio": "No limit", "gates.maxCostRatio": "The agent's budget" };
+const withoutLimit = (gate: Gate) => WITHOUT_LIMIT[gate.setting ?? ""];
+const mayHaveNoLimit = (gate: Gate) => withoutLimit(gate) !== undefined;
+
 function rule(gate: Gate, limit = gate.limit) {
+  const without = withoutLimit(gate);
+  if (limit === undefined && gate.mode === "shown" && without) return without;
+  if (gate.key === "budget") return "Each agent's own";
   if (gate.kind === "pair" || limit === undefined) return modes[gate.mode];
   const amount = gate.unit === "point" ? points(limit)
     : gate.unit === "percent" ? `${scaled(limit)}% of runs`
@@ -114,7 +122,8 @@ function show(page: Page, gate: Gate, write: Write) {
   write(describe(gate, changes, false).join(" · "));
   for (const own of gate.own) {
     const agent = page.agents.find(a => a.ref === own.agent);
-    const settings = [own.limit === undefined ? "" : rule(gate, own.limit), own.mode && modes[own.mode]];
+    const settings = mayHaveNoLimit(gate) ? [rule({ ...gate, ...own, limit: own.limit })]
+      : [own.limit === undefined ? "" : rule(gate, own.limit), own.mode && modes[own.mode]];
     write(`  ${agent?.name ?? own.agent} (${own.agent}) · ${settings.filter(Boolean).join(" · ")}`);
   }
   if (!changes.length) write("No recent changes.");
@@ -157,7 +166,8 @@ function preview(page: Page, gate: Gate, agent: string | undefined, mode: Mode, 
     if (c.by_hand) continue;
     const own = agent ? undefined : gate.own.find(o => o.agent === c.agent);
     const result = c.results.find(r => r.key === gate.key);
-    if (!result || (limit === undefined ? own?.mode : own?.limit !== undefined)) continue;
+    const keeps = mayHaveNoLimit(gate) ? own : limit === undefined ? own?.mode : own?.limit !== undefined;
+    if (!result || keeps) continue;
     let next: Verdict = "pass";
     if ((own?.mode ?? mode) === "stops") {
       if (limit === undefined) next = result.verdict;
@@ -189,7 +199,7 @@ function parseLimit(gate: Gate, raw: string) {
   const number = percent ? raw.slice(0, -1) : raw;
   const value = Number(number);
   if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(number) || !Number.isFinite(value)) {
-    throw new CliError("Supply a finite, non-negative limit.");
+    throw new CliError(mayHaveNoLimit(gate) ? "Supply a limit such as 1.5, or none." : "Supply a finite, non-negative limit.");
   }
   if (gate.unit === "point" && value > 50) throw new CliError("Choose a limit from 0 to 50 points.");
   if (percent && value > 100) throw new CliError("Choose a limit from 0% to 100%.");
@@ -253,8 +263,12 @@ function setPolicyGate(policy: Policy, projectPolicy: unknown, effective: Policy
       }
       return { mode: on ? "stops" as const : "off" as const, limit: undefined };
     }
-    case "evaluation.minItems": case "trial.minRuns":
-    case "gates.maxCostRatio": case "gates.maxLatencyRatio": case "gates.maxErrorRate": {
+    case "gates.maxLatencyRatio": case "gates.maxCostRatio": {
+      const limit = value === "none" ? undefined : parseLimit(gate, value);
+      policy.gates = { ...storedPolicy(policy.gates), [setting.slice("gates.".length)]: limit ?? null };
+      return { mode: limit === undefined ? "shown" as const : "stops" as const, limit };
+    }
+    case "evaluation.minItems": case "trial.minRuns": case "gates.maxErrorRate": {
       const [section, field] = setting.split(".") as [string, string];
       const limit = parseLimit(gate, value);
       policy[section] = { ...storedPolicy(policy[section]), [field]: limit };
@@ -329,7 +343,8 @@ export async function runGates(argv: string[], request: Request, write: Write) {
   if (ref) {
     page = { ...page, gates: page.gates.filter(g => !g.agent || g.agent === ref).map(g => {
       const own = g.own.find(o => o.agent === ref);
-      return own ? { ...g, ...own, agent: g.agent } : g;
+      if (!own) return g;
+      return { ...g, ...own, agent: g.agent, ...(mayHaveNoLimit(g) ? { limit: own.limit } : {}) };
     }) };
   }
   if (!action) return list(page, write);
@@ -358,7 +373,7 @@ export async function runGates(argv: string[], request: Request, write: Write) {
   const view = await readGatePolicy();
   const { policy, save } = policyEdit(view);
   const { mode, limit } = setPolicyGate(policy, view.agentView?.projectPolicy, storedPolicy(view.effective), gate, value);
-  write(`${gate.name} · ${ref ?? "Project"} · ${limit === undefined ? modes[mode] : rule(gate, limit)}`);
+  write(`${gate.name} · ${ref ?? "Project"} · ${limit === undefined ? rule({ ...gate, mode, limit }) : rule(gate, limit)}`);
   preview(page, gate, ref, mode, limit, write);
   if (dry) return;
   const stored = view.agentView ? view.agentView.policyOverride : view.projectView?.settings.policy;

@@ -28,10 +28,24 @@ The reviewer sees one agent as a folder and edits its files, as a developer woul
 One proposal can change several of them, for example a setting and the sentence in
 the prompt that goes with it. They go live together and go back together.
 
+## Limits that it asks you about
+
+Sometimes the right answer needs more than the agent may use. Then the review puts the higher limit in the
+same proposal as the fix. LittleDB tests them together at once, and nobody gets the change before you allow
+it. One yes allows both. It can do that for:
+
+- **What an answer may cost.** Each agent has its own budget, an average in US dollars. LittleDB sets it once,
+  at twice what the agent's answers cost. It never stops an answer.
+- **Steps per answer**, how many times the agent may call its model.
+- **What the summaries of one long chat may cost.**
+
+A lower limit is a change like any other. The tests themselves have a budget of their own, $20 a month for each
+project at first. [Set all of these from the CLI](/docs/littledb/cli#set-what-an-answer-may-cost-and-how-many-steps-it-may-take).
+
 ## What it can never change
 
-Evals and judges, sealed test cases, gates and approval rules, spending caps, your limits
-on steps and time, secrets, and new access to sites or servers. When the right fix
+Evals and judges, sealed test cases, gates and approval rules, the project's spending caps, your limits
+on time, uploads and messages, secrets, and new access to sites or servers. When the right fix
 needs one of them, the review files an issue that says what you would have to do.
 
 To keep something else as it is, lock it. The reviewer can still read it:

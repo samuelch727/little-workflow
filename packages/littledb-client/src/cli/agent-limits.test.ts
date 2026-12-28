@@ -25,25 +25,25 @@ describe("limits CLI", () => {
     await main(["limits", "patient", ...login,
       "--turns-per-user-per-minute", "5", "--turns-per-user-per-day", "400",
       "--new-users-per-address-per-hour", "30", "--turns-per-connection-per-minute", "150",
-      "--max-turn-seconds", "240", "--max-steps", "20", "--compute-seconds-per-user-per-day", "900",
+      "--max-turn-seconds", "240", "--compute-seconds-per-user-per-day", "900",
     ]);
     expect(fetch).toHaveBeenCalledExactlyOnceWith("http://limits.local/v1/agents/patient/settings", expect.objectContaining({
       method: "PATCH", body: JSON.stringify({ limits: {
         turnsPerUserPerMinute: 5, turnsPerUserPerDay: 400, newUsersPerAddressPerHour: 30,
-        turnsPerConnectionPerMinute: 150, maxTurnSeconds: 240, maxSteps: 20, computeSecondsPerUserPerDay: 900,
+        turnsPerConnectionPerMinute: 150, maxTurnSeconds: 240, computeSecondsPerUserPerDay: 900,
       } }),
     }));
   });
 
   it("sends only the limit named in the command", async () => {
-    await main(["limits", "patient", "--max-steps=1", ...login]);
-    expect(fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ body: '{"limits":{"maxSteps":1}}' }));
+    await main(["limits", "patient", "--turns-per-user-per-day=1", ...login]);
+    expect(fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ body: '{"limits":{"turnsPerUserPerDay":1}}' }));
   });
 
-  it("sends an explicit model-step limit above 100", async () => {
-    await main(["limits", "patient", "--max-steps", "101", ...login]);
-    expect(fetch).toHaveBeenCalledExactlyOnceWith("http://limits.local/v1/agents/patient/settings",
-      expect.objectContaining({ method: "PATCH", body: '{"limits":{"maxSteps":101}}' }));
+  // The live version may hold a step limit of its own, which only LittleDB can clear.
+  it("names the command that sets the steps", async () => {
+    await expect(main(["limits", "patient", "--max-steps", "101", ...login])).rejects.toThrow(/agents settings patient --max-steps 101\.$/);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("can keep an agent on the folder tier with zero compute seconds", async () => {

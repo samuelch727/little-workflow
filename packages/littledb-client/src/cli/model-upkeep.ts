@@ -130,7 +130,7 @@ function showRule({ effective: rule, fromFields: from, gates }: Pick<AgentUpkeep
   out(`  Schedule: ${rule.schedule} (${from.schedule})`);
   out(`  Quality: ${quality ?? `gate margin ${gates.margin}`} (${from.accept.quality})`);
   out(`  Cost ceiling: ${rule.accept.cost.atMost}x (${from.accept.cost})`);
-  out(`  Latency ceiling: ${rule.accept.latency.atMost}x (${from.accept.latency})`);
+  out(`  Latency ceiling: ${rule.accept.latency ? `${rule.accept.latency.atMost}x` : "none"} (${from.accept.latency})`);
   out(`  Prefer: ${rule.prefer} (${from.prefer})`);
   out(`  Switch: ${rule.switch} (${from.switch})`);
   out(`  Monthly test budget: ${budget(rule.testBudgetUsdPerMonth)} (${from.testBudgetUsdPerMonth})`);

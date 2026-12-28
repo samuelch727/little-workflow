@@ -37,7 +37,8 @@ describe("Git provenance snapshots", () => {
     run.mockImplementation((_, args) => args[0] === "rev-parse" ? root
       : args[0] === "status" ? ` M ${gitPath(inputs.at(-1)!)}\0` : nul(inputs.map(gitPath)));
     expect(new GitProvenance(standalone(run)).dirty(join(root, "agents", "support"), inputs)).toBe(true);
-  });
+    // 75,000 paths take almost 5 seconds on a busy CI machine. The number of queries is what counts here.
+  }, 60_000);
 
   it("reuses external repository discovery and snapshots across hundreds of directories and multiple agents", () => {
     const external = join(tmpdir(), "provenance-external");

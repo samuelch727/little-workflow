@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/littledb",
-  "version": "0.2.0-alpha.30",
+  "version": "0.2.0-alpha.31",
   "description": "LittleDB client for Little Harness and Little Workflow: managed harnesses and workflows, resolve versions, trace turns and runs, review agent-made workflows, run experiments, send user feedback.",
   "license": "Apache-2.0",
   "repository": {
@@ -39,6 +39,10 @@
     "./models": {
       "types": "./dist/models.d.ts",
       "default": "./dist/models.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
     },
     "./contract": {
       "types": "./dist/contract.d.ts",
@@ -156,8 +160,8 @@
     "tag": "alpha"
   },
   "peerDependencies": {
-    "@little-stack/harness": "^0.2.0-alpha.30",
-    "@little-stack/workflow": "^0.2.0-alpha.30",
+    "@little-stack/harness": "^0.2.0-alpha.31",
+    "@little-stack/workflow": "^0.2.0-alpha.31",
     "ai": "^6.0.0 || ^7.0.126"
   },
   "peerDependenciesMeta": {

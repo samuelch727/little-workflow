@@ -39,6 +39,9 @@ export {
 export type {
   MemoryCopyInfo, MemoryKeyValues, MemoryLayerInfo, MemoryManageOptions, MemoryManager, MemoryNote, PersonMemoryNotes,
 } from "./memory-manage.js";
+export type {
+  MemoryForPersonOptions, PersonNotes, SaveResult, SharedLayer, SharedNote, SharedNoteSummary,
+} from "./memory-person.js";
 export {
   feedbackId,
   type FeedbackAnswer,

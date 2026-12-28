@@ -117,6 +117,20 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.31] - 2026-12-28
+
+### LittleDB client
+
+- People can share an agent's memory with their own coding agents, such as Claude Code and Codex.
+  `db.memory.forPerson()` opens the layers for one signed-in person, and `addMemoryTools` from
+  `@little-stack/littledb/mcp` puts them on your app's MCP server. A save is refused when somebody else
+  changed the note in between. It needs a LittleDB that does this.
+
+### Starter templates
+
+- The assistant template's calendar tool stays out until LittleDB knows the app's address. On a laptop, "Get me
+  ready for Monday's meeting" stopped there. The assistant now also goes on with its other sources when one fails.
+
 ## [0.2.0-alpha.30] - 2026-12-28
 
 ### LittleDB client

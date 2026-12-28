@@ -1,6 +1,8 @@
 import { createHarness, virtualHost, type HarnessMcpServerConfig } from "@little-stack/harness";
+import type { RemoteToolClientCall } from "@little-stack/harness/remote-tools";
 import { generativeUI } from "@little-ui/little-harness";
 import { z } from "zod";
+import { calendarTool } from "./calendar.ts";
 import { isHelper } from "./helper-chat.ts";
 import type { HelperAccess } from "./helpers.ts";
 import { clockOf, helperInstructions, instructions } from "./instructions.ts";
@@ -54,11 +56,21 @@ if (process.env.APP_URL) servers.push({
 //   auth: { agent: { bearer: "LINEAR_TOKEN" } },
 // });
 
+/** LittleDB says who is talking: `u:` and their id. */
+function personIn({ harness }: RemoteToolClientCall) {
+  const { userId } = (harness?.extraBody ?? {}) as { userId?: string };
+  return userId?.startsWith("u:") ? userId.slice(2) : undefined;
+}
+
 /** The assistant as LittleDB runs it. Files in `tools/`, `skills/` and `triggers/` are added by themselves. */
 export default createHarness<{}, Context>({
   host: virtualHost<Context>(),
   // Charts, tables and things to try, drawn in the chat by little-ui. The person's browser saves and opens pages, as that person.
-  tools: generativeUI({ catalog, sources }).tools({ pages: "client" }),
+  tools: {
+    ...generativeUI({ catalog, sources }).tools({ pages: "client" }),
+    // Its code runs in your app, so the assistant has it only once LittleDB knows the app's address.
+    ...process.env.APP_URL && { company_calendar: calendarTool(personIn) },
+  },
   triggers: true,
   dynamicWorkflows: workflows(),
   turnOptions: ({ sessionId, extraBody }) => {

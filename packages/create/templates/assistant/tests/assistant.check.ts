@@ -157,7 +157,8 @@ test("nothing is left of a person who was removed, and their triggers stop", asy
 test("the folder builds for LittleDB, without the parts that only run here", async () => {
   const { manifest, bundle } = await bundleAgent(agentFolder);
   assert.equal(manifest.managed, true);
-  assert.deepEqual(manifest.tools.map(({ name }) => name).sort(), ["add_order_note", "ask_helper", "company_calendar", "edit_ui", "find_orders", "open_page", "save_page", "show_ui", "staff_directory", "stock_levels"]);
+  const names = ["add_order_note", "ask_helper", "edit_ui", "find_orders", "open_page", "save_page", "show_ui", "staff_directory", "stock_levels"];
+  assert.deepEqual(manifest.tools.map(({ name }) => name).sort(), names, "LittleDB can't reach the calendar in an app without an address");
   assert.match(bundle, /PB-3107/u);
   assert.doesNotMatch(bundle, /I'm a stand-in|localHost\(/u);
   assert.equal(fileURLToPath(new URL("../agents/assistant/", import.meta.url)), agentFolder);

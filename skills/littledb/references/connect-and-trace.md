@@ -83,6 +83,11 @@ server with a key that has the `memory` permission: `layers`, `layer`, `notes`,
 `personNotes`, `saveNote` (shared layers) and `removeNote`. The key opens every
 person's notes, so check on the server who may see and change what, and pass
 `user` to `removeNote` when people remove their own.
+To share an agent's layers with people's own coding agents, such as Claude Code
+and Codex, serve an MCP server from the app: check who is calling, then
+`addMemoryTools(server, db.memory.forPerson({ subject, person, roles, keys }))`,
+with `addMemoryTools` and `memoryInstructions` from `@little-stack/littledb/mcp`.
+The key needs `ingest` and never leaves the server.
 Failed attached loads and stores report a `LittleDBError` through `onError` with
 the HTTP `status` when available and a bounded `code`.
 LittleDB sends newest-change-first note order when supported. `maxIndexBytes`

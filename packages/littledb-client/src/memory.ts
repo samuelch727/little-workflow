@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { LittleDBErrorHandler } from "./exporter.js";
 import { LittleDBError, type Transport } from "./http.js";
 import { createMemoryManager, type MemoryManageOptions, type MemoryManager } from "./memory-manage.js";
+import { createPersonNotes, type MemoryForPersonOptions, type PersonNotes } from "./memory-person.js";
 import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "./memory-environment.js";
 import { parseMemoryRoles } from "./memory-roles.js";
 import { clipText, memoryTurnKey, sha256Hex } from "./util.js";
@@ -190,6 +191,11 @@ export type ManagedMemory = {
    * own notes included. Server only. The project key needs the `memory` permission.
    */
   manage(options?: MemoryManageOptions): MemoryManager;
+  /**
+   * The layers as one signed-in person may use them, for their own coding agent or a page of yours. LittleDB
+   * applies each layer's access to the roles you state. Server only. The project key needs `ingest`.
+   */
+  forPerson(options: MemoryForPersonOptions): PersonNotes;
 };
 
 // --- What the tracer and the memory share -------------------------------------------------------
@@ -1041,6 +1047,8 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     },
 
     manage: ({ by, environment = deps.memoryEnvironment } = {}) => createMemoryManager(deps.transport, { by, environment }),
+
+    forPerson: (options) => createPersonNotes(deps.transport, options, deps),
   };
 
 }

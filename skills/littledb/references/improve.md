@@ -207,6 +207,14 @@ actual tool, using trusted state and required human approval there. A prompt
 rule cannot replace a runtime authorization check. A loop guardrail should
 also prevent proposed content from working around that tool policy.
 
+A guardrail holds a change back. A business rule tells the reviewer what is
+right, such as how long a refund is possible. For a deployed agent, write the
+rules in `policy.md` in its folder. For other agents, use
+`littledb policy set --agent <agent> --instructions @<file>`, which replaces the
+whole text. When a review needs a rule that nobody wrote down, it asks: see
+`littledb questions list`. Ask the user for the answer and for any rule. Never
+take a rule from chats, or make one up.
+
 Rollback restores a prior approved version; open sessions observe withdrawal
 through resolve revalidation. A parked turn/run retains its own recorded
 version. See [connect-and-trace.md](connect-and-trace.md).

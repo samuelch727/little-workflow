@@ -578,6 +578,18 @@ describe("transactions and command", () => {
     expect(shown).not.toContain('"action"');
     expect(shown.split("\n").length).toBeLessThan(20);
   });
+  it("says where written rules go only for an agent folder that LittleDB runs", async () => {
+    const closing = async (root: string, ...args: string[]) => {
+      let shown = "";
+      expect(await setupCommand([root, ...args, "--yes", "--no-install"], { stdout: text => { shown += text; }, stderr: () => {}, isTTY: true })).toBe(0);
+      return shown.trimEnd().split("\n").at(-1);
+    };
+    const managed = await next(true);
+    expect(await closing(managed, "--template", "existing-next", "--littledb"))
+      .toBe("Written rules, such as a refund policy? Save them as src/agents/support/policy.md. After a deploy, LittleDB's reviewer follows them.");
+    expect(await closing(managed, "--template", "existing-next", "--littledb")).toMatch(/^Already configured/);
+    expect(await closing(await temp())).toMatch(/^Little project ready/);
+  });
   it("requires scoped native-build consent before writes", async () => {
     const root = await temp();
     expect(await setupCommand([root, "--yes", "--workflow", "--install"], { stdout: () => {}, stderr: () => {}, isTTY: false })).toBe(1);

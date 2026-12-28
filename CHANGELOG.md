@@ -117,6 +117,26 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.33] - 2026-12-28
+
+### LittleDB CLI
+
+- `littledb questions list|answer|dismiss`: when a fix depends on a business rule that nobody wrote down,
+  LittleDB's reviewer asks you. Your answer joins the agent's rules. It needs a LittleDB that has `GET /v1/questions`.
+- `littledb policy set --instructions` prints the answers to such questions that the new text no longer has.
+- A deploy to production says so when LittleDB's reviewer reads the agent's `policy.md`.
+- `littledb listen` no longer prints the two questions an MCP client asks that the server is expected to
+  answer no: a GET for a stream of server messages (405) and `server/discover` for a newer protocol (400).
+  Any other 400 or 405 is still printed.
+
+### Starter templates
+
+- `npm create` with `--littledb` or `--agent` says at the end where your written rules go: `policy.md` in the
+  agent's folder.
+- The assistant template's `npm start` runs `littledb listen` beside the app. The calendar tool and the app's own MCP
+  server work on a laptop with no tunnel. `npm run deploy` deploys your changes to the assistant. For an app made
+  earlier, `npm run connect` gives the assistant the address.
+
 ## [0.2.0-alpha.32] - 2026-12-28
 
 ### LittleDB client

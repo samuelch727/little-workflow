@@ -88,6 +88,8 @@ test("the deployed assistant lists the app's server only when it has the app's a
   assert.deepEqual(await servers(), [{
     id: "app", url: "https://assistant.example/api/mcp", auth: { mode: "param", header: "authorization", name: "appToken", scheme: "bearer" },
   }]);
+  process.env.APP_URL = "https://agents.example/listen/lst_a";
+  assert.equal((await servers())?.[0]?.url, "https://agents.example/listen/lst_a/api/mcp", "the address of a computer has a path of its own");
 });
 
 test("the assistant reads the app's server with the person's key, and goes on without it when it has none", async t => {

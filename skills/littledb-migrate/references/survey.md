@@ -13,6 +13,12 @@ conversation history, application memory, and external state are stored.
 Identify local test entry points and where provider or tool stubs are needed.
 Record any behavior that depends on the host, SDK middleware, or a checkpoint.
 
+List the business rules that the old agent follows, such as a refund policy,
+and where each one is written. Ask the developer whether they are current
+before you copy them to `policy.md` in the agent's folder, or to the agent's
+business rules with `policy set --agent <agent> --instructions @<file>`.
+LittleDB's reviews follow them. Never write a rule from a chat or a transcript.
+
 Recommend **move** for a portable loop and tools, **connect** when the loop or
 host must stay, or **wrap** when tools must stay near private data or services.
 Flag any feature that would require redesign, especially approval, retries,

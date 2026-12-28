@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -9,6 +10,7 @@ import { company } from "./lib/brand.ts";
 
 // `npm run connect` puts the assistant into LittleDB and writes how to reach it to `.env.local`.
 // It uses the same commands as the README, and it is safe to run again: what is there already stays.
+// `npm run deploy` puts your changes to the assistant into LittleDB.
 
 const agent = "assistant";
 const settingsFile = ".env.local";
@@ -24,11 +26,13 @@ function signedIn() {
   return env;
 }
 
-/** Runs a LittleDB command and gives back what it printed. Its errors never hold a secret. */
-function littledb(args: string[]) {
+/** Runs a LittleDB command and gives back what it printed. Its errors never hold a secret. A secret goes in as `input`. */
+function littledb(args: string[], { input = "", env = {} }: { input?: string; env?: Record<string, string> } = {}) {
   return new Promise<string>((done, fail) => {
-    const child = spawn(process.execPath, [cli, ...args], { env: signedIn(), stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [cli, ...args], { env: { ...signedIn(), ...env }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "", problem = "";
+    child.stdin.on("error", () => {}); // It ended without reading.
+    child.stdin.end(input);
     child.stdout.on("data", chunk => { out += chunk; });
     child.stderr.on("data", chunk => { problem += chunk; });
     child.on("error", fail);
@@ -93,17 +97,49 @@ async function ownProject({ organization, already }: Awaited<ReturnType<typeof s
   await step(`Make the project ${project}`, () => littledb(["projects", "create", `${company} assistant`, "--slug", project]));
 }
 
-/** Deploys the assistant the first time. Later changes go up with `npx littledb deploy`, when you want them to. */
+/** Deploys the assistant as it is in this folder. LittleDB connects only to the MCP servers it sees now, so it has to know the app's address. */
+const upload = (address?: string) => littledb(["deploy", "agents/assistant", "--branch", "dev", ...here], { env: address ? { APP_URL: address } : {} });
+const goLive = () => littledb(["promote", agent, "dev", ...here]);
+
+/** Deploys the assistant the first time, and again when LittleDB has a new address for this computer. Your later changes wait for `npm run deploy`. */
 async function deployed() {
   // An earlier run may have stopped between the two commands, so only a version that people reach counts.
-  if (/\[serving: [^\]]*\bmain\b/u.test(await littledb(["versions", agent, ...here]).catch(() => ""))) return;
-  await step("Deploy the assistant", async () => {
-    await littledb(["deploy", "agents/assistant", "--branch", "dev", ...here]);
-    await littledb(["promote", agent, "dev", ...here]);
-    // Every helper is a turn of the person who asked. LittleDB starts with ten a minute.
-    await littledb(["settings", "set", agent, "--limits", JSON.stringify({ turnsPerUserPerMinute: 60 }), ...here]);
-  });
+  const live = /\[serving: [^\]]*\bmain\b/u.test(await littledb(["versions", agent, ...here]).catch(() => ""));
+  if (!live) await step("Deploy the assistant", () => upload(setting("APP_URL"))); // LittleDB has an address only for an assistant it knows.
+  const again = passesOn(setting("APP_URL")) && await reachable();
+  if (!live && !again) await goLive();
+  // Every helper is a turn of the person who asked. LittleDB starts with ten a minute.
+  if (!live) await littledb(["settings", "set", agent, "--limits", JSON.stringify({ turnsPerUserPerMinute: 60 }), ...here]);
 }
+
+/** Lets the assistant call this app, and says whether a new version went live for that. Without it the assistant has only its own tools. */
+async function reachable() {
+  const address = await addressHere().catch((error: Error) => console.log(`  ${cannotCall} ${error.message}`));
+  if (!address || address === setting("APP_URL")) return false;
+  await step("Give it this app's address", async () => {
+    const secret = setting("APP_TOOL_SECRET") ?? randomBytes(32).toString("base64url");
+    await upload(address);
+    await littledb(["secrets", "set", agent, "APP_URL", ...here], { input: address });
+    await littledb(["secrets", "set", agent, "APP_TOOL_SECRET", ...here], { input: secret });
+    await goLive();
+    // A reminder or a watch starts with no page open, so LittleDB asks the app for the person's key.
+    await littledb(["settings", "set", agent, "--params-refresh-url", `${address}/api/agent-params`, ...here]);
+    save({ APP_URL: address, APP_TOOL_SECRET: secret });
+  });
+  return true;
+}
+export const cannotCall = "The assistant can't call this app, so it goes without the calendar and the app's MCP server.";
+
+/** The routes of this app that LittleDB can call while the app runs here. Nothing else of this computer can be reached. */
+const routes = ["/api/mcp", "/api/tools", "/api/agent-params", "/api/assistant-acted"];
+const listen = ["listen", "--agent", agent, "--branch", "main", ...routes.flatMap(route => ["--path", route]), ...here];
+
+/** LittleDB's address for this computer. It stays the same until you sign in again. */
+export const addressHere = () => littledb([...listen, "--print-address"]);
+/** Passes LittleDB's calls on to this app, until it is stopped. It shows each call. */
+export const passOn = () => spawn(process.execPath, [cli, ...listen, "--forward", `http://127.0.0.1:${port}`], { env: signedIn(), stdio: ["ignore", "inherit", "inherit"] });
+/** An app with an address of its own needs none of this. */
+export const passesOn = (address: string | undefined) => !address || /\/listen\/lst_\w+$/u.test(address);
 
 type Layers = { layers: { id: string }[] };
 async function memory() {
@@ -138,11 +174,16 @@ function save(values: Record<string, string>) {
   writeFileSync(settingsFile, `${lines.join("\n").trimStart()}\n`, { mode: 0o600 });
 }
 
-export const connected = () => existsSync(settingsFile) && /^NEXT_PUBLIC_AGENT_URL=\S/mu.test(readFileSync(settingsFile, "utf8"));
+function setting(name: string) {
+  if (!existsSync(settingsFile)) return undefined;
+  return new RegExp(`^${name}=(\\S+)`, "mu").exec(readFileSync(settingsFile, "utf8"))?.[1];
+}
+
+export const connected = () => Boolean(setting("NEXT_PUBLIC_AGENT_URL"));
 
 /** The Memory page and the thumbs need a key that only a person can make, because it opens everyone's notes. */
 async function key(address: string) {
-  if (/^LITTLEDB_API_KEY=\S/mu.test(readFileSync(settingsFile, "utf8")) || !process.stdin.isTTY) return;
+  if (setting("LITTLEDB_API_KEY") || !process.stdin.isTTY) return;
   console.log(`
 One more thing, for the Memory page and the thumbs under an answer. Open ${address}, choose the project
 ${project}, then Settings, API keys. Make a key with Memory and Feedback ticked and paste it here.
@@ -169,9 +210,14 @@ export async function connect() {
   await key(account.address);
 }
 
-export async function run() {
+async function deploy() {
+  await step("Deploy the assistant", () => upload(setting("APP_URL")));
+  await step("Give it to everyone", goLive);
+}
+
+export async function run(work = connect) {
   try {
-    await connect();
+    await work();
     return true;
   } catch (error) {
     if (!(error instanceof Problem)) throw error;
@@ -180,4 +226,4 @@ export async function run() {
   }
 }
 
-if (import.meta.main && !await run()) process.exitCode = 1;
+if (import.meta.main && !await run(process.argv[2] === "deploy" ? deploy : connect)) process.exitCode = 1;

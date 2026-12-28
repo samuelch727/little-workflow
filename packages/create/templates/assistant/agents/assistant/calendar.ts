@@ -1,6 +1,7 @@
 import { withEffect } from "@little-stack/harness";
 import { remoteTool, remoteTools, type RemoteToolClientCall } from "@little-stack/harness/remote-tools";
 import { z } from "zod";
+import { inApp } from "./app-address.ts";
 
 export const dates = z.object({
   from: z.iso.date().optional().describe("First day, such as 2026-12-14"),
@@ -21,8 +22,8 @@ export const calendarContract = remoteTool({
 /** The tool that calls the app. `personOf` says who the turn is for. */
 export function calendarTool(personOf: (call: RemoteToolClientCall) => string | undefined) {
   const { company_calendar } = remoteTools([calendarContract], {
-    // On LittleDB, set APP_URL to your app's public address, and give both sides the same APP_TOOL_SECRET.
-    endpoint: new URL("/api/tools", process.env.APP_URL ?? "http://127.0.0.1:3000").href,
+    // `npm run connect` gives both sides the same APP_TOOL_SECRET.
+    endpoint: inApp("/api/tools"),
     scope: "assistant",
     headers: async call => {
       const headers = new Headers();

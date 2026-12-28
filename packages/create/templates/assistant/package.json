@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node start.ts",
     "connect": "node connect.ts",
+    "deploy": "node connect.ts deploy",
     "dev": "node --env-file-if-exists=.env.local dev.ts",
     "build": "next build",
     "serve": "next start",

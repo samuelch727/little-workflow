@@ -216,6 +216,24 @@ test("policy show describes score limits and policy set preserves the array", as
   expect(f.patch()?.body).toEqual({ policy: { ...stored, goal: { text: "Improve." } }, expectedPolicyVersion: policyVersion });
 });
 
+test("policy set names the answers that the new rules lost, and saves them anyway", async () => {
+  const kept = '- 2026-12-27, Mia (#3): "Is delivery free above 50?" Yes.';
+  const lost = '- 2026-12-28, Mia (#12): "Are damaged final-sale items refunded?" Yes, in full.';
+  const f = fixture(page, { ...settings, settings: { policy: { instructions: `# Rules\n- Be polite.\n${kept}\n${lost}\n` } } });
+  const run = async (...args: string[]) => {
+    f.lines.length = 0;
+    await runPolicy(["set", ...args], f.request, line => f.lines.push(line));
+    return f.lines;
+  };
+  expect(await run("--instructions", `# New rules\n* ${kept.slice(2).replace("above ", "above\n  ")}`)).toEqual([
+    "Project policy saved.", "These answers are no longer in the business rules. To keep them, save the rules again with these lines:", lost,
+  ]);
+  expect(await run("--clear-instructions")).toEqual([expect.any(String), expect.any(String), kept, lost]);
+  expect(await run(`--instructions=${lost}\r\n${kept}`)).toEqual(["Project policy saved."]);
+  expect(await run("--goal", "Improve.")).toEqual(["Project policy saved."]);
+  expect(f.requests.filter(r => r.method === "PATCH")).toHaveLength(4);
+});
+
 test("a new score appends without changing the shared margin or other overrides", async () => {
   const f = fixture(page, { ...settings, settings: { policy: { gates: { margin: 0.04, limits: [sibling] } } } });
   await f.run("set", score.name, "2.5");

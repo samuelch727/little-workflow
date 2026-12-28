@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { pathAllowed, pathProblem, runListen, type ListenSocket } from "./listen.js";
+import { mcpProbe, pathAllowed, pathProblem, runListen, type ListenSocket } from "./listen.js";
 
 const home = vi.hoisted(() => ({ path: "" }));
 vi.mock("node:os", async importOriginal => ({ ...await importOriginal<typeof import("node:os")>(), homedir: () => home.path }));
@@ -119,6 +119,40 @@ test("answers LittleDB's calls from the app on this computer, its key checks, an
   link.emit("close", { code: 4000, reason: "Another littledb listen took over this address." });
   await done;
   expect(output.at(-1)).toBe("Another littledb listen took over this address. This one stops.");
+});
+
+test("leaves out of the log only the two questions an MCP client expects a no to", async () => {
+  request.mockResolvedValueOnce(Response.json({ listener: entry() }));
+  const link = fakeSocket();
+  const app = vi.fn<typeof fetch>(async (_input, init) => {
+    if (init?.method === "GET") return new Response(null, { status: 405 });
+    const text = Buffer.from(init!.body as Uint8Array).toString();
+    return new Response("{}", { status: text.includes("server/discover") || text.includes("broken") ? 400 : 200 });
+  });
+  const done = runListen(["--agent", "assistant", "--branch", "dev", "--path", "/api/mcp"], line => output.push(line),
+    { socket: (url, headers) => Object.assign(link.socket, { url, headers }), fetchApp: app });
+  await link.until(() => link.socket.url !== undefined);
+  link.emit("open");
+  const ask = (call: string, method: string, headers: [string, string][], body?: string) => {
+    link.frame({ t: "req", id: call, method, path: "/api/mcp", headers, body: body !== undefined });
+    if (body !== undefined) { link.bytes(call, body); link.frame({ t: "end", id: call }); }
+  };
+  const before = output.length;
+  ask("1".repeat(36), "POST", [["content-type", "application/json"]], JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", params: {} }));
+  ask("2".repeat(36), "GET", [["accept", "text/event-stream"]]);
+  ask("3".repeat(36), "POST", [["content-type", "application/json"]], JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: {} }));
+  ask("4".repeat(36), "POST", [["content-type", "application/json"]], JSON.stringify({ jsonrpc: "2.0", id: 3, method: "broken" }));
+  ask("5".repeat(36), "GET", [["accept", "application/json"]]);
+  await link.until(() => link.sent.filter(frame => typeof frame === "object" && !(frame instanceof Uint8Array) && frame.t === "end").length === 5);
+  // Calls answer in any order.
+  expect(output.slice(before).map(line => line.replace(/ \(\d+ ms\)$/, "")).sort()).toEqual(["GET /api/mcp 405", "POST /api/mcp 200", "POST /api/mcp 400"]);
+  link.emit("close", { code: 4001, reason: "Ended." });
+  await done;
+
+  expect(mcpProbe({ method: "POST", headers: [] }, new TextEncoder().encode("not json"), 400)).toBe(false);
+  expect(mcpProbe({ method: "POST", headers: [] }, new TextEncoder().encode(JSON.stringify([{ method: "server/discover" }])), 400)).toBe(false);
+  expect(mcpProbe({ method: "POST", headers: [] }, new TextEncoder().encode(JSON.stringify({ method: "server/discover" })), 500)).toBe(false);
+  expect(mcpProbe({ method: "GET", headers: [["Accept", "text/event-stream"]] }, undefined, 404)).toBe(false);
 });
 
 test("connects again after a drop, and says why when LittleDB refuses", async () => {

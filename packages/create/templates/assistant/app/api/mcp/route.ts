@@ -9,8 +9,8 @@ import { orderNote } from "../../../lib/schema.ts";
 
 /**
  * This app's own MCP server, for what a person keeps here. The assistant reaches it through LittleDB, which sends the
- * key `userToken` signed for that person. So each call is for one person, and sees only what is theirs. LittleDB needs
- * the app at a public address for this: `APP_URL` in `agents/assistant/agent.ts`.
+ * key `userToken` signed for that person. So each call is for one person, and sees only what is theirs. LittleDB finds
+ * the app at `APP_URL`, which `agents/assistant/agent.ts` uses.
  */
 function serverFor(person: Person) {
   const server = new McpServer({ name: "assistant-app", version: "1.0.0" });

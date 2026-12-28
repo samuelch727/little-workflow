@@ -2516,6 +2516,28 @@ test.each([true, false])("deploy retains nested source and skips local state wit
   expect(requests[0]?.body.manifest).not.toHaveProperty("source");
 });
 
+test("a deploy to production says that the reviewer reads the agent's policy.md", async () => {
+  const folder = join(home, "support");
+  await mkdir(folder);
+  await writeFile(join(folder, "agent.ts"), "synthetic agent");
+  let production = true;
+  const reply = deployed(undefined);
+  await service(() => ({ body: { ...reply, branch: { ...reply.branch, production } } }),
+    (_, body, method) => ({ body: method === "GET" ? { source: [] } : sourceEntry("unused", body) }));
+  const stdout = output();
+  const line = "LittleDB's reviewer reads this agent's policy.md.";
+  await main(["deploy", folder]);
+  expect(stdout()).not.toContain(line);
+  await writeFile(join(folder, "policy.md"), "Refunds within 30 days.");
+  await main(["deploy", folder, "--no-source"]);
+  production = false;
+  await main(["deploy", folder, "--branch", "dev"]);
+  expect(stdout()).not.toContain(line);
+  production = true;
+  await main(["deploy", folder]);
+  expect(stdout()).toContain(line);
+});
+
 test("deploy sends the packages of the build to a service that builds changed folders", async () => {
   const folder = join(home, "support");
   await mkdir(folder);
@@ -3375,7 +3397,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.32 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.33 status support",
   );
 });
 

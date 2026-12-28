@@ -1,6 +1,10 @@
-import { expect, test, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { type Flags } from "./auth.js";
 import { improvementCommand, runImprovement } from "./improvement.js";
+import { commandHint } from "./messages.js";
 import { ApiError } from "./service-api.js";
 
 function fixture(...replies: unknown[]) {
@@ -127,4 +131,64 @@ test("cases lists the runs that wait for a right answer, and adds or dismisses o
   ]);
   expect(write.mock.calls).toEqual([[JSON.stringify(waiting, null, 2)]]);
   expect(hint.mock.calls.flat()).toEqual(["tr_1 is a dev test case now.", "tr_2 is no test case, and it isn't suggested again."]);
+});
+
+test("questions lists what the reviewer asks, and saves the owner's answer or that there is no rule", async () => {
+  const asked = {
+    issue: { id: "iss_1", number: 12, title: "Refunds", state: "open", runs: 4, users: 3 }, agent: "desk", text: "Are damaged final-sale items refunded?",
+    status: "open", asked_at: "2026-12-28T01:00:00.000Z", asked_by_name: "Reviewer", answer: null, answered_at: null, answered_by_name: null, every_agent: false,
+  };
+  const answered = { ...asked, issue: { ...asked.issue, users: 1 }, status: "answered", answer: "Yes,\u001b[2J in full.", answered_at: "2026-12-28T02:00:00.000Z", answered_by_name: "Mia", every_agent: true };
+  const dismissed = { ...asked, status: "dismissed", answered_at: "2026-12-28T02:00:00.000Z", answered_by_name: "Mia" };
+  const { run, request, write, hint } = fixture({ questions: [asked] }, { questions: [answered] }, { questions: [dismissed] }, { questions: [] }, { questions: [asked] });
+  await run("questions", "list", "--project", "shop");
+  await run("questions", "list", "--status", "answered");
+  await run("questions", "list", "--status", "dismissed");
+  await run("questions", "list");
+  await run("questions", "list", "--json");
+  expect(request.mock.calls.map(([flags, method, path]) => [flags, method, path])).toEqual([
+    [{ project: "shop" }, "GET", "/questions?status=open"], [{}, "GET", "/questions?status=answered"],
+    [{}, "GET", "/questions?status=dismissed"], [{}, "GET", "/questions?status=open"], [{}, "GET", "/questions?status=open"],
+  ]);
+  expect(write.mock.calls.flat()).toEqual([
+    "#12 desk, 3 people: Are damaged final-sale items refunded?",
+    `  ${commandHint('questions answer 12 "<answer>" --project shop')}`,
+    "#12 desk, 1 person: Are damaged final-sale items refunded?",
+    "  Answered 2026-12-28 by Mia, for every agent: Yes,\\u001b[2J in full.",
+    "#12 desk, 3 people: Are damaged final-sale items refunded?",
+    "  Dismissed 2026-12-28 by Mia",
+    "No open questions.",
+    JSON.stringify({ questions: [asked] }, null, 2),
+  ]);
+  expect(hint.mock.calls.flat()).toEqual([`No such rule? ${commandHint("questions dismiss <issue> --project shop")}`]);
+});
+
+test("an answer to a question can come from a file, and the server's own refusals are shown", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "littledb-answer-"));
+  onTestFinished(() => rm(folder, { recursive: true }));
+  const file = join(folder, "answer.md");
+  await writeFile(file, "Yes, in full.\n");
+  const rule = '- 2026-12-28, Mia (#12): "Are damaged final-sale items refunded?" Yes, in full.';
+  const refusals = [[403, "A person answers this."], [404, "Issue #12 has no question."], [409, 'This question has an answer: "Yes."']] as const;
+  const errors = refusals.map(([status, message]) => new ApiError(status, `LittleDB ${status}: ${message}`));
+  const { run, request, write, hint } = fixture({ rule, review: true }, { rule, review: false }, { ok: true }, ...errors);
+  await run("questions", "answer", "#12", `@${file}`);
+  await run("questions", "answer", "12", "Yes, in full.", "--every-agent");
+  await run("questions", "dismiss", "iss_1");
+  for (const error of errors) await expect(run("questions", "answer", "12", "Yes.")).rejects.toBe(error);
+  expect(request.mock.calls.slice(0, 3).map(([, ...call]) => call)).toEqual([
+    ["POST", "/issues/12/question/answer", { answer: "Yes, in full." }],
+    ["POST", "/issues/12/question/answer", { answer: "Yes, in full.", everyAgent: true }],
+    ["POST", "/issues/iss_1/question/dismiss", undefined],
+  ]);
+  expect(write.mock.calls.flat()).toEqual([rule, rule]);
+  expect(hint.mock.calls.flat()).toEqual([
+    "Added to the business rules of the agent. A review starts in a minute.",
+    "Added to the business rules of every agent. The next review reads them.",
+    "No rule. The agent stays as it is.",
+  ]);
+  for (const wrong of [["list", "desk"], ["list", "--status", "new"], ["list", "--every-agent"], ["answer", "12"], ["answer", "12", " "], ["dismiss"], ["dismiss", "12", "--every-agent"]]) {
+    await expect(run("questions", ...wrong)).rejects.toThrow("Usage");
+  }
+  expect(request).toHaveBeenCalledTimes(6);
 });

@@ -22,8 +22,8 @@ export const workflowPage = (name: string) => `/workflows/${encodeURIComponent(n
 export const isWorkflowChat = (chat: string) => /^workflow-[0-9a-f]{32}$/u.test(chat);
 
 /** Who can run it, in the words of `roles.ts`. */
-export function sharingIn({ shared }: Pick<AgentWorkflow, "shared">): Sharing {
-  return !shared?.people ? "me" : shared.people === "everyone" ? "all" : "team";
+export function sharingIn({ shared, builtIn }: Pick<AgentWorkflow, "shared" | "builtIn">): Sharing {
+  return builtIn ? "all" : !shared?.people ? "me" : shared.people === "everyone" ? "all" : "team";
 }
 
 /** The steps from top to bottom. The ones that can run at the same time are in one row. */

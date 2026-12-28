@@ -4,7 +4,7 @@ import { normalizeSchema } from "./schema.js";
 import type { AiSdkTool } from "./tool-registry.js";
 
 /**
- * An agent's tool as a workflow made in its chat can use it.
+ * An agent's tool as a workflow can use it, one written as code or one made in a chat.
  *
  * A workflow supports a part of JSON Schema. The tools of an agent were not written for one, so they use the rest too,
  * such as a default or a date format. The workflow gets a copy of the schema that leaves those keywords out and names

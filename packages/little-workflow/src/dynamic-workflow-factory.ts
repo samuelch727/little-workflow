@@ -136,7 +136,7 @@ export function agentWorkflow(definition: AgentWorkflowDefinition, bindings: Age
     ...(definition.policy === undefined ? {} : { policy: definition.policy }),
     input: workflowSchema(definition.inputSchema),
     output: workflowSchema(definition.outputSchema),
-    tools: workflowTools(tools as Record<string, AiSdkTool>),
+    tools: tools as Record<string, AiSdkTool>,
     planner: bindings.planner,
     models: Object.entries(bindings.models).map(([slot, raw]) => model(raw, { id: slot })),
   });
@@ -161,7 +161,7 @@ function defineAgentWorkflow(
       ...(definition.policy === undefined ? {} : { policy: definition.policy }),
       input: workflowSchema(definition.inputSchema),
       output: workflowSchema(definition.outputSchema),
-      tools: workflowTools(bindings.tools as Record<string, AiSdkTool>),
+      tools: bindings.tools as Record<string, AiSdkTool>,
       planner: bindings.planner,
       models: Object.entries(bindings.models).map(([slot, raw]) => model(raw, { id: slot })),
     });

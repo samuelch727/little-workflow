@@ -13,7 +13,9 @@ const NODE_BUILTINS = new Set(builtinModules.filter((name) => !name.startsWith("
 export const SHARED_MODULES: Readonly<Record<string, string>> = {
   "@little-stack/harness": "./lib-harness.js",
   "@little-stack/littledb": "./lib-littledb.js",
+  "@little-stack/workflow": "./lib-workflow.js",
   ai: "./lib-ai.js",
+  "just-bash": "./lib-shell.js",
   zod: "./lib-zod.js",
   "zod/v4": "./lib-zod.js",
 };
@@ -98,10 +100,8 @@ export function sharedModules(): Plugin {
   return {
     name: "little-shared-modules",
     setup(build) {
-      build.onResolve({ filter: /^(@little-stack\/harness|@little-stack\/littledb|ai|zod|zod\/v4)$/ }, (args) => ({
-        path: SHARED_MODULES[args.path]!,
-        external: true,
-      }));
+      build.onResolve({ filter: /^[a-z@]/ }, ({ path }) =>
+        Object.hasOwn(SHARED_MODULES, path) ? { path: SHARED_MODULES[path]!, external: true } : undefined);
     },
   };
 }

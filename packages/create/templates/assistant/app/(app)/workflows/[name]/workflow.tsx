@@ -1,7 +1,7 @@
 "use client";
 
 import type { AgentWorkflowDetails, AgentWorkflowRun } from "@little-stack/littledb/agents/client";
-import { ArrowLeftIcon, MoreHorizontalIcon, PlayIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon, MoreHorizontalIcon, PlayIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
@@ -13,6 +13,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { FieldError } from "@/components/ui/field";
@@ -56,7 +57,7 @@ export function Workflow({ name }: { name: string }) {
 }
 
 function Open({ workflow, onChanged }: { workflow: AgentWorkflowDetails; onChanged: () => Promise<void> }) {
-  const { id, description, policy, from, runs } = workflow;
+  const { id, description, policy, from, builtIn, runs } = workflow;
   const [picked, setPicked] = useState<string>();
   const beside = useBeside();
   // The newest run that got through says the most about the steps.
@@ -68,20 +69,24 @@ function Open({ workflow, onChanged }: { workflow: AgentWorkflowDetails; onChang
     <div className="flex min-w-0 flex-1 flex-col">
       <PageHeader title={title(id)} actions={<>
         {!from && <Share workflow={workflow} onChanged={onChanged} />}
-        <Button {...say(`Run my workflow "${workflowTitle(id)}"`)}><PlayIcon />Run</Button>
+        <Button {...say(`Run ${from ? "the" : "my"} workflow "${workflowTitle(id)}"`)}><PlayIcon />Run</Button>
         {!from && <Menu workflow={workflow} />}
       </>} />
       <div className="@container min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto grid w-full max-w-4xl gap-8 px-4 py-6 md:px-6">
           <div className="grid max-w-2xl gap-2">
             <p className="text-[15px] text-pretty">{description}</p>
-            {policy && <p className="text-sm text-pretty whitespace-pre-wrap text-muted-foreground">{policy}</p>}
-            <p className="text-sm text-muted-foreground">{from ? `From ${from.name ?? "somebody else"}` : `${name} made it for you`}</p>
+            <p className="text-sm text-muted-foreground">{builtIn ? `Comes with ${name}, for everyone` : from ? `From ${from.name ?? "somebody else"}` : `${name} made it for you`}</p>
+            {/* Written for the model, so a person sees them when they ask. */}
+            {policy && <Collapsible className="text-sm text-muted-foreground">
+              <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">Rules<ChevronRightIcon className="size-3.5 transition-transform group-data-panel-open:rotate-90" /></CollapsibleTrigger>
+              <CollapsibleContent className="pt-2 text-pretty whitespace-pre-wrap">{policy}</CollapsibleContent>
+            </Collapsible>}
           </div>
           <Newer workflow={workflow} onChanged={onChanged} />
           <div className="grid items-start gap-x-10 gap-y-8 @3xl:grid-cols-[minmax(0,1fr)_17rem]">
             <div className="grid min-w-0 gap-4">
-              {steps.length ? <Steps steps={steps} run={run} open={step?.id} /> : <p className="text-sm text-muted-foreground">{name} works out the steps on the first run.</p>}
+              {steps.length ? <Steps steps={steps} run={run} open={step?.id} /> : <p className="text-sm text-muted-foreground">{builtIn ? "You see the steps here after your first run." : `${name} works out the steps on the first run.`}</p>}
               {run?.error && !run.steps.some(({ status }) => status === "failed") && <p role="alert" className="text-sm text-destructive">{run.error}</p>}
               {run && isGiven(run.input) && <section className="grid gap-2"><h2 className="px-1 text-sm text-muted-foreground">Started with</h2><div className="rounded-xl bg-card p-3.5 shadow-raised"><Value value={run.input} /></div></section>}
             </div>

@@ -20,7 +20,7 @@ const choices = (team: string) => ({
 });
 
 /** Who can run it, in words. */
-export const whoCanRun = (workflow: Pick<AgentWorkflow, "shared">, team: string) => choices(team)[sharingIn(workflow)];
+export const whoCanRun = (workflow: Pick<AgentWorkflow, "shared" | "builtIn">, team: string) => choices(team)[sharingIn(workflow)];
 
 export const share = ({ name }: Pick<AgentWorkflow, "name">, sharing: Sharing, agents: readonly string[]) =>
   send("PATCH", `/api/workflows/${encodeURIComponent(name)}`, { sharing, agents });

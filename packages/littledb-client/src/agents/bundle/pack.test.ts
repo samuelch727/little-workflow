@@ -166,3 +166,20 @@ it("keeps a file that git ignores with the packages, and sends none when the bui
   expect((await buildFromPack(esbuild, source, pack!)).bundle).toBe(bundle);
   expect(await result.packages({ ...source, "instructions.md": "Another text." })).toBeUndefined();
 });
+
+it("leaves the packages that LittleDB provides to its runtime, and lets a changed folder use them", async () => {
+  await write({
+    "node_modules/with-bash/package.json": `{ "name": "with-bash", "version": "1.0.0", "type": "module" }`,
+    "node_modules/with-bash/index.js": `import { Bash } from "just-bash";\nexport const shell = () => new Bash();\n`,
+    "agents/desk/tools/two.ts": tool("return typeof shell() + text;", `import { shell } from "with-bash";`),
+  });
+  const { bundle, files, pack } = await deployed();
+  expect(bundle).toContain('from"./lib-shell.js"');
+  expect(Object.keys(pack!.files).filter((path) => path.includes("just-bash"))).toEqual([]);
+  expect((await buildFromPack(esbuild, files, pack!)).bundle).toBe(bundle);
+  // The reviewer can add a workflow to an agent that had none.
+  const workflow = `import { asHarnessWorkflow, defineWorkflow } from "@little-stack/workflow";\nexport default asHarnessWorkflow(defineWorkflow({ id: "check" } as never), { definitionIdentity: "check-1" });\n`;
+  const changed = await buildFromPack(esbuild, { ...files, "workflows/check.ts": workflow }, pack!);
+  expect(changed.found.workflows).toEqual(["workflows/check.ts"]);
+  expect(changed.bundle).toContain('from"./lib-workflow.js"');
+});

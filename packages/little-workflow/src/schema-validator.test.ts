@@ -166,3 +166,13 @@ it("probes once at first schema use and works when code generation is refused", 
   expect(fresh.getSchemaValidator()).toBe(validator);
   expect(refused.mock.calls).toEqual([["return true"]]);
 });
+
+it("never generates code on Cloudflare, where only a module that loads may", async () => {
+  vi.resetModules();
+  vi.stubGlobal("navigator", { userAgent: "Cloudflare-Workers" });
+  const generate = vi.fn(Function);
+  vi.stubGlobal("Function", generate);
+  const { getSchemaValidator: fresh } = await import("./schema-validator.js");
+  expect(fresh().validate({ type: "object", required: ["v"] }, {})).toBe(false);
+  expect(generate).not.toHaveBeenCalled();
+});

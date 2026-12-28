@@ -28,8 +28,10 @@ export function setSchemaCodeGenerationForTest(available: boolean | undefined): 
 
 function canGenerateCode(): boolean {
   if (codeGenerationAvailable === undefined) {
+    // Cloudflare lets a module generate code while it loads, and never after that.
+    if (globalThis.navigator?.userAgent?.includes("Cloudflare")) return codeGenerationAvailable = false;
     try {
-      // The sole capability probe allowed by the workerd plan. Never runs at module load.
+      // The sole capability probe allowed by the workerd plan.
       new Function("return true");
       codeGenerationAvailable = true;
     } catch {

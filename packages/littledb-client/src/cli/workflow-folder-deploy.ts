@@ -57,12 +57,7 @@ export async function bundleWorkflowFolder(folder: string, file: string) {
     absWorkingDir: realpathSync(folder),
     stdin: { contents: entry, resolveDir: folder, loader: "js", sourcefile: "workflow-folder.js" },
     write: false, metafile: true, minify: true, keepNames: true,
-    plugins: [sharedModules(), workerdBuiltins(), workerdStubs(), workerdWorkflowStorage(), {
-      name: "workflow-folder-shell",
-      setup(build) {
-        build.onResolve({ filter: /^just-bash$/ }, () => ({ path: "./lib-shell.js", external: true }));
-      },
-    }],
+    plugins: [sharedModules(), workerdBuiltins(), workerdStubs(), workerdWorkflowStorage()],
   });
   assertNoCheckInputs(realpathSync(folder), Object.keys(result.metafile.inputs));
   const bundle = result.outputFiles[0]!.text;

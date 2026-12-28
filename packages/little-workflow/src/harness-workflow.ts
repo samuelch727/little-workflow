@@ -91,8 +91,9 @@ export function asHarnessWorkflow(
             runId: result.runId,
             output: result.output,
             // `output` is dropped by the Harness tool-result compactor; `summary` is the only
-            // field that reaches the model that invoked this workflow tool.
-            summary: summarizeWorkflowOutput(result.output, result.runId),
+            // field that reaches the model that invoked this workflow tool. Of an inline run it is
+            // the whole output: the harness puts a tool result that is too large into a file.
+            summary: executionMode === "inline" ? renderWorkflowOutput(result.output) : summarizeWorkflowOutput(result.output, result.runId),
           };
         }
         return {
@@ -235,12 +236,10 @@ export function mapWorkflowError(
 }
 
 /**
- * Character cap for the inline execution summary handed back to the calling model.
+ * Character cap for the summary of a durable run's output, and of any run's failure.
  *
- * The Harness tool-result compactor drops a completed run's `output` entirely, so this summary is
- * the model's only view of the result. 4096 characters is roughly 1–1.5K tokens: enough for the
- * model to act on a real result inline, small enough that one chatty workflow cannot flood the
- * calling turn's context. Bounded in characters (not bytes) so the cap and the truncation marker
+ * 4096 characters is roughly 1–1.5K tokens: enough for the model to act on, small enough that one
+ * chatty workflow cannot flood the calling turn's context. Bounded in characters (not bytes) so the cap and the truncation marker
  * are measured in the same unit as the string being sliced.
  */
 export const MAX_WORKFLOW_OUTPUT_SUMMARY_CHARACTERS = 4096;

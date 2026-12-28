@@ -12,6 +12,7 @@ import { cutOff, isClosed } from "@/lib/assistant";
 import { assistant as name } from "@/lib/brand";
 import { entriesOf, helperName, type Entry } from "@/lib/entries";
 import { cn } from "@/lib/utils";
+import { Again } from "./again";
 import { Composer } from "./composer";
 import { Messages } from "./messages";
 
@@ -78,7 +79,7 @@ export function HelperPanel({ id, from }: { id: string; from?: Chat<UIMessage> }
 
 function Talk({ chat, from }: { chat: Chat<UIMessage>; from: Chat<UIMessage> }) {
   const { assistant, state } = useAssistant();
-  const { messages, error } = useChat({ chat });
+  const { messages, error, regenerate } = useChat({ chat });
   const { messages: asking } = useChat({ chat: from });
   const [draft, setDraft] = useState("");
   const { id } = chat;
@@ -88,8 +89,11 @@ function Talk({ chat, from }: { chat: Chat<UIMessage>; from: Chat<UIMessage> }) 
   const entries = entriesOf(messages, { asked: call => call in state.questions, working: busy });
   const tell = (text: string) => { if (!closed && text.trim()) void assistant.tell(id, text.trim()).catch(() => {}); };
   const note = busy ? "Working" : error ? "It couldn't answer" : cutOff(messages) ? "Stopped" : `Its answer is with ${name}`;
-  return <SidePanel title={title} note={note} footer={!closed && <Composer id="helper-message" to={title} value={draft} busy={busy} interrupts
-    onChange={setDraft} onSend={() => { tell(draft); setDraft(""); }} onStop={() => void assistant.halt(id).catch(() => {})} />}>
+  return <SidePanel title={title} note={note} footer={!closed && <div className="grid gap-2.5">
+    {error && !busy && <Again onAgain={() => void regenerate()} serious>{title} couldn't answer. Your message is still here.</Again>}
+    <Composer id="helper-message" to={title} value={draft} busy={busy} interrupts
+      onChange={setDraft} onSend={() => { tell(draft); setDraft(""); }} onStop={() => void assistant.halt(id).catch(() => {})} />
+  </div>}>
     <div className="flex h-full flex-col"><Messages id={id} messages={messages} entries={entries} busy={busy} closed={closed} onSend={tell} /></div>
   </SidePanel>;
 }

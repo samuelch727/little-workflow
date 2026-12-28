@@ -9,7 +9,6 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { useAssistant } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,6 +17,7 @@ import { assistant as name } from "@/lib/brand";
 import { entriesOf, textOf } from "@/lib/entries";
 import { chatTitle, newTopic } from "@/lib/topics";
 import { cn } from "@/lib/utils";
+import { Again } from "./again";
 import { Beside } from "./beside";
 import { Composer, toMessage } from "./composer";
 import { Messages } from "./messages";
@@ -129,13 +129,6 @@ function useDraft() {
     router.replace(others.size ? `${path}?${others}` : path);
   }, [say, params, path, router]);
   return [draft, setDraft] as const;
-}
-
-function Again({ serious, onAgain, children }: { serious?: boolean; onAgain: () => void; children: ReactNode }) {
-  return <Alert variant={serious ? "destructive" : "default"} className="min-h-12 items-center">
-    <AlertDescription>{children}</AlertDescription>
-    <AlertAction className="top-1/2 -translate-y-1/2"><Button size="sm" variant="outline" onClick={onAgain}>{serious ? "Try again" : "Ask again"}</Button></AlertAction>
-  </Alert>;
 }
 
 /** Stands where the message box was, in a conversation that can only be read. */

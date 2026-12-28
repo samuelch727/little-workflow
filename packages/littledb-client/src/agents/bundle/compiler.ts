@@ -5,7 +5,6 @@ import {
   sharedModules,
   workerdBuildOptions,
   workerdBuiltins,
-  workerdJustBash,
   workerdStubs,
   workerdWorkflowStorage,
 } from "./plugins.js";
@@ -83,7 +82,6 @@ export function compileAgentBundle(
       sharedModules(),
       workerdBuiltins(),
       workerdStubs(),
-      workerdJustBash(),
       workerdWorkflowStorage(),
       ...plugins,
     ],

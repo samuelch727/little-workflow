@@ -260,6 +260,8 @@ export type AgentWorkflow = {
   readonly agent: string;
   /** Who shares it with this user. Null for their own. */
   readonly from: { readonly name: string | null } | null;
+  /** A file in the agent's `workflows/` folder, so everyone who talks with the agent has it. Nobody shares or removes it here. */
+  readonly builtIn?: true;
   /** Whom the user shares it with, and the revision those people have. Set by `shareWorkflow` on your server. */
   readonly shared: {
     readonly people: "everyone" | Readonly<Record<string, string>> | null;
@@ -273,7 +275,7 @@ export type AgentWorkflowDetails = AgentWorkflow & {
   readonly outputSchema: unknown;
   /** The rules that its runs keep to, in the agent's words. */
   readonly policy?: string;
-  /** Null until its first run has planned them. */
+  /** Null until its first run has planned them, and for a `builtIn` one until the user has run it. */
   readonly steps: readonly AgentWorkflowStep[] | null;
   /** The user's own last runs, newest first. */
   readonly runs: readonly AgentWorkflowRun[];

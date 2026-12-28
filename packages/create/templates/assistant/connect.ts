@@ -100,6 +100,8 @@ async function deployed() {
   await step("Deploy the assistant", async () => {
     await littledb(["deploy", "agents/assistant", "--branch", "dev", ...here]);
     await littledb(["promote", agent, "dev", ...here]);
+    // Every helper is a turn of the person who asked. LittleDB starts with ten a minute.
+    await littledb(["settings", "set", agent, "--limits", JSON.stringify({ turnsPerUserPerMinute: 60 }), ...here]);
   });
 }
 

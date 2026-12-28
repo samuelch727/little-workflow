@@ -76,5 +76,6 @@ test("names, prompts and sharing are in words a person reads", () => {
     [{ text: "Sum ", from: false }, { text: "Week range", from: true }, { text: " for ", from: false }, { text: "Team", from: true }, { text: ".", from: false }]);
   const shared = (people: unknown) => sharingIn({ shared: { people, agents: [] } } as never);
   assert.deepEqual([shared({ team: "Field" }), shared("everyone"), shared(null), sharingIn({ shared: null })], ["team", "all", "me", "me"]);
+  assert.equal(sharingIn({ shared: null, builtIn: true }), "all");
   assert(isWorkflowChat(`workflow-${"0a".repeat(16)}`) && !isWorkflowChat("workflow-ideas") && !isWorkflowChat("main"));
 });

@@ -2544,7 +2544,7 @@ test("deploy sends the packages of the build to a service that builds changed fo
     return { uploads: requests.filter(({ path, method }) => path.endsWith("/source") && method === "POST").map(({ body }) => String(body)),
       packages: requests.find(({ path }) => path.endsWith("/deployments"))!.body.manifest.packages };
   };
-  output();
+  const stdout = output();
   try {
     expect(await deploy()).toEqual({ uploads: ["synthetic agent"], packages: undefined });
     expect(packageFixture.packages).not.toHaveBeenCalled();
@@ -2554,8 +2554,10 @@ test("deploy sends the packages of the build to a service that builds changed fo
     latest = { source: [], packages: entry };
     expect(await deploy()).toEqual({ uploads: ["synthetic agent"], packages: entry });
     // The folder can't be built again from what the service would have.
+    expect(stdout()).not.toContain("can't repeat this build");
     packageFixture.packages.mockResolvedValue(undefined);
     expect(await deploy()).toEqual({ uploads: ["synthetic agent"], packages: undefined });
+    expect(stdout()).toContain("LittleDB can't repeat this build, so its reviewer can't change this agent's code.");
     packageFixture.packages.mockResolvedValue(pack);
     packageFixture.managed = false;
     expect(await deploy()).toEqual({ uploads: ["synthetic agent"], packages: undefined });
@@ -3383,7 +3385,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.28 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.29 status support",
   );
 });
 

@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.31` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.32` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -952,6 +952,7 @@ npx @little-stack/littledb@alpha url support --branch dev
 | Syntax | What you get |
 | --- | --- |
 | `agents` | Lists agents in your project with their production branches and URLs. |
+| `agents settings <agent> [<setting>] [--json]` | Shows what the agent runs with and who changes each setting. Name a setting to read what it is for. |
 | `agents code-editing <agent> [--project <slug>]` | Shows as JSON whether reviews may change the agent's code. |
 | `agents code-editing <agent> --mode off\|propose\|automatic [--project <slug>]` | Sets [Code changes](/docs/littledb/reviews#code) for the agent. |
 | `status <agent>` | Shows the production code deployment, the LittleDB prompt version live on production, any running trial, user mode, origins, schedules, and branches. |
@@ -985,6 +986,23 @@ the three, an admin's can only narrow it, and a deploy keeps it:
 ```bash
 npx @little-stack/littledb@alpha agents code-editing support --mode propose
 ```
+
+### Set what an answer may cost and how many steps it may take
+
+`agents settings` lists every setting with its value, in three groups: what LittleDB changes after its tests,
+what it [asks you about](/docs/littledb/reviews#limits-that-it-asks-you-about), and what only you change.
+
+```bash
+npx @little-stack/littledb@alpha agents settings support
+npx @little-stack/littledb@alpha agents settings support budgetUsdPerAnswer
+npx @little-stack/littledb@alpha agents settings support --budget 0.10
+npx @little-stack/littledb@alpha agents settings support --max-steps 40
+```
+
+`--budget` is what an answer may cost on average, in US dollars. It never stops an answer. A change that would
+cost more doesn't go live. `--budget start` brings back the budget that LittleDB set at first, twice what an
+answer cost then. `--max-steps` is how many times the agent may call its model in one answer, and `none` takes
+the limit away.
 
 ### Import and download test cases or traces
 
@@ -1102,7 +1120,7 @@ littledb gates add eval "Answer quality"
 littledb gates add outcome resolved=0.02
 ```
 
-Use points for a score drop (`5` means five points), a ratio such as `1.2` for cost or speed, and a percentage such as `10%` for the error rate. Outcome margins use the outcome's units. Use `on` or `off` for policy switches and `stop` or `show` for an eval's role. Adding an existing eval sets its role to stop changes. Trust checks still apply. For guardrails, follow the existing draft and approval commands.
+Use points for a score drop (`5` means five points), a ratio such as `1.2` for cost or speed, and a percentage such as `10%` for the error rate. Neither ratio is set at first: a change may take as long as it needs, and each agent has [its own budget](#set-what-an-answer-may-cost-and-how-many-steps-it-may-take) for what an answer costs. `littledb gates set latency 1.5` or `littledb gates set cost 1.2` sets a ratio for the project, and `none` takes it away again. Outcome margins use the outcome's units. Use `on` or `off` for policy switches and `stop` or `show` for an eval's role. Adding an existing eval sets its role to stop changes. Trust checks still apply. For guardrails, follow the existing draft and approval commands.
 
 Before saving, `set` previews the effect on recent results where measurements are available. Past decisions stay unchanged. Use `--dry-run` to preview only. The same owner and version checks as `policy set` apply to policy changes. If someone else saved first, read the policy again before retrying.
 
@@ -1392,7 +1410,9 @@ With a project API key, use `read` to inspect context settings and `admin` to ch
 ```bash
 npx @little-stack/littledb@alpha credits
 npx @little-stack/littledb@alpha credits compute
-npx @little-stack/littledb@alpha limits support --max-steps 10
+npx @little-stack/littledb@alpha limits support --turns-per-user-per-day 200
+npx @little-stack/littledb@alpha budgets
+npx @little-stack/littledb@alpha budgets --tests 50
 ```
 
 To remove the per-user daily cap, use `npx @little-stack/littledb@alpha credits caps --user-day off`. The command prints the updated caps.
@@ -1417,8 +1437,12 @@ npx @little-stack/littledb@alpha credits auto --below "$TOP_UP_BELOW_USD" --amou
 | `credits buy <usd>` | Prints a checkout link when payment is available. |
 | `credits compute [off or record]` | Reads or sets the compute recording mode. |
 | `limits <agent> [flag <number> ...]` | Reads limits or changes the limits you name. |
+| `budgets [--json]` | Shows what the project's tests, reviews and judges cost this month, and their budgets. |
+| `budgets` with any of `--tests <usd-or-none>`, `--reviews <usd-or-none>`, `--automatic <on-or-paused>` | Changes a month's budget, or pauses LittleDB's automatic work. |
 
-Limit flags are `--turns-per-user-per-minute`, `--turns-per-user-per-day`, `--new-users-per-address-per-hour`, `--turns-per-connection-per-minute`, `--max-turn-seconds`, `--max-steps` and `--compute-seconds-per-user-per-day`.
+Limit flags are `--turns-per-user-per-minute`, `--turns-per-user-per-day`, `--new-users-per-address-per-hour`, `--turns-per-connection-per-minute`, `--max-turn-seconds` and `--compute-seconds-per-user-per-day`. For the steps of an answer, use `agents settings <agent> --max-steps`.
+
+The budget for tests pays for the agents' own answers while LittleDB tests changes: $20 a month at first. A test that LittleDB would start waits when the month has no room for it. One that you start runs anyway, and counts.
 
 ## Outcomes
 

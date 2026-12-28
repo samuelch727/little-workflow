@@ -711,16 +711,6 @@ test("production settings accept a step limit above 100 and confirm that clearin
   ]);
 });
 
-test("limits sends null for --max-steps none and omits the cleared field from output", async () => {
-  const { requests } = await service(() => ({ body: { agent: { limits: { maxTurnSeconds: 300 } } } }));
-  const stdout = output();
-  await main(["limits", "demo", "--max-steps", "none"]);
-  expect(requests).toHaveLength(1);
-  expect(requests[0]).toMatchObject({ method: "PATCH", body: { limits: { maxSteps: null } } });
-  expect(stdout()).toContain("maxTurnSeconds");
-  expect(stdout()).not.toContain("maxSteps");
-});
-
 test("production access settings report denials and unconfirmed effects without diagnostics or fallback", async () => {
   const url = "https://control.fixture.invalid";
   const savedKey = "ldbm_synthetic_signin";
@@ -3385,7 +3375,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.31 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.32 status support",
   );
 });
 

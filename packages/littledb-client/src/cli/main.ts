@@ -11,6 +11,8 @@ import { gatewayKeysUsage, runGatewayKeys } from "./gateway-keys.js";
 import { listenUsage, runListen } from "./listen.js";
 import { applyChecks, checkDataUsage, checksProjectKey, checksUsage, runChecks } from "./checks.js";
 import { hasCheckFiles, readCheckFiles } from "./checks-files.js";
+import { agentSettingsUsage, runAgentSettings } from "./agent-settings.js";
+import { budgetsUsage, runBudgets } from "./budgets.js";
 import { codeEditingUsage, runCodeEditing } from "./code-editing.js";
 import { memoryUsage, runMemory } from "./memory.js";
 import { confirmMemoryRoles, connectionMemoryRoles, readRoleList } from "./memory-access.js";
@@ -150,6 +152,7 @@ const help = () => `littledb: sign in, deploy agents and send runs to LittleDB
   build [folder] [--out <file>]
   ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}
   agents | status <agent> | versions <agent> | history <agent>
+  ${agentSettingsUsage.join("\n  ")}
   ${codeEditingUsage}
   ${inspectionUsages.join("\n  ")}
   promote <agent> <branch|vN> | rollback <agent> | production <agent> <branch>
@@ -173,6 +176,7 @@ const help = () => `littledb: sign in, deploy agents and send runs to LittleDB
   ${reviewerScheduleUsage}
   ${policyUsage.join("\n  ")}
   ${gatesUsage.join("\n  ")}
+  ${budgetsUsage.join("\n  ")}
   ${alertsUsage.join("\n  ")}
   ${sitesUsage.join("\n  ")}
   ${reviewUsage.join("\n  ")}
@@ -587,7 +591,7 @@ function branchName(raw: string): string {
 
 const compatible = (line: string) =>
   line.replace(
-    /\blittledb(?= (?:deploy|pull|workflows|shapes|build|agents|traces|datasets|status|versions|history|promote|rollback|production|branch|url|secrets|settings|users|test-user|origins|models|context|outcomes|chat|schedules|triggers|credits|webhooks|email|retention|limits|user-secret|help|login))/g,
+    /\blittledb(?= (?:deploy|pull|workflows|shapes|build|agents|budgets|traces|datasets|status|versions|history|promote|rollback|production|branch|url|secrets|settings|users|test-user|origins|models|context|outcomes|chat|schedules|triggers|credits|webhooks|email|retention|limits|user-secret|help|login))/g,
     () => commandHint("").trimEnd(),
   );
 const out = (line = ""): void => {
@@ -923,6 +927,9 @@ async function runMain(
     // The signing secret of a new webhook is shown once, so nothing here is masked.
     return runAlerts(argv.slice(1), request, line => { process.stdout.write(`${line}\n`); });
   }
+  if (argv[0] === "budgets") {
+    return runBudgets(argv, scopedLittleDbApi(), out);
+  }
   if (argv[0] === "review") {
     return runReview(argv.slice(1), scopedLittleDbApi(), out);
   }
@@ -970,6 +977,7 @@ async function runMain(
   delete flags.verbose;
   const [command, ...args] = positional;
   if (flags.help !== undefined) {
+    if (command === "agents" && args[0] === "settings") return out(agentSettingsUsage.map(line => `Usage: littledb ${line}`).join("\n"));
     if (command === "agents" && args[0] === "code-editing") return out(`Usage: littledb ${codeEditingUsage}`);
     if (command === "check") return out(`Usage: littledb ${shapeCheckUsage}`);
     if (command === "outcomes") return out(outcomesHelp(args[0]));
@@ -1413,6 +1421,7 @@ async function runMain(
         return runSubAgents(subCommand as SubAgentCommand, args.slice(1), flags, missingValues);
       }
       if (command === "traces") throw new CliError(`Usage: littledb traces sub-agents|sub-agent|files|flag|compare|rerun|export. Run littledb help.`);
+      if (args[0] === "settings") return runAgentSettings(argv, scopedLittleDbApi(), out);
       if (args[0] === "code-editing") {
         const request = flags.mode === undefined ? littledbApi : scopedLittleDbApi();
         return runCodeEditing(argv, request, out);
@@ -2338,18 +2347,18 @@ async function runMain(
         "new-users-per-address-per-hour": "newUsersPerAddressPerHour",
         "turns-per-connection-per-minute": "turnsPerConnectionPerMinute",
         "max-turn-seconds": "maxTurnSeconds",
-        "max-steps": "maxSteps",
         "compute-seconds-per-user-per-day": "computeSecondsPerUserPerDay",
       };
       const values: Record<string, number | null> = {};
       for (const [flag, value] of Object.entries(flags)) {
         if (["url", "key", "project"].includes(flag)) continue;
+        if (flag === "max-steps") throw new CliError(`Set the steps with littledb agents settings ${name} --max-steps ${value}.`);
         const field = fields[flag];
         if (field === undefined)
           throw new CliError(
             `Unknown limits flag --${flag}. See littledb help.`,
           );
-        values[field] = field === "maxSteps" && value === "none" ? null : Number(value);
+        values[field] = Number(value);
       }
       let patch: AgentLimitsPatch;
       try {

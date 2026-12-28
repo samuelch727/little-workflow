@@ -16,14 +16,14 @@ export type UpkeepBlock = {
 export type StoredPolicy = Record<string, unknown> & {
   modelUpkeep?: UpkeepBlock;
   goal?: { objective?: "cost" | "quality" };
-  gates?: { margin?: number; maxCostRatio?: number; maxLatencyRatio?: number };
+  gates?: { margin?: number; maxCostRatio?: number; /** Null means no limit. */ maxLatencyRatio?: number | null };
 };
 export type PolicyDefaults = {
   goal: Required<NonNullable<StoredPolicy["goal"]>>;
   gates: Required<NonNullable<StoredPolicy["gates"]>>;
 };
 export type EffectiveUpkeep = Required<Omit<UpkeepBlock, "accept">> & {
-  accept: { quality?: { atLeast: number | "live" }; cost: { atMost: number }; latency: { atMost: number } };
+  accept: { quality?: { atLeast: number | "live" }; cost: { atMost: number }; latency?: { atMost: number } };
 };
 export type Source = "agent" | "project" | "default";
 export type UpkeepSources = Record<keyof Omit<UpkeepBlock, "accept">, Source> & {
@@ -42,6 +42,7 @@ export function upkeepRule(defaults: PolicyDefaults, project: StoredPolicy, agen
   const gates = { ...defaults.gates, ...project.gates, ...agent?.gates };
   const costGoal = (agent?.goal?.objective ?? project.goal?.objective ?? defaults.goal?.objective) === "cost";
   const quality = own?.accept?.quality?.atLeast ?? inherited?.accept?.quality?.atLeast;
+  const latency = own?.accept?.latency?.atMost ?? inherited?.accept?.latency?.atMost ?? gates.maxLatencyRatio;
   const budget = own?.testBudgetUsdPerMonth !== undefined ? own.testBudgetUsdPerMonth : inherited?.testBudgetUsdPerMonth;
   const effective: EffectiveUpkeep = {
     paths: own?.paths ?? inherited?.paths ?? (costGoal ? ["cheaper"] : []),
@@ -53,7 +54,7 @@ export function upkeepRule(defaults: PolicyDefaults, project: StoredPolicy, agen
     accept: {
       ...(quality === undefined ? {} : { quality: { atLeast: quality } }),
       cost: { atMost: own?.accept?.cost?.atMost ?? inherited?.accept?.cost?.atMost ?? gates.maxCostRatio },
-      latency: { atMost: own?.accept?.latency?.atMost ?? inherited?.accept?.latency?.atMost ?? gates.maxLatencyRatio },
+      ...(latency === null ? {} : { latency: { atMost: latency } }),
     },
   };
   const fromFields: UpkeepSources = {
@@ -85,7 +86,9 @@ export function loosenReasons(before: Rule, after: Rule): string[] {
   const reasons: string[] = [];
   if (qualityFloor(after) < qualityFloor(before)) reasons.push("a lower quality bar");
   if (next.accept.cost.atMost > was.accept.cost.atMost) reasons.push("a higher cost ceiling");
-  if (next.accept.latency.atMost > was.accept.latency.atMost) reasons.push("a higher latency ceiling");
+  if ((next.accept.latency?.atMost ?? Infinity) > (was.accept.latency?.atMost ?? Infinity)) {
+    reasons.push(next.accept.latency ? "a higher latency ceiling" : "no latency ceiling");
+  }
   if (was.switch === "ask" && next.switch === "auto") reasons.push("switching without a person");
   if (was.discover === "list" && next.discover === "providers") reasons.push("adding models to your list");
   const added = next.paths.filter(path => !was.paths.includes(path));

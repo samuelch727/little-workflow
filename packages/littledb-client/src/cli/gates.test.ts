@@ -256,3 +256,47 @@ test("a guardrail hint preserves the selected project and never submits an appro
   expect(f.lines.at(-1)).toContain(`guardrails request-edit grd_demo '{"status":"active"}' --project demo`);
   expect(f.requests.map(r => r.method)).toEqual(["GET"]);
 });
+
+test("the time an answer takes can go without a limit, for a project or for one agent", async () => {
+  const speed = { ...cost, key: "latency", name: "Latency", limit: undefined, mode: "shown", setting: "gates.maxLatencyRatio",
+    own: [{ agent: "workflow:check", limit: 2, mode: "stops" }] };
+  const slow = { ...stopped, at: null, results: [{ key: speed.key, verdict: "pass", detail: "", measure: { kind: "max", value: 2.66 } }] };
+  const none = { ...page, gates: [speed], changes: [slow, { ...slow, title: "Has own limit", agent: "workflow:check" }] };
+  const f = fixture(none);
+  await f.run();
+  expect(f.lines).toEqual(["Cost", "  Latency · No limit"]);
+  await f.run("show", speed.key);
+  expect(f.lines).toContain("  Check (workflow:check) · At most 2× the live version");
+  await f.run("set", speed.key, "1.5");
+  expect(f.lines).toContain("Latency · Project · At most 1.5× the live version");
+  expect(f.lines.join("\n")).toMatch(/Shorter answers.*would have stopped here/);
+  expect(f.lines.join("\n")).not.toMatch(/Has own limit.*would/);
+  expect(f.patch()?.body).toEqual({ policy: { ...stored, gates: { ...stored.gates, maxLatencyRatio: 1.5 } }, expectedPolicyVersion: policyVersion });
+
+  const limited = { ...speed, limit: 1.5, mode: "stops", own: [{ agent: "harness:desk", mode: "shown" }] };
+  const held = { ...slow, agent: "workflow:check", at: speed.key, results: [{ ...slow.results[0], verdict: "fail" }] };
+  const g = fixture({ ...none, gates: [limited], changes: [held] });
+  await g.run("--agent", "desk");
+  expect(g.lines).toEqual(["Cost", "  Latency · No limit · 1 stopped or held"]);
+  await g.run("show", speed.key);
+  expect(g.lines).toContain("  Desk (harness:desk) · No limit");
+  await g.run("set", speed.key, "none");
+  expect(g.lines).toContain("Latency · Project · No limit");
+  expect(g.lines.join("\n")).toMatch(/Shorter answers.*would have passed this gate/);
+  expect(g.patch()?.body).toEqual({ policy: { ...stored, gates: { ...stored.gates, maxLatencyRatio: null } }, expectedPolicyVersion: policyVersion });
+  await expect(g.run("set", speed.key, "never")).rejects.toThrow("or none");
+  await expect(fixture().run("set", "runs", "none")).rejects.toThrow("non-negative limit");
+});
+
+test("without a cost ratio of the project's own, each agent's budget decides", async () => {
+  const budget = { ...fixed, key: "budget", group: "cost", name: "Cost budget", set_by: "people", mode: "stops" };
+  const f = fixture({ ...page, gates: [budget, { ...cost, limit: undefined, mode: "shown", own: [{ agent: "workflow:check", limit: 2, mode: "stops" }] }], changes: [] });
+  await f.run();
+  expect(f.lines).toEqual(["Cost", "  Cost budget · Each agent's own", "  Spend · The agent's budget"]);
+  await f.run("set", "ratio", "1.5");
+  expect(f.lines).toContain("Spend · Project · At most 1.5× the live version");
+  const g = fixture();
+  await g.run("set", "ratio", "none");
+  expect(g.lines).toContain("Spend · Project · The agent's budget");
+  expect(g.patch()?.body).toEqual({ policy: { ...stored, gates: { ...stored.gates, maxCostRatio: null } }, expectedPolicyVersion: policyVersion });
+});

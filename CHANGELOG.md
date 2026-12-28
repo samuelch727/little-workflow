@@ -117,6 +117,33 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.29] - 2026-12-28
+
+### Little Workflow
+
+- A workflow written as code can use the agent's own AI SDK tools as they are. `defineWorkflow` now
+  prepares them as `workflowTools` does, so a tool whose input has a default or a date format works.
+- A workflow tool gives the model its whole output. Before, it stopped after 4,096 characters and pointed
+  to a run record that the model couldn't read. A result over the harness's limit for a tool result still
+  goes to a file.
+- Fixed: on Cloudflare a workflow in the agent's folder failed with "Code generation from strings
+  disallowed for this context" once it checked a step's result.
+
+### LittleDB client
+
+- A workflow from `agent.workflows` with `builtIn: true` is a file in the agent's `workflows/` folder, so everyone
+  who talks with the agent has it. It needs a LittleDB that lists them.
+- An agent that LittleDB runs now uses LittleDB's copy of `@little-stack/workflow` and `just-bash`, as it
+  does for `@little-stack/harness`. Its deployed code is smaller (0.4 MB instead of 3.1 for the assistant
+  template), and LittleDB's reviewer can change it. Before, LittleDB couldn't build such an agent again.
+  Deploy the agent once more for it.
+- `littledb deploy` says when LittleDB can't repeat the build, because its reviewer then can't change the code.
+
+### Starter templates
+
+- The assistant template now allows a person 60 turns a minute when it deploys the first time, because
+  each helper is a turn. A helper that couldn't answer has a "Try again" in its own conversation.
+
 ## [0.2.0-alpha.28] - 2026-12-28
 
 ### Little Harness

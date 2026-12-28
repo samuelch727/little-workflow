@@ -297,10 +297,11 @@ test("compiled deploy ships a bounded, native-free workflow folder bundle", asyn
   expect(body.manifest.workflows).toEqual(["echo"]);
   expect(body.manifest.source.map(({ path }) => path)).toContain("workflows/echo.ts");
   expect(body.bundle).toContain("fixture.echo@1");
-  expect(body.bundle).not.toMatch(/(?:\.node["']|better-sqlite3|@mongodb-js\/zstd|node-liblzma|lib-workflow\.js)/u);
-  // The fixed-plan fixture is about 2.5 MiB with portable Workflow and Bash. Leave room for
-  // patch-level SDK growth while catching a return to the original 7+ MiB bundle.
-  expect(Buffer.byteLength(body.bundle)).toBeLessThan(3 * 1024 * 1024);
+  expect(body.bundle).not.toMatch(/(?:\.node["']|better-sqlite3|@mongodb-js\/zstd|node-liblzma)/u);
+  // LittleDB's runtime provides Workflow and Bash, so the bundle holds only the folder's own code.
+  // With copies of them it was about 2.5 MiB, too large for LittleDB to build again.
+  expect(body.bundle).toMatch(/from ?"\.\/lib-workflow\.js"/u);
+  expect(Buffer.byteLength(body.bundle)).toBeLessThan(64 * 1024);
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 test.each(["bad host:8", "127.0.0.1:999999"])("invalid proxy addresses are rejected before Node can print URL credentials", async (host) => {
   const invalid = `http://${username}:${encodeURIComponent(password)}@${host}`;

@@ -126,9 +126,9 @@ Listing a workflow makes it **one** named tool the agent can call. The pieces ar
   against it before the workflow runs, so the model cannot start a refund with a missing `orderId` or a
   string where a number belongs.
 - **The result is compact, not the typed output.** A completed run returns
-  `{ status: "completed", runId, outputSummary?, outputPath? }`. `outputSummary` is the output rendered
-  as text (JSON for objects) and capped at 4096 characters, with a truncation marker naming the run when
-  it is cut. A failed or cancelled run returns `{ status, runId, causeCode, message, outputSummary? }`. The full typed
+  `{ status: "completed", runId, outputSummary?, outputPath? }`. `outputSummary` is the whole output
+  rendered as text (JSON for objects). A result over the tool-result limit goes to a file that the model can
+  read, as with any tool. A failed or cancelled run returns `{ status, runId, causeCode, message, outputSummary? }`. The full typed
   output stays in the workflow's run records under `runId`.
 - **The run happens inside the tool call.** Inline workflows must complete or fail before the tool call
   returns; the agent then decides how to use the result in its reply.

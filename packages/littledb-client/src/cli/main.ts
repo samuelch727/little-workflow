@@ -551,7 +551,10 @@ async function uploadAgentSource(connection: Config, { name: agent, folder, mani
   if (latest.packages === undefined || manifest.managed !== true) return { source: files };
   const pack = await packages(Object.fromEntries(source.map(({ file, data }) => [file.path, new TextDecoder().decode(data)])));
   const data = pack && new TextEncoder().encode(JSON.stringify(pack));
-  if (data === undefined || data.length > MAX_SOURCE_FILE_BYTES) return { source: files };
+  if (data === undefined || data.length > MAX_SOURCE_FILE_BYTES) {
+    out("warning: LittleDB can't repeat this build, so its reviewer can't change this agent's code.");
+    return { source: files };
+  }
   const file = { sha256: fileHash(data), bytes: data.length };
   await upload(file, data);
   return { source: files, packages: file };

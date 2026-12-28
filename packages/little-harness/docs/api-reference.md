@@ -1036,8 +1036,8 @@ const support = createHarness({
   folder (tests/specs skipped) and appends its default export — which must be a `HarnessWorkflow`, for
   example `asHarnessWorkflow(...)` — to the agent's configured `workflows`.
 - **The model sees a compact result, not the typed output.** A completed call returns
-  `{ status: "completed", runId, outputSummary?, outputPath? }`; `outputSummary` is the output rendered
-  as text and capped at 4096 characters. A failed or cancelled call returns `{ status, runId,
+  `{ status: "completed", runId, outputSummary?, outputPath? }`; `outputSummary` is the whole output
+  rendered as text, and like any large tool result it goes to a file past the spooling limit. A failed or cancelled call returns `{ status, runId,
   causeCode, message, outputSummary? }`. Read the full typed output from the workflow's run records.
 - **Fan-out is bounded per session.** Parallel workflow tool calls share
   `workflowBudgets.maxConcurrentWorkflowRuns` (default 10); excess calls wait in a FIFO queue up to
@@ -1389,7 +1389,7 @@ host asked to track.
 - Prefer `inputType(...)` for structured jobs; raw `type` strings without definitions run but warn.
 - Keep skill directories small enough to stage into the session workspace.
 - Do not pass a raw `defineWorkflow(...)` result to `workflows`; wrap it with `asHarnessWorkflow(workflow, { definitionIdentity })`.
-- Do not expect a workflow tool to hand the model its typed output; it returns `outputSummary` (at most 4096 characters).
+- Do not expect a workflow tool to hand the model its typed output; it returns `outputSummary`, the output as text.
 - Do not treat `sandbox: "in-process"` (Tier-0 just-bash in the host process) as an isolation boundary.
 - Custom tools that read `callerRunIdentity`, `sequenceIndex`, `modelStepId`, or a workflow `signal` read them from the AI SDK 7 `context` execute option (formerly `experimental_context`).
 

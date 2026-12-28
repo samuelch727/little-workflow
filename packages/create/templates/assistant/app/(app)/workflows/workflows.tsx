@@ -32,7 +32,8 @@ function List() {
   if (loaded.state === "failed") return <Failed onAgain={again} />;
   const groups = [
     ["Yours", loaded.value.filter(({ from }) => !from)],
-    ["Shared with you", loaded.value.filter(({ from }) => from)],
+    ["Shared with you", loaded.value.filter(({ from, builtIn }) => from && !builtIn)],
+    [`Comes with ${name}`, loaded.value.filter(({ builtIn }) => builtIn)],
   ] as const;
   if (!loaded.value.length) return <Nothing />;
   return <div className="min-h-0 flex-1 overflow-y-auto">
@@ -47,14 +48,14 @@ function List() {
 
 function Row({ workflow }: { workflow: AgentWorkflow }) {
   const { me } = useAssistant();
-  const { id, description, from, shared, lastRun } = workflow;
+  const { id, description, from, builtIn, shared, lastRun } = workflow;
   const { icon: Icon, label } = whoCanRun(workflow, me.team);
   return <li><Link href={workflowPage(workflow.name)} className="flex items-center gap-4 px-4 py-3.5 outline-none hover:bg-muted/50 focus-visible:bg-muted">
     <span className="grid min-w-0 flex-1 gap-1">
       <span className="font-medium">{workflowTitle(id)}</span>
       <span className="line-clamp-2 text-sm text-pretty text-muted-foreground">{description}</span>
       <span className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
-        <span className="flex items-center gap-1.5">{from ? `From ${from.name ?? "somebody else"}` : <><Icon className="size-3.5" />{label}</>}</span>
+        <span className="flex items-center gap-1.5">{from && !builtIn ? `From ${from.name ?? "somebody else"}` : <><Icon className="size-3.5" />{label}</>}</span>
         {!!shared?.agents.length && <span className="flex items-center gap-1.5"><BotIcon className="size-3.5" />{shared.agents.length === 1 ? "1 agent" : `${shared.agents.length} agents`}</span>}
         {lastRun && <span className="flex items-center gap-1.5"><RunDot status={lastRun.status} />{ran[lastRun.status]} {inSentence(momentWords(lastRun.at))}</span>}
       </span>

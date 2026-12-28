@@ -586,7 +586,7 @@ type HarnessWorkflowAdapterOptions = Omit<RunWorkflowOptions, "trigger"> & {   /
 };
 ```
 
-Throws when `definitionIdentity` is missing. The workflow becomes one tool named from its id (`billing.refund` → `billing_refund`). A call returns `{ status, runId, outputSummary?, outputPath? }`, or `{ status, runId, causeCode, message, outputSummary? }` on failure or cancellation. `outputSummary` is a deterministic rendering of the output capped at 4,096 characters, not the typed output object. Runs land in `<dataDir>/sessions/<session>/workflows` unless you pass `world`. Each run records `{ kind: "harness", sessionId, turnId, toolCallId }`, the tool call that started it, as its `trigger`.
+Throws when `definitionIdentity` is missing. The workflow becomes one tool named from its id (`billing.refund` → `billing_refund`). A call returns `{ status, runId, outputSummary?, outputPath? }`, or `{ status, runId, causeCode, message, outputSummary? }` on failure or cancellation. `outputSummary` is a deterministic rendering of the whole output, not the typed output object. For a durable run it is capped at 4,096 characters. Runs land in `<dataDir>/sessions/<session>/workflows` unless you pass `world`. Each run records `{ kind: "harness", sessionId, turnId, toolCallId }`, the tool call that started it, as its `trigger`.
 
 ### `loadWorkflow`
 

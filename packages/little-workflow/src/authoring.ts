@@ -14,6 +14,7 @@ import type { KeptWorkflowPlan, WorkflowContent } from "./workflow-content.js";
 import type { HarnessMcpConfig, NamedAgent } from "@little-stack/harness";
 import { normalizeSchema, output as outputBuilder } from "./schema.js";
 import { createToolRegistry, type AiSdkTool, type ToolRegistry } from "./tool-registry.js";
+import { workflowTools } from "./workflow-tool.js";
 import { runWorkflow as runWorkflowCore } from "./runtime.js";
 import { fixedPlanPlanner, type FixedPlan } from "./fixed-plan.js";
 import type { LwirStep, LwirWorkflow } from "./lwir.js";
@@ -556,8 +557,8 @@ export type DefineWorkflowInput = {
    */
   readonly plan?: FixedPlan | LwirWorkflow;
   /**
-   * The tools the plan may call: AI SDK tools keyed by name, a `ToolRegistry`, or the names of
-   * tools the run supplies (through `runWorkflow(..., { tools })` or the `mcp` gateway).
+   * The tools the plan may call: AI SDK tools keyed by name, such as the agent's own, a
+   * `ToolRegistry`, or the names of tools the run supplies (through `runWorkflow(..., { tools })` or the `mcp` gateway).
    */
   readonly tools?: Record<string, AiSdkTool> | ToolRegistry | readonly string[];
   /** Which declared tools the plan may reference. Default `"planner_selected"`. */
@@ -736,7 +737,7 @@ function definitionTools(options: DefineWorkflowInput): {
     }
     return { names: [...tools] };
   }
-  const registry = isToolRegistry(tools) ? tools : createToolRegistry(tools as Record<string, AiSdkTool>);
+  const registry = isToolRegistry(tools) ? tools : createToolRegistry(workflowTools(tools as Record<string, AiSdkTool>));
   return { registry, names: registry.names() };
 }
 

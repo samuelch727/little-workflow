@@ -14,7 +14,7 @@ import {
 } from "@little-stack/harness";
 import { resolveHarnessWorkflowTools } from "@little-stack/harness/internals";
 import { defineWorkflow } from "./authoring.js";
-import { asHarnessWorkflow, MAX_WORKFLOW_OUTPUT_SUMMARY_CHARACTERS } from "./harness-workflow.js";
+import { asHarnessWorkflow } from "./harness-workflow.js";
 import type {
   Harness,
   WorkflowDefinition,
@@ -172,20 +172,15 @@ it("returns a completed workflow run's output to the calling model as an inline 
   expect(result.outputSummary).toBe('{"ok":true,"recommendation":"advance"}');
 });
 
-it("marks an over-cap summary as truncated and reports the full size and run id", async () => {
+it("returns a large output whole, because the model can't read the run's record", async () => {
   const result = await modelVisibleToolResult(
     "lw-summary-big",
     "async () => ({ blob: 'x'.repeat(20000) })",
   );
 
   expect(result).toMatchObject({ status: "completed" });
-  const summary = result.outputSummary as string;
-  expect(summary.startsWith('{"blob":"xxx')).toBe(true);
-  expect(summary).toMatch(
-    /…\[truncated: 4096 of 20011 characters; the full value is recorded in run run_candidate_review_call_1\]$/u,
-  );
-  // The cap bounds the payload; the marker itself is allowed to exceed it.
-  expect(summary.indexOf("…[truncated:")).toBe(MAX_WORKFLOW_OUTPUT_SUMMARY_CHARACTERS);
+  // The harness itself puts a tool result over its own limit into a file that the model can read.
+  expect(JSON.parse(result.outputSummary as string)).toEqual({ blob: "x".repeat(20000) });
 });
 
 it("surfaces the failing step and runtime cause to the calling model on a failed run", async () => {

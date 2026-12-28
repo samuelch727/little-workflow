@@ -3,13 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { asSchema, jsonSchema, tool } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV3 } from "ai/test";
+import { InMemoryFs } from "just-bash";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { HarnessWorkflowRunContext } from "@little-stack/harness";
+import { defineWorkflow } from "./authoring.js";
 import { littleWorkflowDynamicWorkflowFactory } from "./dynamic-workflow-factory.js";
 import { validateAlphaJsonSchema } from "./lwir.js";
 import { normalizeSchema } from "./schema.js";
 import { workflowSchema, workflowTool } from "./workflow-tool.js";
+import { virtualWorld } from "./world.js";
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
@@ -117,6 +120,20 @@ it("fills in a tool's defaults in a run", async () => {
   const { result, execute } = await run({ from: "2026-12-21" });
   expect(result).toMatchObject({ status: "completed", output: { from: "2026-12-21", kind: "sale" } });
   expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it("lets a workflow written as code use the agent's own tools", async () => {
+  const world = virtualWorld({ fs: new InMemoryFs() });
+  const find = orders();
+  const workflow = defineWorkflow({
+    id: "friday_check",
+    input: { type: "object", properties: { from: { type: "string" } }, required: ["from"] },
+    tools: { find_orders: find.tool },
+    plan: { steps: [{ id: "waiting", uses: "tool.call", with: { tool: "find_orders", args: { from: "{{ input.from }}" } }, output: { mode: "json", schema: true } }] },
+  });
+  await expect(workflow.run({ from: "2026-12-21" }, { world })).resolves.toMatchObject({ status: "completed", output: { from: "2026-12-21", kind: "sale" } });
+  await expect(workflow.run({ from: "last Monday" }, { world })).rejects.toThrow(/Invalid ISO date/u);
+  expect(find.execute).toHaveBeenCalledTimes(1);
 });
 
 it("never calls a tool with an input that its own schema refuses", async () => {

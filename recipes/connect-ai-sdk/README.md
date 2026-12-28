@@ -1,7 +1,7 @@
 # Connect a Vercel AI SDK agent to LittleDB
 
 Use Node 24.2 or later. This recipe pins Vercel AI SDK `ai@7.1.3`, `zod@4.6.7`,
-and `@little-stack/littledb@0.2.0-alpha.33`. It runs a support desk with a
+and `@little-stack/littledb@0.2.0-alpha.34`. It runs a support desk with a
 scripted model and fictional orders.
 
 ```sh
@@ -35,8 +35,8 @@ On both versions, pass `onError: ({ error }) => turn.fail(error)` to
 `streamText`. An error in the middle of a stream reaches only that callback.
 
 The root span holds the last user message and reply. The first model span
-holds the earlier chat. The client sends content by default. For real apps,
-keep content off until the user opts in. This recipe reads
+holds the earlier chat. The client sends the words of a chat, because
+LittleDB reviews them. Tell your users. This recipe reads
 `LITTLEDB_CAPTURE_CONTENT=false` in [littledb.ts](./littledb.ts). Set
 `captureContent: false` on the client or agent to keep names, timing and
 usage only. The app's other integrations then leave content out of this

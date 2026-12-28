@@ -26,7 +26,7 @@ type AgentWorkflowVersion = {
   externalId: string | null;
 };
 
-export function fakeLittleDB(options: { readonly apiKey?: string; readonly scopes?: readonly ("read" | "ingest")[] } = {}) {
+export function fakeLittleDB(options: { readonly apiKey?: string; readonly scopes?: readonly ("read" | "ingest" | "resolve")[] } = {}) {
   const planStore = createTestPlanStore();
   const shapeStore = createTestShapeStore();
   const apiKey = options.apiKey ?? "ldb_test_key";
@@ -56,8 +56,9 @@ export function fakeLittleDB(options: { readonly apiKey?: string; readonly scope
     const { method, path, body } = request;
     if (request.authorization !== `Bearer ${apiKey}`) return error(401, "unauthorized", "Bad API key.");
     const scope = path === "/v1/ingest" || (method === "PUT" && path.startsWith("/v1/output-shapes/"))
-      ? "ingest" : path === "/v1/subjects" ? "read" : undefined;
-    if (scope !== undefined && options.scopes !== undefined && !options.scopes.includes(scope))
+      ? "ingest" : path === "/v1/subjects" ? "read" : path === "/v1/resolve/batch" ? "resolve" : undefined;
+    // As on the server, `read` includes `resolve`.
+    if (scope !== undefined && options.scopes !== undefined && !options.scopes.includes(scope) && !(scope === "resolve" && options.scopes.includes("read")))
       return error(403, "forbidden", `This needs the "${scope}" permission.`);
     if (method === "GET" && path === "/v1/subjects") return json(200, { subjects: [] });
     const shapeResponse = shapeStore.route(method, path, body);
@@ -84,6 +85,7 @@ export function fakeLittleDB(options: { readonly apiKey?: string; readonly scope
       for (const score of batch.scores ?? []) scores.set(score.id ?? `gen_${scores.size}`, score);
       return json(200, { traces: batch.traces?.length ?? 0, spans: batch.spans?.length ?? 0, scores: batch.scores?.length ?? 0 });
     }
+    if (method === "POST" && path === "/v1/resolve/batch") return json(200, { items: [] });
     if (method === "POST" && path === "/v1/resolve") {
       const parsed = ResolveRequestSchema.safeParse(body);
       if (!parsed.success) return error(400, "bad_request", parsed.error.message);

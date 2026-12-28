@@ -6,7 +6,8 @@ export function sha256Hex(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/** One of your user ids as LittleDB should see it: always the same for one user, and not the id itself. */
+/** One of your user ids as LittleDB should see it: always the same for one user, and not the id itself.
+ * It is a plain hash: whoever can guess the id can recognize it, so pass an internal id and not an email. */
 export function hashUserId(userId: string): string {
   return `u_${sha256Hex(userId).slice(0, 32)}`;
 }

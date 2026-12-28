@@ -38,11 +38,11 @@ use other paths on the same host.
 
 ## Set it up
 
-**1. Create a key with `ingest` and `read`.** In LittleDB, open Settings, then
-API keys. The "For an app" preset holds `ingest` only, which is enough to send
-traces but not to ask which version to run: `resolve` needs `read`. Select both.
-Without `read`, the agent keeps running the prompt in your code and the client
-warns `HTTP 403: This needs the "read" permission.`
+**1. Create a key for the app.** In LittleDB, open Settings, then API keys, and
+choose "For an app". The key can send runs (`ingest`) and ask which version to
+run (`resolve`). It can't read chats. Without `resolve`, the agent keeps running
+the prompt in your code and the client warns
+`HTTP 403: This needs the "resolve" permission.`
 
 **2. Let a person approve every change.** In Settings, set the project (or this
 one harness) to `review`, or send `PATCH /v1/settings` with
@@ -176,8 +176,9 @@ try {
 }
 ```
 
-`check()` sends an empty `POST /v1/ingest`, then `GET /v1/subjects`, so it
-proves that the key can both send (`ingest`) and read (`read`). It creates and
+`check()` sends an empty `POST /v1/ingest`, then an empty `POST /v1/resolve/batch`,
+so it proves that the key can send runs (`ingest`) and ask which version to run
+(`resolve`). It creates and
 changes nothing in the project; LittleDB may record that the key was used. It
 does not retry, and the timeout applies to each of the two requests. With no
 `LITTLEDB_URL` it answers `ok` with `offline: true`, without a request.
@@ -206,7 +207,7 @@ message ends with what to change:
 | --- | --- |
 | `code: "unexpected_response"`: "answered HTTP 200, but not as LittleDB does" | Something on the network answered in LittleDB's place, such as a proxy's sign-in or block page. Check the URL, and ask for the LittleDB host to be allowed. |
 | `HTTP 401` | The key is wrong. |
-| `LittleDB check needs the "read" permission` (or `"ingest"`) | The key lacks that permission. Create a key with both. |
+| `LittleDB check needs the "resolve" permission` (or `"ingest"`) | The key lacks that permission. Make a key "For an app". |
 
 The background warning uses the same wording and says what was lost, for
 example `[littledb] ingest: dropped 37 items after 5 attempts: ...`. It is

@@ -7,8 +7,8 @@ into an existing app.
 1. Resolve the instructions and model name before a turn. Supply the
    configuration already in your app as the bootstrap and fallback.
 2. Observe your framework's model calls and tool executions. Use the resolve
-   slug and version ID on the trace. These fixtures capture fictional
-   content by default. Keep real content off until users opt in.
+   slug and version ID on the trace. The words of a chat are sent,
+   because LittleDB reviews them. Tell your users.
 3. Store the trace ID with the reply and attach the user's feedback to it.
 4. Use an eval worker to run a case on the version assigned to that run.
    Return the output and a score computed by code.

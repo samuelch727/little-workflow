@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.33` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.34` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -59,18 +59,28 @@ Use your saved LittleDB sign-in. Run `littledb whoami` to check which organizati
 littledb projects
 littledb projects show --project sandbox
 littledb projects members --project sandbox
-littledb keys list
+littledb keys list --project sandbox
 littledb audit --limit 25
 littledb audit --project sandbox --limit 25 --json
 littledb spend --by-day --project sandbox --from 2026-01-01 --to 2026-01-31
 ```
 
 - `projects` and `projects list` show projects in the signed-in organization. Project membership comes from the organization. `projects members` shows counts by role and omits personal details.
-- `keys list` requires a current owner or admin's browser-approved terminal sign-in. It shows organization key IDs, scopes, status and dates. Create and revoke organization keys in the web app.
+- `keys list --project <slug>` shows the project's API keys, and `keys list` the organization's keys: IDs, scopes, status and dates. Both require a current owner or admin's browser-approved terminal sign-in.
 - `audit` shows one page of organization events, newest first. Use `--project <slug>` to select project history. Both require admin access. Keep the same scope and pass `--cursor <nextCursor>` for the next page. The default limit is 50 and the maximum is 100. Each event shows its time, action and target type.
 - `spend --by-day` reports LittleDB's own project spend for each UTC day, including days with zero spend. The range includes both endpoints and defaults to the last 30 days through today. Use `--json` for the cost breakdown and token counts.
 
 All these commands accept `--json`. Project commands use `--project`, then `LITTLEDB_PROJECT`, then the saved project. Audit defaults to the organization even when a project is saved.
+
+### Make a key for an app
+
+```sh
+littledb keys create shop --save-to .env.local
+```
+
+This makes a key that sends your app's runs and gets the live version. It can't read chats. `--save-to` writes `LITTLEDB_URL` and `LITTLEDB_API_KEY` to the file, keeps every other line and never prints the key. It makes no key when the file already has one, and it warns when Git doesn't ignore the file. Without `--save-to`, the key is printed once.
+
+It takes the browser-approved terminal sign-in of a current owner or admin. Make every other key in **Settings → API keys**, and revoke keys there.
 
 ### Create and rename
 

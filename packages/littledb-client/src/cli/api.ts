@@ -4,7 +4,7 @@ import { CliError, savedApiConnection } from "./auth.js";
 import { apiApprovalUsage, approvalRoute, parseApprovalJson, requestApproval } from "./approvals.js";
 import { commandHint } from "./messages.js";
 
-export const apiUsage = `api <METHOD> <path> [--data <json> | --data @file] [--project <slug>]\n  ${apiApprovalUsage}`;
+export const apiUsage = `api <METHOD> /v1/<route> [--data <json> | --data @file] [--project <slug>]\n  ${apiApprovalUsage}`;
 const methods = new Set(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
 
 function parseApiArgs(argv: string[]) {
@@ -95,6 +95,7 @@ async function jsonBody(data: string): Promise<string> {
 
 /** LittleDB's answer when a saved sign-in asks for something only a person may do there. */
 const browserOnly = "Do this in LittleDB in your browser. A terminal sign-in can't.";
+const appKeysOnly = "A terminal makes keys for apps, with ingest, resolve and feedback only. Make other keys in the browser.";
 
 // Match public REST errors by status, code, and exact message. The server
 // may also return these codes with messages that contain request values.
@@ -111,6 +112,7 @@ const publicErrors: readonly { status: number; code: string; message: string; co
   { status: 401, code: "invalid_api_key", message: "Management key is invalid, expired or revoked." },
   { status: 403, code: "forbidden", message: "This needs an admin." },
   { status: 403, code: "forbidden", message: browserOnly },
+  { status: 403, code: "forbidden", message: appKeysOnly },
   {
     status: 403, code: "forbidden", message: "This needs the project:admin permission.",
     copy: "This needs a project admin, or an organization key with manage scope. An admin can also do it in LittleDB in the browser.",
@@ -135,7 +137,7 @@ const publicErrors: readonly { status: number; code: string; message: string; co
   { status: 400, code: "bad_request", message: "An agent can attach at most eight memory layers." },
   { status: 409, code: "conflict", message: "An archived agent cannot attach memory layers." },
   { status: 409, code: "conflict", message: "System agents and the LittleDB reviewer cannot attach memory layers." },
-  ...["read", "write", "ingest", "feedback", "admin"].map((scope) => ({
+  ...["read", "write", "ingest", "resolve", "feedback", "admin"].map((scope) => ({
     status: 403, code: "forbidden", message: `This needs the "${scope}" permission.`,
   })),
 ];
@@ -245,7 +247,7 @@ export async function requestApi(
       } catch { /* Invalid JSON. */ }
       hint = canRequest
         ? " This action needs a person's approval. Use api --approve to request browser review."
-        : diagnostic?.message === browserOnly ? "" : " The saved sign-in lacks permission for this request.";
+        : diagnostic?.message === browserOnly || diagnostic?.message === appKeysOnly ? "" : " The saved sign-in lacks permission for this request.";
     }
     throw new CliError(message + hint);
   }

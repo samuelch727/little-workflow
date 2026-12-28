@@ -463,6 +463,10 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
     if (outcomeResponse) return json(outcomeResponse.status, outcomeResponse.body);
     if (method === "GET" && path === "/v1/subjects") return json(200, { subjects: [...subjects.keys()].map((ref) => ({ ref })) });
     if (method === "POST" && path === "/v1/resolve") return resolve(body);
+    if (method === "POST" && path === "/v1/resolve/batch") {
+      const answers = (isPlainRecord(body) && Array.isArray(body.items) ? body.items : []).map(resolve);
+      return answers.find((answer) => !answer.ok) ?? json(200, { items: await Promise.all(answers.map((answer) => answer.json())) });
+    }
     if (method === "POST" && path === "/v1/ingest") {
       const parsed = IngestBatchSchema.safeParse(body);
       if (!parsed.success) return json(400, { error: { code: "bad_request", message: parsed.error.message } });

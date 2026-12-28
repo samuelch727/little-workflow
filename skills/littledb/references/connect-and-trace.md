@@ -58,8 +58,11 @@ once, and `db.check()` throws `code: "no_key"`. `db.offline` is true in both cas
 
 For explicit configuration, import `createLittleDB` from the package root and
 pass `{ url, apiKey }`; optional `fetch` selects your app's transport. Keep the
-API key on the backend. `ingest` permits traces, scores and session outcomes; `read` is also needed
-for resolution. The app preset with only `ingest` cannot resolve versions.
+API key on the backend. `ingest` permits traces, scores and session outcomes; `resolve` permits
+version resolution. The app preset holds both, and reads no chat. Make such a key with
+`littledb keys create <name> --save-to .env.local`: it writes both variables to the file and
+never prints the key. Next.js loads that file; plain Node needs `--env-file=.env.local`. An app that
+doesn't load it runs offline without a warning, so prove the connection with `db.check()`.
 
 For Harness memory, pass `db.memory.layers({ keys })` to
 `createHarness` with the `db.managedHarness` turn hook. Supply `subject` for a
@@ -147,8 +150,8 @@ try {
 }
 ```
 
-`check()` sends empty `POST /v1/ingest`, then `GET /v1/subjects`, proving
-`ingest` and `read`. It validates the response shapes, does not retry or flush,
+`check()` sends empty `POST /v1/ingest`, then empty `POST /v1/resolve/batch`, proving
+`ingest` and `resolve`. It validates the response shapes, does not retry or flush,
 and creates no project data; authentication may record key usage. Timeout is
 per request. Offline returns `ok` with `offline: true`, proving no connection.
 A `401` means wrong credential; a `403` names missing permission;
@@ -163,7 +166,7 @@ policy and cancellation. Use its configured client and one turn per reply.
 Only pass the returned telemetry to the calls that belong to that reply.
 
 ```ts
-const support = db.aiSDK({ slug: "support", bootstrap: { system: instructions }, captureContent: optedIn });
+const support = db.aiSDK({ slug: "support", bootstrap: { system: instructions } });
 const turn = await support.turn({ sessionId });
 const result = await generateText({ ...options, instructions: turn.content.system, messages, telemetry: turn.telemetry });
 ```
@@ -177,10 +180,13 @@ telemetry sequentially and never pass it inside tools because it lacks
 call IDs. The optional peer does not change Harness or Workflow requirements.
 
 Use opaque session IDs and `hashUserId` for an optional user ID. Store
-`turn.traceId` with the reply and authorize feedback on the server.
-Content defaults on. Get consent first, redact sensitive data and set
-`captureContent: false` on the agent or client for structure and usage
-only. The root span holds the latest question and reply. Check the first
+`turn.traceId` with the reply and authorize feedback on the server. `db.feedback()`
+rejects when LittleDB refuses it, and when it is away and the client has no `dir`:
+catch that, so a thumb never breaks the app's page.
+The words of a chat are sent, because LittleDB reviews them: tell the app's
+owner, who tells the users. Mask sensitive data with `redact`. `captureContent:
+false` on the agent or client sends structure and usage only, and LittleDB then
+can't tell why a reply was bad. The root span holds the latest question and reply. Check the first
 model span for history. Flush after the stream ends.
 
 The optional `support.evalWorker({ safeRuns, answer })` tries versions on

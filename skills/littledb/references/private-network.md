@@ -24,8 +24,8 @@ and sensitive side effects inside the tools.
 
 ## Set up scopes and review policy
 
-1. In the app's API-key settings, choose the intended project and `ingest` plus
-   `read`. The app preset with only `ingest` can send traces but cannot resolve.
+1. In the app's API-key settings, choose the intended project and "For an app":
+   `ingest` plus `resolve`. Such a key reads no chat.
    Add feedback/eval permissions only for the features this process uses.
 2. Set effective project/subject autonomy to `review` so each change requires a
    person. Check for subject overrides; do not assume the default is review.
@@ -104,7 +104,7 @@ Use synthetic values when testing proxy configuration locally.
 ## Connection proof and diagnostic answers
 
 Use `await db.check({ timeoutMs: 5_000 })` to check the app connection. It sends empty `POST /v1/ingest` and
-`GET /v1/subjects`, validates JSON shapes and proves both scopes. It neither
+empty `POST /v1/resolve/batch`, validates JSON shapes and proves both scopes. It neither
 retries nor flushes or alters the resolve breaker. It creates no project data;
 authentication may update key-usage records. Timeout is per request.
 Offline returns `ok` and `offline: true` without proving service access.
@@ -112,7 +112,7 @@ Offline returns `ok` and `offline: true` without proving service access.
 | Answer | Interpretation/action |
 | --- | --- |
 | HTTP `401` | Credential refused; check the selected project/key. |
-| `forbidden` / missing `ingest` or `read` | Request the named permission through the app's normal approval flow. |
+| `forbidden` / missing `ingest` or `resolve` | Request the named permission through the app's normal approval flow. |
 | `unexpected_response` | A response did not match LittleDB, possibly a sign-in/block page; check your LittleDB URL and proxy/filter allowlist. |
 | `proxy_unused` | Proxy variables exist but Node connected directly; opt in before startup and inspect deliberate `NO_PROXY` bypasses. |
 | `proxy_auth` | Proxy authentication refused (407); check injected credentials and encoding. |

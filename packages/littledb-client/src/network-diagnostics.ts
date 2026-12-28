@@ -103,6 +103,11 @@ const tlsCodes = new Set([
   "UNABLE_TO_GET_ISSUER_CERT",
 ]);
 
+/** A program on this computer. No proxy or company network stands in between. */
+function isThisComputer(origin: string | undefined): boolean {
+  try { return /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(new URL(origin!).hostname); } catch { return false; }
+}
+
 export function formatNetworkError(
   error: unknown,
   options: { verbose?: boolean; env?: ProxyEnvironment } = {},
@@ -111,6 +116,7 @@ export function formatNetworkError(
   const env = options.env ??
     (globalThis as { process?: { env?: ProxyEnvironment } }).process?.env ?? {};
   const connected = chain.some((entry) => connectCodes.has(entry.code));
+  const origin = chain.find((entry) => entry.origin)?.origin;
   let hint = "";
   if (chain.some((entry) => ["CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID"].includes(entry.code)))
     hint = "The certificate is expired or not yet valid: check the server/proxy certificate dates and the system clock.";
@@ -118,6 +124,8 @@ export function formatNetworkError(
     hint = "The certificate does not match the destination hostname: check the URL and server/proxy certificate names.";
   else if (chain.some((entry) => tlsCodes.has(entry.code)))
     hint = "HTTPS inspection may require your company CA: set NODE_EXTRA_CA_CERTS=/path/company-ca.pem or NODE_OPTIONS=--use-system-ca on supported Node.js versions.";
+  else if (isThisComputer(origin) && chain.some((entry) => entry.code === "ECONNREFUSED" && String(entry.port ?? "") === new URL(origin!).port))
+    hint = `Nothing answers at ${origin}. Check that it is running.`;
   else if (
     hasProxyEnvironment(env) &&
     (connected || chain.some((entry) =>
@@ -126,7 +134,7 @@ export function formatNetworkError(
   )
     hint = "Check the proxy user/password in HTTPS_PROXY (or HTTP_PROXY); percent-encode reserved @ : / characters in credentials.";
   else if (connected)
-    hint = `Cannot reach ${chain.find((entry) => entry.origin)?.origin ?? "the destination"}. Behind a company proxy, set HTTPS_PROXY and NO_PROXY for internal hosts.`;
+    hint = `Cannot reach ${origin ?? "the destination"}. Behind a company proxy, set HTTPS_PROXY and NO_PROXY for internal hosts.`;
   const messages = options.verbose
     ? chain.map((entry) => `${entry.label}: ${entry.message}`)
     : [...new Set(chain.map((entry) => entry.message))];
@@ -224,6 +232,7 @@ export function diagnoseNetworkError(error: unknown, options: {
     try { const node = runtime?.versions?.node; if (typeof node === "string" && /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(node)) version = ` (this is ${node})`; } catch { /* Version metadata is optional. */ }
     return answer("proxy_unused", `The proxy variables are set, but this process connected directly. Node reads them only when it starts: set them before node starts, not in a .env file the app loads or a runtime assignment. It needs Node 22.21 or later on the 22 line, or 24.5 or later${version}.`);
   }
+  if (isThisComputer(origin)) return answer("unreachable", `Cannot reach ${origin}. Check that it is running.`);
   return answer("unreachable", proxyValue
     ? `Cannot reach ${origin}. Check the destination and ${bypass ? "the intentional NO_PROXY bypass" : "proxy network access"}.`
     : `Cannot reach ${origin}. Behind a company proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1.`);

@@ -8,13 +8,14 @@ import { auditSentence, auditWords } from "./audit-history.generated.js";
 import { chooseFirstProject, CliError, savedApiConnection, savedOrgApiConnection } from "./auth.js";
 import { dollars } from "./format.js";
 import { commandHint } from "./messages.js";
+import { createProjectKey, gitWarning, listProjectKeys } from "./project-keys.js";
 
 export const workflowGraphUsage = "workflows graph <slug> <branch> --version <id> [--project <slug>] [--json]";
 const usage = {
   orgs: ["orgs show", "orgs create <name> [--slug <slug>]", "orgs rename <name>"],
   projects: ["projects [list]", "projects show [--project <slug>]", "projects members [--project <slug>]",
     "projects create <name> --slug <slug>", "projects rename <name> [--project <slug>]"],
-  keys: ["keys list"],
+  keys: ["keys list [--project <slug>]", "keys create <name> [--project <slug>] [--save-to <path>]"],
   audit: ["audit [--project <slug>] [--about <group>] [--since <7d|YYYY-MM-DD>] [--limit <1-100>] [--cursor <cursor>]"],
   spend: ["spend --by-day [--project <slug>] [--from YYYY-MM-DD] [--to YYYY-MM-DD]"],
   "model-connections": ["model-connections list [--org | --project <slug>]", "model-connections presets [--org | --project <slug>]"],
@@ -81,7 +82,7 @@ function parse(command: Command, args: string[]) {
   let parsed;
   try {
     parsed = parseArgs({ args, allowPositionals: true, tokens: true, options: {
-      project: option, slug: option, limit: option, cursor: option, from: option, to: option, about: option, since: option,
+      project: option, slug: option, limit: option, cursor: option, from: option, to: option, about: option, since: option, "save-to": option,
       "by-day": { type: "boolean" }, org: { type: "boolean" }, json: { type: "boolean" },
       verbose: { type: "boolean" }, help: { type: "boolean" },
     } });
@@ -116,8 +117,14 @@ function parse(command: Command, args: string[]) {
       } else throw invalid();
       break;
     case "keys":
-      check(1);
-      if (action !== "list") throw invalid();
+      if (action === "create") {
+        check(2, "project", "save-to");
+        if (!name.safeParse(rawName).success || values["save-to"] === "") throw invalid();
+      } else {
+        check(1, "project");
+        if (action !== "list") throw invalid();
+      }
+      hasProject = action === "create" || values.project !== undefined;
       break;
     case "audit":
       check(0, "project", "limit", "cursor", "about", "since");
@@ -243,6 +250,19 @@ export async function runAdministration(command: Command, args: string[], print:
       return show(data, data.projects.map(named));
     }
     case "keys": {
+      if ("project" in connection && opts.action === "create") {
+        const data = await createProjectKey(connection, opts.text!, opts["save-to"]);
+        const warning = opts["save-to"] && gitWarning(opts["save-to"]);
+        if (warning) process.stderr.write(`${warning}\n`);
+        return show(data, "key" in data
+          ? [`Key ${data.id} for ${data.project}. LittleDB shows it once.`, `LITTLEDB_URL=${data.url}`, `LITTLEDB_API_KEY=${data.key}`]
+          : [`Key ${data.id} (${data.prefix}…) for ${data.project} is in ${data.file}.`]);
+      }
+      if ("project" in connection) {
+        const data = await listProjectKeys(connection);
+        return show(data, data.keys.map(k => [k.id, k.revokedAt ? "revoked" : "active", k.scopes.join(","), k.name, `${k.prefix}…`,
+          k.lastUsedAt ? `last used ${k.lastUsedAt}` : "never used"].join("\t")));
+      }
       const data = await request("/v1/org/management-keys", z.object({ keys: z.array(keyMetadata) }));
       return show(data, data.keys.map(k => `${k.id}\t${k.status}\t${k.scopes.join(",")}\texpires ${k.expiresAt ?? "never"}`));
     }

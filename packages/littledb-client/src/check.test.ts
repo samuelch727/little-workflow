@@ -9,29 +9,30 @@ const at = "2026-11-01T00:00:00.000Z";
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const client = (fake: ReturnType<typeof fakeLittleDB>) => createLittleDB({ url: fake.url, apiKey: fake.apiKey, fetch: fake.fetch, flushIntervalMs: 60_000, onError: () => {} });
 
-test("check proves ingest then read with exact empty/no-filter requests and no project writes", async () => {
-  const fake = fakeLittleDB({ scopes: ["ingest", "read"] });
+test.each<{ scopes: ("read" | "ingest" | "resolve")[] }>([{ scopes: ["ingest", "resolve"] }, { scopes: ["ingest", "read"] }])("check proves ingest then resolve with exact empty requests and no project writes, with scopes $scopes", async ({ scopes }) => {
+  const fake = fakeLittleDB({ scopes });
   const db = client(fake);
   db.ingest({ traces: [{ id: "queued", startTime: at }] });
   expect(await db.check()).toEqual({ ok: true, url: "http://littledb.test/v1" });
   expect(fake.requests.map(({ method, path, body }) => ({ method, path, body }))).toEqual([
     { method: "POST", path: "/v1/ingest", body: {} },
-    { method: "GET", path: "/v1/subjects", body: undefined },
+    { method: "POST", path: "/v1/resolve/batch", body: { items: [] } },
   ]);
   expect(db.stats()).toEqual({ queued: 1, sent: 0, dropped: 0 });
   expect([fake.traces.size, fake.spans.size, fake.scores.size, fake.plans.size]).toEqual([0, 0, 0, 0]);
   await db.shutdown();
   expect(fake.traces.has("queued")).toBe(true);
 });
-test.each<{ scopes: ("read" | "ingest")[] }>([{ scopes: [] }, { scopes: ["read"] }, { scopes: ["ingest"] }])("check explains the missing permission with scopes $scopes", async ({ scopes }) => {
+test.each<{ scopes: ("read" | "ingest" | "resolve")[] }>([{ scopes: [] }, { scopes: ["read"] }, { scopes: ["resolve"] }, { scopes: ["ingest"] }])("check explains the missing permission with scopes $scopes", async ({ scopes }) => {
   const fake = fakeLittleDB({ scopes });
   const db = client(fake);
   const error = await db.check().catch((e: unknown) => e) as LittleDBError;
-  const missing = scopes.includes("ingest") ? "read" : "ingest";
+  const missing = scopes.includes("ingest") ? "resolve" : "ingest";
   expect(error).toMatchObject({ status: 403, code: "forbidden", retryable: false });
   expect(error.message).toContain(`"${missing}" permission`);
-  expect(error.message).toContain(missing === "read" ? "resolve fails and the app runs its bootstrap" : "traces, spans and scores cannot be sent");
-  expect(fake.requests).toHaveLength(missing === "read" ? 2 : 1);
+  expect(error.message).toContain(missing === "resolve" ? "the app runs its own prompt" : "traces, spans and scores cannot be sent");
+  expect(error.message).toContain('Make a key with "For an app"');
+  expect(fake.requests).toHaveLength(missing === "resolve" ? 2 : 1);
   expect([fake.traces.size, fake.spans.size, fake.scores.size, fake.plans.size]).toEqual([0, 0, 0, 0]);
   await db.shutdown();
 });
@@ -45,22 +46,22 @@ test("wrong key is 401 and does not retry or create project data", async () => {
 test.each([
   { label: "HTML 200 on both routes", route: "both", status: 200, body: "<html>Invented Person invented@example.example</html>" },
   { label: "HTML 200 on ingest only", route: "ingest", status: 200, body: "<html>Invented Person</html>" },
-  { label: "HTML 200 on subjects only", route: "subjects", status: 200, body: "<html>Invented Person</html>" },
-  { label: "subjects missing", route: "subjects", status: 200, body: '{}' },
-  { label: "subjects is an object", route: "subjects", status: 200, body: '{"subjects":{}}' },
+  { label: "HTML 200 on resolve only", route: "batch", status: 200, body: "<html>Invented Person</html>" },
+  { label: "items missing", route: "batch", status: 200, body: '{}' },
+  { label: "items is an object", route: "batch", status: 200, body: '{"items":{}}' },
   { label: "ingest array", route: "ingest", status: 201, body: '[]' },
   { label: "ingest null", route: "ingest", status: 200, body: 'null' },
   { label: "ingest string", route: "ingest", status: 200, body: '"invented@example.example"' },
   { label: "empty ingest", route: "ingest", status: 204, body: null },
   { label: "HTML 403 ingest", route: "ingest", status: 403, body: "<html>Invented Person</html>" },
-  { label: "HTML 403 subjects", route: "subjects", status: 403, body: "<html>invented@example.example</html>" },
+  { label: "HTML 403 resolve", route: "batch", status: 403, body: "<html>invented@example.example</html>" },
   { label: "non-envelope JSON 401", route: "ingest", status: 401, body: '{"message":"invented@example.example"}' },
-  { label: "malformed error envelope", route: "subjects", status: 403, body: '{"error":{"code":"forbidden"}}' },
+  { label: "malformed error envelope", route: "batch", status: 403, body: '{"error":{"code":"forbidden"}}' },
 ])("check rejects $label with status and safe origin/host guidance, without body text", async ({ route, status, body }) => {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const path = new URL(String(input)).pathname;
     if (route === "both" || path.endsWith(`/${route}`)) return new Response(body, { status });
-    return new Response(path.endsWith("/subjects") ? '{"subjects":[]}' : '{}');
+    return new Response(path.endsWith("/batch") ? '{"items":[]}' : '{}');
   });
   const onError = vi.fn();
   const db = createLittleDB({ url: "https://synthetic-user:synthetic-pass@littledb.example:8443", apiKey: "synthetic-key", fetch, onError });
@@ -71,13 +72,13 @@ test.each([
   expect(JSON.stringify(error)).not.toMatch(/Invented Person|invented@example|synthetic-user|synthetic-pass|synthetic-key/);
   expect(error.cause).toBeUndefined();
   expect(error.details).toBeUndefined();
-  expect(fetch).toHaveBeenCalledTimes(route === "subjects" ? 2 : 1);
+  expect(fetch).toHaveBeenCalledTimes(route === "batch" ? 2 : 1);
   expect(onError).not.toHaveBeenCalled();
   expect(db.stats()).toEqual({ queued: 0, sent: 0, dropped: 0 });
   await db.shutdown();
 });
 
-test.each(["/v1/ingest", "/v1/subjects"])("check preserves LittleDB error envelopes on %s, including non-forbidden 403", async (path) => {
+test.each(["/v1/ingest", "/v1/resolve/batch"])("check preserves LittleDB error envelopes on %s, including non-forbidden 403", async (path) => {
   for (const [status, code] of [[401, "unauthorized"], [400, "bad_request"], [404, "not_found"], [403, "project_disabled"], [400, "http_400"]] as const) {
     const fake = fakeLittleDB();
     fake.override((r) => r.path === path ? { status, body: { error: { code, message: "Synthetic server error", details: { synthetic: true } } } } : undefined);
@@ -115,7 +116,7 @@ test("check does not open, close or reset the resolver breaker", async () => {
 test("testLittleDB answers the same check without creating a subject, version, score or trace", async () => {
   const fake = testLittleDB();
   expect(await fake.db.check()).toMatchObject({ ok: true });
-  expect(fake.requests.map((r) => r.path)).toEqual(["/v1/ingest", "/v1/subjects"]);
+  expect(fake.requests.map((r) => r.path)).toEqual(["/v1/ingest", "/v1/resolve/batch"]);
   expect(fake.versions("harness:probe")).toEqual([]);
   expect(fake.traces.size).toBe(0);
   expect(fake.spansOf("probe")).toEqual([]);
@@ -124,12 +125,13 @@ test("testLittleDB answers the same check without creating a subject, version, s
   await expect(fake.db.check()).rejects.toMatchObject({ status: 0, code: "network" });
   expect(fake.requests).toHaveLength(3);
 });
-test("both testing helpers return LittleDB's empty-ingest counts and subjects array", async () => {
+test("both testing helpers return LittleDB's empty-ingest counts, subjects array and batch items", async () => {
   const fake = fakeLittleDB();
   const testing = testLittleDB();
   for (const db of [client(fake), testing.db]) {
     expect(await db.request("POST", "/ingest", {})).toEqual({ traces: 0, spans: 0, scores: 0 });
     expect(await db.request("GET", "/subjects")).toEqual({ subjects: [] });
+    expect(await db.request("POST", "/resolve/batch", { items: [] })).toEqual({ items: [] });
     await db.shutdown();
   }
 });

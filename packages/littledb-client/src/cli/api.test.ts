@@ -246,8 +246,10 @@ test.each([
   );
 });
 
-test("says where to do what a saved sign-in is refused", async () => {
-  const message = "Do this in LittleDB in your browser. A terminal sign-in can't.";
+test.each([
+  "Do this in LittleDB in your browser. A terminal sign-in can't.",
+  "A terminal makes keys for apps, with ingest, resolve and feedback only. Make other keys in the browser.",
+])("says where to do what a saved sign-in is refused: %s", async (message) => {
   request.mockResolvedValueOnce(Response.json({ error: { code: "forbidden", message } }, { status: 403 }));
   const failure = await main(["api", "POST", "/v1/subjects/harness:support/promote", "--data", "{}"]).catch((error: unknown) => error);
   expect(formatCliError(failure)).toBe(`Error: LittleDB API returned HTTP 403 (forbidden). ${message}`);
@@ -274,7 +276,7 @@ test("returns quietly for a no-content response", async () => {
 
 test("lists api in CLI help and shows usage without sending a request", async () => {
   await main(["--help"]);
-  expect(write).toHaveBeenLastCalledWith(expect.stringContaining("api <METHOD> <path>"));
+  expect(write).toHaveBeenLastCalledWith(expect.stringContaining("api <METHOD> /v1/<route>"));
   await main(["api", "--help"]);
   expect(write).toHaveBeenLastCalledWith(expect.stringContaining("Usage: littledb api"));
   expect(request).not.toHaveBeenCalled();

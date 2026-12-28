@@ -86,7 +86,7 @@ An admin can let a team read another team's notes, on the Teams tab. LittleDB ke
 2. Rewrite `agents/assistant/instructions.ts` for your company. LittleDB improves the instructions too. So once it runs the assistant, a change you deploy waits there as the proposal "Changed in code" until you approve it.
 3. Replace the sample tools. There are three ways to add one:
    - A file in `agents/assistant/tools/`. It runs inside the assistant, like `find_orders.ts`. Mark it with `withEffect` as a read or a write. A check can use only reads.
-   - A tool that runs in this app, next to your database, like `company_calendar`. Its contract is in `agents/assistant/calendar.ts` and its answer in `app/api/tools/route.ts`. Each call proves which person it is for.
+   - A tool that runs in this app, next to your database, like `company_calendar`. Its contract is in `agents/assistant/calendar.ts` and its answer in `app/api/tools/route.ts`. Each call proves which person it is for. `agent.ts` adds it once LittleDB knows [the app's address](#with-an-address-of-its-own).
    - An MCP server, in `agents/assistant/agent.ts`. The assistant uses MCP servers once LittleDB runs it, and not on your computer. With an address of its own, it has this app's server, `app/api/mcp/route.ts`, which shows each person what they saved here. The app signs a key for each person itself, so LittleDB holds no secret of yours for it. Two more are there, switched off: Exa's public web search, and a server that needs your company's own account.
 4. Write what your team does often as a skill, a folder with a `SKILL.md` in `agents/assistant/skills/`.
 5. Add tables of your own in `lib/schema.ts`, then run `npm run db:generate`. It writes the change to `drizzle/`, and the app makes it when it starts.

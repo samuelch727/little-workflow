@@ -301,6 +301,15 @@ match `[a-z0-9][a-z0-9._-]{0,62}` and are readable by the token holder.
 Omitting roles preserves the previous wire format. See
 [Roles and layer access](https://little-stack.dev/docs/littledb/memory#roles-and-layer-access).
 
+## Share memory with coding agents
+
+`db.memory.forPerson({ subject, person, roles, keys })` opens an agent's memory layers for one
+signed-in person of your app: `list`, `read`, `save` and `remove`. A save is refused when somebody
+else changed the note in between. `addMemoryTools(server, notes)` from `@little-stack/littledb/mcp`
+puts them on your own MCP server, so people's own coding agents, such as Claude Code and Codex, share
+what they learn. Your server checks who is calling, and keeps the key. See
+[Share memory with coding agents](https://little-stack.dev/docs/littledb/memory#share-memory-with-coding-agents).
+
 ## User feedback
 
 What users say about a turn (a thumbs up or down on a message, a rating, a comment, a survey)

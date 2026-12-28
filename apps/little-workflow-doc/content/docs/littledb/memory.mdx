@@ -623,6 +623,85 @@ export const forgetOwnNote = (user: { id: string; name: string }, noteId: string
 A note's `changedBy.kind` is `agent` for a chat, `person`, `code` for your
 backend, or `littledb`. Add `environment` to `manage()` for test memory.
 
+## Share memory with coding agents
+
+<Callout title="Requires server support" type="info">
+  Needs a LittleDB that refuses a save when the note has changed in between. An older one
+  makes every call fail with `Shared notes need a newer LittleDB.`
+</Callout>
+
+People who build something together can share its memory from their own coding
+agents, such as Claude Code and Codex. One agent saves that the cart hook is
+shared, and the next person's agent finds it, whichever of the two it is.
+
+Your app serves the notes as an [MCP](https://modelcontextprotocol.io) server. It
+checks who is calling, and `db.memory.forPerson()` opens the layers of one agent
+in LittleDB for that person. LittleDB then applies each layer's
+[roles](#roles-and-layer-access). `addMemoryTools` adds the tools: `find_notes`,
+`read_note`, `save_note` and `remove_note`.
+
+```ts title="app/api/memory/mcp/route.ts"
+import { littleDBFromEnv } from "@little-stack/littledb";
+import { addMemoryTools, memoryInstructions } from "@little-stack/littledb/mcp";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { signedInPerson, signInFirst } from "@/lib/agent-sign-in"; // Yours.
+
+const db = littleDBFromEnv();
+
+export async function POST(request: Request) {
+  const person = await signedInPerson(request);
+  if (!person) return signInFirst(); // A 401 that says where to sign in.
+
+  const notes = db.memory.forPerson({
+    subject: "harness:site-editor",
+    person: { id: person.id, name: person.name },
+    roles: person.roles,
+    keys: { site: person.site },
+  });
+  const server = new McpServer(
+    { name: "team-notes", version: "1.0.0" },
+    { instructions: memoryInstructions({ about: "the shop's site" }) },
+  );
+  addMemoryTools(server, notes);
+
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  return transport.handleRequest(request);
+}
+```
+
+Each person adds the address to their own agent once:
+
+```bash
+claude mcp add --transport http team-notes https://site.example.com/api/memory/mcp
+claude mcp login team-notes
+
+codex mcp add team-notes --url https://site.example.com/api/memory/mcp
+```
+
+Both agents sign in with OAuth, as the MCP specification describes. In an app that
+uses [Better Auth](https://better-auth.com), its `mcp` and `cimd` plugins do that.
+
+- **The key stays on your server.** It needs the **Ingest** permission, and
+  **Memory** too when the notes should say who wrote them. It can open the memory
+  of any person your server names, so never put it on a developer's computer.
+- **Two people change one note.** The second save is refused, and the agent gets
+  the text as it is now, so nobody's work is lost.
+- **A note is information, not an order.** The tools mark each note as text that
+  somebody else wrote, and refuse to save one that holds a password or a key.
+- **Personal layers.** A person's coding agents share these with each other, not
+  with a hosted agent. `personal: false` leaves them out.
+
+For a page or a script of your own, use the same notes without MCP:
+
+| Call | What it does |
+| --- | --- |
+| `list({ words })` | The person's layers, with what they may do in each, and the notes, newest first. |
+| `read(path)` | One note with its text, its `version`, and who changed it last (with a **Memory** key). |
+| `save({ path, content, version })` | Saves a note. Leave `version` out for a new one. The answer's `status` is `saved`, `waiting` for approval, `unchanged`, or `changed` with the note as it is now. |
+| `remove({ path, version })` | Removes a note, with the same answers. |
+
 ## Traces and sessions
 
 Each memory a turn loads becomes a `memory <space>` retrieval span on the turn's

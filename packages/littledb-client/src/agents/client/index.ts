@@ -201,6 +201,92 @@ export type AgentTriggers = {
   remove(id: string): Promise<void>;
 };
 
+/** One run of a workflow. The page gets the user's own runs only. */
+export type AgentWorkflowRun = {
+  readonly id: string;
+  /** The chat it ran in. */
+  readonly chatId: string;
+  readonly startedAt: string;
+  readonly endedAt: string | null;
+  readonly status: "running" | "completed" | "failed" | "stopped";
+  readonly input: unknown;
+  readonly output?: unknown;
+  readonly error?: string;
+  readonly steps: readonly AgentWorkflowRunStep[];
+  /** The steps it followed, where they differ from the workflow's steps of now. */
+  readonly planned?: readonly AgentWorkflowStep[];
+};
+
+export type AgentWorkflowRunStep = {
+  /** The step's id. Inside a parallel or repeated step, it starts with that step's own path. */
+  readonly path: string;
+  readonly id: string;
+  readonly startedAt: string;
+  readonly endedAt: string | null;
+  readonly status: AgentWorkflowRun["status"];
+  readonly input?: unknown;
+  readonly output?: unknown;
+  readonly error?: string;
+};
+
+export type AgentWorkflowStep = {
+  readonly id: string;
+  /** Such as `tool.call`, `ai.generate`, `code.run`, `parallel` or `decision`. */
+  readonly uses: string;
+  /** The steps it waits for. */
+  readonly needs: readonly string[];
+  readonly tool?: string;
+  readonly model?: string;
+  /** What a model step is asked to do. */
+  readonly prompt?: string;
+  /** Its input, with `{{ }}` where a value comes from the run or an earlier step. */
+  readonly input?: unknown;
+  readonly steps?: readonly AgentWorkflowStep[];
+};
+
+/** A workflow that the agent made for the signed-in user, or that someone shares with them. */
+export type AgentWorkflow = {
+  /** The name of its tool, such as `monday_briefing`. */
+  readonly name: string;
+  readonly id: string;
+  readonly description: string;
+  readonly revision: number;
+  readonly changedAt: string;
+  /** The agent's tools that it may use. */
+  readonly tools: readonly string[];
+  /** The user's own last run. */
+  readonly lastRun: { readonly at: string; readonly status: AgentWorkflowRun["status"] } | null;
+  /** The agent that made it and runs it. */
+  readonly agent: string;
+  /** Who shares it with this user. Null for their own. */
+  readonly from: { readonly name: string | null } | null;
+  /** Whom the user shares it with, and the revision those people have. Set by `shareWorkflow` on your server. */
+  readonly shared: {
+    readonly people: "everyone" | Readonly<Record<string, string>> | null;
+    readonly agents: readonly string[];
+    readonly revision: number;
+  } | null;
+};
+
+export type AgentWorkflowDetails = AgentWorkflow & {
+  readonly inputSchema: unknown;
+  readonly outputSchema: unknown;
+  /** The rules that its runs keep to, in the agent's words. */
+  readonly policy?: string;
+  /** Null until its first run has planned them. */
+  readonly steps: readonly AgentWorkflowStep[] | null;
+  /** The user's own last runs, newest first. */
+  readonly runs: readonly AgentWorkflowRun[];
+};
+
+/** The workflows that the signed-in user can run in a chat. An unknown name is a `LittleAgentError` with status 404. */
+export type AgentWorkflows = {
+  list(): Promise<readonly AgentWorkflow[]>;
+  get(name: string): Promise<AgentWorkflowDetails>;
+  /** Delete one of the user's own. The people they shared it with lose it too. */
+  remove(name: string): Promise<void>;
+};
+
 export type LittleAgent = {
   readonly url: string;
   /** Which agent, branch and version the URL serves, and the client tools it declares. */
@@ -218,6 +304,8 @@ export type LittleAgent = {
   deleteChat(chatId: string): Promise<void>;
   /** What the agent watches for this user: list, pause, resume and remove. */
   readonly triggers: AgentTriggers;
+  /** The workflows this user can run: list, open and remove. */
+  readonly workflows: AgentWorkflows;
   /** Upload a file to this chat and return the part to put in a message. */
   uploadFile(chatId: string, file: AgentUploadFile, options?: UploadFileOptions): Promise<WireFilePart>;
   /** Read a file reference back with the same user identity as this chat. */
@@ -536,6 +624,8 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
   const triggerPath = (id: string, action = "") => `/triggers/${encodeURIComponent(id)}${action}`;
   const readTrigger = async (path: string, method = "GET") => (await (await request(path, { method })).json()) as AgentTriggerDetails;
 
+  const workflowPath = (name: string) => `/workflows/${encodeURIComponent(name)}`;
+
   const agent: LittleAgent = {
     url: base,
     info: async () => (await (await request("")).json()) as ConnectionInfo,
@@ -555,6 +645,13 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
       resume: (id) => readTrigger(triggerPath(id, "/resume"), "POST"),
       remove: async (id) => {
         await request(triggerPath(id), { method: "DELETE" });
+      },
+    },
+    workflows: {
+      list: async () => ((await (await request("/workflows")).json()) as { workflows: AgentWorkflow[] }).workflows,
+      get: async (name) => (await (await request(workflowPath(name))).json()) as AgentWorkflowDetails,
+      remove: async (name) => {
+        await request(workflowPath(name), { method: "DELETE" });
       },
     },
     uploadFile: (chatId, file, upload) => uploadFile(chatId, file, upload),

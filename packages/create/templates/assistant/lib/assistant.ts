@@ -7,6 +7,7 @@ import { isHelper } from "../agents/assistant/helper-chat.ts";
 import { catalog } from "../agents/assistant/interfaces.ts";
 import type { Mine } from "./chats.ts";
 import { send } from "./send.ts";
+import { isWorkflowChat } from "./workflows.ts";
 
 /** Where the assistant answers. `deployed` is LittleDB, `local` is this computer, and `none` means it is not set up yet. */
 export type Place = { kind: "deployed" | "local" | "none"; url: string; feedback: boolean };
@@ -107,7 +108,7 @@ export class Assistant {
     const before = new Map([...this.#state.chats, ...this.#state.helpers].map(chat => [chat.id, chat]));
     const listed = new Map(chats.value.map(({ id, title }) => [id, title]));
     const names = Object.fromEntries(Object.entries(this.#state.names).filter(([id, name]) => listed.get(id) !== name));
-    this.#set({ chats: chats.value.filter(({ id }) => !isHelper(id)), helpers: chats.value.filter(({ id }) => isHelper(id)), names });
+    this.#set({ chats: chats.value.filter(({ id }) => !isHelper(id) && !isWorkflowChat(id)), helpers: chats.value.filter(({ id }) => isHelper(id)), names });
     await Promise.allSettled(chats.value.map(chat => this.#catchUp(chat, before.get(chat.id), back)));
     this.#markSeen();
   }
@@ -347,6 +348,15 @@ export class Assistant {
     await this.#agent.triggers[change](id);
     await this.refresh();
   }
+
+  /** The workflows this person can run: their own, and what others share with them. Only LittleDB keeps those. */
+  workflows = () => this.#agent.workflows.list();
+  /** One workflow with its steps and the person's last runs. Undefined when it is gone. */
+  workflow = (name: string) => this.#agent.workflows.get(name).catch(error => {
+    if (error instanceof LittleAgentError && error.status === 404) return undefined;
+    throw error;
+  });
+  deleteWorkflow = (name: string) => this.#agent.workflows.remove(name);
 }
 
 const lastAsked = (messages: UIMessage[]) => messages.findLast(({ role }) => role === "user");

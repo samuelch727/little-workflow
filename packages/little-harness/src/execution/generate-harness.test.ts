@@ -895,8 +895,11 @@ describe("generateHarness", () => {
       assertCompletedTurn(result);
       expect(result.text).toBe("mcp done");
       expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledTimes(1);
-      // A harness without `auth` passes only the D17 warning hook for short hand-wired credentials.
-      expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledWith(mcpConfig, { onCredentialNotSearched: expect.any(Function) });
+      // A harness without `auth` passes no turn, only the hooks for a server left out and for short hand-wired credentials (D17).
+      expect(mcpResolverMock.resolveHarnessMcpGateway).toHaveBeenCalledWith(mcpConfig, {
+        onUnavailable: expect.any(Function),
+        onCredentialNotSearched: expect.any(Function),
+      });
       expect(seenToolNames).toEqual(expect.arrayContaining(["mcp_call_tool", "mcp_list_tools"]));
       expect(seenPrompt).toContain("Configured body.");
       expect(seenPrompt).toContain("MCP guide body.");

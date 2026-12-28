@@ -1,6 +1,6 @@
 "use client";
 
-import { BookmarkIcon, ChevronsUpDownIcon, EyeIcon, LayoutGridIcon, LogOutIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react";
+import { BookmarkIcon, ChevronsUpDownIcon, EyeIcon, LayoutGridIcon, LogOutIcon, PlusIcon, SettingsIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
@@ -53,6 +53,7 @@ function AppSidebar() {
   const armed = watches.filter(({ status }) => status === "armed").length;
   const pages = [
     { href: "/watching", label: "Watching", icon: EyeIcon, count: armed },
+    { href: "/workflows", label: "Workflows", icon: WorkflowIcon },
     { href: "/memory", label: "Memory", icon: BookmarkIcon },
     { href: "/pages", label: "Pages", icon: LayoutGridIcon },
     ...me.role === "admin" ? [{ href: "/people", label: "People", icon: UsersIcon }] : [],

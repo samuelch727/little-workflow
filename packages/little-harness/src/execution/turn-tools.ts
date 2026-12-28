@@ -128,6 +128,13 @@ export async function assembleTurnTools<TExtraBody>(
       metadata,
     });
   };
+  // A server left out of this turn: one that is down, refuses, or can't be signed in to, with or without `auth`.
+  const onUnavailable = async (metadata: { server: string; reason: string; header?: string }) => {
+    // The warning may name the header a refusal is about; the event keeps its fixed shape.
+    warn({ code: "mcp_server_unavailable", message: metadata.reason, metadata });
+    const event = { server: metadata.server, reason: metadata.reason };
+    await options.emit?.({ type: "harness.mcp.server_unavailable", metadata: event, payload: event });
+  };
   const mcp = config.mcp?.servers.some((server) => server.auth !== undefined)
     ? await resolveHarnessMcpGateway(config.mcp, {
       configuredToolNames: Object.keys(baseTools),
@@ -138,19 +145,14 @@ export async function assembleTurnTools<TExtraBody>(
         ...(options.abortSignal === undefined ? {} : { signal: options.abortSignal }),
       },
       paramsContext: options.paramsContext,
-      onUnavailable: async (metadata) => {
-        // The warning may name the header a refusal is about; the event keeps its fixed shape.
-        warn({ code: "mcp_server_unavailable", message: metadata.reason, metadata });
-        const event = { server: metadata.server, reason: metadata.reason };
-        await options.emit?.({ type: "harness.mcp.server_unavailable", metadata: event, payload: event });
-      },
+      onUnavailable,
       onConnect: async (metadata) => {
         await options.emit?.({ type: "harness.mcp.connect_requested", metadata, payload: metadata });
         mcpConnectRequested = true;
       },
       onCredentialNotSearched,
     })
-    : await resolveHarnessMcpGateway(config.mcp, { onCredentialNotSearched });
+    : await resolveHarnessMcpGateway(config.mcp, { onUnavailable, onCredentialNotSearched });
 
   try {
     const turnSkills = [...config.skills, ...mcp.skills];

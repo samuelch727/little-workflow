@@ -251,6 +251,15 @@ describe("define_workflow with a registry", () => {
     ]);
   });
 
+  it("says when a definition becomes a tool", async () => {
+    const described = (registry: AgentWorkflowRegistry) => {
+      const base = config(stubFactory().factory);
+      return createDefineWorkflowTool({ ...base, dynamic: { ...base.dynamic, registry } }).define_workflow?.description;
+    };
+    expect(described({ resolve: records => records })).toContain("Your host decides");
+    expect(described({ resolve: records => records, reviews: false })).toContain("From your next message on");
+  });
+
   it("keeps the definition when the registry fails, and says so", async () => {
     const stub = stubFactory();
     const files = fileStub();

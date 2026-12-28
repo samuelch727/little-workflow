@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { generateText, stepCountIs, tool, type LanguageModel } from "ai";
-import type { EvalRun, LittleDB, SpanInput, TraceInput } from "@little-stack/littledb";
-import { SpanSchema } from "@little-stack/littledb/contract";
+import { generateText, isStepCount, tool, type LanguageModel } from "ai";
+import type { EvalRun, LittleDB } from "@little-stack/littledb";
 import { z } from "zod";
 import { supportDB, supportSubject } from "./littledb.ts";
 
@@ -15,23 +14,21 @@ type ExperimentTurn = EvalRun["trace"] & { signal: AbortSignal };
 
 type ModelFor = (name: string, messages: readonly SupportMessage[]) => LanguageModel;
 
+export const connectSupport = (db: LittleDB) => db.aiSDK({ slug: supportSubject.slug, bootstrap, schema: configSchema });
+
 export function createSupportAgent(db: LittleDB, modelFor: ModelFor, history: readonly SupportMessage[] = []) {
   const orders = createOrderStore();
   const sessionId = randomUUID();
   const messages: SupportMessage[] = [...history];
 
+  // LittleDB 1 of 4: Resolve one version for this conversation.
+  const support = connectSupport(db);
+
   async function turn(input: string, experiment?: ExperimentTurn) {
-    // LittleDB 1 of 4: Resolve the app's instructions and model name.
-    const resolution = await db.resolve({
-      ...supportSubject,
-      stickyKey: sessionId,
-      bootstrap,
-      schema: configSchema,
-    });
+    const { resolution, content: config, telemetry, traceId } = await support.turn({ sessionId });
     if (experiment && (resolution.mode !== "pinned" || resolution.versionId !== experiment.versionId)) {
       throw new Error("The worker could not resolve its pinned support configuration.");
     }
-    const config = resolution.content ?? bootstrap;
     const previous = messages.at(-1)?.content;
     const userMessage = { role: "user", content: input } as const;
     const turnMessages = [...messages, userMessage];
@@ -50,84 +47,19 @@ export function createSupportAgent(db: LittleDB, modelFor: ModelFor, history: re
     // In your app, select the provider model you already use with config.model.
     const model = modelFor(config.model, turnMessages);
 
-    // LittleDB 2 of 4: Capture AI SDK model calls and local tool executions.
-    const capture = db.captureContent !== false;
-    const traceId = experiment?.traceId ?? randomUUID();
-    const startTime = Date.now();
-    const spans: SpanInput[] = [];
-    let activeModelSpan: SpanInput | undefined;
-    const trace: TraceInput = {
-      id: traceId,
-      name: "support",
-      kind: experiment ? "experiment" : "turn",
-      harness: supportSubject.slug,
-      versionId: resolution.versionId ?? undefined,
-      sessionId,
-      environment: experiment?.environment,
-      experimentId: experiment?.experimentId,
-      datasetItemId: experiment?.datasetItemId,
-      startTime,
-    };
-    let status: "ok" | "error" = "error";
-    let reply: string | undefined;
-    try {
-      const { text } = await generateText({
-        model,
-        instructions: config.system,
-        tools,
-        messages: turnMessages,
-        stopWhen: stepCountIs(3),
-        maxRetries: 0,
-        abortSignal: experiment?.signal,
-        onLanguageModelCallStart({ modelId, provider, messages }) {
-          activeModelSpan = {
-            id: `model-${spans.length + 1}`, traceId, parentId: "turn", name: "generate", type: "llm",
-            model: SpanSchema.shape.model.safeParse(modelId).data, provider, startTime: Date.now(),
-            ...(capture && { input: messages.flatMap(({ role, content }) => {
-              const text = typeof content === "string" ? content : content.flatMap((part) => {
-                if (part.type === "text") return [part.text];
-                if (part.type === "tool-result" && part.output.type === "text") return [part.output.value];
-                return [];
-              }).join("");
-              return text ? [{ role, content: text }] : [];
-            }) }),
-          };
-          spans.push(activeModelSpan);
-        },
-        onLanguageModelCallEnd({ finishReason, content }) {
-          if (activeModelSpan) {
-            activeModelSpan.endTime = Date.now();
-            activeModelSpan.status = finishReason === "error" ? "error" : "ok";
-            if (capture) activeModelSpan.output = content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
-            activeModelSpan = undefined;
-          }
-        },
-        onToolExecutionEnd({ toolCall, toolOutput, toolExecutionMs }) {
-          const endTime = Date.now();
-          spans.push({
-            id: `tool-${spans.length + 1}`, traceId, parentId: "turn",
-            name: toolCall.toolName, type: "tool",
-            status: toolOutput.type === "tool-error" ? "error" : "ok",
-            startTime: Math.round(endTime - toolExecutionMs), endTime,
-            ...(capture && { input: toolCall.input, output: toolOutput.type === "tool-result" ? toolOutput.output : undefined }),
-          });
-        },
-      });
-      messages.push(userMessage, { role: "assistant", content: text });
-      reply = text;
-      status = "ok";
-      return { text, traceId };
-    } finally {
-      const endTime = Date.now();
-      if (activeModelSpan) {
-        activeModelSpan.endTime = endTime;
-        activeModelSpan.status = "error";
-      }
-      db.ingest({
-        traces: [{ ...trace, status, endTime, ...(capture && { input, output: reply }) }],
-        spans: [{ id: "turn", traceId, name: "support", type: "agent", status, startTime, endTime }, ...spans],
-      });
-    }
+    // LittleDB 2 of 4: Trace only this call, with its local tools and model steps.
+    const { text } = await generateText({
+      model,
+      instructions: config.system,
+      tools,
+      messages: turnMessages,
+      stopWhen: isStepCount(3),
+      maxRetries: 0,
+      abortSignal: experiment?.signal,
+      telemetry,
+    });
+    messages.push(userMessage, { role: "assistant", content: text });
+    return { text, traceId };
   }
 
   // LittleDB 3 of 4: Use the trace id returned by the turn the user rated.

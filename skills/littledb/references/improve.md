@@ -111,6 +111,10 @@ scores and traces. Run only subjects the worker knows how to execute. Use
 isolated test state and tools appropriate to evaluation; a candidate must not
 perform a real side effect merely because an experiment claimed it.
 
+A recorded chat arrives with the messages before its last question. Read every
+case with `caseMessages(run.item.input)`, which gives `{ role, content }[]`.
+Converting the input to a string loses the chat.
+
 This complete example exercises a synthetic candidate without a service,
 provider or database:
 

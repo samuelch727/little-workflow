@@ -115,6 +115,11 @@ export type AgentWorkflowDefinedResult = {
  */
 export type AgentWorkflowRegistry = {
   /**
+   * False when `resolve` offers every new definition right away, so the agent is told that it can
+   * use one from its next message on. Default: true with a `resolve`.
+   */
+  readonly reviews?: boolean;
+  /**
    * Called after `define_workflow` stored a revision, so the host can register it somewhere
    * (as a draft waiting for review, say). An error here does not undo the definition: the agent
    * is told it could not be registered.

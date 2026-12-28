@@ -6,6 +6,7 @@ import { jsonSchema, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createHarness, generateHarness, localHost, type AgentWorkflowRegistry } from "@little-stack/harness";
 import { localWorld } from "./authoring.js";
+import { littleWorkflowDynamicWorkflowFactory } from "./dynamic-workflow-factory.js";
 import { dynamicWorkflows, type DynamicWorkflowWorldContext } from "./dynamic-workflow.js";
 import type { World } from "./world-port.js";
 
@@ -221,6 +222,64 @@ it("a registry keeps a new definition from other sessions until it approves it, 
   expect(runs[1]).toMatchObject({ kind: "defined", handle: "demo_loan", sessionId: "third", metadata: { versionId: "live_1" } });
   // The World wraps the same store, so the plan from session one is kept.
   expect(calls.planner).toBe(1);
+});
+
+it("a host's kept steps run in every store without planning, until a tool or the input's shape changes", async () => {
+  const { model, calls } = scriptedModel([]);
+  const kept: { plan?: unknown } = {};
+  const run = async (input: unknown, options: { score?: string; runId?: string; dataDir?: string; save?: () => Promise<void> } = {}) => {
+    const dataDir = options.dataDir ?? await mkdtemp(join(tmpdir(), "agent-wf-kept-"));
+    dirs.push(dataDir);
+    const tools = Object.fromEntries(definition.tools.map(name => [name, tool({
+      description: name === "fetch_credit_report" ? options.score ?? "Fetch the score." : "Record the decision.",
+      inputSchema: jsonSchema({ type: "object", properties: {} }),
+      execute: async () => ({ score: 712 }),
+    })]));
+    const built = littleWorkflowDynamicWorkflowFactory().define!({
+      ...definition,
+      inputSchema: { type: "object", properties: { name: { type: "string" }, region: { type: "string" } }, required: ["name"] },
+    }, { tools, models: { default: model }, planner: model });
+    if (!built.ok) throw new Error(built.message);
+    return built.workflow.runForHarness(input, {
+      protocolVersion: 1, workflowId: definition.id, workflowHandle: "demo_loan",
+      definitionIdentity: built.workflow.definitionIdentity, toolCallId: "call", disposition: "await",
+      parentSessionId: "s", parentTurnId: "t", originTurnId: "t", reservedRunId: options.runId ?? "run_kept",
+      persistence: { dataDir }, inheritance: {}, observation: { recordProgress: async () => {} },
+      keptPlan: {
+        load: async () => kept.plan,
+        save: options.save ?? (async (plan) => { kept.plan = JSON.parse(JSON.stringify(plan)); }),
+      },
+    });
+  };
+
+  // Steps that can't be kept don't fail the run that made them.
+  expect(await run({ name: "Ada" }, { save: async () => { throw new Error("offline"); } })).toMatchObject({ status: "completed" });
+  expect(kept.plan).toBeUndefined();
+  const dataDir = await mkdtemp(join(tmpdir(), "agent-wf-kept-"));
+  expect(await run({ name: "Ada" }, { dataDir })).toMatchObject({ status: "completed" });
+  expect(calls.planner).toBe(2);
+  expect(kept.plan).toMatchObject({ format: 1, lwir: { metadata: { name: definition.id } } });
+  // What the first person typed stays with their run.
+  expect(JSON.stringify(kept.plan)).not.toContain("Ada");
+
+  // Other stores run the same steps for other values, and a replay in the first store still works.
+  expect(await run({ name: "Bo" })).toMatchObject({ status: "completed", output: "Approved." });
+  expect(await run({ name: "Ada" }, { dataDir })).toMatchObject({ status: "completed" });
+  expect(calls.planner).toBe(2);
+
+  // The steps never saw a region, so a run with one is planned, and its steps serve both.
+  expect(await run({ name: "Bo", region: "east" })).toMatchObject({ status: "completed" });
+  expect(calls.planner).toBe(3);
+  await run({ name: "Cy" });
+  await run({ name: "Cy", region: "west" });
+  expect(calls.planner).toBe(3);
+
+  // A changed tool, and steps that can't be read, are planned again.
+  await run({ name: "Bo" }, { score: "Fetch the score and its history." });
+  expect(calls.planner).toBe(4);
+  kept.plan = { format: 1 };
+  expect(await run({ name: "Bo" })).toMatchObject({ status: "completed" });
+  expect(calls.planner).toBe(5);
 });
 
 it("define_workflow refuses tools the agent does not have and a schema the runtime cannot use", async () => {

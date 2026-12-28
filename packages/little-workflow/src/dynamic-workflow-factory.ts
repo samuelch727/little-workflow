@@ -9,8 +9,9 @@ import type {
   HarnessWorkflow,
   HarnessWorkflowExecution,
   HarnessWorkflowRunContext,
+  JsonObject,
 } from "@little-stack/harness";
-import { defineWorkflow, model } from "./authoring.js";
+import { defineWorkflow, inlineToolRegistryFor, model } from "./authoring.js";
 import type { BashCapabilities } from "./bash-tool.js";
 import type { DynamicWorkflowWorld, DynamicWorkflowWorldContext } from "./dynamic-workflow.js";
 import {
@@ -28,8 +29,9 @@ import {
   type ReferencedCapabilities,
 } from "./dynamic-workflow-lower.js";
 import type { LwirWorkflow } from "./lwir.js";
-import { executeWorkflowVersion, type ExecuteWorkflowVersionOptions } from "./runtime.js";
+import { executeWorkflowVersion, keptWorkflowPlanFits, newWorkflowPlanOf, type ExecuteWorkflowVersionOptions } from "./runtime.js";
 import { createToolRegistry, type AiSdkTool, type ToolRegistry } from "./tool-registry.js";
+import type { KeptWorkflowPlan } from "./workflow-content.js";
 import { workflowSchema, workflowTools } from "./workflow-tool.js";
 import { getWorkflowDefinitionHash } from "./workflow-definition-hash.js";
 import type { RunId } from "./world.js";
@@ -165,32 +167,53 @@ function defineAgentWorkflow(
     });
     const definitionIdentity = getWorkflowDefinitionHash(workflow);
     const adapted = asHarnessWorkflow(workflow, { definitionIdentity });
-    if (world === undefined) return { ok: true, workflow: adapted };
-    // The World is picked per run, so a factory sees the run, the session and the revision.
     const definitionOnly = pickDefinition(definition);
     return {
       ok: true,
       workflow: {
         ...adapted,
-        runForHarness: (input, ctx) =>
-          asHarnessWorkflow(workflow, {
+        // The World is picked per run, so a factory sees the run, the session and the revision.
+        async runForHarness(input, ctx) {
+          const runWorld = world === undefined ? defaultWorldForHarness(ctx) : worldForRun(world, ctx, {
+            kind: "defined",
+            definition: definitionOnly,
+            ...(bindings.record === undefined
+              ? {}
+              : {
+                  revision: bindings.record.revision,
+                  ...(bindings.record.metadata === undefined ? {} : { metadata: bindings.record.metadata }),
+                }),
+          });
+          const plan = await keptPlanFor(workflow, input, ctx, runWorld);
+          const execution = await asHarnessWorkflow(workflow, {
             definitionIdentity,
-            world: worldForRun(world, ctx, {
-              kind: "defined",
-              definition: definitionOnly,
-              ...(bindings.record === undefined
-                ? {}
-                : {
-                    revision: bindings.record.revision,
-                    ...(bindings.record.metadata === undefined ? {} : { metadata: bindings.record.metadata }),
-                  }),
-            }),
-          }).runForHarness(input, ctx),
+            world: runWorld,
+            ...(plan === undefined ? {} : { plan }),
+          }).runForHarness(input, ctx);
+          if (execution.status === "completed" && ctx.keptPlan !== undefined && plan === undefined) {
+            const planned = await newWorkflowPlanOf(runWorld, ctx.reservedRunId as RunId);
+            // The run stays completed when the host can't keep its steps: the next one plans again.
+            if (planned !== undefined) await ctx.keptPlan.save(planned as unknown as JsonObject).catch(() => undefined);
+          }
+          return execution;
+        },
       },
     };
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** The host's kept steps, when this run can use them. A run that already started keeps its own. */
+async function keptPlanFor(
+  workflow: ReturnType<typeof defineWorkflow>,
+  input: unknown,
+  ctx: HarnessWorkflowRunContext,
+  world: World,
+): Promise<KeptWorkflowPlan | undefined> {
+  if (ctx.keptPlan === undefined || (await world.listEvents(ctx.reservedRunId as RunId)).length > 0) return undefined;
+  const plan = await ctx.keptPlan.load() as KeptWorkflowPlan | undefined;
+  return plan !== undefined && keptWorkflowPlanFits(workflow, plan, input, inlineToolRegistryFor(workflow)) ? plan : undefined;
 }
 
 function pickDefinition(definition: AgentWorkflowDefinition): AgentWorkflowDefinition {

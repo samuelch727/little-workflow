@@ -189,6 +189,8 @@ dynamicWorkflows: dynamicWorkflows({
   a subset of the records, other revisions of them, or definitions the registry holds itself,
   each with a `handle`, a `revision` and optional `metadata`. A workflow left out is not a tool
   this turn. If it throws, the turn offers no agent-defined workflow and carries a warning.
+  The agent is then told that its host decides when a definition becomes a tool. Set
+  `reviews: false` when `resolve` offers each new one right away.
 - `ctx` is `{ sessionId, turnId }`. `metadata` never reaches the model; it travels with the
   workflow to the run (see `world` below).
 

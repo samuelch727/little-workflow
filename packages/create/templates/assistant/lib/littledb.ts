@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { littleDBFromEnv } from "@little-stack/littledb";
-import { signUserToken, type SignUserTokenOptions } from "@little-stack/littledb/agents/server";
+import { shareWorkflow as share, signUserToken, type SignUserTokenOptions } from "@little-stack/littledb/agents/server";
 import { signAppToken } from "./app-token.ts";
 import type { Place } from "./assistant.ts";
 import { forgetHere } from "./local.ts";
 import { chatsOf, notesOf, type Person } from "./people.ts";
-import { memoryRoles } from "./roles.ts";
+import { Refused } from "./refused.ts";
+import { memoryRoles, type Sharing } from "./roles.ts";
 
 /** The deployed assistant, or null while the app runs on its own. */
 export function connection() {
@@ -44,18 +45,34 @@ export async function helperAccess(person: Person, timeZone?: string) {
 function sign(person: Person, params: SignUserTokenOptions["params"]) {
   const { id, secret } = connection()!;
   return signUserToken(secret, {
-    user: person.id,
+    ...whoIs(person),
     connection: id,
-    keys: { team: notesOf(person.team) },
     roles: memoryRoles(person.role),
     params,
-    name: person.name.replace(/\p{Cc}/gu, " ").slice(0, 200) || undefined,
     // Long enough for a slow answer. A blocked person's last token works until it ends.
     expiresInSeconds: 3600,
   });
 }
 
-/** Deletes a person's chats, files, triggers, traces and memory. False means LittleDB has not finished: call it again. */
+/** The person as LittleDB knows them. Everyone with the same `team` shares its notes, and the workflows given to it. */
+const whoIs = (person: Person) => ({
+  user: person.id, keys: { team: notesOf(person.team) }, name: person.name.replace(/\p{Cc}/gu, " ").slice(0, 200) || undefined,
+});
+
+/** Lets others run a person's workflow as it is now, or nobody else again. LittleDB refuses one that is not theirs. */
+export async function shareWorkflow(person: Person, name: string, sharing: Sharing, agents: string[]) {
+  const agent = connection();
+  if (!agent) throw new Refused(409, "Workflows can be shared once the assistant is in LittleDB.");
+  const who = whoIs(person);
+  const people = { me: null, team: who.keys, all: "everyone" as const }[sharing];
+  const response = await share(agent.url, agent.secret, { ...who, workflow: name, people, agents });
+  if (response.ok) return;
+  if (response.status === 409) throw new Refused(409, (await response.json() as { error: string }).error);
+  if (response.status === 404) throw new Refused(404, "This workflow is not here any more.");
+  throw new Refused(502, "LittleDB did not answer. Try again.");
+}
+
+/** Deletes a person's chats, files, triggers, workflows, traces and memory. False means LittleDB has not finished: call it again. */
 export async function forget(personId: string) {
   forgetHere(personId);
   const agent = connection();

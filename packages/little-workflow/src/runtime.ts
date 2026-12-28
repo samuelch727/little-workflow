@@ -144,6 +144,7 @@ import {
 } from "./workflow-definition-hash.js";
 import {
   concreteInputStructure,
+  inputStructureCovers,
   plannerReviewsEarlierPlans,
   resolveWorkflowVersionReuseStrategy,
 } from "./workflow-version-reuse.js";
@@ -4254,9 +4255,10 @@ function restoreKeptWorkflowVersion(plan: KeptWorkflowPlan): LockedRuntimeWorkfl
   if (plan.hash !== version.hash || plan.hash !== lock.lwirHash) {
     throw new RuntimeIntegrityError("Kept workflow plan LWIR hash mismatch.");
   }
-  if (sha256Digest(plan.planningInput) !== lock.inputHash ||
-      sha256Digest(concreteInputStructure(plan.planningInput)) !== lock.plannedInputStructureHash ||
-      sha256Digest(lock.plannedInputStructure) !== lock.plannedInputStructureHash) {
+  if (sha256Digest(lock.plannedInputStructure) !== lock.plannedInputStructureHash ||
+      (plan.planningInput !== undefined && (
+        sha256Digest(plan.planningInput) !== lock.inputHash ||
+        sha256Digest(concreteInputStructure(plan.planningInput)) !== lock.plannedInputStructureHash))) {
     throw new RuntimeIntegrityError("Kept workflow plan planning input does not match its lock.");
   }
   if (sha256Digest(version.lwir.input.schema) !== lock.inputSchemaHash ||
@@ -4264,7 +4266,7 @@ function restoreKeptWorkflowVersion(plan: KeptWorkflowPlan): LockedRuntimeWorkfl
       sha256Digest(requestedOutputSchema(lock.requestedOutput as CompilerOutputMode)) !== sha256Digest(version.lwir.output.schema)) {
     throw new RuntimeIntegrityError("Kept workflow plan schema does not match its lock.");
   }
-  validateRunInputAgainstLwirSchema(version.lwir, plan.planningInput);
+  if (plan.planningInput !== undefined) validateRunInputAgainstLwirSchema(version.lwir, plan.planningInput);
   const findings = validateLwirInputFields(version.lwir.steps, version.lwir.input.schema);
   if (findings.length > 0) {
     throw new RuntimeIntegrityError(`Invalid kept workflow plan: ${findings.map(finding => finding.message).join(" ")}`);
@@ -4282,19 +4284,74 @@ function restoreKeptWorkflowVersion(plan: KeptWorkflowPlan): LockedRuntimeWorkfl
   return restored;
 }
 
-function validateKeptWorkflowDefinition(
+function assertKeptWorkflowDefinition(
   workflow: CompilableWorkflowDefinition,
   version: LockedRuntimeWorkflowVersion,
-  input: unknown,
 ): void {
   if (workflow.id !== version.lwir.metadata.name ||
       sha256Digest(normalizeSchema(workflow.inputSchema ?? true)) !== version.lock.inputSchemaHash ||
       canonicalJson(authoredWorkflowOutputSchema(workflow)) !== canonicalJson(version.lwir.output.schema)) {
     throw new RuntimeIntegrityError("Kept workflow plan does not match the workflow name or schemas.");
   }
+}
+
+function validateKeptWorkflowDefinition(
+  workflow: CompilableWorkflowDefinition,
+  version: LockedRuntimeWorkflowVersion,
+  input: unknown,
+): void {
+  assertKeptWorkflowDefinition(workflow, version);
   // RunStarted records a JSON value, including null. Reject values that could not be replayed.
   canonicalJson(input);
   validateRunInputAgainstLwirSchema(version.lwir, input);
+}
+
+/**
+ * INTERNAL. Whether a kept plan runs with this workflow's schemas, tools and models, and was planned
+ * for an input like this one. Checked before a run records anything. An unreadable plan doesn't fit.
+ */
+export function keptWorkflowPlanFits(
+  workflow: CompilableWorkflowDefinition,
+  plan: KeptWorkflowPlan,
+  input: unknown,
+  tools: ToolRegistry | undefined,
+): boolean {
+  try {
+    const workflowVersion = restoreKeptWorkflowVersion(plan);
+    if (!inputStructureCovers(workflowVersion.lock.plannedInputStructure, concreteInputStructure(input))) return false;
+    assertKeptWorkflowDefinition(workflow, workflowVersion);
+    const options = {
+      workflowVersion,
+      models: runtimeModelsForWorkflow(workflow),
+      tools,
+      ...runtimeWorkerConfigForWorkflow(workflow),
+      bashCapabilities: bashCapabilitiesForWorkflow(workflow, undefined),
+    } as ExecuteWorkflowVersionInternalOptions & { readonly workflowVersion: LockedRuntimeWorkflowVersion };
+    assertWorkflowVersionExecutionCapabilitiesCompatible(options, { strictWorkerHarnessPresence: true });
+    assertKeptPlanCapabilities(options);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** INTERNAL. The plan a completed run planned for itself, or undefined when it ran a kept or fixed one. */
+export async function newWorkflowPlanOf(world: LocalWorld, runId: RunId): Promise<KeptWorkflowPlan | undefined> {
+  const events = await world.listEvents(runId);
+  const { workflowVersionId } = materializeRunStateFromEvents(runId, events);
+  if (workflowVersionId === undefined || runStartedWithKeptPlan(events)) return undefined;
+  const { lwir, lwirHash, lock } = await readStoredWorkflowVersion(world, workflowVersionId);
+  if (lwirHash === undefined || lock === undefined) return undefined;
+  const locked = lock as WorkflowVersionLockEnvelope;
+  // The planning input stays with its run: it can hold what one person typed.
+  return {
+    format: 1,
+    lwir,
+    hash: lwirHash as KeptWorkflowPlan["hash"],
+    lock: locked,
+    inputShape: locked.inputSchemaHash as KeptWorkflowPlan["inputShape"],
+    outputShape: sha256Digest(lwir.output.schema) as KeptWorkflowPlan["outputShape"],
+  };
 }
 
 function runStartedWithKeptPlan(events: readonly EventEnvelope[]): boolean {

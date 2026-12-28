@@ -1,3 +1,4 @@
+import { createAISDK, type AISDKAgent, type AISDKOptions } from "./ai-sdk.js";
 import { errorCauses, safeMessage } from "./network-diagnostics.js";
 import { createChatsApi, type LittleDBChats } from "./chats/client.js";
 import { createMemoryChatFetch } from "./chats/memory.js";
@@ -56,7 +57,7 @@ import {
 import { createTracingWorld, type TracingWorldOptions, type WorldLike } from "./workflow/tracing-world.js";
 
 export type LittleDBOptions = {
-  /** Set to false to omit input and output from stored-chat traces. */
+  /** Set to false to omit input and output from stored-chat and AI SDK traces. */
   readonly captureContent?: boolean | undefined;
   /** Synchronous content masking before queueing or sending. Offline never calls it. */
   readonly redact?: Redact | undefined;
@@ -154,6 +155,8 @@ export type LittleDB = {
   managedWorkflow<C extends Content, TExtraBody = unknown>(options: ManagedWorkflowOptions<C, TExtraBody>): ManagedWorkflow<C, TExtraBody>;
   /** LittleDB layers attached to agents, with their write and review rules. */
   readonly memory: ManagedMemory;
+  /** Resolve a version and trace replies from your own AI SDK calls. */
+  aiSDK<C extends Content>(options: AISDKOptions<C>): AISDKAgent<C>;
   /** A harness `onEvent` hook that sends each turn as a trace. */
   harnessTracer(options: HarnessTracerOptions): HarnessTracer;
   /** Wrap a Little Workflow World so each run is also sent as a trace. */
@@ -376,6 +379,9 @@ function createLittleDBClient(options: LittleDBOptions, offline: boolean, memory
     managedHarness: (managedOptions) => createManagedHarness(managedOptions, managedDeps),
     managedWorkflow: (managedOptions) => createManagedWorkflow(managedOptions, managedDeps),
     memory,
+    aiSDK: (agent) => createAISDK(agent, {
+      resolve: managedDeps.resolve, exporter, evalWorker, onError, captureContent: options.captureContent !== false,
+    }),
     harnessTracer,
     tracingWorld,
     agentWorkflowRegistry,

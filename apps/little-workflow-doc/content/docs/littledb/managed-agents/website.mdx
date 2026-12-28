@@ -551,6 +551,52 @@ for (const message of await agent.history(chatId)) {
 
 LittleDB sets this mark itself. A message from the page can't carry one.
 
+## Show a person their workflows
+
+When your harness sets [`dynamicWorkflows`](/docs/harness/v0.1.0-alpha/build-agents/dynamic-workflows#workflows-the-agent-defines),
+the agent can save a job that comes back as a workflow and run it in any later chat.
+`agent.workflows` shows a person the ones they can use, with the steps inside and their own runs:
+
+```ts
+for (const { name, description, lastRun, from, shared } of await agent.workflows.list()) {
+  // lastRun: { at, status: "running" | "completed" | "failed" | "stopped" }, or null
+  // from: { name } of the person who shares it, or null for their own
+  // shared: whom this person shares it with, or null
+}
+
+const { steps, runs } = await agent.workflows.get(name);
+await agent.workflows.remove(name); // Their own only.
+```
+
+`steps` is null until the first run has planned them. Every later run takes the same steps,
+in any chat, until the agent's tools or the workflow's input change. A person never sees
+another person's runs.
+
+A workflow belongs to the person it was made for. To let others use it, call `shareWorkflow` from
+your server, after your own check that this person may share:
+
+```ts
+import { shareWorkflow } from "@little-stack/littledb/agents/server";
+
+const response = await shareWorkflow(process.env.NEXT_PUBLIC_AGENT_URL!, process.env.LITTLEDB_USER_SECRET!, {
+  user: session.userId,
+  keys: { team: session.team }, // The same keys as in the person's chat token.
+  name: session.displayName, // What the others see beside it.
+  workflow: "monday_briefing",
+  people: { team: session.team }, // Or "everyone", or null for nobody else.
+  agents: ["front-desk"], // Other agents of this project that may offer it to those people.
+});
+```
+
+- The person has to run it once first, because its steps go with it. Until then the answer is 409.
+- The people who get it can't change it. After the person changes it, call `shareWorkflow` again
+  to give them the new one.
+- It runs for whoever starts it, as that person: your tools get that person's identity, and the
+  run is in that person's list.
+- Another agent doesn't get its tools. The workflow always runs in the agent that made it, and
+  the other agent gets the answer.
+- `people: null` without `agents` makes it private again.
+
 ## Hear when the agent acted
 
 A trigger or a schedule can start a turn while nobody has your page open. Give LittleDB an

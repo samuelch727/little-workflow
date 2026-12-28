@@ -193,14 +193,16 @@ test("the page shows a workflow that the assistant made, and says when it ran", 
   await page.as(() => sendMessage({ text: "Make a workflow for our Monday briefing" }));
   const [made, answer] = page.screen("main").slice(-2);
   assert(made?.kind === "workflow");
-  assert.equal(made.title, "Monday briefing");
+  assert.deepEqual([made.name, made.title], ["monday_briefing", "Monday briefing"]);
   assert.match(made.text, /^What to know on Monday/u);
   assert(answer?.kind === "assistant");
   await page.as(() => sendMessage({ text: "Run my Monday briefing" }));
   clearInterval(watch);
   assert.deepEqual(words(page.screen("main")).slice(-3, -1), ["Run my Monday briefing", "Ran Monday briefing"]);
+  const ran = page.screen("main").at(-2);
+  assert.equal(ran?.kind === "did" && ran.workflow, "monday_briefing", "the label opens the workflow's page");
   assert.deepEqual([...seen], ["Making a workflow", "Running Monday briefing"]);
-  const changed = (call: string, description: string) => ({ type: "tool-define_workflow", toolCallId: call, state: "output-available", input: { id: "monday_briefing", description }, output: { status: "defined" } }) as const;
+  const changed = (call: string, description: string) => ({ type: "tool-define_workflow", toolCallId: call, state: "output-available", input: { id: "monday_briefing", description }, output: { status: "defined", tool: "monday_briefing" } }) as const;
   const cards = entriesOf([{ id: "a", role: "assistant", parts: [changed("1", "Sales"), changed("2", "Sales and stock")] }], { asked: () => false });
   assert.deepEqual(cards.map(card => card.kind === "workflow" && card.text), ["Sales and stock"], "a workflow changed in the same answer has one card");
 });

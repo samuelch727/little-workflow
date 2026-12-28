@@ -5,6 +5,7 @@ import { redactStrings } from "@little-stack/littledb";
 import { testLittleDB } from "@little-stack/littledb/testing";
 import { createSupportAgent } from "../agent.ts";
 import { scriptedModel } from "../scripted-model.ts";
+import { instructions } from "../support-world.ts";
 import { supportDB, supportSubject } from "../littledb.ts";
 import { createSupportWorker } from "../worker.ts";
 
@@ -35,17 +36,19 @@ test("resolves the bootstrap, captures turn content by default, and sends feedba
   const trace = fake.traces.get(reply.traceId);
   assert.equal(trace?.harness, supportSubject.slug);
   assert.equal(trace?.versionId, version?.id);
-  assert.equal(trace?.environment, undefined);
-  assert.equal(trace?.input, "Where is order T-100?");
-  assert.equal(trace?.output, reply.text);
+  assert.equal(trace?.environment, "production");
+  const root = fake.spansOf(reply.traceId).find((span) => span.parentId === undefined);
+  assert.equal(root?.status, "ok");
+  assert.equal(root?.input, "Where is order T-100?");
+  assert.equal(root?.output, reply.text);
 
   const spans = fake.spansOf(reply.traceId);
   const modelSpans = spans.filter((span) => span.type === "llm");
   assert.equal(modelSpans.length, 2);
   assert.ok(modelSpans.every((span) => span.model === "support-script" && span.parentId === "turn"));
   assert.deepEqual(spans.filter((span) => span.type === "tool").map((span) => span.name), ["lookup_order"]);
-  assert.deepEqual(modelSpans[0]?.input, [{ role: "user", content: "Where is order T-100?" }]);
-  assert.equal(modelSpans.at(-1)?.output, reply.text);
+  assert.deepEqual(modelSpans[0]?.input, { system: version.content.system, messages: [{ role: "user", content: "Where is order T-100?" }] });
+  assert.deepEqual(modelSpans.at(-1)?.output, { text: reply.text });
   const tool = spans.find((span) => span.type === "tool");
   assert.deepEqual(tool?.input, { orderId: "T-100" });
   assert.equal(tool?.output, reply.text);
@@ -70,16 +73,18 @@ test("captures explicitly enabled content through the client's redactor", async 
   assert.equal(reply.text, "Order T-100 has shipped.");
   await fake.db.flush();
 
-  const trace = fake.traces.get(reply.traceId);
-  assert.equal(trace?.input, "Where is order [fictional order]?");
-  assert.equal(trace?.output, "Order [fictional order] has shipped.");
+  const root = fake.spansOf(reply.traceId).find((span) => span.parentId === undefined);
+  assert.equal(root?.input, "Where is order [fictional order]?");
+  assert.equal(root?.output, "Order [fictional order] has shipped.");
   const spans = fake.spansOf(reply.traceId);
   const modelSpans = spans.filter((span) => span.type === "llm");
-  assert.deepEqual(modelSpans[0]?.input, [{ role: "user", content: "Where is order [fictional order]?" }]);
-  assert.equal(modelSpans.at(-1)?.output, trace?.output);
+  assert.deepEqual(modelSpans[0]?.input, {
+    system: instructions, messages: [{ role: "user", content: "Where is order [fictional order]?" }],
+  });
+  assert.deepEqual(modelSpans.at(-1)?.output, { text: root?.output });
   const tool = spans.find((span) => span.type === "tool");
   assert.deepEqual(tool?.input, { orderId: "[fictional order]" });
-  assert.equal(tool?.output, trace?.output);
+  assert.equal(tool?.output, root?.output);
 });
 
 test("keeps the SDK capture setting unset or honors the supplied recipe setting", async () => {
@@ -126,7 +131,7 @@ test("keeps content off and preserves confirmation, order state, and duplicate r
   assert.equal(fake.traces.get(before)?.versionId, versionId);
   const modelSpan = fake.spansOf(before).find((span) => span.type === "llm");
   assert.ok(modelSpan);
-  assert.equal(modelSpan.model, undefined);
+  assert.equal(modelSpan.model, `${"script-".repeat(40).slice(0, 199)}…`);
   assert.ok(fake.spansOf(before).some((span) => span.type === "tool" && span.name === "lookup_order"));
   assert.equal(new Set([...fake.traces.values()].map((trace) => trace.sessionId)).size, 1);
 });

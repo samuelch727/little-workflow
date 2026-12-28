@@ -6,18 +6,23 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { assistant, company } from "@/lib/brand";
+import { gather } from "@/lib/gather";
 import { send, useWork } from "@/lib/send";
 import { BackToSignIn, Heading } from "./parts";
 
 type Fields = Record<string, string>;
 
 /** Loads the app anew, so nothing of the person before stays in the browser's memory. */
-const openApp = () => window.location.assign("/");
+async function openApp() {
+  const picture = document.querySelector<SVGSVGElement>(".ripples");
+  if (picture) await gather(picture);
+  window.location.assign("/");
+}
 
 export function SignInForm() {
   return <Form title="Sign in" button="Sign in" onSend={async fields => {
     await send("POST", "/api/auth/sign-in/email", fields);
-    openApp();
+    await openApp();
   }}>
     {error => <>
       <EmailField />
@@ -35,7 +40,7 @@ export function SignUpForm({ first, passwordLength }: { first: boolean; password
     button="Create account"
     onSend={async fields => {
       await send("POST", "/api/sign-up", fields);
-      openApp();
+      await openApp();
     }}
   >
     {error => <><NameField /><EmailField /><NewPasswordField label="Password" length={passwordLength} error={error} /></>}
@@ -45,7 +50,7 @@ export function SignUpForm({ first, passwordLength }: { first: boolean; password
 export function JoinForm({ invitation, email, invitedBy, passwordLength }: { invitation: string; email: string; invitedBy: string; passwordLength: number }) {
   return <Form title={`Join ${company}`} lead={`${invitedBy} invited you to work with ${assistant}.`} button="Join" onSend={async fields => {
     await send("POST", "/api/join", { ...fields, invitation });
-    openApp();
+    await openApp();
   }}>
     {error => <><EmailField fixed={email} /><NameField /><NewPasswordField label="Password" length={passwordLength} error={error} /></>}
   </Form>;
@@ -70,7 +75,7 @@ export function ResetPasswordForm({ token, email, passwordLength }: { token: str
   return <Form title="Choose a new password" button="Save and sign in" back onSend={async ({ password }) => {
     await send("POST", "/api/auth/reset-password", { token, newPassword: password });
     await send("POST", "/api/auth/sign-in/email", { email, password });
-    openApp();
+    await openApp();
   }}>
     {error => <NewPasswordField label="New password" length={passwordLength} error={error} />}
   </Form>;

@@ -1328,6 +1328,7 @@ async function runMain(
               needsTracingRepair = true;
             }
           }
+          if (deployed.branch.production && source.source?.some(file => file.path === "policy.md")) out("  LittleDB's reviewer reads this agent's policy.md.");
           if (flags.restricted === "true") {
             // A service from before this option takes the deployment and ignores the word.
             if (d.restricted !== true) throw new CliError(`This LittleDB service can't restrict an agent's code yet, so ${result.name} v${d.number} runs with its keys.`);

@@ -2,6 +2,7 @@ import { createHarness, virtualHost, type HarnessMcpServerConfig } from "@little
 import type { RemoteToolClientCall } from "@little-stack/harness/remote-tools";
 import { generativeUI } from "@little-ui/little-harness";
 import { z } from "zod";
+import { inApp } from "./app-address.ts";
 import { calendarTool } from "./calendar.ts";
 import { isHelper } from "./helper-chat.ts";
 import type { HelperAccess } from "./helpers.ts";
@@ -24,17 +25,18 @@ type Context = {
 /**
  * MCP servers. LittleDB connects to them for the assistant, so each needs an address on the internet. Their tools
  * have the server's name in front, such as `app_order_notes`. LittleDB asks each server for its tools when a turn
- * starts, and a server that refuses with no sign-in declared stops the turn. So add one only once it answers LittleDB.
+ * starts, and leaves out one that doesn't answer.
  */
 const servers: HarnessMcpServerConfig[] = [];
 
 // This app's own server, `app/api/mcp`, for what each person keeps in it. LittleDB sends it the key that the app
-// signed for that person, `params.appToken`, so the app never gives LittleDB a secret. Deploy with APP_URL set in your
-// terminal too, the same address as the secret: LittleDB connects only to the servers it saw at the deploy.
+// signed for that person, `params.appToken`, so the app never gives LittleDB a secret. LittleDB connects only to the
+// servers it saw at the deploy, so `npm run deploy` deploys with APP_URL. While the app runs on your computer,
+// `npm start` passes these calls on to it.
 if (process.env.APP_URL) servers.push({
   id: "app",
   description: "This app: what the person saved in it.",
-  transport: { type: "http", url: new URL("/api/mcp", process.env.APP_URL).href },
+  transport: { type: "http", url: inApp("/api/mcp") },
   auth: { param: { bearer: "appToken" } },
 });
 

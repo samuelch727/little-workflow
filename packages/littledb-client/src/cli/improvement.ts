@@ -7,6 +7,7 @@ import { CliError, type Flags } from "./auth.js";
 import { commandHint, privateAgentOpening } from "./messages.js";
 import { guardrailRows, lockedFiles, lockPath } from "./locks.js";
 import { ApiError } from "./service-api.js";
+import { printable } from "./trace-compare.js";
 
 const search = ["subject", "status", "score-name", "min-score", "max-score", "since-hours", "version-id", "environment", "feedback", "limit", "offset"];
 const environments = ["production", "trial", "experiment", "any"];
@@ -31,6 +32,9 @@ const commands = {
   "cases list": ["<agent>", []],
   "cases add": ["<agent> <run> <answer|@file|-> [--dataset <id>]", ["dataset"]],
   "cases dismiss": ["<agent> <run> [--dataset <id>]", ["dataset"]],
+  "questions list": ["[--status open|answered|dismissed]", ["status"]],
+  "questions answer": ["<issue> <answer|@file|-> [--every-agent]", []],
+  "questions dismiss": ["<issue>", []],
   "installations show": ["<subject>", []],
   "installations revoke": ["<subject> <installation-id>", []],
   "traces flag": ["<trace-id> --span <id> --comment <text> [--expected <text>] [--selection <json>]", ["span", "comment", "expected", "selection"]],
@@ -63,6 +67,11 @@ const tester = z.object({
   token: z.string().max(24_000).regex(/^lut4\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{64}$/),
   expiresAt: z.iso.datetime(), memoryEnv: nonempty, connection,
   chatId: z.string().regex(/^try-memory:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/),
+});
+const ownerQuestion = z.object({
+  issue: z.object({ number: z.int(), users: z.int() }), agent: z.string().nullable(), text: nonempty,
+  status: z.enum(["open", "answered", "dismissed"]), answer: z.string().nullable(),
+  answered_at: z.string().nullable(), answered_by_name: z.string().nullable(), every_agent: z.boolean(),
 });
 const invalidResponse = () => new CliError("LittleDB returned an unexpected response.");
 function checked<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
@@ -112,6 +121,7 @@ function options(name: Command, argv: string[]) {
     parsed = parseArgs({ args: argv, allowPositionals: true, options: {
       ...Object.fromEntries(["project", ...commands[name][1]].map(key => [key, { type: "string", multiple: true }])),
       help: { type: "boolean" }, verbose: { type: "boolean" }, json: { type: "boolean" },
+      ...(name === "questions answer" && { "every-agent": { type: "boolean" } }),
     } });
   } catch { throw invalid(); }
   if (parsed.values.help) return { help } as const;
@@ -121,20 +131,20 @@ function options(name: Command, argv: string[]) {
     flags[key] = value[0];
   }
   const args = parsed.positionals;
-  const count = ["queue", "reviews coverage", "reviews traces", "guardrails list"].includes(name) ? 0 : ["lab set", "cases add"].includes(name) ? 3
-    : ["installations revoke", "access remove", "lab show", "lab remove", "cases dismiss"].includes(name) ? 2 : 1;
+  const count = ["queue", "reviews coverage", "reviews traces", "guardrails list", "questions list"].includes(name) ? 0 : ["lab set", "cases add"].includes(name) ? 3
+    : ["installations revoke", "access remove", "lab show", "lab remove", "cases dismiss", "questions answer"].includes(name) ? 2 : 1;
   if (args.length !== count || args.some(arg => !arg.trim())) throw invalid();
   const required = (key: string) => {
     if (!flags[key]) throw invalid();
     return flags[key];
   };
-  return { args, flags, required, invalid, asJson: parsed.values.json === true };
+  return { args, flags, required, invalid, asJson: parsed.values.json === true, everyAgent: parsed.values["every-agent"] === true };
 }
 
 export async function runImprovement(name: Command, argv: string[], request: Request, write: Output, hint: Output) {
   const parsed = options(name, argv.slice(name.split(" ").length));
   if ("help" in parsed) return write(parsed.help!);
-  const { args, flags, required, invalid, asJson } = parsed;
+  const { args, flags, required, invalid, asJson, everyAgent } = parsed;
   const first = args[0]!;
   const send = async (method: string, path: string, body?: unknown, notFound = "") => {
     try {
@@ -145,8 +155,8 @@ export async function runImprovement(name: Command, argv: string[], request: Req
         if (error instanceof CliError) throw error;
         throw new CliError("Could not confirm the LittleDB response.");
       }
-      // Its reasons name a site, a version or a proposal, and never hold a prompt or a token.
-      if (name.startsWith("access ")) throw error;
+      // Its reasons name a site, a version or a proposal, or repeat an owner's answer. They never hold a prompt or a token.
+      if (name.startsWith("access ") || name.startsWith("questions ")) throw error;
       const advice = error.status === 409 ? " Reload the current version or deployment before retrying."
         : error.status === 403 ? " Check your current role and terminal sign-in."
           : error.status === 404 ? notFound : "";
@@ -257,6 +267,42 @@ export async function runImprovement(name: Command, argv: string[], request: Req
       const { split } = checked(z.object({ split: z.enum(["dev", "holdout"]).nullable() }),
         await send("POST", `/datasets/${segment(dataset)}/suggestions/${segment(run)}`, answer, " See the runs with cases list."));
       return hint(split ? `${run} is a ${split} test case now.` : `${run} is no test case, and it isn't suggested again.`);
+    }
+    case "questions list": {
+      const status = flags.status ?? "open";
+      if (!Object.hasOwn(ownerQuestion.shape.status.enum, status)) throw invalid();
+      const page = await get("/questions?" + new URLSearchParams({ status }));
+      if (asJson) return show(page);
+      const { questions } = checked(z.object({ questions: z.array(ownerQuestion) }), page);
+      if (!questions.length) return write(`No ${status} questions.`);
+      const project = flags.project ? ` --project ${flags.project}` : "";
+      for (const { issue: { number, users }, agent, text, answer, answered_at, answered_by_name, every_agent } of questions) {
+        const about = [agent, users && `${users} ${users === 1 ? "person" : "people"}`].filter(Boolean).join(", ");
+        write(printable(`#${number}${about && ` ${about}`}: ${text}`));
+        if (status === "open") {
+          write(`  ${commandHint(`questions answer ${number} "<answer>"${project}`)}`);
+          continue;
+        }
+        const end = [status === "answered" ? "Answered" : "Dismissed", answered_at?.slice(0, 10), answered_by_name && `by ${answered_by_name}`].filter(Boolean).join(" ");
+        write(printable(`  ${end}${every_agent ? ", for every agent" : ""}${answer === null ? "" : `: ${answer}`}`));
+      }
+      if (status === "open") hint(`No such rule? ${commandHint(`questions dismiss <issue>${project}`)}`);
+      return;
+    }
+    case "questions answer":
+    case "questions dismiss": {
+      const path = `/issues/${segment(first.replace(/^#/, ""))}/question`;
+      if (name === "questions dismiss") {
+        checked(z.object({ ok: z.literal(true) }), await send("POST", `${path}/dismiss`));
+        return hint("No rule. The agent stays as it is.");
+      }
+      const answer = (await readTextArgument(args[1]!)).trim();
+      if (!answer) throw invalid();
+      const saved = checked(z.object({ rule: nonempty, review: z.boolean() }),
+        await send("POST", `${path}/answer`, { answer, ...(everyAgent && { everyAgent }) }));
+      if (asJson) show(saved);
+      else write(printable(saved.rule));
+      return hint(`Added to the business rules of ${everyAgent ? "every agent" : "the agent"}. ${saved.review ? "A review starts in a minute." : "The next review reads them."}`);
     }
     case "installations show": {
       const installation = z.object({ installationId: nonempty, hash: nonempty, config: z.record(z.string(), z.unknown()) });

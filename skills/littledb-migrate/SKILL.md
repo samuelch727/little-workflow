@@ -2,12 +2,12 @@
 name: littledb-migrate
 description: Use when moving an existing agent built on another framework or host onto LittleDB, or connecting it while keeping its current runtime.
 metadata:
-  version: "0.2.0-alpha.32"
+  version: "0.2.0-alpha.33"
 ---
 
 # Migrate an agent to LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.32`.
+This release: `@little-stack/littledb@0.2.0-alpha.33`.
 
 You are helping a person move an agent they already have onto LittleDB. Go one stage at a time. Each stage ends with a stop for the person or a check you run. Don't start the next stage until that stop or check is done.
 
@@ -31,7 +31,8 @@ Read [survey.md](references/survey.md). Find:
 
 - the framework and its version, and the entry point;
 - the model, the system prompt and the tools, and which tools change something;
-- memory or state, where the agent runs, what calls it, and its tests.
+- memory or state, where the agent runs, what calls it, and its tests;
+- the business rules that it follows, such as a refund policy, and the file that holds them.
 
 Pick one route: move, connect or wrap. Write the findings and the route to `littledb-migration/plan.md`, with what the route keeps and what it leaves for later.
 

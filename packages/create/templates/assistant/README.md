@@ -12,7 +12,7 @@ cd my-assistant
 npm start
 ```
 
-The first `npm start` connects the app to LittleDB. You approve the sign-in in your browser. The terminal then makes a project, deploys the assistant there and gives it a memory, which takes about two minutes. After that `npm start` only starts the app. You need no model key: LittleDB credits, or a model provider you add in LittleDB, pay for the answers.
+The first `npm start` connects the app to LittleDB. You approve the sign-in in your browser. The terminal then makes a project, deploys the assistant there and gives it a memory, which takes about two minutes. After that `npm start` only starts the app. While it runs, the assistant can also ask the app itself, with no tunnel: LittleDB's calls come over a connection that your computer opened, and the terminal shows each one. You need no model key: LittleDB credits, or a model provider you add in LittleDB, pay for the answers.
 
 Open http://127.0.0.1:3000 and make the first account. It is the admin. On the People page, invite a second person and open the link in another browser to see the app as a member.
 
@@ -83,11 +83,11 @@ An admin can let a team read another team's notes, on the Teams tab. LittleDB ke
 ## Make it yours
 
 1. Change the names in `lib/brand.ts`, the icon in `components/brand.tsx` and the colors in `app/globals.css`. The components come from [shadcn/ui](https://ui.shadcn.com) and are yours to edit.
-2. Rewrite `agents/assistant/instructions.ts` for your company. LittleDB improves the instructions too. So once it runs the assistant, a change you deploy waits there as the proposal "Changed in code" until you approve it.
+2. Rewrite `agents/assistant/instructions.ts` for your company. LittleDB improves the instructions too. So once it runs the assistant, a change you deploy waits there as the proposal "Changed in code" until you approve it. `npm run deploy` puts everything you changed in `agents/assistant` into LittleDB.
 3. Replace the sample tools. There are three ways to add one:
    - A file in `agents/assistant/tools/`. It runs inside the assistant, like `find_orders.ts`. Mark it with `withEffect` as a read or a write. A check can use only reads.
-   - A tool that runs in this app, next to your database, like `company_calendar`. Its contract is in `agents/assistant/calendar.ts` and its answer in `app/api/tools/route.ts`. Each call proves which person it is for. `agent.ts` adds it once LittleDB knows [the app's address](#with-an-address-of-its-own).
-   - An MCP server, in `agents/assistant/agent.ts`. The assistant uses MCP servers once LittleDB runs it, and not on your computer. With an address of its own, it has this app's server, `app/api/mcp/route.ts`, which shows each person what they saved here. The app signs a key for each person itself, so LittleDB holds no secret of yours for it. Two more are there, switched off: Exa's public web search, and a server that needs your company's own account.
+   - A tool that runs in this app, next to your database, like `company_calendar`. Its contract is in `agents/assistant/calendar.ts` and its answer in `app/api/tools/route.ts`. Each call proves which person it is for. `agent.ts` adds it once LittleDB knows [the app's address](#the-apps-address).
+   - An MCP server, in `agents/assistant/agent.ts`. The assistant uses MCP servers once LittleDB runs it, and not with `npm run dev` alone. One is this app's own, `app/api/mcp/route.ts`, which shows each person what they saved here. The app signs a key for each person itself, so LittleDB holds no secret of yours for it. Two more are there, switched off: Exa's public web search, and a server that needs your company's own account.
 4. Write what your team does often as a skill, a folder with a `SKILL.md` in `agents/assistant/skills/`.
 5. Add tables of your own in `lib/schema.ts`, then run `npm run db:generate`. It writes the change to `drizzle/`, and the app makes it when it starts.
 
@@ -100,7 +100,7 @@ The assistant writes each view as a small program of components, with little-ui.
 3. The view asks `app/api/ui/route.ts` for its data, as the person who looks. The answers are in `lib/sources.ts`.
 4. A saved page goes into the tables `page` and `page_version`. `lib/pages.ts` decides who can open, change and share it.
 
-**Show your own data.** Describe it in `sources` in `interfaces.ts`, answer it in `lib/sources.ts`, and deploy the assistant. The assistant wrote the question and nobody checked it, so check it there, answer only what this person may see, and change nothing.
+**Show your own data.** Describe it in `sources` in `interfaces.ts`, answer it in `lib/sources.ts`, and run `npm run deploy`. The assistant wrote the question and nobody checked it, so check it there, answer only what this person may see, and change nothing.
 
 **Add a component.** It has two halves. Describe it with `defineComponentSpec` from `@little-ui/catalog`, and add that to the `catalog` in `interfaces.ts` with `defineCatalog`. The assistant reads the description, so say when to use it. Then write the React component with `defineComponent` from `@little-ui/react`, and add it to the `catalog` in `lib/interfaces.ts` with `defineReactCatalog`. Its props come from a model, so don't put them into HTML.
 
@@ -169,27 +169,27 @@ The assistant counts refunded orders as sales. Its instructions say "Every custo
 
 You don't have to fix it. LittleDB reads the thumbs and the comments, opens an issue, and proposes new instructions. It then asks the old and the new version the 15 questions it held back. The new version goes live by itself when it does better and your project allows that. Otherwise the proposal waits for you.
 
-### With an address of its own
+### The app's address
 
-The calendar tool and the app's own MCP server need the app at an address LittleDB can reach. Give the assistant that address and a secret that both sides know:
+The calendar tool and the app's own MCP server run in this app, so LittleDB has to reach it.
+
+**On your computer** `npm start` does this with `littledb listen`. LittleDB has an address for your computer, which only this assistant can call, and only for the four routes in `connect.ts`. When the app is off, the assistant says what it couldn't look up and does the rest. After you sign in to LittleDB again, `npm run connect` gives the assistant the new address.
+
+**On a server** the app has an address of its own. Put it into `.env.local` as `APP_URL`, with a long random value as `APP_TOOL_SECRET`, give the assistant the same two, and deploy:
 
 ```sh
 npx littledb secrets set assistant APP_URL
 npx littledb secrets set assistant APP_TOOL_SECRET
-```
-
-LittleDB connects only to the MCP servers it saw at the deploy, so deploy once more with the address, and again whenever it changes. The last command lets a trigger's turn use the app's server too:
-
-```sh
-APP_URL=https://<your app> npx littledb deploy agents/assistant --branch dev
-npx littledb promote assistant dev
+npm run deploy
 npx littledb settings set assistant --params-refresh-url https://<your app>/api/agent-params
 ```
 
-The app can email people what the assistant wrote to them after a reminder or a watch. Send real mail in `lib/mail.ts`, then give LittleDB the address to call when that happens:
+LittleDB connects only to the MCP servers it saw at the deploy, so run `npm run deploy` again when the address changes. The last command lets a trigger's turn use the app's server too.
+
+The app can email people what the assistant wrote to them after a reminder or a watch. Send real mail in `lib/mail.ts`, then give LittleDB the address to call when that happens, `APP_URL` with this route:
 
 ```sh
-npx littledb settings set assistant --turn-callback-url https://<your app>/api/assistant-acted
+npx littledb settings set assistant --turn-callback-url <APP_URL>/api/assistant-acted
 ```
 
 On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`, and keep that folder between releases. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.

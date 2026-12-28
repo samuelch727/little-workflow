@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.32` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.33` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -106,7 +106,7 @@ APP_URL=$APP_URL littledb deploy agents/assistant --branch dev
 littledb listen --agent assistant --branch dev --path /api/mcp --path /api/tools --forward http://localhost:3000
 ```
 
-The address is the same each time for the same agent, branch and sign-in, so deploy with it once. LittleDB calls only the routes named with `--path` (and the paths under them), only for that agent and branch, and only while your browser-approved terminal sign-in still has deploy access to the project. LittleDB checks that again before a call at least once a minute, so a revoked sign-in stops working within a minute. Anyone who may deploy to that agent and branch can reach those routes through your address, so each person can use their own branch. Calls go only to an address on this computer. When nothing listens, the agent leaves out the MCP servers it can't reach, and its tools say that they couldn't reach the app.
+The address is the same each time for the same agent, branch and sign-in, so deploy with it once. It has a path of its own, so add your route to it as text, such as `` `${process.env.APP_URL}/api/mcp` ``. `new URL("/api/mcp", process.env.APP_URL)` drops that path. LittleDB calls only the routes named with `--path` (and the paths under them), only for that agent and branch, and only while your browser-approved terminal sign-in still has deploy access to the project. LittleDB checks that again before a call at least once a minute, so a revoked sign-in stops working within a minute. Anyone who may deploy to that agent and branch can reach those routes through your address, so each person can use their own branch. Calls go only to an address on this computer. When nothing listens, the agent leaves out the MCP servers it can't reach, and its tools say that they couldn't reach the app.
 
 `littledb listen list` shows the project's addresses and whether they're listening. `littledb listen --agent <name> --end` ends yours. A key with the manage scope can end anyone's.
 
@@ -1098,7 +1098,7 @@ Use `littledb policy show` for the project's effective improvement policy. Add `
 
 Use `littledb policy keep [--project <slug>]` to confirm the project's current rules and complete the “Choose what ships by itself” step. Use a saved sign-in with project settings write access on a server that supports this confirmation. The project keeps its current policy and gates.
 
-Use `littledb policy set` with `--goal <text>`, `--deciding-score <name>`, or `--instructions <text>`. Read instructions from a file with `--instructions @file` or from standard input with `--instructions -`. Use `--clear-goal`, `--clear-deciding-score`, or `--clear-instructions` to restore inheritance for a field.
+Use `littledb policy set` with `--goal <text>`, `--deciding-score <name>`, or `--instructions <text>`. Read instructions from a file with `--instructions @file` or from standard input with `--instructions -`. The instructions are your business rules, and the new text replaces the old one. When the old text had answers to the reviewer's questions that the new one lacks, the command prints them, so you can add them to your file. Use `--clear-goal`, `--clear-deciding-score`, or `--clear-instructions` to restore inheritance for a field.
 
 - Repeat `--outcome-gate <name>=<margin>` to add or update gates by outcome name. Use `--outcome-gate <name>` for the default margin on a success outcome. Repeat `--clear-outcome-gate <name>` to remove specific gates. An agent edit starts from the inherited list if the agent has no list of its own and saves the resulting list as an override.
 - Use `--goal-outcome <name>` to set the deciding outcome and `--clear-goal-outcome` to clear that setting at the selected scope. The deciding outcome must have a gate, and policies that name outcomes require a live trial.
@@ -1286,6 +1286,20 @@ npx @little-stack/littledb@alpha cases dismiss desk "$TRACE_ID"
 `cases add` puts the case in the newest dataset of the agent. Choose another one with `--dataset <id>`. If a code check already failed the run, LittleDB adds the case by itself, because the check judges every new answer.
 
 These commands need a terminal sign-in with project write permission. The two `list` commands and `lab show` need read permission.
+
+### Answer what a review asks
+
+When a fix depends on a [business rule](/docs/littledb/reviews#your-business-rules) that nobody wrote down, a review asks you. Each question belongs to an issue:
+
+```bash
+npx @little-stack/littledb@alpha questions list
+npx @little-stack/littledb@alpha questions answer 12 "Yes. Damaged items are always refunded in full."
+npx @little-stack/littledb@alpha questions dismiss 12
+```
+
+`questions answer` adds a dated line to the agent's business rules, and prints it. Add `--every-agent` when the rule holds for all agents of the project. Give a longer answer as `@file` or `-` for standard input. `questions dismiss` says that there is no such rule, and the agent stays as it is. An issue has one question, so an answer or a dismissal is final. To change a rule later, edit the business rules.
+
+`questions list` shows the open ones. See the others with `--status answered` or `--status dismissed`. It needs read permission. To answer or dismiss one, you need to be an admin of the project.
 
 ### Inspect an installation or change agent content
 

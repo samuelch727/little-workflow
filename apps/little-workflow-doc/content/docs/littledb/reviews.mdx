@@ -28,6 +28,24 @@ The reviewer sees one agent as a folder and edits its files, as a developer woul
 One proposal can change several of them, for example a setting and the sentence in
 the prompt that goes with it. They go live together and go back together.
 
+## Your business rules
+
+A review sees that a person was unhappy. It can't see which answer is right when that depends
+on a rule of your business, such as how long a refund is possible. Write such rules down:
+
+- **For an agent that you deploy**, save them as `policy.md` in the agent's folder. Reviews read
+  the file of the version in production.
+- **For any other agent, or for rules that all your agents share**, open **Self-driving** and fill
+  in **Business rules**, or run `littledb policy set --instructions @rules.md`. Add `--agent support`
+  for the rules of one agent.
+
+When a fix depends on a rule that nobody wrote down, the review asks you and doesn't guess.
+The question waits in your inbox and on the issue. Your answer joins the agent's rules, with your
+name and the date, and the next review follows it. [Answer from the terminal](/docs/littledb/cli#answer-what-a-review-asks)
+if you like.
+
+These rules are for reviews. The agent itself knows only what you give it.
+
 ## Limits that it asks you about
 
 Sometimes the right answer needs more than the agent may use. Then the review puts the higher limit in the

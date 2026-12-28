@@ -48,6 +48,8 @@ npx littledb settings set desk --test-params '{"customerId":"case-customer"}'
 
 When the terminal is signed in to the same project, apply opens the browser to ask a person to confirm imported expected answers. The expected answers remain unverified until approved. Review the eval and its evidence in LittleDB before relying on it to decide a promotion. All 35 cases use orders owned by the fixture customer. The case files carry no session parameters.
 
+The shop's rules are in `agents/desk/policy.md`, and the deploy sent them. LittleDB's reviewer follows them when it decides what is right.
+
 The guardrail files stay local during apply. To compile unsaved drafts for review, run `npx littledb checks apply agents/desk --guardrails`. A person reviews and saves each desired guardrail in the app.
 
 ## 4. Open the connected test desk
@@ -78,7 +80,7 @@ The terminal opens the browser to confirm. After you approve, the production con
 
 ## The flaw we planted
 
-The bootstrap counts the refund window from **order date**. Pebble Bikes’ policy counts 30 days from **delivery**. That difference can make the agent refuse a refund the shop owes when an item takes a while to arrive. Try Ada’s light, which arrived well after she ordered it.
+The bootstrap counts the refund window from **order date**. Pebble Bikes’ policy counts 30 days from **delivery**. That difference can make the agent refuse a refund the shop owes when an item takes a while to arrive. The policy is right and the instructions are wrong, so the reviewer changes the instructions. Try Ada’s light, which arrived well after she ordered it.
 
 ## What you should see
 

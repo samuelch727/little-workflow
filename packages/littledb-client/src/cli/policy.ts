@@ -4,6 +4,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { NAME_PATTERN } from "../agents/protocol.js";
 import { CliError } from "./auth.js";
 import { commandHint } from "./messages.js";
+import { printable } from "./trace-compare.js";
 
 export const policyUsage = [
   "policy show [--agent <agent>] [--project <slug>] [--json]",
@@ -150,6 +151,14 @@ export function editOutcomes(policy: Policy, projectPolicy: unknown, addedGates:
   if (!isDeepStrictEqual(previous, next)) policy.gates = { ...gates, outcomes: next };
 }
 
+/** The lines that answers to the reviewer's questions added to `before` and that `after` no longer says. */
+function lostAnswers(before: unknown, after: string) {
+  if (typeof before !== "string") return [];
+  const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+  const kept = oneLine(after);
+  return before.split("\n").map(oneLine).filter(line => /^- \d{4}-\d\d-\d\d, .+ \(#\d+\): ".+" /.test(line) && !kept.includes(line.slice(2)));
+}
+
 export async function runPolicy(argv: string[], request: Request, write: (line: string) => void) {
   const help = () => `Usage: ${commandHint(policyUsage.join("\n"))}`;
   let parsed;
@@ -276,6 +285,7 @@ export async function runPolicy(argv: string[], request: Request, write: (line: 
     if (Object.keys(goal).length) policy.goal = goal;
     else delete policy.goal;
   }
+  const lost = edits.includes("instructions") ? lostAnswers(policy.instructions, note ?? "") : [];
   if (values["clear-instructions"]) delete policy.instructions;
   else if (note !== undefined) policy.instructions = note;
   if (gateEdits) editOutcomes(policy, agentView?.projectPolicy, addedGates, clearedGates);
@@ -284,4 +294,8 @@ export async function runPolicy(argv: string[], request: Request, write: (line: 
 
   await save();
   write(agent ? `Policy saved for ${agent}.` : "Project policy saved.");
+  if (lost.length) {
+    write("These answers are no longer in the business rules. To keep them, save the rules again with these lines:");
+    for (const line of lost) write(printable(line));
+  }
 }

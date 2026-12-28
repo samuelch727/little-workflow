@@ -5,7 +5,7 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.32`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.33`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
 
@@ -47,6 +47,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 | Models and money | [models-and-provider-keys.md](references/models-and-provider-keys.md) | `models list\|add\|rm\|use\|limits\|limit` (`--credits` or `--own-key` for `add`), `credits`, provider keys in Settings → Model providers (project key, then organization, then the server's) |
 | Improve an agent or workflow | [improve.md](references/improve.md) | datasets, proposals and experiments in the app; `db.evalWorker({ subjects, run })` and `db.workflowEvalWorker(...)` run them inside your app; the experiment page shows each failed check's reason and marks the passage; `db.feedback`, `db.feedbackHandler`, `db.outcomeSink` for what users said; `db.agentWorkflowRegistry` puts agent-made workflows behind review |
 | Guardrails and autonomy | improve | project or harness mode `review` (nothing goes live without a person) vs automatic within the policy's thresholds |
+| Business rules, such as a refund policy | improve, cli | `policy.md` in a deployed agent's folder, or `policy set --agent <agent> --instructions @<file>`; `questions list\|answer\|dismiss` for what a review asks |
 | Private network or company proxy | [private-network.md](references/private-network.md) | key with `ingest` + `read`, `review` mode, `HTTPS_PROXY`/`NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `dir` keeps the last live versions and unsent chats on disk while LittleDB is unreachable |
 | Anything else on `/v1` | package-docs | `db.request(method, path, body)` throws `LittleDBError` (`status`, `code`, `retryable`); OTLP/HTTP at `<url>/v1/otlp/v1/traces` |
 

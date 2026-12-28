@@ -226,6 +226,12 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
       }
     } } });
     await out(`${plan.files.length ? "Little project ready" : "Already configured (no file changes)"}. ${parsed.install ? "Dependencies installed. " : "Install dependencies before running. "}${parsed.verify ? (bundled ? "Keyless verification passed. " : "Typecheck and keyless smoke passed. ") : ""}See ${bundled ? "README.md" : "LITTLE.md"}.\n`);
+    // Only a folder that is deployed to LittleDB has a policy.md that its reviewer reads.
+    const agentFile = "littledb" in plan.options && plan.options.littledb ? plan.files.find(file => file.path.endsWith("/agent.ts"))?.path : undefined;
+    const policy = agentFile?.replace(/agent\.ts$/, "policy.md");
+    if (policy && !plan.files.some(file => file.path === policy)) {
+      await out(`Written rules, such as a refund policy? Save them as ${policy}. After a deploy, LittleDB's reviewer follows them.\n`);
+    }
     return 0;
   } catch (error) { await err(`${error instanceof Error ? error.message : String(error)}\n`); return 1; }
 }

@@ -183,11 +183,11 @@ function session(socket: ListenSocket, key: string, paths: readonly string[], fo
     };
     const start = async (id: string, call: Call) => {
       const pathname = call.path.split("?")[0]!;
+      const body = call.chunks.length === 0 ? undefined : Buffer.concat(call.chunks);
       let status = 0;
       try {
         const headers = new Headers();
         for (const [name, value] of call.headers) if (!DROPPED_REQUEST.has(name.toLowerCase())) headers.append(name, value);
-        const body = call.chunks.length === 0 ? undefined : Buffer.concat(call.chunks);
         const response = await fetchApp(`${forward}${call.path}`, { method: call.method, headers, redirect: "manual", signal: call.controller.signal,
           ...(body === undefined || call.method === "GET" || call.method === "HEAD" ? {} : { body }) });
         status = response.status;
@@ -201,7 +201,7 @@ function session(socket: ListenSocket, key: string, paths: readonly string[], fo
         if (calls.has(id)) send({ t: "err", id, code: "app_unreachable" });
         if (status === 0 && calls.has(id)) out(`${call.method} ${pathname}: your app did not answer at ${forward}.`);
       } finally {
-        if (calls.delete(id) && status) out(`${call.method} ${pathname} ${status} (${Date.now() - call.started} ms)`);
+        if (calls.delete(id) && status && !mcpProbe(call, body, status)) out(`${call.method} ${pathname} ${status} (${Date.now() - call.started} ms)`);
       }
     };
     socket.addEventListener("open", () => {
@@ -260,6 +260,26 @@ function session(socket: ListenSocket, key: string, paths: readonly string[], fo
 }
 
 /** Only this computer: calls never go on to another machine. */
+/**
+ * The two questions an MCP client asks that a server built with today's MCP SDK answers "no", which the client expects:
+ * a GET for a stream of server messages (405: no such stream), and `server/discover` for a protocol newer than the
+ * server's (400: it speaks an older one, so the client starts with `initialize`). They are not printed, so the log shows
+ * what the app really answered. Any other 400 or 405 is printed.
+ */
+export function mcpProbe(call: Pick<Call, "method" | "headers">, body: Uint8Array | undefined, status: number): boolean {
+  if (call.method === "GET" && status === 405) {
+    return call.headers.some(([name, value]) => name.toLowerCase() === "accept" && value.toLowerCase().includes("text/event-stream"));
+  }
+  if (call.method !== "POST" || status !== 400 || body === undefined || body.byteLength > 64 * 1024) return false;
+  try {
+    const message = JSON.parse(new TextDecoder().decode(body)) as unknown;
+    return typeof message === "object" && message !== null && !Array.isArray(message)
+      && (message as { method?: unknown }).method === "server/discover";
+  } catch {
+    return false;
+  }
+}
+
 function loopbackOrigin(value: string): string {
   let url: URL;
   try { url = new URL(value); } catch { throw new CliError("--forward is an address on this computer, such as http://localhost:3000."); }

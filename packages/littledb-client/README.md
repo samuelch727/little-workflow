@@ -855,6 +855,9 @@ Run `littledb login` first. Project commands use the saved LittleDB origin and t
 | `littledb cases list desk` | List runs worth adding as test cases, such as a wrong answer with the right one that a review suggests. |
 | `littledb cases add desk <run> "<answer>"` | Make one a test case with the right answer. It joins the newest dataset of the agent, or `--dataset <id>`. |
 | `littledb cases dismiss desk <run>` | Say that it is no test case. It isn't suggested again. |
+| `littledb questions list [--status open\|answered\|dismissed]` | List the business rules that LittleDB's reviews ask you for, one per issue. |
+| `littledb questions answer <issue> "<answer>" [--every-agent]` | Add the rule to the agent's business rules, or to the project's. The next review follows it. |
+| `littledb questions dismiss <issue>` | Say that there is no such rule. The agent stays as it is. |
 | `littledb triggers [--failing] [--project <slug>] [--json]` | List every production schedule and trigger in the project, or only the failing ones. Needs a terminal sign-in. |
 | `littledb datasets import <file> [--name <dataset>] [--input <column>] [--expected <column>] [--tags <column>] [--project <slug>]` | Create a dataset from a CSV or JSONL file. Columns are guessed when you leave the options out. Running the same import again adds nothing twice. Works with a terminal sign-in, a project key with `write` or a management key with `manage`. |
 | `littledb datasets export <datasetId> [--format jsonl\|csv] [--out <path>] [--project <slug>]` | Save every test case, archived ones too. An existing file is never overwritten. |
@@ -899,7 +902,7 @@ Use `littledb policy show` for the project's effective improvement policy. Add `
 
 Use `littledb policy keep [--project <slug>]` to confirm the project's current rules and complete the “Choose what ships by itself” step. Use a saved sign-in with project settings write access on a server that supports this confirmation. The project keeps its current policy and gates.
 
-Use `littledb policy set` with `--goal <text>`, `--deciding-score <name>`, or `--instructions <text>`. Read instructions from a file with `--instructions @file` or from standard input with `--instructions -`. Use `--clear-goal`, `--clear-deciding-score`, or `--clear-instructions` to restore inheritance for a field.
+Use `littledb policy set` with `--goal <text>`, `--deciding-score <name>`, or `--instructions <text>`. Read instructions from a file with `--instructions @file` or from standard input with `--instructions -`. The instructions are your business rules, and the new text replaces the old one. When the old text had answers to the reviewer's questions that the new one lacks, the command prints them, so you can add them to your file. Use `--clear-goal`, `--clear-deciding-score`, or `--clear-instructions` to restore inheritance for a field.
 
 - Repeat `--outcome-gate <name>=<margin>` to add or update gates by outcome name. Use `--outcome-gate <name>` for the default margin on a success outcome. Repeat `--clear-outcome-gate <name>` to remove specific gates. An agent edit starts from the inherited list if the agent has no list of its own and saves the resulting list as an override.
 - Use `--goal-outcome <name>` to set the deciding outcome and `--clear-goal-outcome` to clear that setting at the selected scope. The deciding outcome must have a gate, and policies that name outcomes require a live trial.

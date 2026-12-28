@@ -8,6 +8,7 @@ import { approvalUsage, isApprovalCommand, runApprovalCommand } from "./approval
 import { administrationUsage, isAdministrationCommand, runAdministration, runWorkflowGraph } from "./administration.js";
 import { apiUsage, runApi } from "./api.js";
 import { gatewayKeysUsage, runGatewayKeys } from "./gateway-keys.js";
+import { listenUsage, runListen } from "./listen.js";
 import { applyChecks, checkDataUsage, checksProjectKey, checksUsage, runChecks } from "./checks.js";
 import { hasCheckFiles, readCheckFiles } from "./checks-files.js";
 import { codeEditingUsage, runCodeEditing } from "./code-editing.js";
@@ -134,6 +135,7 @@ const help = () => `littledb: sign in, deploy agents and send runs to LittleDB
   ${approvalUsage.join("\n  ")}
   ${administrationUsage.join("\n  ")}
   ${gatewayKeysUsage.join("\n  ")}
+  ${listenUsage.join("\n  ")}
   ${memoryUsage.join("\n  ")}
   ${organizationMemoryUsage.join("\n  ")}
   ${skillUsage.join("\n  ")}
@@ -865,6 +867,9 @@ async function runMain(
   if (argv[0] === "gateway-keys") {
     // The command validates the create response before printing the one-time credential.
     return runGatewayKeys(argv.slice(1), line => { process.stdout.write(`${line}\n`); });
+  }
+  if (argv[0] === "listen") {
+    return runListen(argv.slice(1), line => { process.stdout.write(`${line}\n`); });
   }
   if (argv[0] === "workflows" && argv[1] === "graph") {
     return runWorkflowGraph(argv.slice(2), line => { process.stdout.write(`${line}\n`); });

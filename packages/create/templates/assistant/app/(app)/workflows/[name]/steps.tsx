@@ -31,7 +31,7 @@ export function Steps({ steps, run, open }: Props & { open?: string }) {
   const rows = rowsOf(steps);
   const last = rows.at(-1)!;
   const widest = Math.max(...rows.map(row => row.length));
-  return <section aria-label="Steps" className="-m-1 overflow-x-auto p-1"><div style={{ minWidth: `${widest * 6.5}rem` }}>
+  return <section aria-label="Steps" className="@container -m-1 overflow-x-auto p-1"><div style={{ minWidth: `${widest * 6.5}rem` }}>
     {rows.map((row, at) => <div key={at}>
       {at > 0 && <Lines from={rows[at - 1]!.length} to={row.length} />}
       <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}>
@@ -66,7 +66,8 @@ function StepCard({ step, run, alone, open, result }: { step: AgentWorkflowStep;
       </span>
       {alone && took}
     </button>
-    {did?.status === "completed" && result && <div className="border-t p-3.5"><Value value={did.output} /></div>}
+    {/* On a phone the steps can be wider than the page. The result stays as wide as the page. */}
+    {did?.status === "completed" && result && <div className="border-t"><div className="sticky left-0 max-w-[100cqw] p-3.5"><Value value={did.output} /></div></div>}
   </div>;
 }
 

@@ -7,7 +7,7 @@ You’ll be able to sign in to your LittleDB, deploy and try an agent, and look 
 
 ## Setup
 
-**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.29` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
+**1. Run the scoped package.** Use Node.js 22 or later. The command below fetches and runs the CLI from npm. This reference covers `0.2.0-alpha.30` on the npm `alpha` tag. Commands that use a LittleDB service require matching server support.
 
 ```bash
 npx @little-stack/littledb@alpha --help
@@ -95,6 +95,20 @@ littledb gateway-keys revoke <id>
 ```
 
 Create can set up the project on the agents service. It prints the gateway base URL and shows the key once. Keep the key in a backend secret store. It authorizes model calls on the project's credits, within its caps. List shows active key metadata, and calls that start after a successful revoke are refused.
+
+## Let a hosted agent call your app on this computer
+
+An agent on LittleDB can't reach `localhost`. `littledb listen` connects out to LittleDB and passes its calls to your app on this computer: MCP, the agent's own fetch (such as a remote tool's endpoint), the params refresh route and turn callbacks. You don't need a tunnel.
+
+```bash
+APP_URL=$(littledb listen --agent assistant --branch dev --path /api/mcp --path /api/tools --print-address)
+APP_URL=$APP_URL littledb deploy agents/assistant --branch dev
+littledb listen --agent assistant --branch dev --path /api/mcp --path /api/tools --forward http://localhost:3000
+```
+
+The address is the same each time for the same agent, branch and sign-in, so deploy with it once. LittleDB calls only the routes named with `--path` (and the paths under them), only for that agent and branch, and only while your browser-approved terminal sign-in still has deploy access to the project. LittleDB checks that again before a call at least once a minute, so a revoked sign-in stops working within a minute. Anyone who may deploy to that agent and branch can reach those routes through your address, so each person can use their own branch. Calls go only to an address on this computer. When nothing listens, the agent leaves out the MCP servers it can't reach, and its tools say that they couldn't reach the app.
+
+`littledb listen list` shows the project's addresses and whether they're listening. `littledb listen --agent <name> --end` ends yours. A key with the manage scope can end anyone's.
 
 ## Make a REST request
 

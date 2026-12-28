@@ -426,6 +426,8 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha gateway-keys create --label <name>` | Create a key for model calls on project credits. Requires a browser-approved terminal sign-in with current deploy access. Save the key shown once in a backend secret store. |
 | `npx @little-stack/littledb@alpha gateway-keys list` | List active gateway key metadata for the selected project. |
 | `npx @little-stack/littledb@alpha gateway-keys revoke <id>` | Revoke one gateway key. Calls started after success are refused. |
+| `npx @little-stack/littledb@alpha listen --agent <agent> --path <route> [--path <route>] [--branch <b>] [--forward <http://localhost:3000>] [--print-address]` | Let a hosted agent call an app on this computer, with no tunnel: MCP, the agent's own fetch, params refresh and turn callbacks. Deploy with the `--print-address` address. Only the named routes, for that agent and branch, with a terminal sign-in that has deploy access. |
+| `npx @little-stack/littledb@alpha listen list` / `listen --agent <agent> --end` | List the project's listen addresses; end your own. |
 | `npx @little-stack/littledb@alpha credits buy <usd>` | Create checkout link; payment is separate. |
 | `npx @little-stack/littledb@alpha credits caps [--user-day <usd\|off>] [--project-month <usd\|off>] [--agent-minute <n\|off>]` | Patch at least one cap. |
 | `npx @little-stack/littledb@alpha credits auto --below <usd> --amount <usd>` | Configure automatic top-up. |

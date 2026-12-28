@@ -9,6 +9,7 @@ const label = (key: string) => {
 };
 const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 const number = new Intl.NumberFormat("en-GB");
+const isText = (value: unknown): value is string => typeof value === "string" && value.includes("\n");
 const isThing = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** One value in words. The key says if it is money. */
@@ -21,23 +22,27 @@ export function words(value: unknown, key = ""): string {
   return value ? "Yes" : "No";
 }
 
+const counted = (count: number, things: string) => `${count} ${count !== 1 ? things : things === "people" ? "person" : things.replace(/s$/u, "")}`;
+
 /** The shortest thing to say about what a step gave: "4 models", or its values. */
 export function short(value: unknown): string {
   if (Array.isArray(value)) return `${value.length} found`;
   if (!isThing(value)) return words(value);
   const { today: _, ...rest } = value;
   if ("from" in rest && "through" in rest) return `${words(rest.from)} to ${words(rest.through)}`;
-  return Object.entries(rest).slice(0, 3).map(([key, each]) => Array.isArray(each) ? `${each.length} ${label(key).toLowerCase()}` : words(each, key)).filter(Boolean).join(", ");
+  return Object.entries(rest).slice(0, 3).map(([key, each]) => Array.isArray(each) ? counted(each.length, label(key).toLowerCase()) : words(each, key)).filter(Boolean).join(", ");
 }
 
-/** What a step got or gave, for a person to read: lists of things are tables, and the rest are lines. */
+/** What a step got or gave, for a person to read: lists of things are tables, longer texts are Markdown, and the rest are lines. */
 export function Value({ value }: { value: unknown }) {
   if (Array.isArray(value)) return value.length > 0 && value.every(isThing) ? <Table rows={value} /> : <p className="text-sm">{words(value) || "None"}</p>;
-  if (typeof value === "string" && value.includes("\n")) return <Markdown className="text-sm md:text-sm">{value}</Markdown>;
+  if (isText(value)) return <Markdown className="text-sm md:text-sm">{value}</Markdown>;
   if (!isThing(value)) return <p className="text-sm break-words whitespace-pre-wrap">{words(value) || "Nothing"}</p>;
   const entries = Object.entries(value);
   if (!entries.length) return <p className="text-sm text-muted-foreground">Nothing</p>;
-  const lines = entries.filter(([, each]) => !isThing(each) && !(Array.isArray(each) && each.some(isThing)));
+  // A text that is all there is needs no name.
+  if (entries.length === 1 && isText(entries[0]![1])) return <Value value={entries[0]![1]} />;
+  const lines = entries.filter(([, each]) => !isText(each) && !isThing(each) && !(Array.isArray(each) && each.some(isThing)));
   const parts = entries.filter(entry => !lines.includes(entry));
   return <div className="grid min-w-0 gap-4">
     {lines.length > 0 && <dl className="grid gap-1.5 text-sm">

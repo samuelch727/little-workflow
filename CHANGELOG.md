@@ -117,6 +117,23 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.30] - 2026-12-28
+
+### LittleDB client
+
+- `littledb listen --agent <name> --path <route>` lets a hosted agent call an app on your computer,
+  with no tunnel. The CLI holds a connection to LittleDB, and LittleDB's calls to the app (MCP, the
+  agent's own fetch, the params refresh route, turn callbacks) come over it to `--forward`
+  (`http://localhost:3000` by default). Deploy with the address that `--print-address` gives. Only
+  the routes named with `--path` can be called, only by that agent and branch, and only while your
+  own terminal sign-in still has deploy access. Needs the LittleDB service that has `littledb listen`.
+
+### Starter templates
+
+- The assistant template's Workflows page shows a longer text in a step's result as Markdown, as the
+  chat does, so a workflow's written report reads as a report. On a phone the result keeps the width
+  of the screen.
+
 ## [0.2.0-alpha.29] - 2026-12-28
 
 ### Little Workflow

@@ -27,7 +27,7 @@ const EDGE = '#a48fe6';
 
 // Mermaid writes its colours into the SVG, so each theme needs a drawing of its own.
 const THEMES: Record<'light' | 'dark', MermaidConfig> = {
-  light: { theme: 'default', themeVariables: { fontFamily: FONT }, themeCSS: '' },
+  light: { theme: 'default', themeVariables: { fontFamily: FONT } },
   dark: {
     theme: 'base',
     themeVariables: {
@@ -60,8 +60,6 @@ const THEMES: Record<'light' | 'dark', MermaidConfig> = {
       activationBkgColor: '#3a3a3a',
       activationBorderColor: LINE,
     },
-    // A downloaded drawing keeps its light lines on a dark ground.
-    themeCSS: `background: ${CARD};`,
   },
 };
 
@@ -237,7 +235,17 @@ export function Mermaid({ chart }: MermaidProps) {
 
   const downloadSvg = () => {
     if (svg === null) return;
-    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    // An SVG file is XML, so the line breaks in the labels must be closed.
+    let file = svg.replace(/<br>/g, '<br/>');
+    // The page gives a dark drawing its dark ground. The file needs one of its own.
+    const [x, y, width, height] = /viewBox="([^"]+)"/.exec(svg)?.[1]?.split(/\s+/) ?? [];
+    if (theme === 'dark' && height !== undefined) {
+      file = file.replace(
+        /<svg[^>]*>/,
+        `$&<rect x="${x}" y="${y}" width="${width}" height="${height}" style="fill:${CARD};stroke:none"/>`,
+      );
+    }
+    const blob = new Blob([file], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

@@ -12,6 +12,8 @@ cd my-assistant
 npm run dev
 ```
 
+With pnpm, make the app with `pnpm create @little-stack@alpha my-assistant --template assistant --install`, and write `pnpm run` for `npm run` and `pnpm add` for `npm install` below. pnpm 11 and later leaves out releases that are less than a day old, so you may get an earlier version of this app. For the newest one, put the number that `pnpm view @little-stack/create@alpha version` prints in place of `alpha`.
+
 This needs no account and no key. A stand-in model with a small script plays the assistant, so it knows only a few questions, and it answers from sample data.
 
 Open http://127.0.0.1:3000 and make the first account. It is the admin. On the People page, invite a second person and open the link in another browser to see the app as a member. Then say one of these:

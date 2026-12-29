@@ -8,6 +8,11 @@ npm create @little-stack@alpha my-app -- --template node --yes --install --verif
 pnpm create @little-stack@alpha my-app --template node --yes --install --verify
 ```
 
+The command ends with the version it used. pnpm 11 and later leaves out releases that
+are less than a day old, so `@alpha` can give you an earlier one there. For the newest,
+run `pnpm view @little-stack/create@alpha version` and name that version in place of
+`alpha`.
+
 Use `--template next` for a Next.js App Router project with a local chat page.
 Add `--workflow` to include a durable echo workflow. To install the Workflow
 starter, also pass `--allow-native-build` to build its `better-sqlite3` dependency.

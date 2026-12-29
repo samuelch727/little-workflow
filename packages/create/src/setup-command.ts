@@ -1,14 +1,16 @@
 import { spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { AGENT_NAME_PATTERN, pullStandardAgent } from "@little-stack/littledb/agents/pull";
 import { discoverTemplates, FRAMEWORK_TEMPLATES, isFrameworkTemplate, NATIVE_BUILD_PACKAGE, selectTemplate } from "./bundled-templates.js";
 import { planSummary } from "./plan-summary.js";
-import { invokingPackageManager, planSetupProject, SETUP_DEFAULTS, useCaseOptions, type SetupOptions } from "./setup-plan.js";
+import { invokingPackageManager, ownVersion, planSetupProject, SETUP_DEFAULTS, useCaseOptions, type SetupOptions } from "./setup-plan.js";
 import { applySetupPlan, readText, recoverSetup } from "./setup-transaction.js";
 
 type Io = { templatesRoot?: string; cwd?: string; stdout?: (text: string) => void | Promise<void>; stderr?: (text: string) => void | Promise<void>; isTTY?: boolean };
 export const setupUsage = `Usage: npm create @little-stack@alpha [directory] -- [options]
+       pnpm create @little-stack@alpha [directory] [options]
 
 Target: a directory, or --here for the current directory.
   --here                    Use the current directory as the target
@@ -71,6 +73,7 @@ function parseArgs(args: readonly string[]): Parsed {
   const pullFields = { "--agent": "agent", "--littledb-url": "littledbUrl", "--project": "project" } as const;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
+    if (arg === "--") continue; // npm removes it, and pnpm passes it on.
     const [flag, inline] = arg.split(/=(.*)/s);
     if (Object.hasOwn(pullFields, flag!)) {
       const value = inline ?? args[++i];
@@ -186,6 +189,8 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
         report: (line) => { void err(`${line}\n`); },
       }),
     } : undefined, bundled);
+    const settings = bundled && plan.files.length > 0 && plan.options.packageManager === "pnpm" && pnpmStopsAtBuilds() && !await workspaceAbove(root);
+    if (settings) plan.warnings.push(`${PNPM_SETTINGS} gets strictDepBuilds: false, so pnpm install does not fail over the build scripts it skips.`);
     const nativeBuild = bundled?.metadata.nativeBuild ?? (parsed.options.workflow ? [NATIVE_BUILD_PACKAGE] : []);
     const verifyCommand = bundled?.metadata.verify;
     // The full list is for tools and for --plan. A person answers a question right after it.
@@ -225,7 +230,8 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
         await run(process.execPath, [join(root, "node_modules/tsx/dist/cli.mjs"), "scripts/little-smoke.mts"], root, { LITTLE_DEMO: "1" });
       }
     } } });
-    await out(`${plan.files.length ? "Little project ready" : "Already configured (no file changes)"}. ${parsed.install ? "Dependencies installed. " : "Install dependencies before running. "}${parsed.verify ? (bundled ? "Keyless verification passed. " : "Typecheck and keyless smoke passed. ") : ""}See ${bundled ? "README.md" : "LITTLE.md"}.\n`);
+    if (settings) await allowSkippedBuilds(root);
+    await out(`${plan.files.length ? `Little project ready, made with @little-stack/create ${ownVersion()}` : "Already configured (no file changes)"}. ${parsed.install ? "Dependencies installed. " : "Install dependencies before running. "}${parsed.verify ? (bundled ? "Keyless verification passed. " : "Typecheck and keyless smoke passed. ") : ""}See ${bundled ? "README.md" : "LITTLE.md"}.\n`);
     // Only a folder that is deployed to LittleDB has a policy.md that its reviewer reads.
     const agentFile = "littledb" in plan.options && plan.options.littledb ? plan.files.find(file => file.path.endsWith("/agent.ts"))?.path : undefined;
     const policy = agentFile?.replace(/agent\.ts$/, "policy.md");
@@ -236,16 +242,32 @@ export async function setupCommand(args: readonly string[], io: Io = {}): Promis
   } catch (error) { await err(`${error instanceof Error ? error.message : String(error)}\n`); return 1; }
 }
 
-async function checkInstallBoundary(root: string, manager: string): Promise<void> {
-  let dir = root;
-  while (true) {
+const PNPM_SETTINGS = "pnpm-workspace.yaml";
+
+/** From version 11, pnpm ends every install with an error when it skips a build script. Earlier versions only say so. */
+const pnpmStopsAtBuilds = () => Number(/^pnpm\/(\d+)/.exec(process.env.npm_config_user_agent ?? "")?.[1]) >= 11;
+
+/** Written after the install, because pnpm adds settings of its own to this file. No script runs that did not run before. */
+async function allowSkippedBuilds(root: string): Promise<void> {
+  const settings = await readText(root, PNPM_SETTINGS) ?? "";
+  if (!/^strictDepBuilds:/m.test(settings)) await writeFile(join(root, PNPM_SETTINGS), `strictDepBuilds: false\n${settings}`);
+}
+
+async function workspaceAbove(root: string): Promise<"npm" | "pnpm" | undefined> {
+  for (let dir = root; ; dir = dirname(dir)) {
     const pkgText = await readText(dir, "package.json");
-    if (pkgText && JSON.parse(pkgText).workspaces) throw new Error("Automatic install inside a workspace is not supported in this alpha. Use --no-install and install at your workspace root after reviewing the plan.");
-    if (await readText(dir, "pnpm-workspace.yaml") !== null) throw new Error("Automatic install inside a pnpm workspace is not supported. Use --no-install, then install at the workspace root.");
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
+    if (pkgText && JSON.parse(pkgText).workspaces) return "npm";
+    const settings = await readText(dir, PNPM_SETTINGS);
+    // A project's own file can hold only settings.
+    if (settings !== null && (dir !== root || /^packages:/m.test(settings))) return "pnpm";
+    if (dirname(dir) === dir) return undefined;
   }
+}
+
+async function checkInstallBoundary(root: string, manager: string): Promise<void> {
+  const workspace = await workspaceAbove(root);
+  if (workspace === "npm") throw new Error("Automatic install inside a workspace is not supported in this alpha. Use --no-install and install at your workspace root after reviewing the plan.");
+  if (workspace === "pnpm") throw new Error("Automatic install inside a pnpm workspace is not supported. Use --no-install, then install at the workspace root.");
   if (manager === "yarn") {
     if (await readText(root, ".yarnrc.yml") !== null) throw new Error("Yarn Berry/PnP is not supported by the filesystem CLI loader. Use --no-install or a Yarn Classic node_modules project.");
   }

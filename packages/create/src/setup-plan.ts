@@ -47,7 +47,7 @@ type Json = Record<string, any>;
 type SetupState<Options> = { schema: 1; options: Options; hashes: Record<string, string> };
 type FrameworkStateOptions = Omit<ResolvedFrameworkOptions, "littledb"> & { littledb?: boolean };
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
-const ownVersion = () => (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+export const ownVersion = () => (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 const LOCKS = { npm: "package-lock.json", pnpm: "pnpm-lock.yaml", yarn: "yarn.lock" } as const;
 
 async function readObject(root: string, path: string, jsonc = false): Promise<Json | undefined> {

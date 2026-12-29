@@ -117,6 +117,18 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.38] - 2026-12-29
+
+### Little Stack Create
+
+- **Fixed:** `pnpm create @little-stack@alpha my-app -- --template node` stopped with "Unknown create option: --". npm
+  removes the `--` and pnpm passes it on. Both forms work now.
+- **Fixed:** in a project from a use-case template, `pnpm install` and `pnpm add` ended with `ERR_PNPM_IGNORED_BUILDS` in
+  pnpm 11 and later, although everything was installed. A new project gets `strictDepBuilds: false` in
+  `pnpm-workspace.yaml`. The same build scripts are skipped as before.
+- **Changed:** the command ends with the version it used. pnpm 11 and later leaves out releases that are less than a day
+  old, so `@alpha` can give you an earlier one there. Name the version to get the newest.
+
 ## [0.2.0-alpha.37] - 2026-12-29
 
 ### LittleDB CLI

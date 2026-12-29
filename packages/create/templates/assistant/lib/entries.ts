@@ -1,12 +1,16 @@
 import type { AgentTrigger } from "@little-stack/littledb/agents/client";
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import { helperChat, isTask, taskMessage } from "../agents/assistant/helper-chat.ts";
+import { assistantIn } from "../agents/assistant/shared.ts";
 import { startedBy } from "./assistant.ts";
+import type { Note } from "./notes.ts";
 import { workflowTitle } from "./workflows.ts";
 
 /** One thing on the screen in a conversation. `id` is unique in it. */
 export type Entry = { id: string } & (
   | { kind: "away" }
+  /** What others taught a shared assistant while the person was not here. */
+  | { kind: "news"; notes: Note[] }
   | { kind: "you"; text: string }
   /** `from` is the watch that made the assistant write. Its title is known when it was set in this conversation. */
   | { kind: "assistant"; text: string; writing: boolean; message: UIMessage; from?: { id: string; at?: string; title?: string } }
@@ -20,6 +24,8 @@ export type Entry = { id: string } & (
   | { kind: "task"; text: string }
   /** `now` while it still does this. `workflow` is the name of the one that ran. */
   | { kind: "did"; what: "read" | "remembered" | "changed" | "ran"; text: string; now?: boolean; workflow?: string }
+  /** What the assistant saved for everyone who shares it. `reply` is the message that did. */
+  | { kind: "taught"; text: string; reply: string }
   /** A job that the assistant can run again, in every conversation of this person. */
   | { kind: "workflow"; name: string; title: string; text: string }
   | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"] }
@@ -41,7 +47,11 @@ const words: Record<string, [doing: string, done: string]> = {
 };
 
 type Known = {
+  /** The conversation. */
+  chat?: string;
   away?: string;
+  /** It stands under the message `after`, or on top. */
+  news?: { notes: Note[]; after?: string };
   /** The questions this page can still answer. */
   asked: (toolCallId: string) => boolean;
   /** The assistant is answering, so what is unfinished in the last message goes on now. */
@@ -49,8 +59,10 @@ type Known = {
 };
 
 /** Turns the messages into what the page draws, the oldest first. */
-export function entriesOf(messages: UIMessage[], { away, asked, working = false }: Known) {
+export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked, working = false }: Known) {
   const entries: Entry[] = [];
+  const tell = (after?: string) => { if (news && news.after === after) entries.push({ id: "news", kind: "news", notes: news.notes }); };
+  tell();
   const titles = new Map<string, string>();
   let from: { id: string; at?: string; title?: string } | undefined, request = "";
   for (const message of messages) {
@@ -59,6 +71,7 @@ export function entriesOf(messages: UIMessage[], { away, asked, working = false 
       const started = startedBy(message);
       from = started && { ...started, title: titles.get(started.id) ?? titles.get(started.id.replace(/\.[^.]*$/u, "")) };
       if (!from) entries.push({ id: message.id, kind: isTask(message) ? "task" : "you", text: request = textOf(message) });
+      tell(message.id);
       continue;
     }
     if (message.id === away) entries.push({ id: "away", kind: "away" });
@@ -79,7 +92,7 @@ export function entriesOf(messages: UIMessage[], { away, asked, working = false 
       const tool = toolOf(part);
       const page = [...kept.values()].find(({ call }) => call === tool.call);
       if (page) return void entries.push({ id, kind: "page", ...page.shown });
-      const entry = toolEntry(tool, asked(part.toolCallId), now);
+      const entry = toolEntry(tool, message.id, chat, asked(part.toolCallId), now);
       if (!entry) return;
       if (entry.kind === "watch") titles.set(entry.watch, entry.title);
       // The same thing twice in a row is one line. A workflow that the assistant changes after its first run keeps its one card.
@@ -90,6 +103,7 @@ export function entriesOf(messages: UIMessage[], { away, asked, working = false 
       else entries.push({ id, ...entry });
     });
     from = undefined;
+    tell(message.id);
   }
   return entries;
 }
@@ -138,7 +152,7 @@ export function isThinking(entries: Entry[], messages: UIMessage[]) {
 /** What the assistant called this helper when it asked it something. */
 export function helperName(messages: UIMessage[], chat: string): string | undefined {
   const calls = messages.flatMap(({ parts }) => parts.filter(isToolUIPart).map(toolOf)).filter(({ name }) => name === "ask_helper");
-  return calls.findLast(({ call, input }) => helperChat(call, input.helper) === chat)?.input.name;
+  return calls.findLast(({ call, input }) => helperChat(chat, call, input.helper) === chat)?.input.name;
 }
 
 export function textOf({ parts }: UIMessage) {
@@ -152,8 +166,8 @@ function toolOf(part: Extract<UIMessage["parts"][number], { toolCallId: string }
 
 type Drawn = Entry extends infer Each ? Each extends Entry ? Omit<Each, "id"> : never : never;
 
-function toolEntry({ call, name, title, state, input, output }: Tool, open: boolean, now: boolean): Drawn | undefined {
-  const done = state === "output-available" && !output.error;
+function toolEntry({ call, name, title, state, input, output }: Tool, reply: string, chat: string, open: boolean, now: boolean): Drawn | undefined {
+  const done = state === "output-available" && !output.error && !output.exitCode;
   if (name === "add_order_note") {
     const { order, note } = input as { order: string; note: string };
     if (state === "input-streaming") return;
@@ -164,7 +178,7 @@ function toolEntry({ call, name, title, state, input, output }: Tool, open: bool
     const { name: called, helper } = input as { name?: string; helper?: string };
     // A call without a conversation is one that a helper made, and it got none.
     if (state === "input-streaming" || !called || state === "output-available" && !output.helper) return;
-    return { kind: "helper", chat: helperChat(call, helper), task: taskMessage(call), name: called, ...done && { answer: output.answer }, ...now && !state.startsWith("output") && { now } };
+    return { kind: "helper", chat: helperChat(chat, call, helper), task: taskMessage(call), name: called, ...done && { answer: output.answer }, ...now && !state.startsWith("output") && { now } };
   }
   if (name === "define_workflow") {
     if (!done) return now ? { kind: "did", what: "ran", text: "Making a workflow", now } : undefined;
@@ -179,15 +193,41 @@ function toolEntry({ call, name, title, state, input, output }: Tool, open: bool
   if (!done) return now && state.startsWith("input") && words[name] ? { kind: "did", what: "read", text: words[name][0], now } : undefined;
   if (name === "set_trigger") return output.status === "armed" ? { kind: "watch", watch: input.id, title: input.description ?? input.id, when: input.when } : undefined;
   if (name === "remove_trigger") return { kind: "did", what: "changed", text: "Stopped watching" };
-  const saved = remembered(input);
-  if (saved) return { kind: "did", what: "remembered", text: `Remembered: ${saved}` };
+  const { team, other } = remembered(input);
+  if (team.length && assistantIn(chat)) return { kind: "taught", text: team.join("\n"), reply };
+  if (team.length || other.length) return { kind: "did", what: "remembered", text: `Remembered: ${[...team, ...other].join(" ")}` };
+  if (isForgetting(input)) return { kind: "did", what: "changed", text: "Forgot a memory" };
   return words[name] && { kind: "did", what: "read", text: words[name][1] };
 }
 
-/** The assistant's memory is a folder of notes, each with one line that says what is in it. */
+const written = (input: Tool["input"]) => Object.values(input).filter(value => typeof value === "string").join("\n");
+const taking = /\brm\b[^\n;&|]*/gu;
+const isForgetting = (input: Tool["input"]) => written(input).includes("/persistent/memory") && written(input).search(/\brm\b[^\n;&|]*\.md\b/u) >= 0;
+
+/** A command that writes a file of the memory, or changes a part of one. */
+const writing = /(?<![\d&])>>?\s*["']?[^\s"';|&<>]*\.md\b|\b(?:tee|sed -i)\b[^\n;|]*\.md\b/gu;
+/** Only the shell knows what stands here, as in `printf 'description: %s' "$fact"`. */
+const filledIn = /%s|\$\{?[a-z_]/iu;
+
+/**
+ * What the assistant wrote into its memory, one line for each file. The memory is a folder of files, and the first lines
+ * of each say what is in it. One command can write several, from inside the folder too. `team` has what others read.
+ */
 function remembered(input: Tool["input"]) {
-  const written = Object.values(input).filter(value => typeof value === "string").join("\n");
-  if (!written.includes("/persistent/memory/")) return;
-  const line = /^description: *(.+)$/mu.exec(written)?.[1]?.trim();
-  return line?.replace(/^(["'])(.*)\1$/u, "$2");
+  const text = written(input);
+  const saved = { team: [] as string[], other: [] as string[] };
+  if (!text.includes("/persistent/memory")) return saved;
+  const writes = [...text.matchAll(writing)].map(({ 0: { length }, index }) => index + length);
+  const save = (line: string, end: number) => {
+    // What moves is taken out in one place and written in another, which is the one that counts.
+    const folder = [...text.slice(0, end).replace(taking, "").matchAll(/\/persistent\/memory\/(\w+)|(?<![\w./-])(?:\.\.\/)?(personal|team|company)\/[\w./-]+\.md/gu)].at(-1);
+    saved[(folder?.[1] ?? folder?.[2]) === "team" ? "team" : "other"].push(line);
+  };
+  // printf has the lines of a file in one, with the file after them. Otherwise the file comes first.
+  for (const { 1: printed, 2: line, index } of text.matchAll(/(^|\\n)description: *(.+?)(?=\\n|$)/gmu)) {
+    if (!filledIn.test(line!)) save(line!.trim().replace(/^(["'])(.*)\1$/u, "$2"), printed && writes.find(end => end > index) || index);
+  }
+  // The person can still take it back when the command doesn't show the words.
+  if (writes.length && !saved.team.length && !saved.other.length) save("What was just said", writes.at(-1)!);
+  return saved;
 }

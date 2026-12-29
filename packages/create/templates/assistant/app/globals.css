@@ -31,9 +31,13 @@
   --border: rgb(15 15 20 / 9%);
   --input: rgb(15 15 20 / 14%);
   --ring: #2958e8;
-  /* The assistant's own color: its mark, and what it does right now. */
-  --assistant: #6c47d8;
-  --assistant-soft: rgb(108 71 216 / 10%);
+  /* The color of each stone in `components/assistant-mark.tsx`. */
+  --stone-0: #6c47d8;
+  --stone-1: #0b7f74;
+  --stone-2: #94562c;
+  --stone-3: #b93a72;
+  --stone-4: #4f6478;
+  --stone-soft: 10%;
   /* What it did without being asked. */
   --signal: #2958e8;
   /* It waits for the person. */
@@ -78,8 +82,12 @@
     --border: rgb(255 255 255 / 9%);
     --input: rgb(255 255 255 / 14%);
     --ring: #5f8bff;
-    --assistant: #a990ff;
-    --assistant-soft: rgb(169 144 255 / 14%);
+    --stone-0: #a990ff;
+    --stone-1: #3fc0b1;
+    --stone-2: #d99a6c;
+    --stone-3: #ee7fae;
+    --stone-4: #9db3c9;
+    --stone-soft: 14%;
     --signal: #5f8bff;
     --waiting: #efb04c;
     --waiting-soft: rgb(239 176 76 / 14%);
@@ -101,6 +109,14 @@
     --shadow-floating: 0 0 0 1px rgb(255 255 255 / 10%), 0 12px 32px -8px rgb(0 0 0 / 60%);
   }
 }
+
+/* An assistant's own color, for its mark and what it does right now. A part of a page that is about one assistant names its stone. */
+:root, [data-stone="0"] { --assistant: var(--stone-0); }
+[data-stone="1"] { --assistant: var(--stone-1); }
+[data-stone="2"] { --assistant: var(--stone-2); }
+[data-stone="3"] { --assistant: var(--stone-3); }
+[data-stone="4"] { --assistant: var(--stone-4); }
+:root, [data-stone] { --assistant-soft: color-mix(in srgb, var(--assistant) var(--stone-soft), transparent); }
 
 @theme {
   --ease-out: cubic-bezier(.23, 1, .32, 1);

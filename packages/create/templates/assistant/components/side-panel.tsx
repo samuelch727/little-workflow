@@ -4,6 +4,7 @@ import { XIcon } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 const name = "beside";
 
@@ -35,6 +36,8 @@ type Props = {
   /** One quiet line under the title. */
   note?: ReactNode;
   actions?: ReactNode;
+  /** For a list. The conversation keeps most of the screen. */
+  narrow?: boolean;
   /** Stays in place under the part that scrolls, for example a message box. */
   footer?: ReactNode;
   onClose?: () => void;
@@ -42,14 +45,14 @@ type Props = {
 };
 
 /** A second column at the right of the conversation. On a small screen it covers the conversation. */
-export function SidePanel({ title, note, actions, footer, onClose = closeBeside, children }: Props) {
+export function SidePanel({ title, note, actions, narrow, footer, onClose = closeBeside, children }: Props) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
     // Where it covers the conversation, the keyboard has to go on in here.
     if (!matchMedia("(min-width: 64rem)").matches) panel.current?.focus();
   }, []);
   return <aside ref={panel} tabIndex={-1} aria-label={title} onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) onClose(); }}
-    className="beside flex min-h-0 flex-col bg-background outline-none max-lg:fixed max-lg:inset-0 max-lg:z-40 lg:w-[min(56%,60rem)] lg:shrink-0 lg:border-l">
+    className={cn("beside flex min-h-0 flex-col bg-background outline-none max-lg:fixed max-lg:inset-0 max-lg:z-40 lg:shrink-0 lg:border-l", narrow ? "lg:w-84" : "lg:w-[min(56%,60rem)]")}>
     <header className="flex h-14 shrink-0 items-center gap-1 border-b pr-2 pl-4">
       <div className="mr-auto min-w-0 leading-tight">
         <h2 className="truncate font-medium">{title}</h2>

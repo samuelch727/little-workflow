@@ -353,6 +353,19 @@ it can tell is invalid: it needs `traceId` or `sessionId`, and thumbs, a rating,
 answers). A rating runs from 1 to `scale` (2..10, default 5); a comment is at most 4000
 characters. The key needs the `feedback` scope (least privilege) or `ingest`.
 
+**What people did.** An undo or a cancelled order says a lot about a reply, but it isn't an
+opinion. Log it, with any JSON that helps, and LittleDB's reviewer sees it apart from complaints:
+
+```ts
+// `message` is the assistant's reply as your app has it. LittleDB finds the turn and the person.
+await db.logUserAction("Undid a saved memory", { message, metadata: { memoryId } });
+
+// About the whole chat. Two people can have a chat with the same id, so say whose it is.
+await db.logUserAction("Exported the chat", { sessionId, userId: hashedUserId });
+```
+
+It never fails your app's own work: when LittleDB can't take it, `onError` hears about it.
+
 **The turn's trace id.** Right after a turn, `tracer.traceIdFor(sessionId)` is its trace; keep it
 with the message you show (in the AI SDK, in the message's `metadata`). From a turn id, which
 every harness event carries, `tracer.traceIdForTurn(sessionId, turnId)` gives the same id
@@ -386,7 +399,8 @@ await fetch("/api/feedback", {
 await fetch(`/api/feedback?id=${encodeURIComponent(message.id)}`, { method: "DELETE" });
 ```
 
-The handler takes the same fields as `db.feedback` plus `messageId`. It answers 401 without a
+The handler takes the same fields as `db.feedback` plus `messageId`. To log what the person did, send
+`{ messageId, action: "Undid a saved memory", metadata: { memoryId } }`. It answers 401 without a
 user, 415 without a JSON content type, 413 over 16 KiB (`maxBodyBytes`), 400 for invalid
 feedback and 404 when `resolveTrace` returns nothing. Ids are scoped to the user: an `id` (which
 defaults to `messageId`) is sent as `feedbackId(userId, id)`, so one user cannot replace or

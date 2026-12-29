@@ -1,10 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { littleDBFromEnv } from "@little-stack/littledb";
-import { shareWorkflow as share, signUserToken, type SignUserTokenOptions } from "@little-stack/littledb/agents/server";
+import { littleAgent, type LittleAgent } from "@little-stack/littledb/agents/client";
+import { shareWorkflow as share, signUserToken } from "@little-stack/littledb/agents/server";
+import type { HelperAccess } from "../agents/assistant/helpers.ts";
+import type { SharedRole } from "../agents/assistant/shared.ts";
+import { z } from "zod";
 import { signAppToken } from "./app-token.ts";
 import type { Place } from "./assistant.ts";
+import { notesOfAssistant, roleOf, writersInstead, type SharedAssistant } from "./assistants.ts";
+import { talkWith } from "./chats.ts";
+import { everyChat } from "./every.ts";
+import { groupUser } from "./groups.ts";
+import { answer } from "./guard.ts";
 import { forgetHere } from "./local.ts";
-import { chatsOf, notesOf, type Person } from "./people.ts";
+import { notesOf, type Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 import { memoryRoles, type Sharing } from "./roles.ts";
 
@@ -24,39 +33,78 @@ export function place(): Place {
   return { kind: process.env.LOCAL_AGENT_URL ? "local" : "none", url: "/api/agent", feedback: false };
 }
 
+const traced = z.object({ littledb: z.object({ traceId: z.string() }) });
+
+/** The trace LittleDB has of this reply. An answer on this computer has none. */
+export const traceOf = (reply?: { metadata?: unknown }) => traced.safeParse(reply?.metadata).data?.littledb.traceId;
+
+type Talk = { timeZone?: string; assistant?: SharedAssistant };
+
 /**
- * Tells LittleDB who is talking. Role and team come from this app's database, never from the browser.
- * The assistant uses them to choose which memories this person can read and change. Their time zone comes
- * from the browser, for "remind me at 9". `appToken` is their key to this app's MCP server, `app/api/mcp`.
- * `helpers` is what `agents/assistant/helpers.ts` needs. Your project team can read both in the turn's trace.
+ * Tells LittleDB who is talking, and with which assistant. Role and team come from this app's database, never from the
+ * browser. The assistant uses them to choose which memories this person can read and change. Their time zone comes
+ * from the browser, for "remind me at 9". `appToken` is their key to this app's MCP server, `app/api/mcp`. `helpers` is
+ * what `agents/assistant/helpers.ts` needs. Your project team can read both in the turn's trace.
  */
-export async function userToken(person: Person, timeZone?: string) {
+export async function userToken(person: Person, talk: Talk = {}) {
   if (!connection()) return null;
-  chatsOf(person); // Notices other team notes before a conversation starts on them.
-  return sign(person, { timeZone, appToken: signAppToken(person.id), helpers: await helperAccess(person, timeZone) });
+  talkWith(person, talk.assistant); // Notices other shared notes before a conversation starts on them.
+  return sign(person, talk, await helperAccess(person, talk));
 }
 
 /** Lets the assistant start conversations with helpers for this person. A helper gets no such key, so it has no helpers. */
-export async function helperAccess(person: Person, timeZone?: string) {
+export async function helperAccess(person: Person, talk: Talk = {}): Promise<HelperAccess | undefined> {
   const agent = connection();
-  return agent ? { url: agent.url, token: await sign(person, { timeZone, appToken: signAppToken(person.id) }) } : undefined;
+  return agent ? { url: agent.url, token: await sign(person, talk) } : undefined;
 }
 
-function sign(person: Person, params: SignUserTokenOptions["params"]) {
+function sign(person: Person, { timeZone, assistant }: Talk, helpers?: HelperAccess) {
   const { id, secret } = connection()!;
+  const writers = writersInstead(person, assistant);
   return signUserToken(secret, {
-    ...whoIs(person),
+    ...whoIs(person, assistant),
     connection: id,
-    roles: memoryRoles(person.role),
-    params,
-    // Long enough for a slow answer. A blocked person's last token works until it ends.
+    // Without a role, a person reads the shared notes and changes only their own.
+    roles: writers ? [] : memoryRoles(person.role),
+    params: { timeZone, appToken: signAppToken(person.id), helpers, shared: assistant && roleOf(assistant), writers },
+    // Long enough for a slow answer. The last token of a person who is blocked, or taken off an assistant's list, works until it ends.
     expiresInSeconds: 3600,
   });
 }
 
-/** The person as LittleDB knows them. Everyone with the same `team` shares its notes, and the workflows given to it. */
-const whoIs = (person: Person) => ({
-  user: person.id, keys: { team: notesOf(person.team) }, name: person.name.replace(/\p{Cc}/gu, " ").slice(0, 200) || undefined,
+type InGroup = {
+  /** Who asks. */
+  by: Person;
+  notes: string; shared: SharedRole; writers?: string; timeZone?: string;
+};
+
+/**
+ * An assistant in a group chat, for the app to ask. LittleDB sees the group as a user of its own, so nothing that is only
+ * for one person is in it: no memory, no conversation, no key. The name is that of the person who asks, so a memory says who taught it.
+ */
+export async function groupAgent(group: string, { by, notes, shared, writers, timeZone }: InGroup): Promise<LittleAgent> {
+  const agent = connection();
+  const user = groupUser(group);
+  if (!agent) {
+    const { localAgent } = await import("./local-agent.ts");
+    return littleAgent("http://localhost", { user, fetch: (input, init) => {
+      const request = new Request(input, init);
+      return answer(() => localAgent(request, { id: user }, new URL(request.url).pathname.split("/").slice(1)));
+    } });
+  }
+  return littleAgent(agent.url, { user: () => signUserToken(agent.secret, {
+    user, keys: { team: notes }, name: nameFor(by), connection: agent.id, roles: writers ? [] : memoryRoles("member"), params: { timeZone, shared, writers }, expiresInSeconds: 3600,
+  }) });
+}
+
+const nameFor = ({ name }: Person) => name.replace(/\p{Cc}/gu, " ").slice(0, 200) || undefined;
+
+/**
+ * The person as LittleDB knows them. Everyone with the same `team` shares its notes, and the workflows given to it.
+ * With a shared assistant, `team` is the name of that assistant's notes.
+ */
+const whoIs = (person: Person, assistant?: SharedAssistant) => ({
+  user: person.id, keys: { team: assistant ? notesOfAssistant(assistant) : notesOf(person.team) }, name: nameFor(person),
 });
 
 /** Lets others run a person's workflow as it is now, or nobody else again. LittleDB refuses one that is not theirs. */
@@ -72,7 +120,15 @@ export async function shareWorkflow(person: Person, name: string, sharing: Shari
   throw new Refused(502, "LittleDB did not answer. Try again.");
 }
 
-/** Deletes a person's chats, files, triggers, workflows, traces and memory. False means LittleDB has not finished: call it again. */
+/** Deletes a person's conversations whose name starts like this, or those about a group chat. */
+export async function forgetChats(user: Person | { id: string }, start: string) {
+  const agent = connection();
+  if (!agent) return forgetHere(user.id, start);
+  const mine = littleAgent(agent.url, { user: await ("team" in user ? sign(user, {}) : signUserToken(agent.secret, { user: user.id, connection: agent.id })) });
+  await Promise.all((await everyChat(mine)).filter(({ id }) => id.startsWith(start)).map(({ id }) => mine.deleteChat(id)));
+}
+
+/** Deletes a person's chats, files, triggers, workflows, traces and memory, or those of a group chat. False means LittleDB has not finished: call it again. */
 export async function forget(personId: string) {
   forgetHere(personId);
   const agent = connection();

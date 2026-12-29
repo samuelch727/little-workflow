@@ -117,6 +117,40 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.35] - 2026-12-29
+
+### LittleDB client
+
+- **Added:** `db.logUserAction("Undid a saved memory", { message, metadata: { memoryId } })` tells LittleDB's reviewer what
+  someone did in your app after a reply. It is never a complaint. With `sessionId` and `userId` it is about the whole
+  chat. A browser sends `{ messageId, action, metadata }` through `db.feedbackHandler`. Python has `log_user_action`.
+  It needs a LittleDB service that takes user actions. An older one refuses the call: `onError` hears about it, and
+  your app carries on.
+- **Added:** a note from `db.memory.manage()` has the `traceId` of the reply that last changed it.
+
+### Little Stack Create
+
+- **Breaking:** in the Team assistant (`--template assistant`), topics are gone. A person has one conversation with each
+  assistant, and it never ends. The table `main_chat` becomes `talk`, and the app moves its rows when it starts. Old
+  topics can still be read.
+- People make assistants that they share with others, by name or with their whole team. Each person's conversation stays
+  their own, and what the assistant remembers is for all of them. It shows what others taught it since the person's last
+  visit.
+- Everyone who reads a team's or a shared assistant's memory can update it, or only the people somebody picked. The
+  Memory page and the assistant's form set this. The people picker finds colleagues by name or team.
+- The Team assistant has group chats: several people write to each other, reply to one message, and tag a shared assistant
+  to ask it. Everyone there sees the answer while it is written. The assistant knows the chat and its own memory, and
+  nobody's private conversation. The app holds the messages, in new tables that it makes when it starts.
+- In the Team assistant, Undo and "Only for me" under a shared memory, and what a person forgets on the Memory page, reach
+  LittleDB's reviewer through `db.logUserAction`. The app never sends what the memory said.
+- The app says "memory" where it said "note".
+- **Fixed:** in the Team assistant, every memory that a shared assistant saves shows its "Remembered for everyone" card
+  with Undo. Before, a memory written with `printf` or from a shell variable showed none.
+- **Fixed:** a reminder in a shared assistant that can't open the assistant's memory says so. Before, it said that it
+  didn't know something it had been told.
+- **Known issue:** in the Team assistant, Undo under a shared memory that the assistant changed deletes that memory for
+  everyone, instead of bringing back what it said before. Until a fix ships, don't use Undo on a changed shared memory.
+
 ## [0.2.0-alpha.34] - 2026-12-28
 
 ### LittleDB client

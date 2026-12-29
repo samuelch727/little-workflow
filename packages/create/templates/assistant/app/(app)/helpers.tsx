@@ -4,12 +4,11 @@ import { useChat, type Chat } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
 import { CheckIcon, ChevronRightIcon, CircleSlashIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useAssistant } from "@/components/assistant";
+import { useAssistant, useWho } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { closeBeside, showBeside, SidePanel, useBeside } from "@/components/side-panel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cutOff, isClosed } from "@/lib/assistant";
-import { assistant as name } from "@/lib/brand";
 import { entriesOf, helperName, type Entry } from "@/lib/entries";
 import { cn } from "@/lib/utils";
 import { Again } from "./again";
@@ -27,6 +26,7 @@ export function Helpers({ entries, before }: { entries: Entry[]; before: Set<str
 
 function Helper({ entry: { chat: id, task, name, answer, now } }: { entry: HelperEntry }) {
   const { assistant, state } = useAssistant();
+  const { stone } = useWho();
   const beside = useBeside();
   const open = beside?.kind === "helper" && beside.id === id;
   const opened = now ? state.opened[id] : undefined;
@@ -40,7 +40,7 @@ function Helper({ entry: { chat: id, task, name, answer, now } }: { entry: Helpe
     <button type="button" aria-expanded={open} onClick={() => open ? closeBeside() : showBeside("helper", id)}
       className={cn("flex w-full items-center gap-3 px-3.5 py-2.5 text-left text-sm outline-none transition-colors duration-100 hover:bg-muted/50 focus-visible:bg-muted", open && "bg-muted/60")}>
       <span className="swap size-5 shrink-0 place-items-center">
-        <AssistantMark presence="working" data-off={!now || undefined} className="size-5!" />
+        <AssistantMark stone={stone} presence="working" data-off={!now || undefined} className="size-5!" />
         <CheckIcon data-off={now || !answer || undefined} className="size-4 text-assistant" />
         <CircleSlashIcon data-off={now || answer ? true : undefined} className="size-4 text-muted-foreground" />
       </span>
@@ -79,6 +79,7 @@ export function HelperPanel({ id, from }: { id: string; from?: Chat<UIMessage> }
 
 function Talk({ chat, from }: { chat: Chat<UIMessage>; from: Chat<UIMessage> }) {
   const { assistant, state } = useAssistant();
+  const { name } = useWho();
   const { messages, error, regenerate } = useChat({ chat });
   const { messages: asking } = useChat({ chat: from });
   const [draft, setDraft] = useState("");
@@ -86,7 +87,7 @@ function Talk({ chat, from }: { chat: Chat<UIMessage>; from: Chat<UIMessage> }) 
   const title = helperName(asking, id) ?? "Helper";
   const busy = state.working.includes(id);
   const closed = isClosed(state, id);
-  const entries = entriesOf(messages, { asked: call => call in state.questions, working: busy });
+  const entries = entriesOf(messages, { chat: id, asked: call => call in state.questions, working: busy });
   const tell = (text: string) => { if (!closed && text.trim()) void assistant.tell(id, text.trim()).catch(() => {}); };
   const note = busy ? "Working" : error ? "It couldn't answer" : cutOff(messages) ? "Stopped" : `Its answer is with ${name}`;
   return <SidePanel title={title} note={note} footer={!closed && <div className="grid gap-2.5">

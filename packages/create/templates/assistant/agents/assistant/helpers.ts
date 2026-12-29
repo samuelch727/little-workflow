@@ -28,7 +28,7 @@ export function helperTool(accessOf: (context: HarnessToolExecutionContext) => H
       if (isHelper(context.session.id)) return { error: "You are a helper, and helpers have none of their own. Do this part yourself." };
       const access = accessOf(context);
       if (!access) return { error: "You have no helpers in this conversation. Do this part yourself." };
-      const chat = helperChat(options.toolCallId, helper);
+      const chat = helperChat(context.session.id, options.toolCallId, helper);
       try {
         const message: UIMessage = { id: taskMessage(options.toolCallId), role: "user", parts: [{ type: "text", text: task }] };
         return { helper: chat, ...await ask(littleAgent(access.url, { user: access.token }), chat, name, message, options.abortSignal) };

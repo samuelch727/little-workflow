@@ -31,7 +31,7 @@ before(async () => {
   server = await startAgentServer({
     agentDir: agentFolder, agentName: "assistant", dataDir: assistantFolder, port: 0, token: "a token for tests only", log: () => {},
     loadHarness: async () => await localAssistant({
-      dataDir: assistantFolder, model, askPage: pageAnswer, onAnswer: saveTriggerAnswer, teamNotes: () => "Office",
+      dataDir: assistantFolder, model, askPage: pageAnswer, onAnswer: saveTriggerAnswer, answers: () => ({ notes: "Office" }),
       helpers: person => ({ url: `${site}/api/agent`, token: signAppToken(person) }),
     }) as never,
   });
@@ -169,7 +169,7 @@ test("a helper has no helpers, and nobody else can read what it wrote", async ()
   const { messages } = await (await call("GET", `/api/agent/chats/${helper}`, { cookie: una })).json() as { messages: UIMessage[] };
   assert.deepEqual(messages, []);
 
-  const { config } = await localAssistant({ dataDir: assistantFolder, model: standInModel(), teamNotes: () => undefined, askPage: pageAnswer, onAnswer: () => {}, helpers: () => { throw new Error("A helper asked for one."); } });
+  const { config } = await localAssistant({ dataDir: assistantFolder, model: standInModel(), answers: () => ({}), askPage: pageAnswer, onAnswer: () => {}, helpers: () => { throw new Error("A helper asked for one."); } });
   const execute = (config.tools as ToolSet).ask_helper!.execute!;
   const ask = (session: string) => execute({ name: "Stock", task: "Look." }, { toolCallId: "one", messages: [], session: { id: session }, files: {} } as never) as Promise<{ error: string }>;
   assert.match((await ask("ada.helper-one")).error, /You are a helper/u);
@@ -177,11 +177,11 @@ test("a helper has no helpers, and nobody else can read what it wrote", async ()
 });
 
 test("a helper's conversation is named after the call that started it", () => {
-  const chat = helperChat("call_7f/3a+b=");
+  const chat = helperChat("main", "call_7f/3a+b=");
   assert.equal(chat, "helper-call_7f3ab");
   assert(isHelper(chat) && isHelper(`ada.${chat}`) && !isHelper("ada.topic-helper"));
-  assert.equal(helperChat("call_2", chat), chat, "the assistant can go on with one");
-  assert.equal(helperChat("call_2", "main"), "helper-call_2", "and never writes into the person's own conversations");
+  assert.equal(helperChat("main", "call_2", chat), chat, "the assistant can go on with one");
+  assert.equal(helperChat("main", "call_2", "main"), "helper-call_2", "and never writes into the person's own conversations");
   assert.equal(taskMessage("call_2"), "task-call_2");
 });
 

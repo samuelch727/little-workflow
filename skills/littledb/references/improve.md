@@ -244,6 +244,14 @@ or session. Do not simply pass through a browser-supplied trace id.
 The handler scopes ids to that user and strips browser role/correction claims;
 `feedback.expertRoles` determines whether a verified role is an expert.
 
+When a person does something in the app after a reply, such as undo, edit or
+cancel, call `db.logUserAction("Cancelled the order", { message, metadata: { orderId } })`.
+`message` is the assistant's reply (or give `traceId`). For the whole chat give
+`sessionId` and `userId`. Through the browser route, send `{ messageId, action,
+metadata }`. The reviewer reads it as a fact: it is never a complaint, so don't
+send a thumbs down for it. Pass ids, not text the person deleted. It throws only
+when the call is wrong; LittleDB's failures go to `onError`.
+
 `db.outcomeSink({ tracer })` connects Harness outcomes and chat reactions to
 feedback, retaining the tracer's ids and stable reaction identity. Its failures
 go to `onError`; inspect failed sinks. Comments, selected quotes, context and

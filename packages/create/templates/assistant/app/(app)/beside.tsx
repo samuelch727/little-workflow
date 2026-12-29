@@ -5,6 +5,7 @@ import type { UIMessage } from "ai";
 import { useEffect, useState } from "react";
 import { useAssistant } from "@/components/assistant";
 import { showBeside, useBeside } from "@/components/side-panel";
+import { About } from "./about";
 import { HelperPanel } from "./helpers";
 import { PagePanel } from "./page-panel";
 
@@ -15,6 +16,7 @@ export function Beside({ chat, opened }: { chat: string; opened?: Chat<UIMessage
   switch (open?.kind) {
     case "page": return <PagePanel address={open.id} />;
     case "helper": return <HelperPanel key={open.id} id={open.id} from={opened} />;
+    case "about": return <About />;
     default: return null;
   }
 }

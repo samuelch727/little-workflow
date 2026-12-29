@@ -4,11 +4,13 @@ import { generativeUI } from "@little-ui/little-harness";
 import { z } from "zod";
 import { inApp } from "./app-address.ts";
 import { calendarTool } from "./calendar.ts";
+import { groupGate } from "./group.ts";
 import { isHelper } from "./helper-chat.ts";
 import type { HelperAccess } from "./helpers.ts";
 import { clockOf, helperInstructions, instructions } from "./instructions.ts";
 import { catalog, sources } from "./interfaces.ts";
 import { workflows } from "./made-workflows.ts";
+import { readOnlyInstructions, sharedInstructions, type SharedRole } from "./shared.ts";
 
 /** LittleDB keeps this text, tests changes to it and sends the current version with every turn. */
 export const managed = { bootstrap: { instructions }, schema: z.object({ instructions: z.string() }) };
@@ -19,7 +21,7 @@ type Context = {
    * What the app says about the person, from `userToken` in lib/littledb.ts. A turn that a trigger starts has only
    * what `app/api/agent-params` gives it, and none when LittleDB doesn't know that address.
    */
-  params?: { timeZone?: string; appToken?: string; helpers?: HelperAccess };
+  params?: { timeZone?: string; appToken?: string; helpers?: HelperAccess; shared?: SharedRole; writers?: string };
 };
 
 /**
@@ -77,10 +79,12 @@ export default createHarness<{}, Context>({
   dynamicWorkflows: workflows(),
   turnOptions: ({ sessionId, extraBody }) => {
     const system = [extraBody?.littledb?.content?.instructions ?? managed.bootstrap.instructions];
-    const timeZone = extraBody?.params?.timeZone;
+    const { timeZone, shared, writers } = extraBody?.params ?? {};
     if (timeZone) system.push(clockOf(timeZone));
+    if (shared) system.push(sharedInstructions(shared, writers));
+    else if (writers) system.push(readOnlyInstructions(writers));
     if (isHelper(sessionId)) system.push(helperInstructions);
-    return { system: system.join("\n\n") };
+    return { system: system.join("\n\n"), ...shared?.group && { toolGate: groupGate } };
   },
   ...servers.length > 0 && { mcp: { servers, gateway: { listToolName: false, callToolName: false, aliases: {} } } },
 });

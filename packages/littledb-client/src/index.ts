@@ -55,6 +55,7 @@ export {
   type FeedbackTarget,
   type FeedbackUser,
   type RetractFeedbackOptions,
+  type UserActionOptions,
 } from "./feedback.js";
 export {
   checkOutcome,

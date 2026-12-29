@@ -17,7 +17,7 @@ const { standInModel } = await import("../world/stand-in.ts");
 const teams: Record<string, string> = { ada: "Office", tao: "Office", una: "Workshop" };
 const model = standInModel();
 const harness = await localAssistant({
-  dataDir: assistantFolder, model, teamNotes: person => teams[person], askPage: pageAnswer, onAnswer: saveTriggerAnswer,
+  dataDir: assistantFolder, model, answers: person => ({ notes: teams[person] }), askPage: pageAnswer, onAnswer: saveTriggerAnswer,
 });
 const tools: ToolSet = harness.config.tools;
 let server: AgentServer;

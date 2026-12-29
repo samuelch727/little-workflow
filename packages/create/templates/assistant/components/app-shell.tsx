@@ -1,25 +1,26 @@
 "use client";
 
-import { BookmarkIcon, ChevronsUpDownIcon, EyeIcon, LayoutGridIcon, LogOutIcon, PlusIcon, SettingsIcon, UsersIcon, WorkflowIcon } from "lucide-react";
+import { BookmarkIcon, ChevronsUpDownIcon, EyeIcon, LayoutGridIcon, LockIcon, LogOutIcon, MessagesSquareIcon, PlusIcon, SettingsIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { useEffect, type ReactNode } from "react";
-import { useAssistant } from "@/components/assistant";
+import { usePathname } from "next/navigation";
+import { useEffect, useState, type ReactNode } from "react";
+import { useAssistant, useWho } from "@/components/assistant";
+import { AssistantForm } from "@/components/assistant-form";
 import { AssistantMark, type Presence } from "@/components/assistant-mark";
 import { Brand } from "@/components/brand";
+import { GroupForm } from "@/components/group-form";
+import { useGroups } from "@/components/groups";
 import { PersonAvatar } from "@/components/person";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu,
   SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar,
 } from "@/components/ui/sidebar";
-import { isNew } from "@/lib/assistant";
-import { assistant } from "@/lib/brand";
-import { sinceWords } from "@/lib/dates";
+import { chatsWith, isNew, presenceOf, whoIs, whoseChat } from "@/lib/assistant";
+import { assistantPage, chatPage, groupPage, own } from "@/lib/places";
 import { signOut } from "@/lib/send";
-import { chatTitle, newTopic } from "@/lib/topics";
 
-/** The navigation around every page. The conversation with the assistant is the home page, and everything else is a side room. */
+/** The navigation around every page. The conversations with the assistants are the home, and everything else is a side room. */
 export function AppShell({ open, children }: { open: boolean; children: ReactNode }) {
   // The pages only read the session. This one call from the browser renews it, so a person who comes back often stays signed in.
   useEffect(() => { void fetch("/api/auth/get-session").catch(() => {}); }, []);
@@ -29,72 +30,80 @@ export function AppShell({ open, children }: { open: boolean; children: ReactNod
   </SidebarProvider>;
 }
 
-/** Something the assistant wrote that the person has not read yet. */
+/** Something new that the person has not read yet. */
 function Dot({ label }: { label: string }) {
   return <span className="block size-2 rounded-full bg-signal"><span className="sr-only">{label}</span></span>;
 }
 
-/** The conversations with something new. The one on the screen is never among them. */
-function useNews() {
+/** The person's assistants, their own first. `news` is the page that shows what is new, when it is not on the screen already. */
+function useAssistants() {
   const { state } = useAssistant();
-  const path = usePathname();
-  const here = path === "/" ? state.main.at(-1) : path.replace("/t/", "");
-  return new Set(state.chats.filter(chat => chat.id !== here && isNew(state, chat)).map(({ id }) => id));
+  const [, kind, id = ""] = usePathname().split("/");
+  const here = !kind ? own : kind === "a" ? id : kind === "c" ? whoseChat(id) : undefined;
+  return [own, ...state.assistants.map(({ id }) => id)].map(each => {
+    const who = whoIs(state, each)!;
+    const current = here === each;
+    const onScreen = current && (kind === "c" ? id : state.open[each]?.chat);
+    const chat = chatsWith(state, each).find(chat => chat.id !== onScreen && isNew(state, chat));
+    return { ...who, current, news: chat ? chatPage(chat.id) : who.shared?.fresh && !current ? assistantPage(each) : undefined };
+  });
 }
 
 function AppSidebar() {
   const { me, state } = useAssistant();
-  const { chats, main, watches, working } = state;
   const path = usePathname();
-  const router = useRouter();
-  const news = useNews();
+  const assistants = useAssistants();
+  const { store, state: { groups } } = useGroups();
+  const [making, setMaking] = useState<"assistant" | "group">();
   const { setOpenMobile } = useSidebar();
   const close = () => setOpenMobile(false);
-  const armed = watches.filter(({ status }) => status === "armed").length;
   const pages = [
-    { href: "/watching", label: "Watching", icon: EyeIcon, count: armed },
+    { href: "/watching", label: "Watching", icon: EyeIcon, count: state.watches.filter(({ status }) => status === "armed").length },
     { href: "/workflows", label: "Workflows", icon: WorkflowIcon },
     { href: "/memory", label: "Memory", icon: BookmarkIcon },
     { href: "/pages", label: "Pages", icon: LayoutGridIcon },
     ...me.role === "admin" ? [{ href: "/people", label: "People", icon: UsersIcon }] : [],
   ];
-  const current = chats.find(({ id }) => id === main.at(-1));
-  const presence: Presence = news.has(main.at(-1)!) ? "new" : working.length ? "working" : armed ? "watching" : "idle";
-  const topics = chats.filter(chat => chat !== current).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(({ id }) => id);
-  // A topic with no message yet is not in the list. While it is on the screen, it stands on top.
-  const here = path.startsWith("/t/") ? path.slice(3) : undefined;
-  if (here && state.opened[here] && !chats.some(({ id }) => id === here)) topics.unshift(here);
-  return <Sidebar>
+  return <><Sidebar>
     <SidebarHeader className="h-14 justify-center px-4"><Brand /></SidebarHeader>
     <SidebarContent>
       <SidebarGroup>
+        <SidebarGroupLabel>Assistants</SidebarGroupLabel>
+        <SidebarGroupAction aria-label="New assistant" onClick={() => { close(); setMaking("assistant"); }}><PlusIcon /></SidebarGroupAction>
+        <SidebarGroupContent>
+          <SidebarMenu className="gap-1">
+            {assistants.map(({ id, name, stone, shared, current, news }) => <SidebarMenuItem key={id}>
+              <SidebarMenuButton size="lg" isActive={current} render={<Link href={news ?? assistantPage(id)} onClick={close} />} className="gap-2.5">
+                <AssistantMark stone={stone} presence={presenceOf(state, id)} className="size-8!" />
+                <span className="flex-1 font-medium">{name}</span>
+                {news ? <Dot label="Something new" /> : <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground *:[svg]:size-3!">
+                  {shared ? <><UsersIcon aria-label="People who share it:" />{shared.people.length}</> : <><LockIcon />Only you</>}
+                </span>}
+              </SidebarMenuButton>
+            </SidebarMenuItem>)}
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+      <SidebarGroup>
+        <SidebarGroupLabel>Group chats</SidebarGroupLabel>
+        <SidebarGroupAction aria-label="New group chat" onClick={() => { close(); setMaking("group"); }}><PlusIcon /></SidebarGroupAction>
+        <SidebarGroupContent>
+          {groups.length === 0 ? <p className="px-2 pb-1 text-xs text-muted-foreground">None yet</p> : <SidebarMenu className="gap-1">
+            {groups.map(group => <SidebarMenuItem key={group.id}>
+              <SidebarMenuButton isActive={path === groupPage(group.id)} render={<Link href={groupPage(group.id)} onClick={close} />} className="max-md:h-10">
+                <MessagesSquareIcon /><span className="flex-1 truncate">{group.name}</span>{store.isNew(group) && <Dot label="Something new" />}
+              </SidebarMenuButton>
+            </SidebarMenuItem>)}
+          </SidebarMenu>}
+        </SidebarGroupContent>
+      </SidebarGroup>
+      <SidebarGroup>
         <SidebarMenu className="gap-1">
-          <SidebarMenuItem>
-            <SidebarMenuButton size="lg" isActive={path === "/"} render={<Link href="/" onClick={close} />} className="h-14 gap-3">
-              <AssistantMark presence={presence} className="size-9!" />
-              <span className="flex flex-1 items-baseline justify-between gap-2">
-                <span className="font-medium">{assistant}</span>
-                {current && <time dateTime={current.updatedAt} className="text-xs text-muted-foreground">{sinceWords(current.updatedAt)}</time>}
-              </span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
           {pages.map(({ href, label, icon: Icon, count }) => <SidebarMenuItem key={href}>
             <SidebarMenuButton isActive={path === href || path.startsWith(`${href}/`)} render={<Link href={href} onClick={close} />} className="max-md:h-10"><Icon /><span>{label}</span></SidebarMenuButton>
             {!!count && <SidebarMenuBadge className="max-md:top-2.5!">{count}</SidebarMenuBadge>}
           </SidebarMenuItem>)}
         </SidebarMenu>
-      </SidebarGroup>
-      <SidebarGroup>
-        <SidebarGroupLabel>Topics</SidebarGroupLabel>
-        <SidebarGroupAction aria-label="New topic" onClick={() => { close(); router.push(newTopic()); }}><PlusIcon /></SidebarGroupAction>
-        <SidebarGroupContent>
-          <SidebarMenu>
-            {topics.map(id => <SidebarMenuItem key={id}>
-              <SidebarMenuButton isActive={id === here} render={<Link href={`/t/${id}`} onClick={close} />} className="max-md:h-10"><span>{chatTitle(state, id) ?? "New topic"}</span></SidebarMenuButton>
-              {news.has(id) && <SidebarMenuBadge className="max-md:top-2.5!"><Dot label="New message" /></SidebarMenuBadge>}
-            </SidebarMenuItem>)}
-          </SidebarMenu>
-        </SidebarGroupContent>
       </SidebarGroup>
     </SidebarContent>
     <SidebarFooter>
@@ -113,19 +122,28 @@ function AppSidebar() {
         </DropdownMenu>
       </SidebarMenuItem></SidebarMenu>
     </SidebarFooter>
-  </Sidebar>;
+  </Sidebar>
+    {/* Outside, because what is in the sidebar goes away when it closes on a phone. */}
+    <AssistantForm open={making === "assistant"} onOpenChange={open => setMaking(open ? "assistant" : undefined)} />
+    <GroupForm open={making === "group"} onOpenChange={open => setMaking(open ? "group" : undefined)} />
+  </>;
 }
 
-/** The bar on top of every page. On a phone the menu button carries the mark for something new in another conversation. */
-export function PageHeader({ title, mark, actions }: { title: ReactNode; mark?: Presence; actions?: ReactNode }) {
-  const news = useNews();
+/** The bar on top of every page. On a phone the menu button says that something new is in another conversation. */
+export function PageHeader({ title, note, mark, actions }: { title: ReactNode; note?: ReactNode; mark?: Presence; actions?: ReactNode }) {
+  const { store, state } = useGroups();
+  const news = [useAssistants().some(({ news }) => news), state.groups.some(store.isNew)].includes(true);
+  const { stone } = useWho();
   return <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:px-4">
     <span className="relative -ml-1">
       <SidebarTrigger />
-      {news.size > 0 && <span className="pointer-events-none absolute top-0.5 right-0.5 md:hidden"><Dot label="New message in another conversation" /></span>}
+      {news && <span className="pointer-events-none absolute top-0.5 right-0.5 md:hidden"><Dot label="Something new in another conversation" /></span>}
     </span>
-    {mark && <AssistantMark presence={mark} className="size-7" />}
-    <h1 className="min-w-0 truncate font-medium">{title}</h1>
+    {mark && <AssistantMark stone={stone} presence={mark} className="size-8" />}
+    <div className="min-w-0 leading-tight">
+      <h1 className="truncate font-medium">{title}</h1>
+      {note && <p className="truncate text-xs text-muted-foreground">{note}</p>}
+    </div>
     <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div>
   </header>;
 }

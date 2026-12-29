@@ -1,9 +1,9 @@
-import { chatsOf } from "@/lib/people";
+import { own } from "@/lib/places";
 import { memberPage } from "@/lib/session";
-import { Conversation } from "./conversation";
+import { Current } from "./conversation";
 
-/** The main conversation. It never ends, and it is the same one on every device. */
+/** The person's own assistant, with the conversation they were in last, on any device. */
 export default async function AssistantPage() {
-  const { main } = chatsOf(await memberPage());
-  return <Conversation key={main.at(-1)} id={main.at(-1)!} />;
+  await memberPage();
+  return <Current who={own} />;
 }

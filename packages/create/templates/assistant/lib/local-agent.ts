@@ -3,19 +3,24 @@ import { setTimeout as pause } from "node:timers/promises";
 import { createUIMessageStreamResponse, parseJsonEventStream, readUIMessageStream, uiMessageChunkSchema, type UIMessage, type UIMessageChunk } from "ai";
 import { z } from "zod";
 import { isTask, taskPrompt } from "../agents/assistant/helper-chat.ts";
-import { chatId } from "./chats.ts";
+import { assistantIn } from "../agents/assistant/shared.ts";
+import { assistantOf } from "./assistants.ts";
+import { chatId, talkWith } from "./chats.ts";
 import { read } from "./guard.ts";
 import { connection } from "./littledb.ts";
 import { LiveAnswer } from "./live-answer.ts";
 import { answerTool, listChats, loadChat, nameChat, saveMessage } from "./local.ts";
-import { chatsOf, type Person } from "./people.ts";
+import type { Person } from "./people.ts";
 import { Refused } from "./refused.ts";
+
+/** A person, or a group chat: the app asks for those itself. */
+type User = Person | { id: string };
 
 /**
  * The assistant on this computer, at the addresses LittleDB has for a deployed one. So the page talks to
  * both in one way, with `littleAgent`. It answers only what this app's pages ask for.
  */
-export async function localAgent(request: Request, person: Person, [part, id, action]: string[]): Promise<Response> {
+export async function localAgent(request: Request, person: User, [part, id, action]: string[]): Promise<Response> {
   if (connection()) throw new Refused(404, "The assistant runs in LittleDB.");
   const call = `${request.method} /${part}${id === undefined ? "" : "/id"}${action === undefined ? "" : `/${action}`}`;
   if (part === "triggers") return forward(request, person, id, action);
@@ -46,7 +51,7 @@ export async function localAgent(request: Request, person: Person, [part, id, ac
   throw new Refused(404, "Not found.");
 }
 
-const sessionOf = (person: Person, chat?: string) => {
+const sessionOf = (person: User, chat?: string) => {
   const known = chatId.safeParse(chat);
   if (!known.success) throw new Refused(404, "There is no such conversation.");
   return `${person.id}.${known.data}`;
@@ -60,7 +65,7 @@ async function ask(path: string, init?: RequestInit) {
 }
 
 /** What the assistant watches for this person. The person comes from the session, never from the page. */
-async function forward(request: Request, person: Person, id?: string, action?: string) {
+async function forward(request: Request, person: User, id?: string, action?: string) {
   const path = ["/triggers", ...[id, action].flatMap(part => part === undefined ? [] : encodeURIComponent(part))].join("/");
   const { status, headers, body } = await ask(`${path}?user=${encodeURIComponent(person.id)}`, { method: request.method });
   return new Response(body, { status, headers: { "content-type": headers.get("content-type") ?? "application/json" } });
@@ -76,12 +81,13 @@ type Running = { answer: LiveAnswer; saved: Promise<void>; stopped?: boolean };
 const live = (globalThis as { liveAnswers?: Map<string, Running> }).liveAnswers ??= new Map();
 
 /** One turn: saves what the person wrote, streams the answer to the page and saves that too. */
-async function talk(request: Request, person: Person) {
+async function talk(request: Request, person: User) {
   const { chatId: chat, message } = await read(request, newMessage);
   const session = sessionOf(person, chat);
-  const { main, since } = chatsOf(person);
-  const begun = listChats(person.id).find(({ id }) => id === chat)?.createdAt;
-  if (chat.startsWith("main") ? chat !== main.at(-1) : begun && Date.parse(begun) < since) {
+  const assistant = assistantIn(chat);
+  const since = "team" in person ? talkWith(person, assistant === undefined ? undefined : assistantOf(person, assistant)).since : undefined;
+  const begun = since && listChats(person.id).find(({ id }) => id === chat)?.createdAt;
+  if (begun && Date.parse(begun) < since.getTime()) {
     throw new Refused(409, "Start a new chat because this chat's attached memory could not be verified.");
   }
   // One turn at a time, so the answer before this one is saved in front of it.

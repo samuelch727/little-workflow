@@ -1,5 +1,7 @@
 import { paramsRefreshRoute } from "@little-stack/littledb/agents/server";
+import { assistantIn } from "../../../agents/assistant/shared.ts";
 import { signAppToken } from "../../../lib/app-token.ts";
+import { assistantsOf, knownBy, roleOf, writersInstead } from "../../../lib/assistants.ts";
 import { connection, helperAccess } from "../../../lib/littledb.ts";
 import { activePerson } from "../../../lib/people.ts";
 
@@ -9,9 +11,16 @@ import { activePerson } from "../../../lib/people.ts";
  * The README has the command.
  */
 export async function POST(request: Request) {
-  return paramsRefreshRoute(connection()?.secret ?? [], async ({ user }) => {
-    // Nothing for a person who can't use the app now. Their time zone is known only while a page is open.
+  return paramsRefreshRoute(connection()?.secret ?? [], async ({ user, chatId, reason }) => {
+    // Nothing for a person who can't use the app now, or doesn't have this assistant any more.
     const person = activePerson(user);
-    return person ? { params: { appToken: signAppToken(person.id), helpers: await helperAccess(person) }, expiresInSeconds: 300 } : null;
+    if (!person) return null;
+    const id = assistantIn(chatId);
+    const assistant = assistantsOf(person).find(each => each.id === id);
+    if (id !== undefined && !assistant) return null;
+    // A turn that a trigger starts can't open shared notes, so what a shared assistant knows goes along.
+    const knows = assistant && reason === "turn-start" ? await knownBy(person, assistant) : undefined;
+    // Their time zone is known only while a page is open.
+    return { params: { appToken: signAppToken(person.id), helpers: await helperAccess(person, { assistant }), shared: assistant && roleOf(assistant, knows), writers: writersInstead(person, assistant) }, expiresInSeconds: 300 };
   })(request);
 }

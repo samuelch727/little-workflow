@@ -21,7 +21,7 @@ import { isHelper } from "@/agents/assistant/helper-chat";
 import { assistant as name } from "@/lib/brand";
 import { momentWords } from "@/lib/dates";
 import { useWork } from "@/lib/send";
-import { askInMain } from "@/lib/topics";
+import { askOwn } from "@/lib/places";
 import { cn } from "@/lib/utils";
 import { isWorkflowChat, sharingIn, tookWords, workflowTitle } from "@/lib/workflows";
 import { Share, share } from "../share";
@@ -64,7 +64,7 @@ function Open({ workflow, onChanged }: { workflow: AgentWorkflowDetails; onChang
   const run = runs.find(run => run.id === picked) ?? runs.find(({ status }) => status === "completed" || status === "running") ?? runs[0];
   const steps = run?.planned ?? workflow.steps ?? [];
   const step = beside?.kind === "step" ? steps.find(({ id }) => id === beside.id) : undefined;
-  const say = (words: string) => ({ nativeButton: false, render: <Link href={askInMain(words)} /> });
+  const say = (words: string) => ({ nativeButton: false, render: <Link href={askOwn(words)} /> });
   return <div className="flex min-h-0 flex-1">
     <div className="flex min-w-0 flex-1 flex-col">
       <PageHeader title={title(id)} actions={<>

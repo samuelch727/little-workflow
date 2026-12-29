@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useOptimistic, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { useAssistant } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { Markdown } from "@/components/markdown";
 import {
@@ -12,52 +13,58 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FieldError } from "@/components/ui/field";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useWriters, Writers } from "@/components/writers";
 import { assistant } from "@/lib/brand";
 import { dayWords, inSentence } from "@/lib/dates";
+import type { SharedAssistant } from "@/lib/assistants";
 import type { Part, Remembered } from "@/lib/memory";
+import type { TeamMemory, Writer } from "@/lib/memory-writers";
 import type { Note } from "@/lib/notes";
 import type { TeamNotes } from "@/lib/people";
+import { askOwn, assistantPage } from "@/lib/places";
 import { send, useWork } from "@/lib/send";
-import { askInMain } from "@/lib/topics";
 
 const words = new Intl.ListFormat("en");
 
 /** What the assistant remembers. An admin also gets a tab that says which team reads which notes. */
 export function Memory({ memory }: { memory: Remembered | null }) {
   if (!memory) return <><PageHeader title="Memory" /><NotOn /></>;
-  const { yours, team, company, teams } = memory;
-  const page = [yours, team, company].some(({ notes }) => notes.length > 0) ? <Notes {...memory} /> : <Nothing />;
+  const { yours, team, company, assistants, teams } = memory;
+  const page = [yours, team, company, ...assistants].some(({ notes }) => notes.length > 0) || team.writers ? <Memories {...memory} /> : <Nothing />;
   if (!teams) return <><PageHeader title="Memory" />{page}</>;
-  return <Tabs defaultValue="notes" className="min-h-0 flex-1 gap-0">
-    <PageHeader title="Memory" actions={<TabsList><TabsTrigger value="notes" className="px-3">Notes</TabsTrigger><TabsTrigger value="teams" className="px-3">Teams</TabsTrigger></TabsList>} />
-    <TabsContent value="notes" keepMounted tabIndex={-1} className="flex min-h-0 flex-col text-base data-hidden:hidden">{page}</TabsContent>
+  return <Tabs defaultValue="memory" className="min-h-0 flex-1 gap-0">
+    <PageHeader title="Memory" actions={<TabsList><TabsTrigger value="memory" className="px-3">Memory</TabsTrigger><TabsTrigger value="teams" className="px-3">Teams</TabsTrigger></TabsList>} />
+    <TabsContent value="memory" keepMounted tabIndex={-1} className="flex min-h-0 flex-col text-base data-hidden:hidden">{page}</TabsContent>
     <TabsContent value="teams" tabIndex={-1} className="min-h-0 overflow-y-auto"><Teams teams={teams} /></TabsContent>
   </Tabs>;
 }
 
-function Notes({ yours, team, company, shown, choices, teams }: Remembered) {
+function Memories({ yours, team, company, assistants, readers: named, shown, choices, teams }: Remembered) {
   const router = useRouter();
   const [turning, turn] = useTransition();
   const [picked, pick] = useOptimistic(shown);
-  const readers = teams?.filter(({ notes }) => notes === shown).map(({ team }) => team) ?? [];
+  const readers = [...teams?.filter(({ notes }) => notes === shown).map(({ team }) => team) ?? [], ...named];
   return <div className="min-h-0 flex-1 overflow-y-auto">
     <div className="mx-auto grid w-full max-w-3xl gap-10 px-4 py-6">
       <Section icon={<LockIcon />} title="Yours" detail="Not shown to anyone else" empty={`Tell ${assistant} what to remember about you.`} part={yours} forget="Forget for good" />
-      <Section key={shown} busy={turning} icon={<UsersIcon />} title={teams ? "Team" : shown} empty={`${shown} has no notes yet.`} part={team} forget="Forget for everyone" detail={choices.length > 1
+      <Section key={shown} busy={turning} icon={<UsersIcon />} title="Team" empty="Nothing here yet." part={team} rule={<TeamWriters key={shown} team={shown} {...team} />} forget="Forget for everyone" detail={choices.length > 1
         ? <>
-            {!turning && readers.length > 1 && <span className="truncate">Read by {words.format(readers)}</span>}
+            {!turning && readers.length > 1 && <span className="truncate">Shared by {words.format(readers)}</span>}
             <Select value={picked} onValueChange={to => turn(() => { pick(to!); router.replace(`/memory?${new URLSearchParams({ team: to! })}`, { scroll: false }); })}>
               <SelectTrigger size="sm" aria-label="Team"><SelectValue /></SelectTrigger>
               <SelectContent>{choices.map(team => <SelectItem key={team} value={team}>{team}</SelectItem>)}</SelectContent>
             </Select>
           </>
-        : "Shared with your team"} />
-      <Section icon={<Building2Icon />} title="Company" empty="The company has no notes yet." part={company} forget="Forget for everyone"
+        : `Shared with ${words.format([shown, ...named])}`} />
+      {assistants.map(part => { const { id, name, stone, people } = part.assistant; return <Section key={id} rule={part.assistant.writers && <OnlyThey writers={part.assistant.writers} />} icon={<AssistantMark stone={stone} className="-mx-1 size-6" />} title={name} part={part} forget="Forget for everyone"
+        detail={people.length > 1 ? `Shared by ${people.length}` : "Only you so far"} empty={`Tell ${name} what everyone there should know.`} />; })}
+      <Section icon={<Building2Icon />} title="Company" empty="Nothing here yet." part={company} forget="Forget for everyone"
         detail={company.notes.some(({ fixed }) => fixed) ? "From the project's files" : !company.forget && "Only admins change these"} />
     </div>
   </div>;
@@ -65,18 +72,24 @@ function Notes({ yours, team, company, shown, choices, teams }: Remembered) {
 
 const few = 4;
 
-type SectionProps = { icon: ReactNode; title: string; detail: ReactNode; empty: string; part: Part; forget: string; busy?: boolean };
+type Kept = Part & { assistant?: SharedAssistant };
+type SectionProps = {
+  icon: ReactNode; title: string; detail: ReactNode; empty: string; part: Kept; forget: string; busy?: boolean;
+  /** Who can update it, where people can pick that. */
+  rule?: ReactNode;
+};
 
-/** One part of the notes. While `busy`, its rows are about to make way for others. */
-function Section({ icon, title, detail, empty, part, forget, busy = false }: SectionProps) {
+/** One part of the memory. While `busy`, its rows are about to make way for others. */
+function Section({ icon, title, detail, empty, part, forget, busy = false, rule }: SectionProps) {
   const { notes } = part;
   const [all, setAll] = useState(false);
   const id = useId();
   return <section aria-labelledby={id} aria-busy={busy} className="group/part grid gap-1">
-    <div className="flex min-h-8 items-center gap-2 [&>svg]:size-4 [&>svg]:text-muted-foreground">
+    <div className="flex min-h-8 items-center gap-2 [&>svg:not([data-stone])]:size-4 [&>svg:not([data-stone])]:text-muted-foreground">
       {icon}<h2 id={id} className="font-medium">{title}</h2>
       {detail && <div className="ml-auto flex min-w-0 items-center gap-2 text-sm text-muted-foreground">{detail}</div>}
     </div>
+    {rule && <div className="flex min-h-8 items-center justify-between gap-2 pb-1 text-sm text-muted-foreground">{rule}</div>}
     {notes.length === 0
       ? <p className="border-t py-4 text-sm text-muted-foreground transition-opacity group-aria-busy/part:opacity-50">{empty}</p>
       : <ul tabIndex={-1} className="divide-y border-t transition-opacity outline-none group-aria-busy/part:opacity-50">
@@ -86,13 +99,44 @@ function Section({ icon, title, detail, empty, part, forget, busy = false }: Sec
   </section>;
 }
 
-function Row({ note, part, forget }: { note: Note; part: Part; forget: string }) {
+function OnlyThey({ writers }: { writers: Writer[] }) {
+  return <p>{useWriters(writers)} can update it.</p>;
+}
+
+/** Who can update what a team remembers. Whoever can update it can also change this. */
+function TeamWriters({ team, readers, writers, may }: TeamMemory & { team: string }) {
+  const { me } = useAssistant();
+  const router = useRouter();
+  const { busy, error, run } = useWork();
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const first = readers.find(({ id }) => id === me.id);
+  return <>
+    <p>{useWriters(writers, `Everyone in ${team}`)} can update it.</p>
+    {may && <Button size="sm" variant="outline" onClick={() => { setPicked(writers?.map(({ id }) => id) ?? null); setOpen(true); }}>Change</Button>}
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader><DialogTitle>Who can update the memory of {team}</DialogTitle></DialogHeader>
+        <div className="grid gap-2"><Writers readers={readers} first={first} writers={picked} onChange={setPicked} /></div>
+        <FieldError>{error}</FieldError>
+        <DialogFooter><Button disabled={busy || picked?.length === 0 && !first} onClick={() => void run(async () => {
+          await send("PATCH", "/api/memory", { team, writers: picked });
+          setOpen(false);
+          router.refresh();
+        })}>Save</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>;
+}
+
+function Row({ note, part, forget }: { note: Note; part: Kept; forget: string }) {
   const router = useRouter();
   const { busy, error, run } = useWork();
   const [forgetting, setForgetting] = useState(false);
   const [gone, setGone] = useState(false);
   const { id, line, text, changedAt, by, corrected, why, fixed } = note;
   const more = text !== line && text;
+  const { assistant: keeper } = part;
   const yours = part.forget && !fixed;
   const summary = <span className="grid min-w-0 flex-1 gap-1">
     <span className="font-medium">{line}</span>
@@ -113,7 +157,7 @@ function Row({ note, part, forget }: { note: Note; part: Part; forget: string })
         {why && <p className="text-sm text-muted-foreground">{why}</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {yours && <div className="flex flex-wrap gap-2">
-          <Button variant="outline" nativeButton={false} render={<Link href={askInMain(`Change the note "${line}": `)} />}>Ask {assistant} to change it</Button>
+          <Button variant="outline" nativeButton={false} render={<Link href={assistantPage(keeper?.id, `Change what you remember here: "${line}". `)} />}>Ask {keeper?.name ?? assistant} to change it</Button>
           {forgetting
             ? <><Button variant="destructive" disabled={busy} onClick={event => {
                 event.currentTarget.closest("ul")?.focus();
@@ -134,7 +178,7 @@ function Day({ at, inside }: { at: string; inside: boolean }) {
   return <time dateTime={at}>{!here ? "\u00a0" : inside ? inSentence(dayWords(at)) : dayWords(at)}</time>;
 }
 
-/** Everyone reads their own notes and the company's. The team's notes are the part an admin can point somewhere else. */
+/** Everyone has their own memory and the company's. The team's is the part an admin can point somewhere else. */
 function Teams({ teams }: { teams: TeamNotes[] }) {
   const router = useRouter();
   const { busy, error, run } = useWork();
@@ -142,12 +186,11 @@ function Teams({ teams }: { teams: TeamNotes[] }) {
   // Stays when the dialog closes, so its words are there until it has faded out.
   const [change, setChange] = useState<{ team: TeamNotes; to: string }>();
   const sets = [...new Set(teams.flatMap(({ team, notes }) => [team, notes]))].sort();
-  const labels = Object.fromEntries(sets.map(name => [name, `${name} notes`]));
   const count = change?.team.people.length ?? 0;
   return <div className="mx-auto grid w-full max-w-3xl gap-4 px-4 py-6">
-    <p className="text-muted-foreground">Everyone reads their own notes and the company's. Each team also reads:</p>
+    <p className="text-muted-foreground">Everyone has their own memory and the company's. Each team also shares one:</p>
     <Table>
-      <TableHeader className="max-sm:sr-only"><TableRow><TableHead className="pl-0">Team</TableHead><TableHead>People</TableHead><TableHead className="w-44">Reads</TableHead></TableRow></TableHeader>
+      <TableHeader className="max-sm:sr-only"><TableRow><TableHead className="pl-0">Team</TableHead><TableHead>People</TableHead><TableHead className="w-44">Memory</TableHead></TableRow></TableHeader>
       <TableBody>
         {teams.map(each => {
           const names = each.people.map(name => name.split(" ")[0]!);
@@ -156,9 +199,9 @@ function Teams({ teams }: { teams: TeamNotes[] }) {
             <TableCell className="py-3 pl-0"><span className="font-medium">{each.team}</span><span className="block text-muted-foreground sm:hidden">{who}</span></TableCell>
             <TableCell className="text-muted-foreground max-sm:hidden">{who}</TableCell>
             <TableCell className="w-44 pr-0">
-              <Select value={each.notes} onValueChange={to => { setChange({ team: each, to: to! }); setOpen(true); }} items={labels}>
-                <SelectTrigger className="w-full" aria-label={`${each.team} reads`}><SelectValue /></SelectTrigger>
-                <SelectContent>{sets.map(name => <SelectItem key={name} value={name}>{labels[name]}</SelectItem>)}</SelectContent>
+              <Select value={each.notes} onValueChange={to => { setChange({ team: each, to: to! }); setOpen(true); }}>
+                <SelectTrigger className="w-full" aria-label={`Memory of ${each.team}`}><SelectValue /></SelectTrigger>
+                <SelectContent>{sets.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent>
               </Select>
             </TableCell>
           </TableRow>;
@@ -169,7 +212,7 @@ function Teams({ teams }: { teams: TeamNotes[] }) {
       <AlertDialogContent>
         {change && <>
           <AlertDialogHeader>
-            <AlertDialogTitle>{change.team.team} will read the {labels[change.to]}</AlertDialogTitle>
+            <AlertDialogTitle>{change.team.team} will share the memory of {change.to}</AlertDialogTitle>
             <AlertDialogDescription>{count === 0 ? `Nobody in ${change.team.team} has a conversation yet.`
               : `${count === 1 ? "1 person starts" : `${count} people start`} a new conversation with ${assistant}. The one they have now stays, to read.`}</AlertDialogDescription>
           </AlertDialogHeader>
@@ -197,7 +240,7 @@ function Nothing() {
     </EmptyHeader>
     <EmptyContent>
       {["Remember that I like short answers.", "Remember for my team that we ship on Tuesdays."].map(text =>
-        <Button key={text} variant="outline" nativeButton={false} className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" render={<Link href={askInMain(text)} />}><BookmarkIcon className="text-muted-foreground" />{text}</Button>)}
+        <Button key={text} variant="outline" nativeButton={false} className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" render={<Link href={askOwn(text)} />}><BookmarkIcon className="text-muted-foreground" />{text}</Button>)}
     </EmptyContent>
   </Empty>;
 }
@@ -208,7 +251,7 @@ function NotOn() {
     <EmptyHeader>
       <EmptyMedia><AssistantMark className="size-20 text-muted-foreground/40" /></EmptyMedia>
       <EmptyTitle className="text-2xl">Memory is not shown yet</EmptyTitle>
-      <EmptyDescription className="text-base">{assistant} remembers, but this app cannot open its notes. Turn on Memory for the app's key in LittleDB. The README has the steps.</EmptyDescription>
+      <EmptyDescription className="text-base">{assistant} remembers, but this app cannot open its memory. Turn on Memory for the app's key in LittleDB. The README has the steps.</EmptyDescription>
     </EmptyHeader>
   </Empty>;
 }

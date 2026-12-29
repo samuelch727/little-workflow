@@ -48,7 +48,7 @@ export const REDACTION_FIELDS = {
     rating: { value: "structure", scale: "structure" }, comment: "content", survey: "structure",
     answers: [{ question: "structure", value: "structure", scale: "structure", choice: "structure", text: "content" }],
     selection: { quote: "content", prefix: "content", suffix: "content", start: "structure", end: "structure", path: "structure", ref: "structure" },
-    tags: "structure", expected: "content", role: "structure", metadata: "content",
+    tags: "structure", expected: "content", role: "structure", action: "structure", metadata: "content",
   },
   outcome: {
     sessionId: "structure", traceId: "structure", id: "structure", revision: "structure", name: "structure",

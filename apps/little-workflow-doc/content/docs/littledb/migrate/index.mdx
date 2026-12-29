@@ -10,7 +10,7 @@ existing account and its usage allowance.
 
 ## Start in the project root
 
-Follow [Set up an agent migration](/docs/littledb/cli#set-up-an-agent-migration)
+Follow [Set up an agent migration](/docs/littledb/cli/migrate#set-up-an-agent-migration)
 in a working copy of the project. The `littledb migrate` command reads
 local manifests for framework hints and installs the bundled
 `littledb-migrate` skill for the coding agents it finds. Claude Code uses
@@ -18,7 +18,7 @@ local manifests for framework hints and installs the bundled
 installs both copies. Setup stops there.
 
 Open that folder in Claude Code and enter `/littledb-migrate`, or in Codex
-and enter `$littledb-migrate`. The [CLI reference](/docs/littledb/cli#set-up-an-agent-migration)
+and enter `$littledb-migrate`. The [CLI reference](/docs/littledb/cli/migrate#set-up-an-agent-migration)
 also covers the optional `--run` launcher, its flags and permissions.
 
 ## Choose a route
@@ -64,7 +64,7 @@ you go.
 
 ## Know what the checks prove
 
-The [parity check](/docs/littledb/cli#check-a-migration) reads the case
+The [parity check](/docs/littledb/cli/migrate#check-a-migration) reads the case
 file at the project root. It checks the format and counts the cases.
 Only a replay shows how the new agent answers. Here's one recorded case
 from the support example.
@@ -80,22 +80,20 @@ agent folder, instructions and connectors without loading project code.
 Only approve `--run-project` if you trust the code with your file and network
 access. It enables build, typecheck and smoke checks. For a move or wrap,
 target the agent folder for the build and the project root for the TypeScript
-config and smoke script. See [Check a migration](/docs/littledb/cli#check-a-migration)
+config and smoke script. See [Check a migration](/docs/littledb/cli/migrate#check-a-migration)
 for prerequisites and flags. You handle `login` and `tracing-key` separately.
 
 For each replay case, use a fresh data directory and reset shared tool
 state. Pass the whole conversation on follow-ups. Count tool calls over
 the same turns as the baseline.
 
-> From `0.2.0-alpha.23`,
-> the skill explains how to reset replay state and which turns to include
-> when comparing tool calls. The `0.2.0-alpha.22` guide leaves these
-> choices to you.
+The skill explains how to reset replay state and which turns to include when it
+compares tool calls.
 
 ## Preview what you would share
 
 The side-by-side review stays in `report.md`. Use
-[`littledb migrate report`](/docs/littledb/cli#preview-a-migration-report)
+[`littledb migrate report`](/docs/littledb/cli/migrate#preview-a-migration-report)
 in the project root to preview a separate JSON summary locally.
 
 Review the stage, check results, recorded usage and gaps in the guide.

@@ -1,38 +1,38 @@
 ---
-title: Alpha Overview
-description: The Little Harness alpha developer API and local runtime.
+title: All guides
+description: Every Little Harness guide, by what you want to do.
 ---
 
-These docs cover the Little Harness alpha line — `0.2.0-alpha.3` in this release as `@little-stack/harness`. The URL path keeps the historical `v0.1.0-alpha` segment so old links stay stable; it is not the package version. Little Harness is a local-first agent runtime where the developer provides a host, model, system prompt, tools, skills, and optional Persistent Dirs. It requires Node.js 22+ and AI SDK 7 (`ai` is a peer dependency).
+New here? Read [Little Harness](/docs/harness) first. This page lists the guides.
 
-## What This Version Proves
+## Start
 
-- Auto-created sessions with isolated workspaces.
-- Message file staging for raw AI SDK chat input.
-- Tools that can return large artifact-backed outputs instead of flooding model context.
-- Skills exposed read-only and disclosed progressively.
-- Opt-in harness memory for model-authored durable lessons.
-- Local Host with `.little-harness` session folders, traces, and artifacts.
-- Persistent Dirs with `harnessDir` plus developer-owned source logic.
-- After-turn commits for Persistent Dirs.
-- No parallel turns inside one session; same-session calls queue by default.
-- Persistence errors surfaced to the host app and trace, not injected into normal agent context.
-- A local runtime path powered by just-bash, run in a subprocess sandbox by default for any turn that can execute code or reach the network.
-- Opt-in execution tiers that escalate commands just-bash cannot run to an environment you provide.
-- Little Workflow workflows exposed as typed tools, with per-session fan-out budgets.
-- Chat SDK and web-rich connectors, with inbound file attachments and reactions captured as run outcomes.
-- Outcome capture (`outcome.reported`) and success rates per prompt from the CLI.
+- [Getting started](/docs/harness/v0.1.0-alpha/getting-started): create an agent and chat with it in your terminal.
+- [Embedding in your app](/docs/harness/v0.1.0-alpha/quickstart): call an agent from your own code.
+- [Core ideas](/docs/harness/v0.1.0-alpha/foundations): sessions, files, tools and traces.
 
-## Start Here
+## Give the agent abilities
 
-- [Getting Started](/docs/harness/v0.1.0-alpha/getting-started) — scaffold an agent workspace and chat with it from the CLI in minutes.
-- [Embedding in Your App](/docs/harness/v0.1.0-alpha/quickstart) — the API in depth: tools, skills, streaming, persistence, and embedding in your own app.
-- [Foundations](/docs/harness/v0.1.0-alpha/foundations) — sessions, files, tools, persistence, and traces.
-- [Build Agents](/docs/harness/v0.1.0-alpha/build-agents/basic-agent) — primitives for defining harness-backed agents.
-- [Memory](/docs/harness/v0.1.0-alpha/build-agents/memory) — opt-in model-authored memory backed by Persistent Dirs.
-- [Generating And Streaming](/docs/harness/v0.1.0-alpha/build-agents/generating-and-streaming) — detailed examples for routes, jobs, callbacks, files, and structured outputs.
-- [Cookbook](/docs/harness/v0.1.0-alpha/cookbook/document-research-agent) — example recipes for common agent use cases.
-- [Runtime Overview](/docs/harness/v0.1.0-alpha/runtime) — Local Host, just-bash, execution environments and tiers, commits, and isolation.
-- [Outcome Capture](/docs/harness/v0.1.0-alpha/build-agents/outcomes) — record whether runs worked and read success rates.
-- [User Feedback](/docs/harness/v0.1.0-alpha/build-agents/user-feedback) — preview: send your users' thumbs, ratings and surveys to LittleDB.
-- [API Reference](/docs/harness/v0.1.0-alpha/reference/api-reference) — alpha package API shapes.
+- [A basic agent](/docs/harness/v0.1.0-alpha/build-agents/basic-agent)
+- [Tools](/docs/harness/v0.1.0-alpha/build-agents/tools)
+- [Skills](/docs/harness/v0.1.0-alpha/build-agents/skills)
+- [Memory](/docs/harness/v0.1.0-alpha/build-agents/memory)
+- [Asking a person](/docs/harness/v0.1.0-alpha/build-agents/asking-a-person)
+- [Workflows](/docs/harness/v0.1.0-alpha/build-agents/workflows)
+
+## Connect it
+
+- [Generating and streaming](/docs/harness/v0.1.0-alpha/build-agents/generating-and-streaming): routes, jobs, files and structured output.
+- [Chat connectors](/docs/harness/v0.1.0-alpha/build-agents/chat-connectors): Slack, WhatsApp and others.
+- [User feedback](/docs/harness/v0.1.0-alpha/build-agents/user-feedback) and [outcomes](/docs/harness/v0.1.0-alpha/build-agents/outcomes): learn whether an answer helped.
+
+## Decide where it runs
+
+- [Runtime overview](/docs/harness/v0.1.0-alpha/runtime): hosts, the shell and isolation.
+- [Execution tiers](/docs/harness/v0.1.0-alpha/runtime/execution-tiers): send heavy commands to a real machine.
+
+## Look something up
+
+- [API reference](/docs/harness/v0.1.0-alpha/reference/api-reference)
+- [Cookbook](/docs/harness/v0.1.0-alpha/cookbook/document-research-agent): complete examples.
+- [Roadmap](/docs/harness/v0.1.0-alpha/roadmap)

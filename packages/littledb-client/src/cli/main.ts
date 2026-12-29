@@ -129,42 +129,53 @@ const testParamsUsage = "settings set <agent> --test-params <json>\n  settings s
 const testUserUsage = `test-user <agent> [--branch <b>] [--keys <json>] [--roles <a,b>] [--name <name>] [--params <json>]`;
 const chatUsage = "chat <agent|url> [--branch <b>] [--file <path> ...] [--params <json> (named agent only)]";
 
-const help = () => `littledb: sign in, deploy agents and send runs to LittleDB
+const help = () => `littledb: the command line for LittleDB
+
+Start here
+  login                  Sign in with your browser and choose a project
+  migrate                Give your coding agent the steps to connect this project
+  doctor                 Check that this project is connected
+  deploy [folder]        Put your agent folder on LittleDB
+  agents                 List your agents
+  chat <agent>           Talk to an agent
+  <command> --help       Show one command
+
+Sign-in, organization and projects
   --version
   login [--url <LittleDB>] [--project <slug>] [--key <management-key>]
   logout | whoami
-  ${apiUsage}
-  ${approvalUsage.join("\n  ")}
   ${administrationUsage.join("\n  ")}
+
+Connect a project
+  ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}
   ${gatewayKeysUsage.join("\n  ")}
   ${listenUsage.join("\n  ")}
-  ${memoryUsage.join("\n  ")}
-  ${organizationMemoryUsage.join("\n  ")}
-  ${skillUsage.join("\n  ")}
+  ${sitesUsage.join("\n  ")}
+
+Agents
   deploy [folder] [--all --branch <b>] [--dry-run] [--no-source] [--rotate-tracing-key] [--restricted] [--exact] [--checks]
-  ${checksUsage}
-  ${checkDataUsage}
+  build [folder] [--out <file>]
   pull <agent> [dir] [--force]
   pull <workflow> [dir] --workflow [--types] [--force]
-  ${workflowsUsage.join("\n  ")}
-  ${shapesUsage}
-  ${shapeCheckUsage}
-  build [folder] [--out <file>]
-  ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}
   agents | status <agent> | versions <agent> | history <agent>
-  ${agentSettingsUsage.join("\n  ")}
-  ${codeEditingUsage}
-  ${inspectionUsages.join("\n  ")}
   promote <agent> <branch|vN> | rollback <agent> | production <agent> <branch>
   branch delete <agent> <branch> | url <agent> [--branch <b>]
+  ${chatUsage}
+  ${testUserUsage}
+  ${agentSettingsUsage.join("\n  ")}
+  ${codeEditingUsage}
   ${agentNetworkUsage}
   secrets set|list|rm (values from stdin) | users | origins | models
-  ${modelLimitsUsage}
-  ${modelLimitUsage}
-  ${modelUpkeepUsage.join("\n  ")}
-  ${contextUsage}
-  ${contextSetUsage}
-  ${outcomesUsage.join("\n  ")}
+  schedules <agent> | schedules run|pause|resume <agent> <id>
+  triggers [--failing] [--cursor <cursor>] [--json]   List what starts runs in the project
+  triggers <agent> [--scope <scope>] [--status <status>] [--owner <owner>] [--cursor <cursor>] [--json]
+  triggers show|run|pause|resume|approve|decline|remove|logs <agent> <id> --owner <owner> [--scope <scope>] [--json]
+  triggers show <agent> <id> --owner <owner> --source | triggers run <agent> <id> --owner <owner> --fire
+  triggers approval <agent> auto|ask [--scope <scope>] [--json]
+  credits | limits <agent> | retention <agent> | webhooks <agent>
+  email <agent> | user-secret <agent>
+
+Agent and project settings
   settings show <agent> [--branch <b>]  (JSON: connection and agent settings)
   settings set <agent> --memory-keys <json> [--branch <b>]
   ${agentAttachmentUsage}  (production only)
@@ -174,27 +185,66 @@ const help = () => `littledb: sign in, deploy agents and send runs to LittleDB
   ${testParamsUsage}
   ${agentAccessUsage}  (production only)
   ${reviewerScheduleUsage}
-  ${policyUsage.join("\n  ")}
-  ${gatesUsage.join("\n  ")}
-  ${budgetsUsage.join("\n  ")}
-  ${alertsUsage.join("\n  ")}
-  ${sitesUsage.join("\n  ")}
-  ${reviewUsage.join("\n  ")}
-  ${improvementUsage.join("\n  ")}
+  ${contextUsage}
+  ${contextSetUsage}
+
+Workflows
+  ${workflowsUsage.join("\n  ")}
+  ${shapesUsage}
+  ${shapeCheckUsage}
+
+Traces and datasets
+  ${inspectionUsages.join("\n  ")}
   ${traceCompareUsage}
   ${traceRerunUsage.join("\n  ")}
-  ${testUserUsage}
-  ${chatUsage}
+
+Outcomes, checks and improvement
+  ${outcomesUsage.join("\n  ")}
+  ${checksUsage}
+  ${checkDataUsage}
+  ${policyUsage.join("\n  ")}
+  ${gatesUsage.join("\n  ")}
+  ${reviewUsage.join("\n  ")}
+  ${improvementUsage.join("\n  ")}
+
+Models and spending
+  ${modelLimitsUsage}
+  ${modelLimitUsage}
+  ${modelUpkeepUsage.join("\n  ")}
+  ${budgetsUsage.join("\n  ")}
+
+Memory and skills
+  ${memoryUsage.join("\n  ")}
+  ${organizationMemoryUsage.join("\n  ")}
+  ${skillUsage.join("\n  ")}
+
+Your inbox, views, alerts and Ask LittleDB
   ${personalUsage.join("\n  ")}
-  schedules <agent> | schedules run|pause|resume <agent> <id>
-  triggers [--failing] [--cursor <cursor>] [--json]   List what starts runs in the project
-  triggers <agent> [--scope <scope>] [--status <status>] [--owner <owner>] [--cursor <cursor>] [--json]
-  triggers show|run|pause|resume|approve|decline|remove|logs <agent> <id> --owner <owner> [--scope <scope>] [--json]
-  triggers show <agent> <id> --owner <owner> --source | triggers run <agent> <id> --owner <owner> --fire
-  triggers approval <agent> auto|ask [--scope <scope>] [--json]
-  credits | limits <agent> | retention <agent> | webhooks <agent>
-  email <agent> | user-secret <agent>
+  ${alertsUsage.join("\n  ")}
+
+Requests that a person approves in the browser
+  ${approvalUsage.join("\n  ")}
+
+Any other route
+  ${apiUsage}
+
 Use the scoped package name in full: ${commandHint("<command>")}.`;
+
+/** The lines of the full help that belong to one command, with the indented lines that continue them. */
+function commandHelp(command: string | undefined): string {
+  if (command === undefined || command === "help") return help();
+  const lines: string[] = [];
+  let belongs = false;
+  for (const line of help().split("\n\n").slice(2).join("\n").split("\n")) {
+    if (/^ {4}/.test(line)) {
+      if (belongs) lines.push(line);
+      continue;
+    }
+    belongs = line.startsWith("  ") && line.split(" | ").some(part => part.trim().split(" ", 1)[0] === command);
+    if (belongs) lines.push(line);
+  }
+  return lines.length === 0 ? help() : `Usage: littledb <command>\n${lines.join("\n")}\nRun littledb help for every command.`;
+}
 
 type Flags = Record<string, string>;
 
@@ -997,7 +1047,7 @@ async function runMain(
     if (command === "models" && (args[0] === "upkeep" || args[0] === "events")) {
       return out(modelUpkeepHelp(args));
     }
-    return out(help());
+    return out(commandHelp(command));
   }
   const clearTestParams = flags["clear-test-params"] !== undefined;
   const testParamsInput = flags["test-params"];

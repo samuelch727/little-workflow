@@ -1,11 +1,7 @@
 ---
 title: Evals
-description: Evals score what your agent says. Create an AI judge, a code check or a rules eval, choose watch-only or gate, set how many live runs it scores, find its scores on a run, and add controls. LittleDB account required.
+description: Evals score what your agent says. Create an AI judge, a code check or a rules eval, choose watch-only or gate, set how many live runs it scores, find its scores on a run, and add controls.
 ---
-
-<Callout title="LittleDB account required" type="warn">
-  LittleDB needs an account; the server is not open source. Little Harness and Little Workflow work without it.
-</Callout>
 
 **Evals measure; guardrails forbid.** An eval is an AI judge, a code check or a rules eval that scores runs (pass or fail, or on a scale). A low score is recorded. It never stops a run, and it decides nothing unless you make the eval a gate. Once it is a gate, the improvement loop uses its scores to compare a new version with the live one before the change goes live, and the release watch can roll a version back when those scores drop after it goes live.
 
@@ -145,12 +141,12 @@ Without `tool`, the check reads the reply as JSON. When the data lacks a field t
 }
 ```
 
-**Your server can ask for the same check before it saves something.** Send the data to `POST /v1/evaluators/<id>/check` as `{"data": {...}}` with a project API key that has the `read` scope. The answer has a `verdict` (`pass`, `fail` or `unsure`) and lists each broken rule with the fields that broke it. Nothing is stored. Treat only `pass` as a pass. From a terminal, use [`littledb checks data`](/docs/littledb/cli#check-a-json-file).
+**Your server can ask for the same check before it saves something.** Send the data to `POST /v1/evaluators/<id>/check` as `{"data": {...}}` with a project API key that has the `read` scope. The answer has a `verdict` (`pass`, `fail` or `unsure`) and lists each broken rule with the fields that broke it. Nothing is stored. Treat only `pass` as a pass. From a terminal, use [`littledb checks data`](/docs/littledb/cli/improve#check-a-json-file).
 
 ### From files
 
 Put one evaluator create body in each `evals/<slug>.json` and omit `subject`.
-Use [`littledb checks apply`](/docs/littledb/cli#checks-from-files) to create
+Use [`littledb checks apply`](/docs/littledb/cli/improve#checks-from-files) to create
 the missing evals. Existing names are compared project-wide. File-based gate
 evals follow the same trust and controls as evals created in the app.
 

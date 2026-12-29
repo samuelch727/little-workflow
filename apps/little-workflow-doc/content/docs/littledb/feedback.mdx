@@ -1,38 +1,171 @@
 ---
 title: User feedback
-description: Send what your users say about an agent's replies (thumbs, ratings, comments, surveys) to LittleDB, where reviews, trials and rollback weigh it next to the judges. LittleDB account required.
+description: Let people rate your agent's replies. LittleDB uses thumbs, ratings and comments to find what to fix and to check that a fix helped.
 ---
 
-<Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
-</Callout>
+You build the buttons. LittleDB stores each answer on the exact reply it is about, and
+[a review](/docs/littledb/reviews) reads them to find what to fix.
 
-An LLM judge grades what it can see in a trace. Your users notice what it
-cannot: the refund amount was right but the reply never said when the money
-arrives, the page compiled but it is not what they asked for. **User feedback**
-sends what they said to LittleDB, next to the judges' scores, so the review loop
-hears it too.
+This page adds a thumbs down to a chat in three steps, then lists what else you can
+send. The words "trace" and "session" are explained in
+[Messages, chats and IDs](/docs/littledb/messages-and-ids).
 
-You build the feedback UI you want, whether that is a thumbs up and down on each
-message, a rating or a survey at the end of a conversation. The client gives you three ways to
-pass the answers on:
+## 1. Know which reply it is
 
-1. **Reactions and outcomes, automatically**: give `db.outcomeSink()` to a
-   Harness chat connector or to `reportHarnessOutcome`.
-2. **From your backend**: `db.feedback()`.
-3. **From the browser**: mount `db.feedbackHandler()` on your backend, so the
-   browser never holds the API key.
+A thumb needs the reply's **trace ID**. Where the page finds it depends on who runs
+your agent:
 
-Each answer is stored as a **score with source `user`** on the trace of the turn
-it is about.
+| Your agent | The trace ID on the page |
+| --- | --- |
+| A managed agent, run by LittleDB | `message.metadata.littledb.traceId`, on every reply |
+| Your app, with the AI SDK | `message.metadata.traceId`, after [your chat route adds it](/docs/littledb/connect-existing-agent#3-call-it-from-your-chat-route) |
+| Your app, with Little Harness | `message.id`, after [your chat route sets it](/docs/littledb/own-backend#3-add-the-chat-route) |
 
-## Reactions and outcomes
+## 2. Add a route on your server
 
-Harness [chat connectors](/docs/harness/v0.1.0-alpha/build-agents/chat-connectors#reactions)
-record 👍 and 👎 on the agent's replies as
-[outcomes](/docs/harness/v0.1.0-alpha/build-agents/outcomes). The outcome sink
-turns each one into user feedback, and the same sink works for outcomes your
-code reports:
+The browser must not hold your LittleDB key, so the thumb goes through your server.
+`db.feedbackHandler()` is that route:
+
+```ts title="app/api/feedback/route.ts"
+import { hashUserId, littleDBFromEnv } from "@little-stack/littledb";
+import { currentSession } from "@/lib/auth"; // Your site's session check.
+
+const db = littleDBFromEnv(); // Or import the client you already have.
+
+const handler = db.feedbackHandler({
+  authorize: async (request) => {
+    const session = await currentSession(request);
+    return session ? { userId: hashUserId(session.user.id) } : null; // null answers 401
+  },
+});
+
+export { handler as POST, handler as DELETE };
+```
+
+`authorize` says who is rating, from your own sign-in. The handler ignores a user ID
+that the browser sends.
+
+The key needs only the `feedback` scope, which can send and withdraw feedback and
+nothing else. A key made **For an app** works too.
+
+## 3. Send the thumb from the page
+
+```ts
+await fetch("/api/feedback", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    traceId,
+    id: traceId, // One answer for each person and reply.
+    thumbs: "down",
+    comment: "It did not say when the refund arrives.",
+  }),
+});
+```
+
+- **To change an answer**, send it again with the same `id`. The new one replaces the
+  old one.
+- **To take it back**, call `DELETE /api/feedback?id=<the same id>`.
+
+One person can't change another person's answer: the handler ties each `id` to the
+person from `authorize`.
+
+Open the trace in LittleDB. The thumb and the comment are on it, as scores with the
+source `user`. A thumb can arrive before its trace does.
+
+## Check that the reply is theirs
+
+Trace IDs are hard to guess, but a page could still send one it saw elsewhere. If you
+save chats in a database, look the reply up there. Add `resolveTrace` and let the page
+send its own `messageId` in place of `traceId`:
+
+```ts
+const handler = db.feedbackHandler({
+  authorize,
+  resolveTrace: async ({ messageId }, { userId }) => {
+    const reply = await findReply({ messageId, userId }); // Your own database.
+    return reply ? { traceId: reply.traceId } : null; // null answers 404
+  },
+});
+```
+
+`messageId` is your own ID for the message. LittleDB doesn't know it, so without
+`resolveTrace` the handler refuses it with 400.
+
+## Send feedback from your server
+
+`db.feedback()` takes the same fields, for example from a job or an email link:
+
+```ts
+import { feedbackId } from "@little-stack/littledb";
+
+await db.feedback({
+  traceId,
+  userId, // hashUserId(your own user ID)
+  id: feedbackId(userId, traceId), // The same ID replaces the earlier answer.
+  thumbs: "down",
+  comment: "Didn't say when I'd get my money",
+});
+
+await db.retractFeedback(feedbackId(userId, traceId)); // Takes it back.
+```
+
+It is sent at once and returns `{ traceId, scores }`. It throws `LittleDBError` when
+LittleDB refuses it and `TypeError` when a field is wrong, so don't let it break your
+own page. With a [`dir`](/docs/littledb/harness#a-folder-for-outages) on the client,
+feedback with a `traceId` waits on disk while LittleDB is away, and the answer says
+`waiting: true`. Taking feedback back, or rating a whole chat, never waits: it throws.
+
+## Rate a whole chat
+
+A survey at the end is about the chat, not one reply. Send `sessionId`, your
+[chat's ID](/docs/littledb/messages-and-ids#who-makes-the-chat-id), in place of
+`traceId`:
+
+```ts
+await db.feedback({
+  sessionId,
+  userId,
+  id: feedbackId(userId, `survey:${sessionId}`),
+  survey: "csat-v1",
+  answers: [
+    { question: "resolved", value: true },
+    { question: "ease", value: 4, scale: 5 },
+    { question: "reason", choice: "too slow" },
+    { question: "anything_else", text: "..." },
+  ],
+});
+```
+
+LittleDB puts it on the latest reply of a chat with that session ID. Two people can
+have a chat with the same ID, so use a session ID that includes the person, such as
+`user_42:chat_7`, or send the `traceId` of the last reply.
+
+To report what a chat led to, such as an order or a solved request, use
+[session outcomes](/docs/littledb/session-outcomes).
+
+## What you can send
+
+Each call needs a `traceId` or a `sessionId`, and at least one of the first four:
+
+| Field | Value |
+| --- | --- |
+| `thumbs` | `"up"` or `"down"` |
+| `rating` | `{ value, scale }`: 1 to `scale`. `scale` is 2 to 10, and 5 by default. |
+| `comment` | Up to 4,000 characters |
+| `answers` | Up to 20 survey answers. `survey` names the group. |
+| `expected` | What the reply should have said, up to 4,000 characters |
+| `tags` | Up to 10 of your own reason codes, 1 to 50 characters each |
+| `selection` | The part of the reply it is about. See [below](#feedback-on-part-of-a-reply). |
+| `name` | Another name for the thumbs or rating score |
+| `metadata` | A few extra fields to keep with the score |
+
+## Reactions in Slack, WhatsApp and other chat apps
+
+If your Little Harness agent answers in a chat app, people already react with 👍 and
+👎. Pass the outcome sink to your
+[chat connector](/docs/harness/v0.1.0-alpha/build-agents/chat-connectors#reactions),
+and each reaction becomes feedback:
 
 ```ts
 const tracer = db.harnessTracer({ harness: "support-desk" });
@@ -42,264 +175,165 @@ export default chatSdkConnector({
   // ...
   reactions: { sinks: [feedback] },
 });
+```
 
+The same sink takes [outcomes](/docs/harness/v0.1.0-alpha/build-agents/outcomes) that
+your code reports:
+
+```ts
 await reportHarnessOutcome({ session, status: "failure", detail: "Wrong refund amount.", sinks: [feedback] });
 ```
 
 | Outcome field | Becomes |
 | --- | --- |
-| `status: "success"` / `"failure"` | A thumbs up / down |
-| `status: "partial"` | A rating of 3 out of 5 (stored as 0.5) |
-| `score` between 0 and 1 | A rating on the same 1..5 scale instead; the exact score stays in `metadata.outcome.score` |
+| `status: "success"` or `"failure"` | A thumbs up or down |
+| `status: "partial"` | A rating of 3 out of 5 |
+| `score` between 0 and 1 | A rating from 1 to 5. The exact score stays in `metadata.outcome.score`. |
 | `detail` | The comment |
-| `reporter` | The user id (reactions use `anon_<16 hex>`) |
-| `reportKey` | The stable id, so a changed reaction replaces the earlier one |
-| `retracted: true` | Withdraws it, unless the same person has since reacted the other way |
-| `turnId` | The trace the tracer wrote for that turn; with no turn (a reaction), the session's latest trace |
+| `reporter` | The user ID. Reactions use `anon_` and 16 characters. |
+| `reportKey` | The ID, so a changed reaction replaces the earlier one |
+| `retracted: true` | Takes it back, unless the same person has since reacted the other way |
+| `turnId` | The reply it is about. Without one, the chat's latest reply. |
 
-Every outcome goes under one score name, `thumbs` (`feedbackName` changes it).
-Pass the `tracer` that traced the sessions so the sink uses its trace ids. The
-sink never throws into the run: a failure goes to `onError` and the harness
-counts it as a failed sink.
-
-## From your backend
-
-```ts
-import { feedbackId } from "@little-stack/littledb";
-
-await db.feedback({
-  traceId, // the turn the message came from
-  userId: hashedUserId, // pseudonymous
-  id: feedbackId(hashedUserId, messageId), // send again with the same id to change the answer
-  thumbs: "down",
-  comment: "Didn't say when I'd get my money",
-});
-
-// An end-of-conversation survey: the session's latest turn.
-await db.feedback({
-  sessionId,
-  userId: hashedUserId,
-  id: feedbackId(hashedUserId, `survey:${sessionId}`),
-  survey: "csat-v1",
-  answers: [
-    { question: "resolved", value: true },
-    { question: "ease", value: 4, scale: 5 },
-    { question: "reason", choice: "too slow" },
-    { question: "anything_else", text: "..." },
-  ],
-});
-
-await db.retractFeedback(feedbackId(hashedUserId, messageId));
-```
-
-Feedback needs a `traceId` or a `sessionId`, and at least one of `thumbs`,
-`rating` (`{ value, scale }`, 1 to `scale`, scale 2..10, default 5), `comment`
-(at most 4000 characters) or `answers` (at most 20). `name` renames the thumbs
-or rating score. A trace does not have to be sent yet: a click can arrive before
-it. `db.feedback()` is sent at once, not queued; it returns `{ traceId, scores }`
-and throws `LittleDBError`, or `TypeError` for feedback it can tell is invalid.
-With a [`dir`](/docs/littledb/harness#a-folder-for-outages), feedback for a
-`traceId` waits on disk while LittleDB is away, and the answer says `waiting: true`
-(`202` from the handler below).
-
-The trace of a turn: right after the turn, `tracer.traceIdFor(sessionId)`; from
-the turn id every harness event carries, `tracer.traceIdForTurn(sessionId,
-turnId)`. Keep it with the message you show and send it back with the feedback.
-
-## From the browser
-
-```ts
-// app/api/feedback/route.ts.
-const handler = db.feedbackHandler({
-  authorize: async (request) => {
-    const user = await currentUser(request);
-    return user === undefined ? null : { userId: hash(user.id) }; // null answers 401
-  },
-  // Optional: map the browser's message id to its turn, after checking it is theirs.
-  resolveTrace: async ({ messageId, sessionId }, { userId }) =>
-    messageId !== undefined ? await traceOfMessage(messageId, userId) : sessionId === undefined ? null : { sessionId },
-});
-
-export { handler as POST, handler as DELETE };
-```
-
-In the page, a thumbs down on a chat's latest reply is one request:
-
-```ts
-await fetch("/api/feedback", {
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify({ sessionId: chatId, thumbs: "down", comment: "It did not say when the refund arrives." }),
-});
-```
-
-The browser sends no user ID and no key. `authorize` takes the person from your
-own sign-in, and the handler holds the key on your server.
-[Chat on your own backend](/docs/littledb/own-backend#6-take-feedback-from-the-page)
-has this route next to the chat route it belongs to.
-
-The browser posts the same fields as `db.feedback()`, plus `messageId`, as JSON
-to that route, and sends `DELETE ?id=<id>` to take an answer back. The handler is
-a plain Fetch handler (`Request` in, `Response` out). It stores the `userId` that
-`authorize` returns and ignores one in the body; sends an `id` (default:
-`messageId`) as `feedbackId(userId, id)`, so one user cannot replace or withdraw
-another's answers; refuses bodies over 16 KiB (`maxBodyBytes`) and requests
-without a JSON content type; answers 400 for invalid feedback and 404 when
-`resolveTrace` returns nothing; and answers LittleDB's own errors with a short
-message, never its error body or anything about the key.
+Every outcome uses the score name `thumbs`. `feedbackName` changes it. Pass the same
+`tracer` that traced the chats. A failure in the sink goes to `onError` and never
+breaks the run.
 
 ## Feedback on part of a reply
 
-Import the browser helper separately; it has no Node dependencies. Keep the same `selection`
-when changing or withdrawing an answer:
+A person can select a sentence and say what is wrong with it. The browser helper turns
+the selection into data:
 
 ```ts
 import { selectionIn } from "@little-stack/littledb/selection";
 
-const selection = selectionIn(replyElement);
-if (selection !== null) {
-  const response = await fetch("/api/feedback", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ messageId, selection, thumbs: "down", tags: ["factual"] }),
-  });
-  const result = await response.json(); // result.selection?.anchor
-}
-```
-
-To withdraw it later, reuse the saved `selection`:
-
-```ts
+const selection = selectionIn(replyElement); // null when nothing in it is selected
 if (selection !== null) {
   await fetch("/api/feedback", {
-    method: "DELETE",
+    method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ messageId, selection }),
+    body: JSON.stringify({ traceId, id: traceId, selection, thumbs: "down", tags: ["factual"] }),
   });
 }
 ```
 
-The helper reads text nodes in document order, skips `data-feedback-ignore` subtrees, and trims
-padding while adjusting its UTF-16 `start`/`end` indexes. Collapsed, blank and outside ranges,
-and quotes over 2,000 UTF-16 units after trimming, return `null`. Pass a `Range` as the second
-argument to use a saved selection.
-`textSelection(text, start, end)` works without a DOM; invalid indexes, blank passages and
-quotes over 2,000 UTF-16 units throw `RangeError`.
+Each selected passage has its own answer. To change or withdraw one, send the same
+`id` and the same `selection`, with `POST` or as the JSON body of `DELETE`.
 
-From your server, send the same first-class fields:
+<Accordions>
+<Accordion title="Details of the helper">
+
+- It reads text in document order, skips elements marked `data-feedback-ignore`, and
+  trims spaces at both ends.
+- It returns `null` for an empty selection, one outside the element, or a quote over
+  2,000 characters (UTF-16 units).
+- Pass a `Range` as the second argument to use a selection you saved.
+- `textSelection(text, start, end)` works without a page. It throws `RangeError` for a
+  wrong index, blank text or a quote that is too long.
+
+</Accordion>
+<Accordion title="Fields of a selection">
+
+A selection needs a `quote`, a JSON-pointer `path`, or your own `ref`. The text around
+a quote (`prefix`, `suffix`) and the offsets are optional. The passage's ID comes from
+`quote`, `start`, `path` and `ref`. A selection alone is not feedback: add a thumb, a
+rating, a comment or answers.
+
+From your server, pass `selection` to `db.feedback()` and as the third argument of
+`feedbackId(userId, id, selection)`.
+
+</Accordion>
+<Accordion title="Did LittleDB find the passage?">
+
+The answer's `selection.anchor.status` says how the quote matched the reply:
+
+| Status | Meaning |
+| --- | --- |
+| `exact` | The same words |
+| `loose` | The same words after small differences, such as spaces |
+| `position` | Matched by its offset |
+| `pending` | The reply isn't finished yet |
+| `not_found` | The finished reply doesn't have it |
+
+A quote that isn't found is kept as the person's own words. A selection with only a
+`path` or `ref` has no anchor. In tests, `testLittleDB()` gives only `exact` and
+`not_found`.
+
+</Accordion>
+</Accordions>
+
+## When the person is an expert
+
+A pharmacist's correction can weigh more than a customer's. Your server says which role
+a person has:
 
 ```ts
-import { feedbackId } from "@little-stack/littledb";
-
-await db.feedback({
-  traceId, userId: hashedUserId,
-  id: feedbackId(hashedUserId, messageId, selection),
-  selection, thumbs: "down", tags: ["factual"], expected: "The corrected passage.",
-  role: signedInUser.role, // from your server's session
-});
+authorize: async (request) => {
+  const session = await currentSession(request);
+  return session ? { userId: hashUserId(session.user.id), role: session.user.role } : null;
+},
 ```
 
-Each highlight has a stable id based on `quote`, `start`, `path` and `ref`; an omitted selection
-keeps the existing whole-reply id. `selection` needs a `quote`, JSON-pointer `path`, or app-defined
-`ref`; quote context (`prefix`/`suffix`) and offsets are optional. A selection alone is not a
-feedback signal: include thumbs, a rating, a comment or survey answers too. Tags are up to 10
-reason codes of 1–50 characters, trimmed and deduplicated; `expected` is up to 4,000 characters.
-
-**Role comes from your server.** Return `{ userId, role }` from `authorize()`; the handler ignores
-body `role` and always strips browser `metadata.role` and `metadata.correction`, even if the
-server returns no role. Other metadata is kept. The project's `feedback.expertRoles` decides
-which roles are experts; other users' `expected` remains feedback, not an automatic test item.
-
-The result's `selection.anchor.status` is `exact` for a literal match, `loose` for a normalized
-match, `position` for an offset match, `pending` while the target is incomplete, or terminal
-`not_found` when a finished target has no match. Pending/unmatched quotes remain the user's
-words, never verified agent output. Path/ref-only selections have no anchor. The local fakes
-simulate only `exact` and `not_found`, not the engine's pending lifecycle or normalized matching.
-
-The handler forwards `selection.anchor`, `stale` and `revision`: a stale POST is `200`, an applied
-one `201`, and a conflicting revision `409`. Send `revision` on DELETE too, in its JSON body or
-with `?id=...&revision=...`, to keep retries ordered. The browser sends its original message/id
-and selection; the handler scopes them to the authorized user.
-
-Selected quotes, context and expected text are stored content, like comments; treat them as
-untrusted user data and avoid putting personal information in them.
+The project's `feedback.expertRoles` setting lists the roles that count as experts. An
+expert's `expected` answer can become a test case. Anyone else's stays feedback. The
+handler ignores a role that the browser sends.
 
 ## Privacy
 
-- **User ids are pseudonymous.** LittleDB stores `userId` with each score. Send
-  a hash of your user id, never an email address or a name.
-- **Comments are stored as text.** LittleDB shows them to its reviewer as
-  quoted, untrusted data, never as instructions.
-- **Least privilege.** The backend that forwards feedback needs an API key with
-  the `feedback` scope, which can send and withdraw feedback and nothing else.
-  An `ingest` key works too.
-
-## Practice traffic
-
-Use `@little-stack/littledb/practice` to play fixed scenarios against a mock
-model in your own process. The runner checks the result, sends a thumb and
-optionally reports an outcome for each session. Keep the script and its answers
-under the project's `practice/` folder, outside the agent source you bundle.
-
-```json
-{"id":"refund-timing","user":"practice-ana","turns":["When will my refund arrive?"],"expect":[{"path":"reply","contains":"business days"}],"comment":"I still don't know when the refund will arrive.","outcome":"resolved"}
-```
-
-In `practice/run.ts`, use `readScenarios(new URL("./scenarios.jsonl", import.meta.url))`
-and pass the result to `runPractice({ db, scenarios, send, runId })`. To play an
-in-process agent, use `harnessSender({ harness, tracer: db.harnessTracer({ harness: "support" }) })`
-with your mock-backed harness. For a workflow, supply your own
-`send(scenario, { sessionId })`, start the workflow with that session ID, and
-return the same `sessionId` with `output` and, if available, the last `traceId`.
-Checks support `equals`, `contains`, `notContains` and regular-expression
-`matches` at `reply`, `output.<field>` or `facts.<field>`. `silent: true` skips
-the thumb. An offline client plays and checks the same scenarios and reports
-that it sent nothing.
-
-Use `managedAgentSender({ url, authorizedTestUrl, userSecret })` only from
-your backend, with a signed-user connection in a dedicated test project
-authorized for practice. Supply that connection URL as `authorizedTestUrl`
-and use a LittleDB client for the same project. Use synthetic users, data,
-and tools. Optional scenario `params` go into the signed user token.
-Filter managed traces by signed users beginning with `u:practice-`. The
-`practice: true` context shows in the captured request when the agent's trace
-privacy settings permit it. An in-process harness tracer adds `practice: true`
-to trace metadata.
-
-Add `.littledb-practice/` to the project's `.gitignore`. Reuse the same
-`runId` with the same scenarios and destination to skip finished scenarios.
-If a crash interrupts a scenario, it may replay turns and create additional
-traces in the same session. LittleDB keeps the first thumb and outcome for a
-run and scenario. The summary lists feedback conflicts by scenario ID.
-Use a fresh run ID for a new run and a separate `stateDir` for another
-destination. If the service gives a retry time on HTTP 429, the runner waits
-that long. Otherwise it stops and names the scenario. A failed check is a
-normal result. In the script, exit with an error only if the runner throws
-because a scenario could not play, report, or save its completion.
+- **Hash the user ID** with `hashUserId`. Never send an email address or a name.
+- **Comments, quotes and expected answers are stored as text.** LittleDB's reviewer
+  reads them as quotes from a user, never as instructions. Ask people not to write
+  personal details in them.
 
 ## What LittleDB does with it
 
-- **Scores.** A thumbs is 1 or 0. A rating is stored on 0..1 as
-  (value − 1) / (scale − 1), with the original in `metadata.raw` and
-  `metadata.scale`. A survey answer is a score named after its question. Below
-  0.5 is negative.
-- **Reviews.** A review reads a summary per signal for the live version and up
-  to 10 recent complaints with their comments, and can search traces by
-  feedback. After `policy.feedback.reviewAfterNegatives` negative answers since
-  the last review (default 10), LittleDB starts a review on its own when a model
-  is configured.
-- **Trials, release watch and rollback.** Feedback exists only on live traffic,
-  so offline experiments skip it. `policy.feedback.gate` is `"harm"` by default:
-  a change fails only when users are clearly less happy, with at least
-  `minResponses` answers per side (default 20), and too little feedback never
-  holds a change up. `"require"` waits until users are shown to be no less
-  happy, and fails if the trial ends first. `"off"` turns the gate off. A
-  clearly better user signal counts toward the improvement gate, and the
-  release watch rolls a version back when one is clearly worse.
+- **It scores the reply.** A thumb is 1 or 0. A rating becomes a number from 0 to 1.
+  Below 0.5 counts as negative.
+- **It starts a review.** After 10 negative answers since the last review, LittleDB
+  reads them and looks for the cause. `policy.feedback.reviewAfterNegatives` changes
+  the number.
+- **It guards a new version.** While a change is tried on live chats, unhappier users
+  stop it. `policy.feedback.gate` sets how strict that is:
 
-Read it back with `db.request()` and a `read` key: `GET /feedback/summary`,
-`GET /feedback`, `GET /feedback/themes`, and `GET /evaluators/:id/agreement`
-(how often a judge agrees with your users).
+| `policy.feedback.gate` | A change fails when |
+| --- | --- |
+| `"harm"` (default) | Users are clearly less happy, with at least 20 answers on each side (`minResponses`) |
+| `"require"` | It isn't shown that users are at least as happy |
+| `"off"` | Never because of feedback |
 
-See also [LittleDB with Little Harness](/docs/littledb/harness) and
-[LittleDB](/docs/littledb).
+After release, LittleDB goes back to the old version when users like the new one
+clearly less.
+
+Experiments run without users, so feedback plays no part in them.
+
+To read feedback back, use `db.request()` and a key with `read`: `GET /feedback`,
+`GET /feedback/summary`, `GET /feedback/themes`, and `GET /evaluators/:id/agreement`
+for how often a judge agrees with your users.
+
+## Reference: the handler's answers
+
+The handler is a plain function from `Request` to `Response`, so it works in any
+framework that uses them.
+
+| Status | Meaning |
+| --- | --- |
+| 201 | Saved. A client without `LITTLEDB_URL` answers this too, and saves nothing. |
+| 202 | LittleDB is away. Feedback with a `traceId` waits in the client's `dir`. |
+| 200 | Withdrawn, or an older `revision` that changed nothing (`stale: true`) |
+| 400 | A field is wrong, or `messageId` was sent without `resolveTrace` |
+| 401 | `authorize` returned nothing |
+| 404 | `resolveTrace` returned nothing, or there is no such reply |
+| 409 | The same `revision` was already used for another answer |
+| 413 | The body is over 16 KiB (`maxBodyBytes`) |
+| 415 | The body isn't JSON |
+| 429 | Too much feedback at once. Try again shortly. |
+| 502 | LittleDB could not save it |
+
+If retries can arrive in the wrong order, send a `revision`, a whole number that only
+grows. LittleDB keeps the highest one. Send it with `DELETE` too, in the body or as
+`?id=...&revision=...`.
+
+## Practice traffic
+
+To try the whole loop without real users, play made-up chats that send thumbs. See
+[Practice traffic](/docs/littledb/practice).

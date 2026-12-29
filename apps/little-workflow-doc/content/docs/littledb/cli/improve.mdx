@@ -1,0 +1,217 @@
+---
+title: Test and improve
+description: Add evals and datasets from files, review proposals, choose the live version and record outcomes.
+---
+
+Use these commands to check a change, decide on it, and put it live. Sign in first with [`littledb login`](/docs/littledb/cli#sign-in).
+
+## Checks from files
+
+Keep checks next to their agent or workflow. The CLI reads `evals/<slug>.json` as
+the evaluator create body without `subject`, `cases/<dataset>.jsonl` as one
+object per line, and `guardrails/<slug>.md` as a rule in plain words. A case needs
+`id` and `input` and can include `expected`, `split` (`dev` or `holdout`) and
+`metadata`. The default split is `dev`. The CLI stores the file's ID in
+`metadata["littledb.caseId"]`. Both that key and `littledb.params` are reserved.
+API-created cases from files do not support `params`.
+
+```bash
+npx @little-stack/littledb@alpha checks apply agents/support --dry-run
+npx @little-stack/littledb@alpha checks apply agents/support --project support --json
+npx @little-stack/littledb@alpha deploy agents/support --branch dev --checks
+```
+
+Use `LITTLEDB_API_KEY` with project `read` and `write` for apply. The project key
+selects its project. A saved `littledb login` can run a dry run. The default scope
+is `harness:<folder name>` for agents and `workflow:<folder name>` for workflows.
+Pass `--subject` for a different registered subject.
+
+The command validates every file before making requests. It reports one result
+per file. Missing evals, datasets and cases are created. Matching checks report
+`same`. Changed checks and names used by another subject report `differs` and
+remain untouched. A dry run reports what it would create. If a case write stops
+partway through, rerun apply to compare the saved cases and add the missing ones.
+
+Expected answers are imported unverified. With a saved terminal sign-in for
+the same project, the CLI shows how many approval requests it will submit, then
+uses the [browser approval flow](/docs/littledb/cli/approvals#request-browser-approval). Without a matching
+saved sign-in, it prints the commands for requesting attestation later.
+
+Pass `--guardrails` to compare and compile rules. Compiling can use reviewer
+model credit. Drafts are printed for you to review and save in **Guardrails**
+in the app.
+
+`deploy --checks` applies checks after each successful upload. Deploy leaves
+`evals/`, `cases/`, `guardrails/` and `practice/` out of the bundle and retained
+source, including when you deploy without `--checks`.
+
+### Check a JSON file
+
+`checks data` applies an eval's [data rules](/docs/littledb/evals#data-rules) to a
+JSON file and prints each broken rule with the fields that broke it. Name the eval
+or pass its ID.
+
+```bash
+npx @little-stack/littledb@alpha checks data "Guide entry is complete" entry.json --project field-guide
+```
+
+It exits with code 1 unless every rule holds, so a script can stop there. Pass
+`--json` for the whole answer. It uses `LITTLEDB_API_KEY` with project `read`, or
+your saved `littledb login`, and stores nothing.
+
+## Inspect the queue and reviewer
+
+Use a saved `littledb login`. The server checks the approving person's current role. Project commands accept `--project <slug>` and print JSON. Use a subject reference such as `harness:desk` or `workflow:orders`.
+
+```bash
+npx @little-stack/littledb@alpha queue --subject harness:desk
+npx @little-stack/littledb@alpha queue --proposal "$PROPOSAL_ID"
+npx @little-stack/littledb@alpha proposals comments "$PROPOSAL_ID"
+npx @little-stack/littledb@alpha reviews coverage
+npx @little-stack/littledb@alpha reviews traces --subject harness:desk --status error --since-hours 24 --limit 20
+npx @little-stack/littledb@alpha org memory requests --json
+```
+
+The subject queue shows the running trial, bundles, waiting and combining fixes, rebases and conflicts. The proposal view returns only its bundle, parent bundle and combining state. Comments come from the same proposal page.
+
+Trace search excludes held-out examples and test users. Continue a page with `--offset` set to `nextOffset`. Filter by `--version-id`, `--score-name` with `--min-score` or `--max-score`, `--feedback negative|positive|any` or `--environment production|trial|experiment|any`. Search defaults to production traces.
+
+`org memory requests` follows all pages in the saved organization. Admins see all waiting requests. Other members see their own. Omit `--json` to see summaries only. Decide requests in the browser.
+
+## Draft a rule or flag a trace
+
+Both commands need project write permission. A draft can incur reviewer model charges and leaves the saved guardrails unchanged. Omit `--subject` for a project-wide draft. Use `@file` or `-` in place of the text to read a file or stdin.
+
+```bash
+npx @little-stack/littledb@alpha guardrails draft "Keep the greeting." --subject harness:desk
+npx @little-stack/littledb@alpha traces flag "$TRACE_ID" --span "$SPAN_ID" --comment "Check the color." --expected "green" --selection '{"quote":"blue","path":"text"}'
+```
+
+A flag needs a span ID and comment. The optional selection takes a quote, optional prefix and suffix and an optional path of `text`, `reasoning` or `result`. Selecting reasoning also requires read access.
+
+## Lock what LittleDB must not change
+
+A lock keeps a part of an agent as it is. LittleDB's reviewer can still read it, but no automatic change can touch it. You and your code pushes still can.
+
+```bash
+npx @little-stack/littledb@alpha guardrails lock agent/prompt.md --subject harness:desk
+npx @little-stack/littledb@alpha guardrails lock agent/skills/ --subject harness:desk
+npx @little-stack/littledb@alpha guardrails lock agent/settings.json#contextPolicy --subject harness:desk
+npx @little-stack/littledb@alpha guardrails list --subject harness:desk
+```
+
+Name a file, a folder by its trailing slash or one setting after `#`. A path that doesn't exist yet is allowed. Then nothing automatic can create it. Omit `--subject` to lock it for every agent of the project. Locking needs project write permission.
+
+`guardrails unlock` loosens a rule, so a signed-in owner approves it in the browser. It takes the exact path that was locked. If the rule holds other parts too, they stay locked.
+
+## See what reviews keep and suggest
+
+A review can keep scripts and notes for the next review of the same agent. Read and correct them, or switch them off:
+
+```bash
+npx @little-stack/littledb@alpha lab list desk
+npx @little-stack/littledb@alpha lab show desk notes/tried.md
+npx @little-stack/littledb@alpha lab set desk notes/tried.md @tried.md
+npx @little-stack/littledb@alpha lab remove desk notes/tried.md
+npx @little-stack/littledb@alpha lab off desk
+```
+
+The agent never reads these files. While they are off, reviews start without them and save nothing.
+
+A review also suggests runs with a wrong answer as test cases, each with the answer it should have had. Nothing is tested against one until you give the right answer:
+
+```bash
+npx @little-stack/littledb@alpha cases list desk
+npx @little-stack/littledb@alpha cases add desk "$TRACE_ID" "Your second parcel comes on Sunday."
+npx @little-stack/littledb@alpha cases dismiss desk "$TRACE_ID"
+```
+
+`cases add` puts the case in the newest dataset of the agent. Choose another one with `--dataset <id>`. If a code check already failed the run, LittleDB adds the case by itself, because the check judges every new answer.
+
+These commands need a terminal sign-in with project write permission. The two `list` commands and `lab show` need read permission.
+
+## Answer what a review asks
+
+When a fix depends on a [business rule](/docs/littledb/reviews#your-business-rules) that nobody wrote down, a review asks you. Each question belongs to an issue:
+
+```bash
+npx @little-stack/littledb@alpha questions list
+npx @little-stack/littledb@alpha questions answer 12 "Yes. Damaged items are always refunded in full."
+npx @little-stack/littledb@alpha questions dismiss 12
+```
+
+`questions answer` adds a dated line to the agent's business rules, and prints it. Add `--every-agent` when the rule holds for all agents of the project. Give a longer answer as `@file` or `-` for standard input. `questions dismiss` says that there is no such rule, and the agent stays as it is. An issue has one question, so an answer or a dismissal is final. To change a rule later, edit the business rules.
+
+`questions list` shows the open ones. See the others with `--status answered` or `--status dismissed`. It needs read permission. To answer or dismiss one, you need to be an admin of the project.
+
+## Inspect an installation or change agent content
+
+`littledb installations show harness:desk` returns the installed configuration, hash and installation ID, or a null installation. With settings write permission, `littledb installations revoke harness:desk <installation-id>` revokes only that installation. Registration and capability grants stay outside these commands.
+
+```bash
+npx @little-stack/littledb@alpha agents create desk --model "$MODEL_ID" --instructions @instructions.md
+npx @little-stack/littledb@alpha agents knowledge desk --expected-version "$VERSION_ID" --files @files.json
+npx @little-stack/littledb@alpha test-user desk --branch preview --memory-env qa --keys '{"team":"demo"}' --name "Tester"
+```
+
+These commands require project write permission. Creation publishes the initial version using an allowed model. Supply instructions as text, `@file` or `-` for stdin. Optionally supply `--allowed-origins` as a JSON array of origins. If the new agent allows anonymous users from any origin, the CLI warns on stderr.
+
+Knowledge saves replace the entire file list and publish a new content version. Use the current content version ID, which differs from the deployment ID. If the version changed, review the new list before retrying. The file contains a JSON array of references to blobs already stored for this agent. Each entry has `path`, `type`, `sha256`, `bytes` and `text`. Use `null` for no text copy or an object with its own `sha256`, `bytes`, `by` and optional `model`. Use `[]` only to clear all knowledge. The command accepts inline JSON, `@file` or `-`.
+
+`test-user --memory-env` selects an existing non-production memory environment and a new test chat. The CLI reads the selected connection and pins its current deployment. Without `--branch` it uses the stable connection. A missing branch or refused environment stops the command. The JSON includes a short-lived chat credential. Keep it private.
+
+## Move a tested version into service
+
+See [Versions and branches](/docs/littledb/managed-agents/versions) to choose which pointer to move.
+
+```bash
+npx @little-stack/littledb@alpha promote support dev
+npx @little-stack/littledb@alpha rollback support --to v1
+npx @little-stack/littledb@alpha production support dev
+```
+
+With a saved sign-in, `promote` reads the current production deployment first. LittleDB rejects the promotion if production changes before the write. Choose the command that moves the pointer you intend. Once a branch is unused, you can delete it.
+
+```bash
+npx @little-stack/littledb@alpha branch delete support dev
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `promote <agent> <branch-or-vN> [--to <branch>]` | Points the destination branch at a tested version. The destination defaults to production. |
+| `rollback <agent> [--branch <branch>] [--to vN]` | Rolls back production or the selected branch. Omit `--to` to use the previous version. |
+| `production <agent> <branch>` | Makes the stable production URL follow the chosen branch. |
+| `branch delete <agent> <branch>` | Removes a branch and its URL. Its versions stay available. |
+
+## Outcomes
+
+Use these commands to manage project outcome definitions, check whether reports match a conversation, and read costs by agent version.
+
+| Command | What it does |
+| --- | --- |
+| `outcomes [--json]` | Show the project's definitions. JSON includes the settings response. |
+| `outcomes define <name> --type success\|number\|amount --mature-after <time> --missing zero\|unknown [--better higher\|lower] [--currency <CCC>]` | Add or replace a definition. Use hours or a suffix, such as `72`, `72h`, `3d` or `0.5h`. Amount definitions require a currency. |
+| `outcomes remove <name>` | Remove one definition. |
+| `outcomes add <session> <name> [--value <n>] [--label <text>] [--amount <n> --currency <CCC>] [--at <time>] [--provisional] [--id <id>] [--revision <n>] [--json]` | Record an outcome with a value, a label, or both. Use `--provisional` for an outcome that can still change. |
+| `outcomes list [--session <id>] [--name <name>] [--since <time>] [--until <time>] [--limit <n>] [--cursor <cursor>] [--json]` | List outcomes newest first and mark results that have no matching conversation. Continue with the same filters and the next cursor. |
+| `outcomes stats <agent> [--days <n>] [--json] [--project <slug>]` | Show session and outcome costs by version for an agent slug or public subject ID. Use a positive whole number for `--days`. |
+| `outcomes withdraw <session> <outcome-id> [--revision <n>]` | Withdraw the specified outcome from its session. |
+
+Use RFC 3339 timestamps for `--at`, `--since` and `--until`. The list filters also accept ages such as `24h` or `7d`. Use `--json` on definitions, add, list or stats to print the service response.
+
+`--project <slug>` selects the project for a management key and verifies the scope of a project API key. Viewing definitions, listing outcomes and running stats require `read` for both key types. Project keys require `admin` to edit definitions and `ingest` to add or withdraw outcomes. With a management key, use `manage` to change outcomes.
+
+Version costs cover all sessions attributed to that version, and outcome costs cover counted sessions, including sessions counted as zero. Cost per success includes the cost of failures.
+
+Definition edits read and replace the project's definitions. Two edits made at the same time can overwrite each other.
+
+```sh
+npx @little-stack/littledb@alpha outcomes define resolved --type success --mature-after 72h --missing zero
+npx @little-stack/littledb@alpha outcomes define pnl --type amount --currency USD --mature-after 1d --missing unknown
+npx @little-stack/littledb@alpha outcomes
+npx @little-stack/littledb@alpha outcomes add sess_123 resolved --value 1
+npx @little-stack/littledb@alpha outcomes list --name resolved --since 24h
+npx @little-stack/littledb@alpha outcomes stats support --days 90
+npx @little-stack/littledb@alpha outcomes withdraw sess_123 out_0a4c2b627b3e110f480c3b70d39e7056
+npx @little-stack/littledb@alpha outcomes remove pnl
+```

@@ -117,6 +117,25 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.36] - 2026-12-29
+
+### LittleDB CLI
+
+- `littledb --help` starts with the commands to use first and lists the rest in groups.
+  `littledb <command> --help` shows only the lines of that command.
+
+### Little Stack Create
+
+- **Fixed:** in the Team assistant, Undo under a shared memory that the assistant changed brings back what it said before.
+  Before, it deleted that memory for everyone.
+- The Team assistant's README starts with `npm run dev`, which needs no LittleDB account, and shows how to use a model of
+  your own.
+
+### Docs
+
+- Each package's npm README is its own README from the repository. The Harness and Workflow READMEs on npm still said
+  to install alpha.6.
+
 ## [0.2.0-alpha.35] - 2026-12-29
 
 ### LittleDB client

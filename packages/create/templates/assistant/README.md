@@ -9,14 +9,12 @@ Use Node 22.18 or later.
 ```sh
 npm create @little-stack@alpha my-assistant -- --template assistant --install
 cd my-assistant
-npm start
+npm run dev
 ```
 
-The first `npm start` connects the app to LittleDB. You approve the sign-in in your browser. The terminal then makes a project, deploys the assistant there and gives it a memory, which takes about two minutes. After that `npm start` only starts the app. While it runs, the assistant can also ask the app itself, with no tunnel: LittleDB's calls come over a connection that your computer opened, and the terminal shows each one. You need no model key: LittleDB credits, or a model provider you add in LittleDB, pay for the answers.
+This needs no account and no key. A stand-in model with a small script plays the assistant, so it knows only a few questions, and it answers from sample data.
 
-Open http://127.0.0.1:3000 and make the first account. It is the admin. On the People page, invite a second person and open the link in another browser to see the app as a member.
-
-To look at it without LittleDB, use `npm run dev`. That needs no account at all, because a stand-in model with a small script plays the assistant. Say one of these:
+Open http://127.0.0.1:3000 and make the first account. It is the admin. On the People page, invite a second person and open the link in another browser to see the app as a member. Then say one of these:
 
 - How did we sell this week?
 - Remind me in 1 minute to call Velo Parts
@@ -32,7 +30,23 @@ To look at it without LittleDB, use `npm run dev`. That needs no account at all,
 
 `npm run practice` plays 26 made-up chats with the same stand-in. More about them under [Connect LittleDB](#connect-littledb).
 
-Everything the app keeps is in the `data` folder. That is the accounts, and with the stand-in also the chats, the assistant's memory and its triggers. Delete the folder to start again.
+**With your own model.** The assistant can then answer anything. Install a provider with `npm install @ai-sdk/anthropic`, put its key in `.env.local` as `ANTHROPIC_API_KEY`, and give `dev.ts` the model:
+
+```ts
+import { anthropic } from "@ai-sdk/anthropic";
+
+model: anthropic("claude-sonnet-5-6"), // instead of standInModel({ slow: true })
+```
+
+**With LittleDB.** LittleDB runs the assistant for you, tests changes to it and makes it better. You need a LittleDB account, and for now you get one only by invitation. With an account, run:
+
+```sh
+npm start
+```
+
+The first `npm start` connects the app to LittleDB. You approve the sign-in in your browser. The terminal then makes a project, deploys the assistant there and gives it a memory, which takes about two minutes. After that `npm start` only starts the app. While it runs, the assistant can also ask the app itself, with no tunnel: LittleDB's calls come over a connection that your computer opened, and the terminal shows each one. You need no model key: LittleDB credits, or a model provider you add in LittleDB, pay for the answers.
+
+Everything the app keeps is in the `data` folder. That is the accounts, and without LittleDB also the chats, the assistant's memory and its triggers. Delete the folder to start again.
 
 Email is off. Invitations and password links are printed in the terminal until you call your mail provider in `lib/mail.ts`.
 
@@ -52,7 +66,7 @@ Without LittleDB, `npm run dev` starts two programs, the app and the assistant b
 
 **Assistants.** Everyone has their own, Pebble. The plus sign makes one more, for a group of people: give it a name, say what it helps with, and pick who can use it. The field finds people by name or team, however many work there. "Everyone in" your team also takes in whoever joins later.
 
-Each person talks to a shared assistant alone, and nobody can read what another person wrote to it. What it remembers is for all of them. When Tao says that travel costs need a receipt from 50 euros, it answers with a card, "Remembered for everyone in Finance". The others get a blue dot, and see what is new the next time they open it. Under the card, "Only for me" moves it to Tao's own memory, and "Undo" forgets it.
+Each person talks to a shared assistant alone, and nobody can read what another person wrote to it. What it remembers is for all of them. When Tao says that travel costs need a receipt from 50 euros, it answers with a card, "Remembered for everyone in Finance". The others get a blue dot, and see what is new the next time they open it. Under the card, "Only for me" moves it to Tao's own memory, and "Undo" takes it back. If it changed something, the others have again what was there before.
 
 The button at the top right shows what the assistant remembers, who can use it and who can update its memory. The person who made it can change all of this, or delete it for everyone. Others can leave.
 
@@ -131,11 +145,9 @@ A view only reads. For something that changes data, let the assistant ask first,
 
 The app's data is in one SQLite file, through [Drizzle](https://orm.drizzle.team). `npx drizzle-kit studio` shows what is in it. Drizzle is pinned to a release candidate, because its stable version can't open the SQLite that comes with Node.js.
 
-For real answers on your computer, install a model provider such as `@ai-sdk/anthropic` and put its model in `dev.ts`.
-
 ## Connect LittleDB
 
-LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. `npm start` does steps 1 to 3 the first time, in a new project with the name of your folder. Set `LITTLEDB_PROJECT` for another name. If something stops it halfway, `npm run connect` goes on from there. These are the same steps by hand.
+LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. It needs a LittleDB account, for now by invitation. `npm start` does steps 1 to 3 the first time, in a new project with the name of your folder. Set `LITTLEDB_PROJECT` for another name. If something stops it halfway, `npm run connect` goes on from there. These are the same steps by hand.
 
 **1. Deploy the assistant.** Approve the sign-in in your browser. The first message makes LittleDB start to track the assistant, so say anything, then send an empty line to stop.
 
@@ -217,7 +229,7 @@ On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_
 
 ## What you should see
 
-This is what happened on a fresh staging project on 25 December 2026, when the assistant, the reviewer and the judges ran on GPT-6.2 Sol.
+This is what happened in a new LittleDB project on 25 December 2026, when the assistant, the reviewer and the judges ran on GPT-6.2 Sol.
 
 1. **Practice.** `npm run practice` played 26 chats in eight minutes: 12 thumbs up and 14 thumbs down. The downs were the 14 questions about sales in a time with refunded orders.
 2. **Issue.** The review took nine minutes and opened *Refunded orders inflate bikes-sold counts and sales revenue*. It also opened three smaller issues that the practice does not plan for. One of them is that an order note waits only two minutes for your answer.

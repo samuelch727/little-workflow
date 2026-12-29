@@ -80,8 +80,7 @@ Example trace event:
 `HarnessEvent` is not the same object as a durable replay event. Durable replay
 stores payloads.
 
-The durable event contract below is published in `@little-stack/harness`
-`0.2.0-alpha.2`. The Little Compute adapter is UNRELEASED because
+The durable event contract below is part of `@little-stack/harness`. The Little Compute adapter is UNRELEASED because
 `@little-stack/compute` is not published. See
 [Alpha Migrations](/docs/harness/v0.1.0-alpha/reference/alpha-migrations).
 
@@ -239,7 +238,7 @@ Runtime events are for the execution substrate, such as the built-in bash tool.
 stdout and stderr previews, and file changes discovered by the runtime. Every
 sandbox emits them identically.
 
-**Ships in `0.2.0-alpha.3`:** command start/success/failure, tiered denial, and escalation/unavailability
+Command start/success/failure, tiered denial, and escalation/unavailability
 include an opaque `metadata.executionId` and the resolved `metadata.toolCallId`.
 A top-level shell invocation uses `executionId` as its `occurrenceId`; join its events
 by session/turn/executionId, never command text or completion order. Trusted tier

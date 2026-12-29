@@ -1,6 +1,6 @@
 {
   "title": "Little Workflow",
-  "description": "Durable workflows · npm 0.2.0-alpha.3",
+  "description": "Run jobs with several steps",
   "icon": "Workflow",
   "pages": [
     "index",

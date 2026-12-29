@@ -1,45 +1,42 @@
 ---
-title: Core Mental Model
-description: "The main concepts behind Little Harness: sessions, files, tools, persistence, and traces."
+title: Core ideas
+description: "The few words you need for Little Harness: session, turn, files, tools, artifacts and trace."
 ---
 
-Little Harness is a runtime boundary around an agent. The developer gives the agent instructions and capabilities; the harness supplies the working environment.
+You give the agent instructions and abilities. Little Harness gives it a place to work.
 
-<Callout title="One word, two meanings">
-  "Harness" is used by both projects. Here it means the whole product — the thing
-  `createHarness()` builds. In Little Workflow, `workflowHarness` is a narrower
-  per-role runtime primitive inside a workflow run. They are related but distinct;
-  this site always means the `createHarness` sense.
+| Word | Meaning |
+| --- | --- |
+| **Harness** | The agent you make with `createHarness()`: a model, instructions, tools and a place to keep files |
+| **Session** | One chat or one job. It has its own folder, apart from every other session. |
+| **Turn** | One call to `streamHarness()` or `generateHarness()`: a message and the whole answer to it |
+| **Tool** | A function of yours that the agent may call, such as `lookupOrder` |
+| **Skill** | A folder with written know-how that the agent opens when it needs it |
+| **Artifact** | A large result kept as a file, so it doesn't fill the prompt |
+| **Persistent Dir** | A folder that stays between sessions. You turn it on. |
+| **Trace** | The record of a turn: model calls, tool calls, files and errors |
+
+## What happens in one turn
+
+1. Your app calls `streamHarness()` with the chat's messages and a session ID.
+2. Little Harness opens that session's folder, or makes a new one.
+3. It calls the model with the instructions, tools and skills.
+4. The model calls tools or shell commands. Large results go to files.
+5. The reply streams to your app.
+6. Files in Persistent Dirs are saved, and the trace is complete.
+
+Your app keeps the messages and sends all of them each time. The session keeps the
+files.
+
+<Callout title="Harness in Little Workflow" type="info">
+  In Little Workflow, `workflowHarness` is a smaller part that runs one step of a
+  workflow. On these pages "harness" always means what `createHarness()` makes.
 </Callout>
 
-The important shift is that the developer does not define every directory, shell, artifact sink, and session store before the first useful agent works. Those are managed defaults. The developer only opts into app-specific persistence, exports, and policy.
+## Next
 
-```txt
-developer config
--> tools + skills + optional Persistent Dirs
--> auto-created session
--> isolated workspace + artifacts + trace
--> assistant result + host-visible status
-```
-
-## The Main Surfaces
-
-**Session** is the private conversation workspace. It persists across turns in one conversation and is isolated from other sessions.
-
-**Session Files** are files inside that workspace. They can be staged by chat messages, written by the app between turns, produced by tools, or edited by the agent.
-
-**Tools** are host-provided capabilities. They can query app data, call APIs, or create side effects when the developer exposes them.
-
-**Artifacts** are durable large files and tool outputs produced inside the harness. The model can inspect them without spending context on every byte.
-
-**Persistent Dirs** are opt-in developer-backed directories for cross-session files.
-
-**Trace** is the host-facing record of model calls, tool calls, file activity, artifact writes, commits, and failures.
-
-## What To Read Next
-
-- [Sessions](/docs/harness/v0.1.0-alpha/foundations/sessions) explains auto-created sessions and continuation.
-- [Files And Artifacts](/docs/harness/v0.1.0-alpha/foundations/files-and-artifacts) explains the virtual filesystem.
-- [Tools Vs Exports](/docs/harness/v0.1.0-alpha/foundations/tools-vs-exports) explains ordinary tool calls and deliberate app writes.
-- [Persistent Dirs](/docs/harness/v0.1.0-alpha/foundations/persistent-dirs) explains cross-session storage.
-- [Tracing](/docs/harness/v0.1.0-alpha/foundations/tracing) explains observability.
+- [Sessions](/docs/harness/v0.1.0-alpha/foundations/sessions): who makes the session ID, and how a chat continues.
+- [Files and artifacts](/docs/harness/v0.1.0-alpha/foundations/files-and-artifacts): the folders the agent sees.
+- [Tools and exports](/docs/harness/v0.1.0-alpha/foundations/tools-vs-exports): reading data and writing to your app.
+- [Persistent Dirs](/docs/harness/v0.1.0-alpha/foundations/persistent-dirs): files that stay between chats.
+- [Tracing](/docs/harness/v0.1.0-alpha/foundations/tracing): what is recorded.

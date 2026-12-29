@@ -1,0 +1,346 @@
+---
+title: Deploy and run
+description: Put an agent or a workflow on LittleDB, talk to it, and manage its triggers, secrets and users.
+---
+
+Use these commands to put an agent folder on LittleDB, talk to the agent, and look after what it needs. Sign in first with [`littledb login`](/docs/littledb/cli#sign-in).
+
+## Build, preview and deploy
+
+Run these from the folder that contains `agents/`. See [Deploy an agent](/docs/littledb/managed-agents) for the folder layout.
+
+```bash
+npx @little-stack/littledb@alpha build agents/support --out support.js
+npx @little-stack/littledb@alpha deploy agents --all --branch dev --dry-run
+npx @little-stack/littledb@alpha deploy agents/support --branch dev -m "Update support instructions"
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `build [folder] [--name <agent>] [--out <file>]` | A local build of one folder, with its size, tools and skills. Use `--out` to save the result. |
+| `deploy [folder] [--branch <branch>] [--name <agent>] [-m <message>] [--dry-run] [--rotate-tracing-key]` | A version for one agent. With `--dry-run`, you get a local preview. Use `--rotate-tracing-key` when the CLI asks you to repair reporting. Rotation invalidates the old key. |
+| `deploy [folder] --all --branch <branch> [-m <message>] [--dry-run] [--rotate-tracing-key]` | A deployment per agent in the folder. Choose the branch explicitly. The agent names come from their folders. |
+
+A single-folder command defaults to the current folder. A workspace deployment defaults to `agents`. A single deploy uses the Git branch name, normalized for LittleDB, or `main` if there’s no named branch.
+
+A successful upload prints the version and connection URLs. Here’s an excerpt with invented values.
+
+```text
+Deployed support v2 to dev.
+  dev URL:      https://agents.your-littledb.example/c/lc_example_dev
+  production URL: https://agents.your-littledb.example/c/lc_example_prod  (serves main v1)
+```
+
+### Deploy a workflow
+
+Use `littledb deploy <folder> --branch dev` with a folder that holds a `workflow.ts`. The
+file's default export is a `defineWorkflow` declaration. LittleDB plans the workflow from
+it, with its shapes and guidance, and prints a link to the version's graph.
+
+- `--name` sets the name when the workflow ID differs from the folder name.
+- `--dry-run` builds the bundle on your computer and sends nothing.
+- `hosted.planningInput`, in the declaration, is a sample input. You need it when the input
+  schema requires one.
+- `hosted.limits` sets `maxUsd` and `maxSteps`.
+
+## Get a copy of an agent
+
+To start a project from an agent made in the web app,
+[wrap it in a runnable project](/docs/get-started/setup#start-from-a-littledb-agent). To
+refresh the agent folder in a project you already have, use pull:
+
+```bash
+npx @little-stack/littledb@alpha pull support agents/support
+```
+
+`pull` stops when you have local edits. Look at them before you add `--force`. The
+`plan.json` that you get with a workflow is for reading, and `deploy` leaves it out.
+
+If `pull` says that an older deployment holds `.little-workflow/` run state, deploy the
+production branch again from the original folder, then pull again.
+
+## Ask the agent a question
+
+`chat <agent> [--branch <branch>] [--chat <id>] [--context <json>]` looks up the connection and uses production by default. It uses your existing developer access to obtain and renew a ten-minute tester credential for that connection. The same tester and chat ID continue across renewals. With a connection URL, `chat <url> [--chat <id>] [--context <json>]` uses an anonymous identity and requires an agent that accepts visitors.
+
+New agents require signed users and start with no allowed browser origins. For a deliberate anonymous browser demo, set both access fields explicitly with project write permission and replace the example origin with your own.
+
+```bash
+npx @little-stack/littledb@alpha settings set support --users anonymous --allowed-origins '["https://app.example.com"]'
+```
+
+```bash
+npx @little-stack/littledb@alpha chat support --branch dev
+printf '%s\n' 'How do I reset my password?' | npx @little-stack/littledb@alpha chat support --branch dev --chat support-demo
+```
+
+The terminal prints the agent, branch and version, followed by each turn's reply.
+Piped input sends one turn per nonempty message line.
+
+Use `--file <path>` one or more times to attach local files to the first message.
+In the chat loop, enter `/file <path>` to queue a file for the next message. An
+empty line sends queued files on their own or exits if the queue is empty.
+The CLI accepts PNG, JPEG, WebP, GIF, PDF, Word (`.docx`, `.doc`), Excel (`.xlsx`,
+`.xlsm`, `.xls`), OpenDocument (`.odt`, `.ods`, `.odp`), PowerPoint (`.pptx`,
+`.ppt`), CSV, Markdown, and plain text. It recognizes images and PDFs by their
+signatures, Office and OpenDocument files by their extensions and signatures,
+and text files by their extensions. It sends the original bytes and includes
+their SHA-256 when the service offers a larger upload for that file kind. If
+the file is too large, the CLI prints the reported limit.
+
+With the chat document converter off, the model can read UTF-8 CSV, Markdown,
+and plain text attachments as text. The service keeps Word (`.docx`, `.odt`,
+`.doc`), spreadsheets (`.xlsx`, `.xlsm`, `.xls`, `.ods`), and slide decks
+(`.pptx`, `.ppt`, `.odp`) as uploaded and sends the model an omission note.
+
+```sh
+npx @little-stack/littledb@alpha chat support --branch dev --file ./fixture.pdf
+```
+
+Use `settings show <agent>` to see **Documents for the model**, **Images for the
+model**, **Largest upload**, and **Earlier files**. With a credential that has
+project write permission, use `settings set` to update the agent's production
+attachment settings.
+
+```bash
+npx @little-stack/littledb@alpha settings set support --documents-for-model pages --image-edge originals
+npx @little-stack/littledb@alpha settings set support --max-file-bytes 1048576 --earlier-files omit
+npx @little-stack/littledb@alpha settings set support --max-file-bytes model --earlier-files send
+```
+
+`--documents-for-model` accepts `auto` (the default), `pages` (page images), and
+`text` (text only). `--image-edge` accepts `2048` (the default) and `originals`.
+`--max-file-bytes` takes a positive whole number in bytes and caps each new chat
+upload at that size or the model's limit, whichever is smaller. Use `model` to
+restore the default model limit. `--earlier-files omit` leaves attachments from
+earlier messages out of later model requests. Use `send` to restore the default
+of sending them again while they fit the model. Each flag preserves the other
+settings. The command prints the attachment settings confirmed by the service.
+
+## Manage scheduled or incoming work
+
+Use your production schedule ID in place of `daily`.
+
+```bash
+npx @little-stack/littledb@alpha schedules support
+npx @little-stack/littledb@alpha schedules run support daily
+npx @little-stack/littledb@alpha schedules pause support daily
+npx @little-stack/littledb@alpha schedules resume support daily
+npx @little-stack/littledb@alpha webhooks support --callback-hosts hooks.example.com
+npx @little-stack/littledb@alpha email support
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `schedules <agent>` | Lists production schedules with state and next run. |
+| `schedules run <agent> <id>` | Requests a run and reports whether it was queued. |
+| `schedules pause <agent> <id>` | Pauses the schedule. |
+| `schedules resume <agent> <id>` | Resumes the schedule and prints its next run. |
+| `webhooks <agent> [--callback-hosts <host,...>]` or `webhooks <agent> [--no-callbacks]` | Prints the production webhook URL, whether its secret is set and the allowed callback hosts. The flags replace or clear the callback list. |
+| `email <agent> [--enable or --disable] [--allow <domain-or-address,...>]` | Reads or updates the enabled setting and exact sender rules. The example reads the settings. |
+
+See [Schedules and webhooks](/docs/littledb/managed-agents/schedules) for setup.
+
+## Configure access and secrets
+
+Use your site’s origin in place of the example one. Load `SUPPORT_TOKEN` before using a pipe, or run the set command directly for a hidden prompt.
+
+```bash
+npx @little-stack/littledb@alpha origins support https://app.example.com
+printf '%s' "$SUPPORT_TOKEN" | npx @little-stack/littledb@alpha secrets set support SUPPORT_TOKEN --branch dev
+npx @little-stack/littledb@alpha secrets list support
+npx @little-stack/littledb@alpha secrets rm support SUPPORT_TOKEN --branch dev
+printf '%s' "$SUPPORT_TOKEN" | npx @little-stack/littledb@alpha secrets set SUPPORT_TOKEN --all-agents
+npx @little-stack/littledb@alpha secrets list --all-agents
+npx @little-stack/littledb@alpha secrets rm SUPPORT_TOKEN --all-agents
+npx @little-stack/littledb@alpha settings show support --branch dev
+npx @little-stack/littledb@alpha settings set support --branch dev --memory-keys '{"project":"demo"}'
+npx @little-stack/littledb@alpha test-user support --branch dev --keys '{"team":"demo"}' --name 'Demo Tester'
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `origins <agent> <origin,...>` or `origins <agent> '*'` | Replaces the list of browser origins. Use a quoted `'*'` to allow any origin. |
+| `secrets set <agent> <NAME> [--branch <branch>]` | Sets a value for the agent or one branch. |
+| `secrets list <agent>` | Lists secret names, branch scopes, update times, and who last changed each secret when available. |
+| `secrets rm <agent> <NAME> [--branch <branch>]` | Removes the agent or branch value. |
+| `secrets set <NAME> --all-agents` | Sets a fallback value for all agents in the project. |
+| `secrets list --all-agents` | Lists project secret names, update times, and who last changed each secret when available. |
+| `secrets rm <NAME> --all-agents` | Removes the project value. |
+| `settings show <agent> [--branch <branch>]` | Prints connection `memoryKeys` and `memoryRoles`, the agent's attachment settings, and `users`, `allowedOrigins` and `limits` when available. For memory roles, `null` means no override and `[]` fixes zero roles. |
+| `settings set <agent> --memory-keys '<json>' [--branch <branch>]` | Sets the map of fixed memory keys for the production connection or selected branch. |
+| `settings set <agent> --users signed --allowed-origins '["https://app.example"]' --limits '{"maxSteps":20}'` | Updates the supplied access fields through the production settings route. Requires project `write` permission. A terminal sign-in needs the owner or admin role. |
+| `test-user <agent> [--branch <branch>] [--keys '<json>'] [--name <name>]` | Prints a tester token as JSON for the production connection or selected branch, with optional keys and display name. |
+
+`settings set` replaces the whole map (`'{}'` clears it), a connection’s value wins over the same key on a signed token, and `test-user` prints a ten-minute token that is a chat credential. These three commands are in the CLI from `0.2.0-alpha.7`. [Fix a key on a connection URL](/docs/littledb/memory#fix-a-key-on-a-connection-url) has when to use them.
+
+For agent access, `--users` takes `signed` or `anonymous`. `--allowed-origins` replaces the list with up to 100 HTTP or HTTPS origins and accepts `'*'` as an array entry for any origin. `--limits` updates the supplied positive integer fields. It accepts `turnsPerUserPerMinute`, `turnsPerUserPerDay`, `newUsersPerAddressPerHour`, `turnsPerConnectionPerMinute`, `maxTurnSeconds` (up to 900) and `maxSteps`. Set `maxSteps` to `null` in a patch to clear it. Settings omit `maxSteps` when it is unset.
+
+The memory role options require support from the agents service.
+Use `settings set <agent> --memory-roles staff,editor [--branch <branch>]` to set
+connection roles separately from keys. Use `settings set <agent> --clear-memory-roles [--branch <branch>]`
+to remove the override and use verified token roles again. Choose one of these flags per command.
+Omitting both leaves the setting unchanged. An empty list in the API fixes the connection to zero roles.
+Use `test-user <agent> --roles staff,editor [--branch <branch>]`
+to request a tester token with roles. Omitting the branch selects the production connection.
+Supply only roles you intend to configure or test. Never take them from chat text, browser input or model output.
+
+Use `settings set <agent> --turn-callback-url <url> [--branch <branch>]` to
+[hear on your server](/docs/littledb/managed-agents/triggers-and-workflows#hear-when-the-agent-acted) when a turn that a trigger
+or a schedule started has ended. `--clear-turn-callback-url` removes the address, and `settings show` prints it.
+
+The next message loads the new secret value. A branch secret wins over an agent secret, and an agent secret wins over a project secret.
+
+## Manage users and retention
+
+Use the ID from `users list` for export and deletion.
+
+```bash
+npx @little-stack/littledb@alpha users support signed
+npx @little-stack/littledb@alpha users list support --branch dev
+npx @little-stack/littledb@alpha users export support example-user --branch dev --files 0 --out user.json
+npx @little-stack/littledb@alpha retention support
+```
+
+Use a private terminal to retrieve the secret that your backend uses to sign user tokens.
+
+```bash
+npx @little-stack/littledb@alpha user-secret support
+```
+
+Once you’ve checked the branch and user ID, you can request deletion for that user.
+
+```bash
+npx @little-stack/littledb@alpha users delete support example-user --branch dev --yes
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `users <agent> anonymous` or `users <agent> signed` | Chooses how users identify themselves to the agent. |
+| `user-secret <agent> [--rotate]` | Prints the backend signing secret. Use `--rotate` to replace it. |
+| `users list <agent> [--branch <branch>]` | Lists users in production or the selected branch. |
+| `users export <agent> <user> [--branch <branch>] [--files 0 or 1] [--out <file>]` | Exports one user’s data as JSON. Use `--files 0` for chats only and `--out` to write to a file. |
+| `users delete <agent> <user> [--branch <branch>] --yes` | Requests deletion and reports whether it completed. |
+| `retention <agent> [--idle-days <days>]` or `retention <agent> --off` | Reads or updates when idle users are deleted. Use at least seven days when setting a rule. |
+
+[Users](/docs/littledb/managed-agents/users) explains how to issue signed tokens.
+
+## Let a hosted agent call your app on this computer
+
+An agent on LittleDB can't reach `localhost`. `littledb listen` connects out to LittleDB and passes its calls to your app on this computer: MCP, the agent's own fetch (such as a remote tool's endpoint), the params refresh route and turn callbacks. You don't need a tunnel.
+
+```bash
+APP_URL=$(npx @little-stack/littledb@alpha listen --agent assistant --branch dev --path /api/mcp --path /api/tools --print-address)
+APP_URL=$APP_URL npx @little-stack/littledb@alpha deploy agents/assistant --branch dev
+npx @little-stack/littledb@alpha listen --agent assistant --branch dev --path /api/mcp --path /api/tools --forward http://localhost:3000
+```
+
+The address is the same each time for the same agent, branch and sign-in, so deploy with it once. It has a path of its own, so add your route to it as text, such as `` `${process.env.APP_URL}/api/mcp` ``. `new URL("/api/mcp", process.env.APP_URL)` drops that path. LittleDB calls only the routes named with `--path` (and the paths under them), only for that agent and branch, and only while your browser-approved terminal sign-in still has deploy access to the project. LittleDB checks that again before a call at least once a minute, so a revoked sign-in stops working within a minute. Anyone who may deploy to that agent and branch can reach those routes through your address, so each person can use their own branch. Calls go only to an address on this computer. When nothing listens, the agent leaves out the MCP servers it can't reach, and its tools say that they couldn't reach the app.
+
+`littledb listen list` shows the project's addresses and whether they're listening. `littledb listen --agent <name> --end` ends yours. A key with the manage scope can end anyone's.
+
+## Triggers
+
+The production list includes triggers and schedules. It shows each trigger's owner and scope. Copy those values when more than one trigger has the same ID. Use `--json` to keep the response and pagination cursor for scripts.
+
+Trigger list, show, and logs describe failed or interrupted turns in plain language. Use `--json` to read the status and reason codes.
+
+When a spend cap blocks a trigger check, the list shows which cap and its reset time. The list and detail JSON include `capBlock.reason` and `capBlock.resetsAt` in epoch milliseconds. Logs record one deferral per cap window for each trigger.
+
+```bash
+npx @little-stack/littledb@alpha triggers support
+npx @little-stack/littledb@alpha triggers support --scope branch:dev
+npx @little-stack/littledb@alpha triggers show support check --owner u:fixture
+npx @little-stack/littledb@alpha triggers show support check --owner u:fixture --source
+npx @little-stack/littledb@alpha triggers run support check --owner u:fixture
+npx @little-stack/littledb@alpha triggers run support check --owner u:fixture --fire
+npx @little-stack/littledb@alpha triggers logs support check --owner u:fixture --json
+npx @little-stack/littledb@alpha triggers approval support ask --scope branch:dev
+```
+
+Use `pause`, `resume`, `approve`, `decline`, or `remove` with the same agent, ID, and owner arguments. All trigger commands default to production. Use `--scope branch:<name>` to list, inspect, or manage a branch's triggers and its approval mode. Use the `schedules` commands for schedule rows.
+
+Sign in with `littledb login` and select the project. Trigger writes use the deploy-scoped credential issued for that project and require that your member role still allows project writes. `--fire` skips the check. The owner's current grant, approval, admission and credit rules still apply. Source reads return pinned files when the service can verify their project provenance.
+
+## Check input and output shapes
+
+Run a read-only comparison of an agent folder's shape declarations with the
+production shapes in the selected LittleDB project.
+
+```bash
+npx @little-stack/littledb@alpha check agents/support --project my-project
+npx @little-stack/littledb@alpha check agents/support --project my-project --fail-on-breaking
+```
+
+The command uses the agent's deploy name and each workflow's declared slug. Pass
+`--name <agent>` if you deploy the folder under a different name. Each side of
+each declaration is reported as `same`, `compatible`, `breaking`, or
+`unknown`. Differences include JSON Pointer field paths. Breaking changes can
+list tests affected by the input or output shape, and output changes can list
+affected evals. An unknown result means LittleDB lacks the production subject
+or schema for that comparison.
+
+By default, a completed comparison exits with status 0. Use
+`--fail-on-breaking` in CI to exit with status 1 when any result is breaking.
+Command failures such as a missing connection still exit with an error.
+
+## Create and publish a hosted workflow
+
+These commands manage a workflow made in LittleDB. Your saved terminal sign-in is
+enough. A management key with `manage` access works too. Select the project with
+`--project <slug>`, `LITTLEDB_PROJECT` or the saved sign-in. You can also set
+`LITTLEDB_API_KEY` to a project key with `write` access. A project key selects its
+own project. Edit also needs `read` access to look up the live version. Approving
+or rejecting a step of a test run stays in the browser for a terminal sign-in.
+
+| Command | Result |
+| --- | --- |
+| `littledb workflows create <slug> --file content.json [--name <name>]` | Creates a draft and prints its version ID and run address. The name defaults to the slug. |
+| `littledb workflows draft <slug> [--json]` | Shows the goal, shapes, plan step count, and draft version ID. Add `--json` for the complete draft response. |
+| `littledb workflows edit <slug> --file content.json [--version <id>]` | Saves an edit as a draft. For a published workflow, prints the input and output differences from the live version to stderr before saving. The comparison uses the same, compatible, and breaking classifications as the page. |
+| `littledb workflows try <slug> --input <json or @file> [--version <id>]` | Runs the draft on one test input, waits for a result or a pending approval, and prints JSON. Try it needs a LittleDB with the workflow runtime. |
+| `littledb workflows publish <slug> [--version <id>]` | Asks LittleDB to publish the draft and prints the version ID and run address. The draft needs a valid kept plan. |
+| `littledb workflows approve <slug> <runId> [--version <id>] [--approval-id <id>] [--note <text>]` | Approves the pending step and lets the hosted run continue. |
+| `littledb workflows reject <slug> <runId> [--version <id>] [--approval-id <id>] [--note <text>]` | Rejects the pending step and ends the hosted run. |
+
+Released run decisions require a project API key with `workflows:run`. Try run decisions
+use the same write access as `workflows try` and require the exact draft version in
+`--version`. Try displays a timed wait once. At a pending approval, an interactive
+terminal offers Approve, Reject, or Skip. Without a terminal, Try prints the pinned
+approval command and exits successfully. A repeated decision for the same approval ID
+returns the original decision.
+
+Use `littledb shapes <agent>` or `littledb shapes workflow:<slug>` with `read`
+access to see the current input and output shapes, field changes, and affected
+test and eval counts when available. Add `--json` for the full history,
+including revision hashes and available schema bodies for current shapes.
+
+Edit, try, and publish use the current draft version when you omit `--version`.
+Try writes progress to stderr and exits unsuccessfully when a run fails or is
+cancelled. Press Ctrl-C to stop waiting and leave the run active on LittleDB.
+If the draft changes between the read and the request, read it again and review
+it before retrying. The run address is for published calls with a project key
+that has the `workflows:run` scope.
+
+The file for create and edit is a `WorkflowContent` JSON object. Here is a small
+example. Set `models.default` to an available model in your project.
+
+```json
+{
+  "goal": "Summarize a note in one sentence.",
+  "input": { "type": "string" },
+  "output": {
+    "type": "object",
+    "properties": { "summary": { "type": "string" } },
+    "required": ["summary"],
+    "additionalProperties": false
+  },
+  "models": { "default": "<model-id>" },
+  "tools": [],
+  "limits": { "maxUsd": 0.1, "maxSteps": 5 }
+}
+```
+
+Leave the `plan` field out of the file. LittleDB supplies the kept plan when it
+plans the draft. To pull a published hosted workflow into a local project, run
+`littledb pull <slug> --workflow`. Add `--types` to generate its output type.

@@ -156,7 +156,7 @@ function Answer({ group, message, about, last, live, question, first, onReply, o
           case "view": return <Interface key={entry.id} entry={entry} ui={ui} chat={chat} />;
           case "ask": return <Ask key={entry.id} entry={entry} who={nameOf(asker)} onDecide={asker?.id === me.id ? allow => store.decide(group.id, id, entry.call, allow) : undefined} />;
           case "taught": return <Taught key={entry.id} text={entry.text}>
-            {last && inside?.update && !answering && <Button size="sm" variant="ghost" onClick={() => { void store.undo(group.id, id).catch(() => {}); tell(`Forget this again: ${entry.text}`); }}>Undo</Button>}
+            {last && inside?.update && !answering && <Button size="sm" variant="ghost" onClick={() => { void store.undo(group.id, id).catch(() => {}); tell(`Undo this memory: ${entry.text}`); }}>Undo</Button>}
           </Taught>;
           default: return null;
         }

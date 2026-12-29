@@ -1,0 +1,189 @@
+---
+title: Messages, chats and IDs
+description: What a message, a chat, a turn and a trace are, which ID names each one, and who makes it.
+---
+
+Your app makes two IDs: one for the **chat** and one for the **person**. The rest
+get their IDs by themselves.
+
+| ID | What it names | Who makes it |
+| --- | --- | --- |
+| Chat ID, also called `sessionId` | One conversation | **Your app** |
+| `userId` | The person who is asking | **Your server**, from your own sign-in |
+| `message.id` | One message on the page | The AI SDK or the agent |
+| `traceId` | LittleDB's record of one reply | LittleDB or its client |
+| `slug` | The agent, such as `support` | You choose it once, in your code |
+
+Three exceptions: without a chat ID from you, `useChat` makes a random one. A visitor
+without an account gets a random user ID. And if you
+[send traces yourself](/docs/littledb/connect-other-frameworks#1-wrap-your-agent-in-one-function),
+you make the trace ID.
+
+## The words
+
+**Message.** One entry in a chat: what a person wrote, or what the agent
+answered. In code it is a plain object:
+
+```ts
+{
+  id: "msg_1",
+  role: "user", // or "assistant" for the agent
+  parts: [{ type: "text", text: "Where is my refund?" }],
+}
+```
+
+`parts` holds the text, and also files and tool calls. This is the AI SDK's
+`UIMessage`. `messages` is the list of them, oldest first. An example that calls a
+model directly has `ModelMessage` instead, a simpler shape with `role` and
+`content`.
+
+**Chat.** One conversation: a list of messages under one chat ID. LittleDB calls
+the same thing a **session**.
+
+**Turn.** One message from a person and everything the agent does to answer it. A
+turn can call the model and its tools several times before the reply is done.
+
+**Trace.** LittleDB's record of one turn: the question, the reply, the time and
+the cost. Each model call and each tool call inside it is a **span**.
+
+**Version.** The instructions and model that a turn ran with. LittleDB improves
+your agent by testing a new version and putting it live.
+
+| In your app | In LittleDB |
+| --- | --- |
+| A chat | A session |
+| A question and its reply | A trace |
+| A model call or a tool call | A span |
+| A thumbs up or down | A score on a trace |
+| The agent's instructions and model | A version |
+
+<Mermaid chart={`flowchart LR
+  subgraph app["Your app: chat_7"]
+    m1["Question 1<br/>Reply 1"]
+    m2["Question 2<br/>Reply 2"]
+  end
+  subgraph db["LittleDB: session chat_7"]
+    t1["Trace 1"]
+    t2["Trace 2<br/>thumbs down"]
+  end
+  m1 --> t1
+  m2 --> t2
+`} />
+
+## Follow one question
+
+Ana opens your support page and asks "Where is my refund?".
+
+1. **Your page picks a chat ID**, such as `chat_7`, and gives it to `useChat`.
+2. `useChat` makes a message with its own ID and sends it with the chat ID.
+3. **Your server says who is asking.** It reads Ana's ID from your sign-in.
+4. The agent answers. The LittleDB client makes a trace ID for this one reply.
+5. LittleDB stores the trace under session `chat_7`, for Ana.
+6. Ana asks a second question. The chat ID stays `chat_7`. The new question, the
+   new reply and the new trace each get an ID of their own.
+7. Ana gives the second reply a thumbs down. Your app sends it with that
+   reply's trace ID, so LittleDB knows which reply was bad.
+
+## Who makes the chat ID?
+
+**Your app does.** LittleDB never makes an ID for a chat that a person starts.
+Choose one of these:
+
+| You want | Use as the chat ID |
+| --- | --- |
+| Many chats for each person, saved in your database | The ID of your own chat row |
+| One lasting chat for each person | A fixed name, such as `main` |
+| A chat that ends when the page closes | Nothing: `useChat` makes a random ID |
+
+```tsx
+// The ID comes from your app, for example from the URL /chats/chat_7.
+const chat = useChat({ id: chatId, transport });
+
+chat.id; // "chat_7"
+```
+
+Three rules:
+
+- **The same ID continues a chat. A new ID starts one.** Without an `id`,
+  `useChat` makes a new one each time the page loads, so the page starts again
+  with an empty chat.
+- **A chat ID belongs to one person.** Two people can both have a chat called
+  `main`. A chat ID alone doesn't say whose chat it is.
+- **The browser can send any chat ID.** Check on your server that the chat is
+  this person's, or put the person's ID in front, as
+  [Chat on your own backend](/docs/littledb/own-backend#3-add-the-chat-route) does.
+  A [managed agent](/docs/littledb/managed-agents/website) keeps each person's
+  chats apart by itself.
+
+A chat ID for a managed agent has 1 to 100 letters, digits, `_`, `-`, `.` or `:`.
+
+LittleDB makes the ID in one case: when a [trigger or a schedule](/docs/littledb/managed-agents/triggers-and-workflows#show-a-person-their-triggers)
+opens a new chat, because no page is open then.
+
+### One chat ID, several names
+
+Each API has its own word for the chat ID. The value is the same.
+
+| Where | Its name |
+| --- | --- |
+| `useChat` | `id` |
+| The managed agent's client | `id` in `agent.chat({ id })`, `chatId` elsewhere |
+| `db.aiSDK(...).turn()`, `db.ingest()`, `db.feedback()` | `sessionId` |
+| `streamHarness()`, `generateHarness()` | `session` |
+| `db.resolve()` | `stickyKey` |
+| LittleDB's **Sessions** page | The session's name |
+
+On your own backend you can store a chat under a longer name, such as
+`user_42:chat_7`. Then that longer name is the session ID in LittleDB, and you use
+it in every row above that runs on your server.
+
+## Who makes the user ID?
+
+**Your server does, from your own sign-in. The browser never does.** Whoever names
+the person can read that person's chats and memory.
+
+| Your agent runs | What you write | What LittleDB shows |
+| --- | --- | --- |
+| In LittleDB | `signUserToken(secret, { user: session.user.id, connection })` | `u:` and the ID you signed |
+| In your app, with the AI SDK | `support.turn({ userId: hashUserId(session.user.id) })` | The hash |
+| In your app, with Little Harness | `extraBody: { userId: session.user.id }`, and `trace.userId` to show it | What `trace.userId` returns |
+
+Never use an email address or a name as the ID. `hashUserId` from
+`@little-stack/littledb` turns your ID into one that says nothing about the
+person. A visitor without an account gets `anon:` and a random ID from the
+managed agent's client.
+
+## How do I name one reply?
+
+Use its `traceId`. You need it for a thumb, a rating or a score.
+
+| Your agent runs | Where the trace ID is |
+| --- | --- |
+| In LittleDB | `message.metadata.littledb.traceId` on each reply |
+| In your app, with the AI SDK | `turn.traceId` |
+| In your app, with Little Harness | `tracer.traceIdForTurn(sessionId, turnId)`, in [`onTurnStart`](/docs/littledb/own-backend#3-add-the-chat-route) |
+| In your app, with another framework | The ID you gave the trace |
+
+Save it next to the reply in your database. Then a thumb that comes a week later
+still finds the right one:
+
+```ts
+await db.feedback({ traceId, userId, thumbs: "down" });
+```
+
+Two things that are easy to mix up:
+
+- **LittleDB doesn't know your message IDs.** `message.id` is what your page uses. Save
+  the trace ID next to it, or give the reply its trace ID as its message ID, as
+  [Chat on your own backend](/docs/littledb/own-backend#3-add-the-chat-route) does.
+- **A session ID names the whole chat.** `db.feedback({ sessionId })` goes to the
+  latest reply of a chat with that ID. Two people can use the same chat ID, so
+  use `traceId` whenever you have it.
+
+[User feedback](/docs/littledb/feedback) has the page, the route and the thumbs.
+
+## Next
+
+- [How your app connects](/docs/littledb/connect): where your agent runs, and what you write in each case.
+- [Connect an agent you already have](/docs/littledb/connect-existing-agent): use these IDs with the AI SDK.
+- [Glossary](/docs/glossary): the other words in these docs.

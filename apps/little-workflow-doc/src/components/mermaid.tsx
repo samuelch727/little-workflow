@@ -9,7 +9,6 @@ import {
   Maximize2,
   Minimize2,
   RotateCcw,
-  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -31,13 +30,17 @@ mermaid.initialize({
 
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 4;
+const STAGE_PADDING = 16;
 const ZOOM_LEVELS = [0.5, 0.6, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0];
 
 export function Mermaid({ chart }: MermaidProps) {
   const id = useId().replace(/[^A-Za-z0-9_-]/g, '_');
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [scale, setScale] = useState(1);
+  // null follows the space there is; a number is the zoom that the reader chose.
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [fitScale, setFitScale] = useState(1);
+  const scale = zoom ?? fitScale;
   const [fullscreen, setFullscreen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -92,6 +95,21 @@ export function Mermaid({ chart }: MermaidProps) {
     stage.innerHTML = svg ?? '';
   }, [svg]);
 
+  // Until the reader zooms, show the whole width of the diagram, so nothing is cut off.
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    const natural = naturalWidthRef.current;
+    if (box === null || natural === null || svg === null) return;
+    const fit = () => {
+      const room = (box.clientWidth - STAGE_PADDING * 2) / natural;
+      setFitScale(Math.min(fullscreen ? 2 : 1, Math.max(MIN_SCALE, room)));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [svg, fullscreen]);
+
   // Apply the current scale by setting the SVG width directly. SVG preserves
   // aspect ratio from viewBox, so the height follows automatically.
   useLayoutEffect(() => {
@@ -115,16 +133,14 @@ export function Mermaid({ chart }: MermaidProps) {
   }, [fullscreen]);
 
   const zoomIn = () =>
-    setScale((current) => ZOOM_LEVELS.find((level) => level > current + 1e-3) ?? MAX_SCALE);
+    setZoom(ZOOM_LEVELS.find((level) => level > scale + 1e-3) ?? MAX_SCALE);
   const zoomOut = () =>
-    setScale(
-      (current) =>
-        [...ZOOM_LEVELS].reverse().find((level) => level < current - 1e-3) ?? MIN_SCALE,
-    );
-  const reset = () => setScale(1);
+    setZoom([...ZOOM_LEVELS].reverse().find((level) => level < scale - 1e-3) ?? MIN_SCALE);
+  const reset = () => setZoom(null);
 
   const onPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    // A finger scrolls the diagram or the page by itself. Only a mouse needs help.
+    if (event.button !== 0 || event.pointerType !== 'mouse') return;
     const target = event.target as HTMLElement;
     if (target.closest('button')) return;
     const el = scrollRef.current;
@@ -205,28 +221,22 @@ export function Mermaid({ chart }: MermaidProps) {
             ? 'fixed inset-6 z-[80] flex flex-col rounded-lg border bg-fd-card shadow-2xl'
             : 'relative my-6 flex flex-col rounded-md border bg-fd-card'
         }
-        style={fullscreen ? undefined : { height: 'min(60vh, 480px)' }}
+        style={fullscreen ? undefined : { maxHeight: 'min(80vh, 640px)' }}
         aria-label="Mermaid diagram"
       >
         <div
-          ref={scrollRef}
-          className="relative flex-1 select-none overflow-auto touch-none"
-          style={{ cursor: dragging ? 'grabbing' : 'grab' }}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
+          className="flex shrink-0 items-center justify-end gap-1 border-b px-1 py-0.5"
+          aria-label="Diagram tools"
         >
-          <div
-            ref={stageRef}
-            className="flex w-fit min-w-full justify-center p-6 [&_svg]:pointer-events-none"
+          <IconButton
+            title="Zoom out"
+            disabled={scale <= MIN_SCALE + 1e-3}
+            onClick={zoomOut}
+            icon={<ZoomOut className="h-4 w-4" />}
           />
-        </div>
-
-        <div
-          className="absolute bottom-2 left-2 z-10 flex flex-col gap-1 rounded-md border bg-fd-card/85 p-1 shadow-sm backdrop-blur supports-[backdrop-filter]:bg-fd-card/70"
-          aria-label="Diagram controls"
-        >
+          <span className="w-10 select-none text-center text-xs tabular-nums text-fd-muted-foreground">
+            {Math.round(scale * 100)}%
+          </span>
           <IconButton
             title="Zoom in"
             disabled={scale >= MAX_SCALE - 1e-3}
@@ -234,25 +244,10 @@ export function Mermaid({ chart }: MermaidProps) {
             icon={<ZoomIn className="h-4 w-4" />}
           />
           <IconButton
-            title="Zoom out"
-            disabled={scale <= MIN_SCALE + 1e-3}
-            onClick={zoomOut}
-            icon={<ZoomOut className="h-4 w-4" />}
-          />
-          <IconButton
-            title="Reset zoom"
+            title="Fit to width"
             onClick={reset}
             icon={<RotateCcw className="h-4 w-4" />}
           />
-        </div>
-
-        <div
-          className="absolute top-2 right-2 z-10 flex gap-1 rounded-md border bg-fd-card/85 p-1 shadow-sm backdrop-blur supports-[backdrop-filter]:bg-fd-card/70"
-          aria-label="Diagram tools"
-        >
-          <span className="flex items-center px-2 text-xs tabular-nums text-fd-muted-foreground select-none">
-            {Math.round(scale * 100)}%
-          </span>
           <IconButton
             title={copied ? 'Copied!' : 'Copy chart source'}
             onClick={copyChart}
@@ -275,13 +270,20 @@ export function Mermaid({ chart }: MermaidProps) {
               )
             }
           />
-          {fullscreen && (
-            <IconButton
-              title="Close (Esc)"
-              onClick={() => setFullscreen(false)}
-              icon={<X className="h-4 w-4" />}
-            />
-          )}
+        </div>
+        <div
+          ref={scrollRef}
+          className="relative min-h-32 flex-1 select-none overflow-auto"
+          style={{ cursor: dragging ? 'grabbing' : 'grab' }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+        >
+          <div
+            ref={stageRef}
+            className="flex w-fit min-w-full justify-center p-4 [&_svg]:pointer-events-none"
+          />
         </div>
       </div>
     </>

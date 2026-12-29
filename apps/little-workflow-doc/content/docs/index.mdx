@@ -1,44 +1,66 @@
 ---
-title: Little Stack documentation
-description: LittleDB is the product, Little Harness and Little Workflow are the SDK, and workspaces are where an agent's work lives. Choose a piece, set up a project, and see how they fit.
+title: Little Stack
+description: Build AI agents in TypeScript, and make them better from the chats they have.
 ---
 
-The Little stack is for agents that get better from the conversations they
-have. **LittleDB** is the product: it traces what your agents do, scores it, and
-improves them. **Little Harness** and **Little Workflow** are the SDK you build
-those agents and workflows with. **Workspaces** are where an agent's work lives:
-each user's own folder, ready when they return, managed by LittleDB's hosted
-service or self-hosted with Little Compute.
+Little Stack has three parts. You can use one without the others.
 
-Start with Little Harness. Add Little Workflow only when a job must be bounded,
-durable and replayable. Connect LittleDB when you have access to it.
+- **[LittleDB](/docs/littledb) improves an agent.** It keeps every reply, finds the ones
+  that went wrong, and tests a fix before your users get it. It works with the agent
+  you already have.
+- **[Little Harness](/docs/harness) builds an agent.** It is a TypeScript library that
+  gives a model tools, skills, files and memory, and streams the reply to your app.
+- **[Little Workflow](/docs/workflow) runs a job with several steps.** An AI plans the
+  steps, and the job can continue after a crash. Most apps don't need it at first.
+
+## What do you want to do?
 
 <Cards>
-  <Card title="Little Harness" href="/docs/harness">
-    Start here. The agent runtime: sessions, tools, skills, files, artifacts and
-    traces. This release uses `@little-stack/harness` `0.2.0-alpha.3`
-    on the `alpha` and `latest` tags.
+  <Card title="Improve an agent I already have" href="/docs/littledb/connect-existing-agent">
+    You use the AI SDK, the OpenAI Agents SDK, LangGraph.js or the Claude Agent SDK.
+    Connect it to LittleDB and leave it where it is.
   </Card>
-  <Card title="Little Workflow" href="/docs/workflow">
-    Optional. Bounded, durable jobs that an agent designs and Little Workflow
-    validates and runs. This release uses `@little-stack/workflow` `0.2.0-alpha.3`
-    on the `alpha` and `latest` tags.
+  <Card title="Build a new agent" href="/docs/get-started/setup">
+    Create a Node or Next.js project with a working agent. It runs without a key at
+    first.
   </Card>
-  <Card title="LittleDB" href="/docs/littledb">
-    The product. Tracing and self-improvement for Harness agents and Workflow
-    runs. The alpha.6 client is published and needs a LittleDB account; the server is not open source.
+  <Card title="Let LittleDB run my agent" href="/docs/littledb/quickstart">
+    Upload a folder, get a URL, and put the chat on your website. No server to run.
   </Card>
-  <Card title="Workspaces" href="/docs/how-they-fit#workspaces">
-    Each user's folder, with a container that wakes on demand. Managed on
-    Cloudflare (new) or self-hosted with Little Compute (unpublished source).
+  <Card title="Watch it work first" href="/docs/get-started/templates">
+    Run a made-up bike shop's agent with a planted flaw, and see LittleDB find and fix
+    it.
   </Card>
 </Cards>
 
-## Start here
+## An agent in a few lines
 
-- [Get started](/docs/get-started): pick the right first step for what you are building.
-- [Setup](/docs/get-started/setup): create a Node or Next.js project with an agent, or add one to an existing Next.js app.
-- [How they fit](/docs/how-they-fit): what each piece owns and how they connect.
-- [Releases](/docs/releases): what is published, what is source-only, and what UNRELEASED means.
-- [Glossary](/docs/glossary): shared terms such as Harness Session, Workflow Run and Compute Task.
-- [URL migration](/docs/url-migration): where pages from the separate Harness, Workflow and Compute sites moved.
+```ts
+import { anthropic } from "@ai-sdk/anthropic";
+import { createHarness, generateHarness, localHost } from "@little-stack/harness";
+import { lookupOrder } from "./tools"; // An AI SDK tool of yours.
+
+const support = createHarness({
+  host: localHost(), // Runs here, and keeps the agent's files in a local folder.
+  model: anthropic("claude-sonnet-5-5"),
+  system: "You help the customers of a bike shop.",
+  tools: { lookupOrder },
+});
+
+const result = await generateHarness({
+  harness: support,
+  prompt: "Where is order 1001?",
+});
+```
+
+[Little Harness](/docs/harness) explains each part.
+
+## Good to know
+
+- [Messages, chats and IDs](/docs/littledb/messages-and-ids): what a message, a chat ID and a trace ID are, and who makes each one.
+- [How they fit](/docs/how-they-fit): how the three parts work together.
+- [Glossary](/docs/glossary): the words in these docs.
+- [Releases](/docs/releases): versions, changes and what is not published yet.
+
+Everything is in alpha. Install packages from the `alpha` tag, and expect changes
+between versions.

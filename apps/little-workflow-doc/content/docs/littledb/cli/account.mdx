@@ -1,0 +1,128 @@
+---
+title: Projects, keys and inbox
+description: Manage organizations, projects and keys, read your inbox, and call the HTTP API.
+---
+
+Use these commands for the account around your agents. Sign in first with [`littledb login`](/docs/littledb/cli#sign-in).
+
+## Organizations, projects and spend
+
+Use your saved LittleDB sign-in. Run `littledb whoami` to check which organization and project it selects. The server checks the approving person's current role on each terminal request.
+
+```sh
+npx @little-stack/littledb@alpha projects
+npx @little-stack/littledb@alpha projects show --project sandbox
+npx @little-stack/littledb@alpha projects members --project sandbox
+npx @little-stack/littledb@alpha keys list --project sandbox
+npx @little-stack/littledb@alpha audit --limit 25
+npx @little-stack/littledb@alpha audit --project sandbox --limit 25 --json
+npx @little-stack/littledb@alpha spend --by-day --project sandbox --from 2026-01-01 --to 2026-01-31
+```
+
+- `projects` and `projects list` show projects in the signed-in organization. Project membership comes from the organization. `projects members` shows counts by role and omits personal details.
+- `keys list --project <slug>` shows the project's API keys, and `keys list` the organization's keys: IDs, scopes, status and dates. Both require a current owner or admin's browser-approved terminal sign-in.
+- `audit` shows one page of organization events, newest first. Use `--project <slug>` to select project history. Both require admin access. Keep the same scope and pass `--cursor <nextCursor>` for the next page. The default limit is 50 and the maximum is 100. Each event shows its time, action and target type.
+- `spend --by-day` reports LittleDB's own project spend for each UTC day, including days with zero spend. The range includes both endpoints and defaults to the last 30 days through today. Use `--json` for the cost breakdown and token counts.
+
+All these commands accept `--json`. Project commands use `--project`, then `LITTLEDB_PROJECT`, then the saved project. Audit defaults to the organization even when a project is saved.
+
+### Make a key for an app
+
+```sh
+npx @little-stack/littledb@alpha keys create shop --save-to .env.local
+```
+
+This makes a key that sends your app's runs and gets the live version. It can't read chats. `--save-to` writes `LITTLEDB_URL` and `LITTLEDB_API_KEY` to the file, keeps every other line and never prints the key. It makes no key when the file already has one, and it warns when Git doesn't ignore the file. Without `--save-to`, the key is printed once.
+
+It takes the browser-approved terminal sign-in of a current owner or admin. Make every other key in **Settings → API keys**, and revoke keys there.
+
+### Create and rename
+
+Owners and admins can rename the signed-in organization, create projects and change a project's display name. Renaming keeps its slug. If your sign-in has no project yet, the first one you create becomes its project.
+
+```sh
+npx @little-stack/littledb@alpha orgs rename "Example team"
+npx @little-stack/littledb@alpha projects create "Sandbox" --slug sandbox
+npx @little-stack/littledb@alpha projects rename "Experiments" --project sandbox
+```
+
+To create a separate organization, run `littledb orgs create "Example lab" --slug example-lab`. The slug is optional. The terminal approver must still be an admin or owner and meet this installation's signup and ownership rules. The new organization starts with a default project. The saved sign-in remains bound to the original organization.
+
+## Gateway keys
+
+A browser-approved terminal sign-in with current deploy access can manage a project's gateway keys. Select the project with `--project <slug>`, `LITTLEDB_PROJECT` or the saved project.
+
+```bash
+npx @little-stack/littledb@alpha gateway-keys create --label "Backend app"
+npx @little-stack/littledb@alpha gateway-keys list
+npx @little-stack/littledb@alpha gateway-keys revoke <id>
+```
+
+Create can set up the project on the agents service. It prints the gateway base URL and shows the key once. Keep the key in a backend secret store. It authorizes model calls on the project's credits, within its caps. List shows active key metadata, and calls that start after a successful revoke are refused.
+
+## Inbox, saved views and Ask LittleDB
+
+Use a terminal sign-in approved in the browser. LittleDB checks the approving person's current role in the sign-in organization on every request. Ordinary management and project keys cannot use these commands. Each command accepts `--json`. Messages and filters passed on the command line may appear in shell history.
+
+### Read your inbox
+
+```bash
+npx @little-stack/littledb@alpha inbox
+npx @little-stack/littledb@alpha inbox --tab updates --scope mine --limit 20
+npx @little-stack/littledb@alpha inbox counts --scope all
+npx @little-stack/littledb@alpha inbox read <item-id>
+npx @little-stack/littledb@alpha inbox archive <item-id>
+npx @little-stack/littledb@alpha inbox read-all --tab updates
+```
+
+Choose `needs` (default), `updates` or `done`. The default scope is `mine`, including for `read-all`. Use `--scope all` to include everything you can see in the organization. Marks are yours in either scope. `unread` clears a read mark and `restore` moves an archived update back to Updates. Each accepts one or more IDs. Items that need a decision stay in Needs. For another page, pass the same filters and `--cursor <nextCursor>`.
+
+### Save and filter issue views
+
+```bash
+npx @little-stack/littledb@alpha views create "My high priority issues" --filters '{"owner":"me","severity":["high"]}'
+npx @little-stack/littledb@alpha views
+npx @little-stack/littledb@alpha views issues <view-id> --limit 20
+npx @little-stack/littledb@alpha views update <view-id> --name "Triage" --shared
+npx @little-stack/littledb@alpha views counts
+npx @little-stack/littledb@alpha views counts --project demo-project
+npx @little-stack/littledb@alpha views remove <view-id>
+```
+
+A new view is private unless you pass `--shared`. The list includes your own views and views shared with your organization. Use `--private` to stop sharing or `--position <number>` to reorder a view. Updating `--filters` replaces the whole filter object. It accepts arrays for `projects`, `subjects`, `state`, `severity` and `tags`, and strings for `owner`, `q` and `sort`.
+
+Use `views issues` without an ID for issues across the organization. Override a view with `--owner` or `--q` and page with `--limit` and `--cursor`. `views counts` shows agents, workflows, active issues, waiting changes and live trials for every project, or one selected project.
+
+### Ask about a project
+
+```bash
+npx @little-stack/littledb@alpha ask "Which issues are open?"
+npx @little-stack/littledb@alpha ask <session-id> "Group those by severity."
+npx @little-stack/littledb@alpha ask list --q "issues"
+npx @little-stack/littledb@alpha ask show <session-id>
+npx @little-stack/littledb@alpha ask rate <session-id> <reply-seq> up
+npx @little-stack/littledb@alpha ask ratings <session-id>
+```
+
+Ask selects the project from `--project <slug>`, `LITTLEDB_PROJECT` or the saved project, in that order. Sending a message starts a turn and may incur normal model charges. The CLI prints the session ID and follows the current reply by polling. `--json` returns one conversation when the turn finishes or waits. Use `--no-wait` to return after submitting, `ask stream <session-id>` to follow again, and `ask stop <session-id>` to request a stop. Stopping the CLI only ends local polling.
+
+If a turn fails, the CLI exits with status 1 and prints the reason when LittleDB
+gives one. With `--json`, the reason is in `session.error`. If there is no
+reason, check the conversation in LittleDB.
+
+Use `ask create --title "Triage" --mode plan` to start an empty conversation. `ask update <session-id>` accepts `--title` and `--mode ask|plan`. Use `ask seen <session-id>` to mark it seen and `ask remove <session-id>` to delete it. If your message starts with a command name, use `ask send "list"` to send it literally.
+
+Use the reply sequence printed by `show` for a finished text reply. Choose `up` or `down`. Repeating the same thumb clears it. Pending tool decisions stay in the app. Resolve them there before sending another message, stopping or deleting that conversation.
+
+## Make a REST request
+
+Use `littledb api` for a single manual request to the LittleDB HTTP API with your saved terminal login.
+
+```bash
+npx @little-stack/littledb@alpha api GET '/v1/traces?limit=1' --project demo-project
+npx @little-stack/littledb@alpha api POST /v1/resolve --data '{"kind":"harness","slug":"demo-harness"}'
+```
+
+To read the same JSON from a file, use `--data @demo-request.json`. The command accepts a canonical `/v1/<route>` path with an optional query string. It uses the saved terminal login at its original LittleDB origin and selects the project from `--project`, `LITTLEDB_PROJECT` or the saved project, in that order. LittleDB checks the saved key's scopes for each request.
+
+Successful JSON goes to stdout. HTTP errors report the status and include short guidance for recognized errors. The command exits unsuccessfully on HTTP errors and stops at redirects. See [HTTP API](/docs/littledb/api) for route and scope requirements.

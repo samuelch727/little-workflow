@@ -1,113 +1,266 @@
 ---
 title: Quickstart
-description: Deploy a starter agent to a development branch, get a reply, and find its trace.
+description: Make an agent that LittleDB runs, chat with it from your React app, and see every reply in LittleDB.
 ---
 
-You will have an agent replying on a development branch, with its trace in your LittleDB project.
+At the end, a page in your React app talks to your own agent. You write a small folder
+for the agent and one React component. LittleDB runs the agent, so your app holds no
+model key.
 
-<Callout title="LittleDB account required" type="info">
-  Use your LittleDB account and Node.js 22 or newer. The client is published as `@little-stack/littledb`.
+This is the part that connects them:
+
+```tsx
+// The client for your agent's URL.
+const agent = littleAgent(process.env.NEXT_PUBLIC_AGENT_URL!);
+const transport = agent.transport();
+
+// The AI SDK's chat hook, inside your component.
+const { messages, sendMessage } = useChat({ transport });
+```
+
+<Callout title="Does your own server already call a model?" type="info">
+  Keep it. Go to [If your own server runs the agent](#if-your-own-server-runs-the-agent).
 </Callout>
 
-## 1. Choose your project
+You need Node.js 22 or newer and a LittleDB account.
 
-Open `https://your-littledb.example` in your browser and sign in.
-Choose your organization and project in the sidebar switcher.
-To make a project, choose **New project**, enter `my-project`, and select **Create project**.
+## 1. Create the app and the agent
 
-Open **Models** and confirm that your project has a model it can use.
-That model needs working payment or your own key. Sign-in does not promise credit.
-If the model needs an agent secret, follow [Secrets and settings](/docs/littledb/managed-agents/secrets).
-
-## 2. Create the starter agent
-
-Create a Node.js agent whose deployed model is set by your LittleDB project:
+This makes a Next.js app with an agent in it:
 
 ```bash
-npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify
+npm create @little-stack@alpha my-app -- --template next --littledb --yes --install --verify
 cd my-app
 ```
 
-The starter creates `agents/support/` and checks it with a keyless model.
-For an existing app, see the [additive templates](/docs/get-started/setup#existing-projects-and-littledb).
-Keep `LITTLE.md` for the agent path and local commands.
+**Already have a Next.js app?** Run this in its folder instead. It adds files and packages, and
+leaves your own files as they are:
 
-If you already made the agent in the LittleDB web app, use Create alpha.8 or
-later to [start from that agent locally](/docs/get-started/setup#start-from-a-littledb-agent).
+```bash
+npm create @little-stack@alpha -- --here --template existing-next --littledb --yes --install --verify
+```
 
-## 3. Approve your terminal
+The agent is the folder `src/agents/support`. Its code is short:
 
-Run this from your project directory, using your project slug:
+```ts title="src/agents/support/agent.ts"
+import { createHarness, localHost } from "@little-stack/harness";
+
+// The instructions and tools are the files next to this one.
+// Your LittleDB project chooses the model.
+export default createHarness({ host: localHost() });
+```
+
+Tell the agent what it does:
+
+```md title="src/agents/support/instructions.md"
+You help the customers of a bike shop.
+Answer in one or two short sentences.
+
+Use the `opening_hours` tool for questions about when the shop is open.
+```
+
+Give it a tool. Each file in `tools/` is one tool, and the file's name is the tool's name:
+
+```ts title="src/agents/support/tools/opening_hours.ts"
+import { tool } from "ai";
+import { z } from "zod";
+
+export default tool({
+  description: "Get the shop's opening hours for one day of the week.",
+  inputSchema: z.object({ day: z.string() }),
+  execute: async ({ day }) =>
+    day.toLowerCase() === "sunday" ? "Closed" : "10:00 to 18:00",
+});
+```
+
+## 2. Deploy the agent
+
+Open [app.littledb.dev](https://app.littledb.dev), sign in, and choose **New project** if you
+have none. Then sign in from your terminal with the project's slug:
 
 ```bash
 npx @little-stack/littledb@alpha login --project my-project
 ```
 
-Open the printed link. Check the terminal request and project, then approve it in your browser.
-The terminal prints a link and code, followed by confirmation after approval.
-This excerpt uses invented example values:
+The command prints a link and a code. Open the link and approve it. Only an owner or admin of
+the organization can approve.
 
-```text
-Open https://app.littledb.dev/cli/ABCD-EFGH
-Code: ABCD-EFGH
-Signed in to my-project / my-project.
-```
-
-An organization owner or admin must approve the terminal's access.
-
-## 4. Deploy the development branch
+Upload the agent to a branch named `dev`:
 
 ```bash
-npx @little-stack/littledb@alpha deploy agents --all --branch dev
+npx @little-stack/littledb@alpha deploy src/agents --all --branch dev
 ```
-
-For a Next.js layout using `src/agents`, replace `agents` with `src/agents` in that command.
-Check `LITTLE.md` for the generated location.
-
-The command prints each agent's version, development URL, production URL, and reporting result.
-A successful first upload includes this line:
 
 ```text
 Deployed support v1 to dev.
+  dev URL:      https://agents.littledb.dev/c/lc_example_dev
 ```
 
-Here, `support` and `v1` are example values. Check that reporting names your intended project.
-The development upload leaves production empty until you choose to promote it.
+Copy the `dev` URL. It is public, so it is fine in your page's code. You can ignore a
+warning about tools with no declared effect for now.
 
-## 5. Ask a question and open its trace
+To try the agent before you build a page, chat with it in the terminal:
 
 ```bash
 npx @little-stack/littledb@alpha chat support --branch dev
 ```
 
-The first line identifies the destination, for example:
+## 3. Chat with it from React
 
-```text
-support on dev v1. Empty line to quit.
+Add the client to your app:
+
+```bash
+npm install @little-stack/littledb@alpha
 ```
 
-Type a question and press Enter. Tool steps can print as bracketed lines before the reply.
-Read the model's reply; an empty line exits the chat.
-In LittleDB, open **Traces** and select the new trace.
-Its label names the agent, branch, and version, for example `support@dev v1`.
-You should see the question, reply, and model or tool calls from that turn.
+Save the URL where your page can read it:
+
+```text title=".env.local"
+NEXT_PUBLIC_AGENT_URL=https://agents.littledb.dev/c/lc_example_dev
+```
+
+A new agent is private: it answers only people your server has signed in, and no website may
+call it. For this first try, let visitors in from your own computer:
+
+```bash
+npx @little-stack/littledb@alpha settings set support --users anonymous --allowed-origins '["http://localhost:3000"]'
+```
+
+Write the chat:
+
+```tsx title="src/app/support-chat.tsx"
+"use client";
+
+import { useChat } from "@ai-sdk/react";
+import { littleAgent } from "@little-stack/littledb/agents/client";
+import { useState } from "react";
+
+const agent = littleAgent(process.env.NEXT_PUBLIC_AGENT_URL!);
+const transport = agent.transport();
+
+export function SupportChat() {
+  const { messages, sendMessage, status, error } = useChat({ transport });
+  const [input, setInput] = useState("");
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!input.trim()) return;
+        sendMessage({ text: input });
+        setInput("");
+      }}
+    >
+      {messages.map((message) => (
+        <p key={message.id}>
+          <strong>{message.role === "user" ? "You" : "Agent"}:</strong>{" "}
+          {message.parts.map((part) => (part.type === "text" ? part.text : "")).join("")}
+        </p>
+      ))}
+      {error && <p role="alert">{error.message}</p>}
+      <input value={input} onChange={(event) => setInput(event.target.value)} aria-label="Message" />
+      <button disabled={status !== "ready"}>Send</button>
+    </form>
+  );
+}
+```
+
+Put it on a page:
+
+```tsx title="src/app/page.tsx"
+import { SupportChat } from "./support-chat";
+
+export default function Home() {
+  return (
+    <main>
+      <h1>Support</h1>
+      <SupportChat />
+    </main>
+  );
+}
+```
+
+Start the app with `npm run dev`, open `http://localhost:3000`, and ask "Are you open on
+Sunday?" The agent calls your tool and answers that the shop is closed.
+
+- **`messages` is the chat so far.** LittleDB keeps it too, so the page sends only the newest
+  message.
+- **`useChat` makes a new chat ID on each page load.** To come back to a chat, pass your own
+  `id`. See [Who makes the chat ID?](/docs/littledb/messages-and-ids#who-makes-the-chat-id)
+
+**Not using Next.js?** The component is the same in any React app. With Vite, use the template
+`existing-node`, which puts the agent in `agents/support`. Name the variable `VITE_AGENT_URL`, read
+it with `import.meta.env.VITE_AGENT_URL`, and allow `http://localhost:5173`.
+
+## 4. See the reply in LittleDB
+
+In LittleDB, open **Traces** and choose the newest one. It is labelled `support@dev v1` and shows
+the question, the call to `opening_hours`, the answer, and what it cost.
+
+## Before other people use it
+
+1. **Sign people in.** Your server signs a short token for each person, so the agent knows who
+   is asking. It is [one route and one option](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server).
+   Then set the agent back to `--users signed`.
+2. **Allow your real address** with `npx @little-stack/littledb@alpha origins support https://app.example.com`.
+3. **Go live.** `npx @little-stack/littledb@alpha promote support dev` moves the version to production.
+   Production has its own URL: `npx @little-stack/littledb@alpha url support`.
+
+## If your own server runs the agent
+
+The page is still `useChat`. Without a transport, it calls `/api/chat` on your own server:
+
+```tsx
+const { messages, sendMessage } = useChat();
+```
+
+In that route, ask LittleDB which instructions to run, and pass its telemetry to the AI SDK:
+
+```ts title="src/app/api/chat/route.ts"
+import { anthropic } from "@ai-sdk/anthropic";
+import { littleDBFromEnv } from "@little-stack/littledb";
+import { convertToModelMessages, streamText } from "ai";
+
+const support = littleDBFromEnv().aiSDK({
+  slug: "support", // The agent's name in LittleDB.
+  // Your instructions of today. They become version 1.
+  bootstrap: { system: "You help the customers of a bike shop." },
+});
+
+export async function POST(request: Request) {
+  // useChat sends its chat ID and the messages.
+  const { id, messages } = await request.json();
+  const turn = await support.turn({ sessionId: id });
+
+  const result = streamText({
+    model: anthropic("claude-sonnet-5-5"),
+    messages: await convertToModelMessages(messages),
+    instructions: turn.content.system, // The live version.
+    telemetry: turn.telemetry, // Sends this reply to LittleDB.
+    onError: ({ error }) => turn.fail(error),
+  });
+  return result.toUIMessageStreamResponse();
+}
+```
+
+[Connect an agent you already have](/docs/littledb/connect-existing-agent) shows how to make the
+key this route needs, and adds sign-in and a thumbs down.
 
 ## If this fails
 
-| What happened | What to do |
+| What you see | What to do |
 | --- | --- |
-| Managed agents are unavailable | Managed agents are not available on your LittleDB yet: ask whoever gave you access. |
-| Sign-in was denied or expired | Run the login command again and approve the intended project. |
-| The reply fails | Check the project's model, required key, payment status, and available balance in the app. |
-| The reply is canned | Use the `--littledb` starter, or follow Setup's manual model migration for an existing starter. |
-| The trace is missing or in another project | Check the deploy reporting result and selected project before another upload. |
-| A skill is missing | Check the agent folder, its `skills/` directory, and the deploy warnings. |
-
-See the [CLI reference](/docs/littledb/cli) for more commands and sign-in failures.
+| `Failed to fetch` on the page | The agent doesn't accept your page's address. Run the `settings set` command in step 3 with the exact address, port included. |
+| `This agent needs a signed user token from your backend.` | The agent is still private. Run the `settings set` command in step 3. |
+| `Invalid URL` | The page has no agent URL. Check `.env.local`, then restart `npm run dev`. |
+| Sign-in was denied or expired | Run the `login` command again and approve the right project. |
+| The agent answers with an error | Open **Models** in LittleDB. The project needs a model it can use, with credit or your own key. |
+| No trace | Look at the line `Runs report to …` that `deploy` printed. It names the project. |
+| Managed agents are unavailable | Your LittleDB doesn't have them yet. Ask whoever gave you access. |
 
 ## Next
 
-- [How your app connects](/docs/littledb/connect): the browser, your server and LittleDB, and what you write in each.
-- [Connect a website](/docs/littledb/managed-agents/website): put this agent's chat on your site.
-- [Deploy an agent](/docs/littledb/managed-agents)
-- [Versions and branches](/docs/littledb/managed-agents/versions)
+- [Connect a website](/docs/littledb/managed-agents/website): sign-in, page tools, errors and earlier chats.
+- [User feedback](/docs/littledb/feedback): a thumbs down on a reply.
+- [Versions and branches](/docs/littledb/managed-agents/versions): change the agent without breaking the live one.
+- [How your app connects](/docs/littledb/connect): who runs the agent, and what you write in each case.

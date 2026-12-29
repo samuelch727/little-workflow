@@ -1,0 +1,199 @@
+---
+title: Connect another framework
+description: Add LittleDB to an agent on the OpenAI Agents SDK, LangGraph.js, the Claude Agent SDK or your own loop.
+---
+
+LittleDB works with any agent in JavaScript or TypeScript. You keep your framework and
+wrap your agent in one function. If you call the AI SDK, there is a
+[shorter way](/docs/littledb/connect-existing-agent).
+
+Start from the recipe for your framework. Each one is a small support agent that
+runs without a key:
+
+| Framework | Recipe | Where its traces come from |
+| --- | --- | --- |
+| OpenAI Agents SDK | [connect-openai-agents](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-openai-agents) | A local trace processor |
+| LangGraph.js | [connect-langgraph](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-langgraph) | Model and tool stream events |
+| Claude Agent SDK | [connect-claude-agent-sdk](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-claude-agent-sdk) | SDK messages and tool hooks |
+
+First [make a key and check the connection](/docs/littledb/connect-existing-agent#1-make-a-key).
+Then create the client once:
+
+```ts title="littledb.ts"
+import { littleDBFromEnv } from "@little-stack/littledb";
+import { z } from "zod";
+
+export const db = littleDBFromEnv();
+
+// The agent's name in LittleDB. `harness` is the kind for an agent on any framework.
+export const subject = { kind: "harness", slug: "support" } as const;
+
+// The instructions and model in your code today. They become version 1.
+export const bootstrap = { system: "You help the customers of Example Shop.", model: "gpt-5" };
+
+// What a version holds. One that doesn't fit never runs.
+export const schema = z.object({ system: z.string().min(1), model: z.string().min(1) });
+```
+
+## 1. Wrap your agent in one function
+
+This function writes one reply. It asks LittleDB which version to run, runs your agent,
+and sends what happened. Your chat route calls it, and so does the worker in step 3:
+
+```ts title="agent.ts"
+import { randomUUID } from "node:crypto";
+import type { CaseMessage, EvalRun } from "@little-stack/littledb";
+import { bootstrap, db, schema, subject } from "./littledb";
+import { runAgent } from "./run-agent"; // Your own agent, on any framework.
+
+type Chat = {
+  sessionId?: string; // Your chat's ID.
+  userId?: string; // hashUserId(the ID from your sign-in)
+  test?: EvalRun["trace"]; // Only the worker fills this.
+};
+
+export async function answer(messages: CaseMessage[], { sessionId, userId, test }: Chat = {}) {
+  // Which version runs? Give its instructions and model to your framework.
+  const resolution = await db.resolve({ ...subject, bootstrap, schema, stickyKey: sessionId });
+  const config = resolution.content ?? bootstrap;
+
+  const traceId = test?.traceId ?? randomUUID(); // The ID of this one reply.
+  const startTime = Date.now();
+  const { reply, spans } = await runAgent(config, messages, traceId);
+
+  db.ingest({
+    traces: [{
+      id: traceId,
+      kind: test ? "experiment" : "turn",
+      harness: subject.slug,
+      versionId: resolution.versionId ?? undefined,
+      sessionId,
+      userId,
+      environment: test?.environment,
+      experimentId: test?.experimentId,
+      datasetItemId: test?.datasetItemId,
+      startTime,
+      endTime: Date.now(),
+      input: messages,
+      output: reply,
+    }],
+    spans,
+  });
+  return { reply, traceId };
+}
+```
+
+- **`messages`** is the chat so far, oldest first. Each one has a `role` and a `content`.
+- **`sessionId`** is [your chat's ID](/docs/littledb/messages-and-ids#who-makes-the-chat-id). With
+  the same ID, a chat keeps its version for up to an hour. If you roll that version back, the
+  chat moves off it sooner.
+- **`userId`** is [your own ID for the person](/docs/littledb/messages-and-ids#who-makes-the-user-id),
+  through `hashUserId` from `@little-stack/littledb`.
+
+### Report each model and tool call
+
+A **span** is one model call or one tool call inside the reply. `runAgent` collects them from
+your framework's callbacks and puts the reply's `traceId` on each one:
+
+```ts
+const spans = [
+  {
+    id: "call-1",
+    traceId, // The one that `answer` passed in.
+    name: "lookup_order",
+    type: "tool", // or "llm" for a model call
+    status: "ok",
+    startTime: toolStarted,
+    endTime: toolEnded,
+    input: { orderId: "T-100" },
+    output: "Order T-100 has shipped.",
+  },
+];
+```
+
+The recipe for your framework shows how to collect them.
+
+`db.ingest()` queues the trace and returns at once. Your code decides which fields to
+send. The client's `captureContent` setting doesn't filter them. LittleDB can only
+say why a reply was bad if it gets the question and the reply.
+
+**Before you send real chats**, tell your users. Leave out secrets, personal details
+and request headers. You can also
+[mask words by pattern](/docs/littledb/private-network#mask-by-pattern) before they
+leave your server:
+
+```ts
+import { littleDBFromEnv, redactStrings } from "@little-stack/littledb";
+
+export const db = littleDBFromEnv({
+  redact: redactStrings((text) => text.replace(/\bT-\d+\b/g, "[order]")),
+});
+```
+
+## 2. Send the user's thumb
+
+Save the `traceId` that `answer` returns with the reply. When the person rates it, check that the reply is
+theirs and send:
+
+```ts
+await db.feedback({ traceId, userId, thumbs: "down" });
+```
+
+[User feedback](/docs/littledb/feedback) has a ready route for the browser.
+
+## 3. Let LittleDB test a change
+
+LittleDB tries a new version on test questions, called **cases**. Your app runs them
+in a worker, a small program next to your app:
+
+```ts title="worker.ts"
+import { caseMessages } from "@little-stack/littledb";
+import { answer } from "./agent"; // From step 1.
+import { db, subject } from "./littledb";
+
+const worker = db.evalWorker({
+  subjects: [subject],
+  safeRuns: true, // Only if your tools change nothing real during a test.
+  async run(run) {
+    const { reply } = await answer(caseMessages(run.item?.input), { test: run.trace });
+    return {
+      output: reply,
+      scores: [{ name: "matches", value: Number(reply === run.item?.expected) }],
+    };
+  },
+});
+
+process.once("SIGTERM", () => void worker.stop());
+await worker.start();
+```
+
+Two things differ from a normal reply, and `answer` handles both:
+
+- `db.resolve()` gives the version under test by itself.
+- `run.trace` holds the test's own trace ID and the experiment's IDs, so the trace lands on the
+  right test.
+
+The worker is a process of its own. Give it the same environment as your app, for example
+`npx tsx --env-file=.env.local worker.ts`.
+
+A case is one question, or a chat that ends with one:
+
+```json
+{
+  "input": {
+    "messages": [{ "role": "user", "content": "Has order T-100 shipped?" }]
+  },
+  "expected": "Order T-100 has shipped."
+}
+```
+
+## Already using OpenTelemetry?
+
+LittleDB can take your existing traces. See
+[OpenTelemetry instead](/docs/littledb/client#opentelemetry-instead).
+
+## Next
+
+- [Who approves a change?](/docs/littledb/connect-existing-agent#who-approves-a-change)
+- [Experiments](/docs/littledb/experiments): add cases and compare versions.
+- [The LittleDB client](/docs/littledb/client): every method and setting.

@@ -1,38 +1,63 @@
 ---
 title: Get started
-description: Pick the first step that matches what you are building.
+description: Pick one of three ways to start, by what you have today.
 ---
 
-Most projects start with Little Harness. Little Workflow is optional. Alpha.6 includes the LittleDB client; it needs a LittleDB account; the server is not open source.
-Workspace engines remain separate.
+| You have | Start here | You will get |
+| --- | --- | --- |
+| **An agent in your app** | [Connect it to LittleDB](/docs/littledb/connect-existing-agent) | Every reply in LittleDB, and tested fixes for bad ones. Your agent stays where it is. |
+| **An app without an agent**, or a new project | [Create a project](/docs/get-started/setup) | A working agent in a Node or Next.js project. It runs without a key at first. |
+| **No server**, or no wish to run one | [LittleDB Quickstart](/docs/littledb/quickstart) | An agent that LittleDB runs, with a URL for your website |
 
-| You want to | Start with |
+Not sure? Run a [starter template](/docs/get-started/templates). Each one is a small
+app with one planted flaw, so you can watch LittleDB find it.
+
+## What you need
+
+- Node.js 22 or newer.
+- AI SDK 7 (`ai@^7`) for Little Harness and Little Workflow.
+- An account for [LittleDB](/docs/littledb). Little Harness and Little Workflow work
+  without one.
+
+## Put a chat in your React app
+
+The page uses `useChat` from the AI SDK. What you pass to it depends on who runs the agent.
+
+**LittleDB runs it.** The page talks to the agent's own URL:
+
+```tsx
+import { useChat } from "@ai-sdk/react";
+import { littleAgent } from "@little-stack/littledb/agents/client";
+
+const agent = littleAgent(process.env.NEXT_PUBLIC_AGENT_URL!);
+const transport = agent.transport();
+
+export function SupportChat() {
+  const { messages, sendMessage } = useChat({ transport });
+  // Show the messages and a text box.
+}
+```
+
+The [Quickstart](/docs/littledb/quickstart) has the whole component and the agent behind it.
+
+**Your server runs it.** The page talks to your own `/api/chat` route:
+
+```tsx
+const { messages, sendMessage } = useChat();
+```
+
+[Connect an agent you already have](/docs/littledb/connect-existing-agent) has the route for
+the AI SDK, and [Chat on your own backend](/docs/littledb/own-backend) has it for Little
+Harness.
+
+[How your app connects](/docs/littledb/connect) compares the two.
+
+## More ways to start
+
+| You want to | Go to |
 | --- | --- |
-| Start from a working example app | [Starter templates](/docs/get-started/templates) |
-| Create a Node or Next.js project with an agent, or add one to an existing Next.js app | [Create a project](/docs/get-started/setup) |
-| Try an agent in its own workspace and chat with it from the terminal | [Harness Getting Started](/docs/harness/v0.1.0-alpha/getting-started) |
-| Call an agent from your own route, job or worker | [Harness: Embedding in Your App](/docs/harness/v0.1.0-alpha/quickstart) |
-| Put a chat on your website, with the agent on your own server and LittleDB behind it | [Chat on your own backend](/docs/littledb/own-backend) |
-| Put a chat on your website, with an agent that LittleDB runs for you | [LittleDB Quickstart](/docs/littledb/quickstart), then [Connect a website](/docs/littledb/managed-agents/website) |
-| Keep an existing AI SDK, OpenAI Agents SDK, LangGraph.js or Claude Agent SDK agent | [Connect an agent you already have](/docs/littledb/connect-existing-agent) |
-| Run a bounded, durable workflow directly from code | [Workflow Quickstart](/docs/workflow/v0.1.0-alpha/getting-started/quickstart) |
-| Give an agent a workflow as a tool | [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness) |
-
-All published paths need Node.js 22 or newer and AI SDK 7, which is a peer
-dependency of both packages.
-
-For the whole picture of an app with LittleDB, see
-[How your app connects](/docs/littledb/connect): what you write in the browser,
-on your server and in LittleDB, and how the three reach each other.
-
-## Service access and workspace engines
-
-- [LittleDB](/docs/littledb) has a public alpha.6 client. A LittleDB account is required; the server is not open source;
-  Harness and Workflow work without it.
-- [Workspaces](/docs/how-they-fit#workspaces) beyond your own machine: managed
-  workspaces come with LittleDB's hosted service (account required), and the
-  self-hosted engine ([Little Compute](/docs/compute)) is documented from an
-  unpublished source checkout. Neither has an npm package.
-
-See [How they fit](/docs/how-they-fit) for what each piece owns, and
-[Releases](/docs/releases) for exact versions.
+| Chat with an agent in your terminal | [Little Harness: Getting started](/docs/harness/v0.1.0-alpha/getting-started) |
+| Call an agent from your own route, job or worker | [Little Harness: Embedding in your app](/docs/harness/v0.1.0-alpha/quickstart) |
+| Run a job with several steps from code | [Little Workflow: Quickstart](/docs/workflow/v0.1.0-alpha/getting-started/quickstart) |
+| Give an agent a workflow as a tool | [Compose with Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness) |
+| Move an agent from another framework | [Move an agent to LittleDB](/docs/littledb/migrate) |

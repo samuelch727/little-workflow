@@ -27,7 +27,7 @@ in Node.
 
 ## Use the recommended agent folders
 
-**Ships in `0.2.0-alpha.3`:** the build-time `@little-stack/harness/compiler` API. Compile `agents/<name>/` in Node, then import the generated
+Use the build-time `@little-stack/harness/compiler` API. Compile `agents/<name>/` in Node, then import the generated
 registry from your worker and call `loadHarness(name, { host })` for each chat.
 See [Agent Folders](/docs/harness/v0.1.0-alpha/build-agents/agent-folders#build-agent-folders-for-workerd)
 and `demos/workerd-folders` for a standalone offline example and real workerd tests.
@@ -107,8 +107,8 @@ gone when it goes on.
 
 ## Stream a reply
 
-> **Ships in `0.2.0-alpha.3`:** the `demos/workerd-chats` streaming route uses
-> `streamHarness()` and `virtualHost()` with durable finalization.
+The `demos/workerd-chats` streaming route uses `streamHarness()` and
+`virtualHost()` with durable finalization.
 
 The demo returns JSON by default. For an AI SDK UI message stream, send
 `Accept: text/event-stream` or add `?stream=1`:
@@ -313,7 +313,7 @@ workerd serve workerd.capnp --experimental
 
 The example also has a Dockerfile that runs this config.
 
-## Synthetic null endpoint (`0.2.0-alpha.3`)
+## Synthetic null endpoint
 
 The exact `/dev/null` sink/EOF behavior is shared by all just-bash-backed hosts,
 including local, virtual and subprocess environments. See

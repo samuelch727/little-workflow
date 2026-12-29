@@ -1,12 +1,37 @@
 # Little Harness
 
-Create a Node.js or Next.js project with `npm create @little-stack@alpha`. See the [Create guide](https://little-stack.dev/docs/get-started/setup).
+A TypeScript runtime for AI agents, built on the [AI SDK](https://ai-sdk.dev). You give it a model,
+instructions and tools. It runs the agent, gives each chat its own folder to work in, streams the
+reply to your page, and records what happened.
 
-Little Harness is the agent runtime package underneath Little Workflow. It provides local sessions, file/artifact handling, model/tool loop helpers, sandboxes for the agent's `bash` tool, durability events, chat connectors, and a workflow-specific harness adapter.
+```ts
+import { anthropic } from "@ai-sdk/anthropic";
+import { createHarness, generateHarness, localHost } from "@little-stack/harness";
 
-> `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases). Little Compute remains unpublished.
+const agent = createHarness({
+  host: localHost({ dataDir: ".little-harness" }), // where files and traces are saved
+  model: anthropic("claude-sonnet-4-6"),
+  system: "Answer questions about orders in two sentences or less.",
+});
 
-In the Little stack, Harness and Workflow are the SDK and LittleDB is the product: you build the agent here, and LittleDB (account required; server not open source; client in [LittleDB client guide](https://little-stack.dev/docs/littledb)) traces what it does, scores it, and improves it through one `onEvent` hook. The agent's work lives in a workspace: the folder tier is Harness's own just-bash sandbox over the user's files, and a container joins as the `nextTier` of `tieredSandbox()` only when a command needs a real machine, managed by LittleDB's hosted service (account required) or self-hosted with Little Compute (not included in this public source snapshot). Harness runs fully without either.
+const result = await generateHarness({
+  harness: agent,
+  session: "chat_42", // your app makes this ID: one per chat
+  prompt: "What can you help me with?",
+});
+
+if (result.status === "completed") console.log(result.output);
+```
+
+In a chat, use `streamHarness` and send all `messages` each time, as the AI SDK's `useChat` does. The
+same `session` gives the agent the same folder again. See
+[Call an agent from your app](https://little-stack.dev/docs/harness/v0.1.0-alpha/quickstart).
+
+- **New project:** run `npm create @little-stack@alpha`. See the [Create guide](https://little-stack.dev/docs/get-started/setup).
+- **Docs:** [little-stack.dev/docs/harness](https://little-stack.dev/docs/harness).
+- **See and improve what your agent does:** connect it to [LittleDB](https://little-stack.dev/docs/littledb/harness), which needs an account. Harness runs without it.
+
+> **Alpha.** Public APIs can change between releases. See the [release status](https://little-stack.dev/docs/releases).
 
 ## Install
 
@@ -28,7 +53,7 @@ to an AI SDK 7-compatible range, and a TypeScript 6 toolchain — never `latest`
 To use Little Harness inside an existing app:
 
 ```sh
-pnpm add @little-stack/harness@0.2.0-alpha.6 ai@^7 zod @ai-sdk/<provider>
+pnpm add @little-stack/harness@alpha ai@^7 zod @ai-sdk/<provider>
 ```
 
 Use any AI SDK 7 `LanguageModel` from your provider package (for example `@ai-sdk/openai` or
@@ -51,10 +76,6 @@ Swap the adapter (`@chat-adapter/discord`, `@chat-adapter/telegram`, `@chat-adap
 Chat SDK is not required for `createHarness`, `streamHarness`, or `loadHarness`.
 
 **Using a coding agent?** The package ships the skill for this exact version at `node_modules/@little-stack/harness/skills/little-harness/SKILL.md`. Point the agent at that file so its guidance matches the version you installed.
-
-## License
-
-Licensed under the [Apache License 2.0](./LICENSE).
 
 ## Which Entry Point To Use
 
@@ -129,7 +150,7 @@ subpath by which helpers you need:
   `remoteToolHandler`, `serveRemoteTools` and `RemoteToolError`. Execute code and database
   credentials stay in your service. `listenRemoteTools` is in the Node-only `/server` entry.
 - `@little-stack/harness/agents` — **experimental**: the Agent Group launcher port, its protocol types
-  and errors, and the task-ledger projections. App code only passes `createHarness({ agents })`; import
+  and errors, and the task-ledger projections. App code only passes `createHarness({ agentGroups })`; import
   from here when you implement a launcher or a ledger.
 - `@little-stack/harness/scaffold` — the `init`/`new` scaffolders (`initWorkspace`, `scaffoldAgent`,
   `scaffoldProject`, `renderAgentSource`), the provider catalog (`resolveProvider`,
@@ -173,8 +194,7 @@ createHarness({
 ```
 
 The model receives `{ status, runId, outputSummary?, outputPath? }` (failures add `causeCode` and
-`message`) — `outputSummary` is a rendering of the output capped at 4096 characters, not the typed
-output itself.
+`message`) — `outputSummary` is the output rendered as text, not the typed output itself.
 
 ## Custom Workflow Harness
 
@@ -201,7 +221,7 @@ Custom harnesses can handle any subset of workflow task kinds and return `{ kind
 Configured workflows are the happy path: you author them, review them, and expose them to the agent as callable tools. But some requests fit no configured workflow. **Dynamic workflows** let the agent author a *one-shot* plan on the fly — a step-DAG over its own tools and MCP handles — run it once, and move on.
 
 Opt in with `dynamicWorkflows()`, imported from `@little-stack/workflow` (this feature
-needs `pnpm add @little-stack/workflow@0.2.0-alpha.6` — `@little-stack/harness` does not depend on or
+needs `pnpm add @little-stack/workflow@alpha` — `@little-stack/harness` does not depend on or
 re-export it):
 
 ```ts
@@ -235,7 +255,7 @@ dynamicWorkflows({
 });
 ```
 
-`limits` has two enforced knobs: `maxSteps` (the max steps a one-shot plan may contain; default **8**) and `maxRuntimeMs` (the wall-clock budget for a single run, after which it fails with `timeout`; default **120_000**).
+`maxSteps` caps a one-shot plan at **8** steps by default. Set `maxRuntimeMs` to give a single run a wall-clock budget. If it reaches that budget, it fails with `timeout`.
 
 **v1 limitation:** a plan's `ai.generate` step is one model call with no tools and no bash, even when the agent has bash. A plan reaches tools only through `tool.call` steps.
 
@@ -243,7 +263,7 @@ Know these boundaries before shipping:
 
 - **`activeTools` is not an authorization ceiling for plans.** Per-call `activeTools`/`prepareStep` narrowing controls which tools the model may call *directly* that turn; within its configured snapshot, the agent decides a plan's tools by authoring the steps. For a developer-controlled ceiling use `exclude` or a harness with fewer configured tools.
 - **Approval-required tools are not supported in plans.** A tool with `needsApproval` is rejected by the alpha workflow runtime with a clear error — it is not prompted.
-- **Recall is shared per host `dataDir`.** Authored plans persist under `/persistent/dynamic-plans` and are visible to every session on the same `dataDir` (like `memory`). Multi-user deployments should give each user their own `dataDir`; the store path is fixed and `dynamicWorkflows()` does not expose a per-user override.
+- **Recall is shared per host `dataDir`.** Authored plans persist under `/persistent/dynamic-plans` and are visible to every session on the same `dataDir` (like `memory`). To keep them for each person, declare your own Persistent Dir at `/persistent/dynamic-plans`, with a `sourceDir` that depends on the session: it takes the place of the shared one.
 
 ## Event Names
 
@@ -254,14 +274,26 @@ Durable workflow harness events use dotted names:
 - `harness.tool_call.started`
 - `harness.execute_step.succeeded`
 
-
 ## Agent folders on self-hosted workerd
 
 The build-time `@little-stack/harness/compiler` API turns the recommended
 `agents/<name>/` workspace into static imports with bundled instructions and skill
 assets. The generated registry accepts a per-chat host; Node `loadHarness` and
 the compiled runtime share merge and validation rules. Use a host factory for
-chat-local mutable tools. These APIs ship in `0.2.0-alpha.3`.
+chat-local mutable tools.
+
+To give each instance its own context, load with `{ host, context }` and export `(host, context) => createHarness(...)`.
+Context carries trusted bindings and callbacks by reference within one isolate;
+it is not automatically exposed to prompts, tool inputs, traces or Bash.
+Construct contextual tools inline; discovered tools remain values/promises.
+Host-only factories and Harness values keep working. For overloaded/generic
+exports, declare `HarnessDefinition<Context>` (`Context | undefined` for supported
+omission). Raw overloads use the last signature. Context has no runtime validation.
 
 See [the agent-folder compiler guide](https://little-stack.dev/docs/harness/v0.1.0-alpha/build-agents/agent-folders) for the
-compiler contract, limitations, setup and real self-hosted workerd tests.
+compiler contract and limitations. The standalone workerd example is a repository
+demo, not part of the npm package.
+
+## License
+
+Licensed under the [Apache License 2.0](./LICENSE).

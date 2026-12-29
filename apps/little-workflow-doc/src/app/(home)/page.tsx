@@ -10,9 +10,9 @@ type Part = { name: string; href: string; icon: StackIconName; summary: string; 
 
 // What you build with, what improves it, where it runs.
 const PARTS: Part[] = [
-  { name: 'Little Harness', href: '/docs/harness', icon: 'harness', summary: 'Runs your agent with tools, skills, files and traces.', status: '0.2.0-alpha.3 on npm', live: true },
-  { name: 'Little Workflow', href: '/docs/workflow', icon: 'workflow', summary: 'Bounded jobs that run durably and replay step by step.', status: '0.2.0-alpha.3 on npm', live: true },
-  { name: 'LittleDB', href: '/docs/littledb', icon: 'littledb', summary: 'Traces what agents do and tests changes that make them better.', status: 'Private for now' },
+  { name: 'Little Harness', href: '/docs/harness', icon: 'harness', summary: 'Builds your agent, with tools, skills, files and memory.', status: 'Alpha on npm', live: true },
+  { name: 'Little Workflow', href: '/docs/workflow', icon: 'workflow', summary: 'Runs a job with several steps, and goes on after a crash.', status: 'Alpha on npm', live: true },
+  { name: 'LittleDB', href: '/docs/littledb', icon: 'littledb', summary: 'Finds the replies that went wrong and tests a fix.', status: 'Needs an account' },
   { name: 'Little Compute', href: '/docs/compute', icon: 'compute', summary: 'Workspaces that keep each user’s files and wake on demand.', status: 'Not published' },
 ];
 
@@ -58,11 +58,11 @@ export default function HomePage() {
           <section className="first-agent" aria-labelledby="first-agent-title">
             <div className="first-agent-copy">
               <h2 id="first-agent-title">Your first agent</h2>
-              <p>Start with Little Harness. Add Little Workflow when a job has to be bounded, durable and replayable. Connect LittleDB when you have access to it.</p>
+              <p>Create a project, or connect the agent you already have. Little Harness builds an agent, and LittleDB makes it better from its chats.</p>
               <ul className="first-agent-links">
+                <li><Link href="/docs/littledb/connect-existing-agent">Connect an agent you already have</Link></li>
                 <li><Link href="/docs/get-started/templates">Starter templates</Link></li>
                 <li><Link href="/docs/harness/v0.1.0-alpha/quickstart">Harness quickstart</Link></li>
-                <li><Link href="/docs/workflow/v0.1.0-alpha/getting-started/quickstart">Workflow quickstart</Link></li>
                 <li><Link href="/docs/how-they-fit">How the parts fit together</Link></li>
               </ul>
             </div>

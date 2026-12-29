@@ -1,0 +1,227 @@
+---
+title: Look at agents and runs
+description: List what is deployed, read runs and their files, and change limits, sites and alerts.
+---
+
+Use these commands to see what is live, read past runs, and change the settings around them. Sign in first with [`littledb login`](/docs/littledb/cli#sign-in).
+
+## Inspect what’s deployed
+
+```bash
+npx @little-stack/littledb@alpha agents
+npx @little-stack/littledb@alpha agents code-editing support
+npx @little-stack/littledb@alpha status support
+npx @little-stack/littledb@alpha versions support --branch dev
+npx @little-stack/littledb@alpha history support
+npx @little-stack/littledb@alpha url support --branch dev
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `agents` | Lists agents in your project with their production branches and URLs. |
+| `agents settings <agent> [<setting>] [--json]` | Shows what the agent runs with and who changes each setting. Name a setting to read what it is for. |
+| `agents code-editing <agent> [--project <slug>]` | Shows as JSON whether reviews may change the agent's code. |
+| `agents code-editing <agent> --mode off\|propose\|automatic [--project <slug>]` | Sets [Code changes](/docs/littledb/reviews#code) for the agent. |
+| `status <agent>` | Shows the production code deployment, the LittleDB prompt version live on production, any running trial, user mode, origins, schedules, and branches. |
+| `versions <agent> [--branch <branch>]` | Lists code deployments and the branches serving them, followed by recent LittleDB versions with production live and trial markers. `--branch` filters code deployments only. |
+| `history <agent>` | Lists branch and release history. |
+| `url <agent> [--branch <branch>]` | Prints the production URL or the selected branch URL. |
+
+`agents code-editing` without `--mode` uses project read access. The JSON includes
+the configured and effective settings, available options, `canChange` and
+`canWiden`. An ineligible agent returns `eligible: false` with a reason.
+
+Code deployments and LittleDB prompt versions have separate version numbers.
+With LittleDB read access, both commands show `none yet` if the agent has no
+subject or version history. An agents-only key shows code deployments and a
+short availability message for LittleDB versions.
+
+Here’s an example excerpt from `status support`.
+
+```text
+support
+  production: main v1  https://agents.your-littledb.example/c/lc_example_prod
+  prompt: LittleDB v2, made by LittleDB, live since 2026-12-21 14:00 UTC — Clarify the delivery window.
+  trial: LittleDB v3, 10% of traffic
+```
+
+## Set Code changes for a managed agent
+
+The mode is `off`, `propose` or `automatic`. An owner's terminal sign-in can set each of
+the three, an admin's can only narrow it, and a deploy keeps it:
+
+```bash
+npx @little-stack/littledb@alpha agents code-editing support --mode propose
+```
+
+## Set what an answer may cost and how many steps it may take
+
+`agents settings` lists every setting with its value, in three groups: what LittleDB changes after its tests,
+what it [asks you about](/docs/littledb/reviews#limits-that-it-asks-you-about), and what only you change.
+
+```bash
+npx @little-stack/littledb@alpha agents settings support
+npx @little-stack/littledb@alpha agents settings support budgetUsdPerAnswer
+npx @little-stack/littledb@alpha agents settings support --budget 0.10
+npx @little-stack/littledb@alpha agents settings support --max-steps 40
+```
+
+`--budget` is what an answer may cost on average, in US dollars. It never stops an answer. A change that would
+cost more doesn't go live. `--budget start` brings back the budget that LittleDB set at first, twice what an
+answer cost then. `--max-steps` is how many times the agent may call its model in one answer, and `none` takes
+the limit away.
+
+## Import and download test cases or traces
+
+```bash
+npx @little-stack/littledb@alpha datasets import support.csv --input question --expected answer --tags topic
+npx @little-stack/littledb@alpha datasets export dst_example --out support.jsonl
+npx @little-stack/littledb@alpha datasets export dst_example --format csv --out support.csv
+npx @little-stack/littledb@alpha traces export --subject harness:support --status error --out failed-runs.jsonl
+```
+
+Import works with a terminal sign-in, a project key with `write` or a management key with `manage`. It creates a dataset named after the file
+unless you specify `--name`. It reports excluded rows. Rerun the same command with the same file and mapping to
+continue an interrupted import. A dataset JSONL export can be imported with no
+column flags and preserves the case data, split and archive state.
+
+Direct exports use the project's existing read permissions. Trace exports
+contain the filtered list's fields and redactions. If `--out` is omitted, the export is written to standard
+output. With `--out`, the command creates a new file only after all reads succeed.
+
+## List and save trace attachments
+
+```bash
+npx @little-stack/littledb@alpha traces files tr_8f2c
+npx @little-stack/littledb@alpha traces files tr_8f2c --out ./evidence
+```
+
+Listing requires project `read` access. To save available files, use a configured LittleDB management key with `read` access that the Agents service accepts for the project's chat history. The Agents request uses `scope=any` to include production and branch chats. Use `--project <slug>` to select the project and `--json` for the API response, with a `path` on each saved entry when using `--out`.
+
+You can read a file from a trace only while its chat still holds it. A trace whose content was not captured names no files. The CLI verifies each download and saves it using the file's SHA-256 digest and a media-type extension.
+
+## List and save files from a test case
+
+Use `littledb datasets files <datasetId> <itemId>` to list the files a test case
+keeps. Listing requires project `read` access. To save the available files with
+`--out`, use a LittleDB management key with `read` access to the same project.
+
+```bash
+npx @little-stack/littledb@alpha datasets files ds_41c0 it_9a27
+npx @little-stack/littledb@alpha datasets files ds_41c0 it_9a27 --out ./case-files
+```
+
+A test case keeps its files after the chat is deleted. LittleDB removes them
+when the end user's data is deleted. The CLI verifies each download and names
+the saved file by its SHA-256 hash with an extension based on the media type.
+
+Use `--project <slug>` to select the project. Use `--json` for the API response,
+which includes a `path` for each file saved with `--out`.
+
+## Inspect sub-agents and child runs
+
+The CLI can read the same sub-agent runs and history as the Sub-agents pages. Use a harness slug or public subject ID with `agents` and add `--json` to any command for structured output.
+
+```bash
+npx @little-stack/littledb@alpha agents sub-agents support --window 7 --all --json
+npx @little-stack/littledb@alpha agents sub-agent-runs support Check
+npx @little-stack/littledb@alpha agents sub-agent-runs support --one-off "$SPEC_HASH"
+npx @little-stack/littledb@alpha traces sub-agents "$TRACE_ID"
+npx @little-stack/littledb@alpha traces sub-agent "$TRACE_ID" "$RUN_ID"
+```
+
+List commands accept `--limit` and `--cursor`. Reopen the first page if a continuation returns 409. The overview's `--all` option follows one-off pages while keeping the first page's summary, named metrics and workflow metrics. The trace list shows child cost and whether pricing was complete. The parent's total already includes child costs.
+
+Compare two existing runs from one project with `littledb traces compare "$A" "$B"`.
+Use `--json` for the aligned steps as JSON.
+
+## Try a change on a past run
+
+```bash
+npx @little-stack/littledb@alpha traces rerun "$TRACE_ID" --instructions @instructions.md
+npx @little-stack/littledb@alpha traces rerun "$TRACE_ID" --model openai/gpt-6.2-sol --reasoning high
+npx @little-stack/littledb@alpha traces rerun "$TRACE_ID" --list
+```
+
+The agent answers the run's saved message again with your change, and the command
+prints both answers, their eval results, time and cost. Tools that only read run.
+Every other tool only pretends to. Nothing goes live and no user sees it.
+
+A change starts from the live version. Leave the options out to ask the live
+version itself. `--reasoning` takes `default`, `none`, `minimal`, `low`, `medium`,
+`high`, `xhigh`, `max` or `custom:<value>`. A try uses your model and your eval
+worker, as an experiment does. A run whose message wasn't saved in full can't go
+again.
+
+The command waits until the answer and its evals are in. Press Ctrl-C to leave it
+running, then find it with `--list` or end it with `--stop`. Use `--json` for the
+result as JSON. A terminal sign-in or a key with project `write` can start a try.
+
+Use `littledb settings set reviewer-schedule off|runs|daily|weekly [--project <slug>]` with a saved project admin sign-in on a server that supports run-based reviews. `runs` enables production run thresholds without a timer. `daily` and `weekly` also check for a timed review, which needs at least one new production run. `off` disables both triggers. Changing the schedule keeps the reviewer's cost and request size limits.
+
+By default, 50 new production runs or 5 failed runs can trigger a review after a 6-hour cooldown. Use `littledb policy set --review-after-runs 50 --review-after-failed-runs 5 --review-cooldown-hours 6` to set these values. Supply only the flags you want to change. Counts must be whole numbers and hours can be fractional. Set any value to `0` to disable just that threshold or cooldown. For example, `littledb policy set --agent support --review-after-failed-runs 0` disables the failure trigger for `support` alone.
+
+Use `littledb policy show` for the project's effective improvement policy. Add `--agent <agent>` to see where each effective policy value comes from, or `--json` for structured output.
+
+Use `littledb policy keep [--project <slug>]` to confirm the project's current rules and complete the “Choose what ships by itself” step. Use a saved sign-in with project settings write access on a server that supports this confirmation. The project keeps its current policy and gates.
+
+Use `littledb policy set` with `--goal <text>`, `--deciding-score <name>`, or `--instructions <text>`. Read instructions from a file with `--instructions @file` or from standard input with `--instructions -`. The instructions are your business rules, and the new text replaces the old one. When the old text had answers to the reviewer's questions that the new one lacks, the command prints them, so you can add them to your file. Use `--clear-goal`, `--clear-deciding-score`, or `--clear-instructions` to restore inheritance for a field.
+
+- Repeat `--outcome-gate <name>=<margin>` to add or update gates by outcome name. Use `--outcome-gate <name>` for the default margin on a success outcome. Repeat `--clear-outcome-gate <name>` to remove specific gates. An agent edit starts from the inherited list if the agent has no list of its own and saves the resulting list as an override.
+- Use `--goal-outcome <name>` to set the deciding outcome and `--clear-goal-outcome` to clear that setting at the selected scope. The deciding outcome must have a gate, and policies that name outcomes require a live trial.
+- Use `--trial on` or `--trial off` to set live trials, and `--trial-min-runs <n>` to set the minimum number of runs per side. The minimum is a whole number of at least 5.
+
+The command edits the project's policy by default. Add `--agent <agent>` to edit the agent's override. The saved sign-in needs project admin access. Changing the deciding score or outcome requires an owner's terminal sign-in. Loosening the improvement policy, such as lowering `--trial-min-runs` or setting `--trial off`, requires a terminal sign-in approved by an organization owner. An admin's terminal sign-in receives `owner_required`. If the stored policy changed after the command read it, LittleDB rejects the write.
+
+## Gates
+
+An eval scores a run. A gate decides whether a change can go live. With a saved terminal sign-in, run `littledb gates` to see the rules and how often each held up a recent change. Use `--json` for the server response or `--project <slug>` to select a project. Choose a gate by its key or exact name.
+
+```sh
+npx @little-stack/littledb@alpha gates show "Answer quality"
+npx @little-stack/littledb@alpha gates set "Answer quality" 5 --dry-run
+npx @little-stack/littledb@alpha gates set "Answer quality" 5 --agent support
+npx @little-stack/littledb@alpha gates set "Answer quality" --use-shared --agent support
+npx @little-stack/littledb@alpha gates set "Answer quality" show
+npx @little-stack/littledb@alpha gates add eval "Answer quality"
+npx @little-stack/littledb@alpha gates add outcome resolved=0.02
+```
+
+Use points for a score drop (`5` means five points), a ratio such as `1.2` for cost or speed, and a percentage such as `10%` for the error rate. Neither ratio is set at first: a change may take as long as it needs, and each agent has [its own budget](#set-what-an-answer-may-cost-and-how-many-steps-it-may-take) for what an answer costs. `littledb gates set latency 1.5` or `littledb gates set cost 1.2` sets a ratio for the project, and `none` takes it away again. Outcome margins use the outcome's units. Use `on` or `off` for policy switches and `stop` or `show` for an eval's role. Adding an existing eval sets its role to stop changes. Trust checks still apply. For guardrails, follow the existing draft and approval commands.
+
+Before saving, `set` previews the effect on recent results where measurements are available. Past decisions stay unchanged. Use `--dry-run` to preview only. The same owner and version checks as `policy set` apply to policy changes. If someone else saved first, read the policy again before retrying.
+
+Use `--agent support` (or `--agent workflow:check` for a workflow) to select one agent. A policy edit then writes only that agent's override. An agent's list of score limits replaces the project list, so the first edit starts from the inherited list. `--use-shared` removes just the selected score's entry and uses the shared margin. Eval roles apply to the eval itself and cannot be overridden per agent.
+
+## Site settings
+
+On servers with site settings, start with `littledb sites list --project shop --json`. Check the project and copy the exact site ID before changing or removing a site. All four commands accept `--json`.
+
+```bash
+npx @little-stack/littledb@alpha sites add Shop --origin https://shop.example.test --repository sample/shop --project shop
+npx @little-stack/littledb@alpha sites set <site-id> --origin https://shop.example.test --origin http://localhost:4100 --project shop
+npx @little-stack/littledb@alpha sites set <site-id> --repository sample/shop --branch main --folder apps/shop --publish pull-request --project shop
+npx @little-stack/littledb@alpha sites remove <site-id> --project shop --yes
+```
+
+A saved terminal sign-in can list sites with project read access. Changes require an existing project admin key (`LITTLEDB_API_KEY`) or an organization key with `manage` access (`LITTLEDB_MANAGEMENT_KEY`). Use one key at a time. An organization key needs a project slug from `--project` or `LITTLEDB_PROJECT`. A project key selects its own project and the server checks any supplied slug. If the flag and the environment disagree, the command stops. A 403 ends the request without retry or browser approval.
+
+LittleDB's own agent edits a site, unless you name a managed agent that is installed in the project with `--agent`. The default is `--publishers admins`. Use `--publishers members` to include members. Give one to 16 unique exact HTTPS origins or HTTP on localhost, without paths or trailing slashes.
+
+`set` changes only the supplied fields. Use `--name` to rename a site. Repeated `--origin` values replace the entire list. **Supplying `--repository` or `--hosted` replaces the entire source.** Include every override you want to keep. GitHub defaults to branch `main`, folder `.` and `--publish pull-request`. Only `set` accepts `--publish merge`. The optional `--setup`, `--dev`, `--check` and `--port` values are stored as settings. These commands never run them or contact GitHub.
+
+## Alerts
+
+With a saved terminal sign-in of a project admin, `littledb alerts` shows what LittleDB sends when a project needs a person, and where it goes.
+
+```sh
+npx @little-stack/littledb@alpha alerts
+npx @little-stack/littledb@alpha alerts add email
+npx @little-stack/littledb@alpha alerts add slack @slack-webhook.txt --channel "#agents"
+npx @little-stack/littledb@alpha alerts add webhook https://alerts.example.com/littledb
+npx @little-stack/littledb@alpha alerts set slack errors-jumped off
+npx @little-stack/littledb@alpha alerts test "#agents"
+npx @little-stack/littledb@alpha alerts remove "#agents"
+```
+
+The alerts are `waiting` (a fix waits for you), `rolled-back`, `model-key-failing`, `errors-jumped` and `spend-jumped`. Each is on or off for email, for Slack and for webhooks. `add email` uses the verified address of the person who signed in, on a server with email set up. A Slack incoming webhook URL is a secret, so pass it as `@file` or `-`. `add webhook` makes a signing secret and prints it once. Give your own with `--secret @file`. After five failures in a row LittleDB stops sending to a destination, and `alerts retry` starts it again. Name a destination by its ID or by the name in the list.

@@ -142,7 +142,7 @@ function Foot({ closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
     <Composer id={messageBox} to={name} value={draft} onChange={setDraft} busy={busy} onSend={() => { if (onSend(draft)) setDraft(""); }} onStop={onStop} />
     {shared && <p className="text-center text-xs text-balance text-muted-foreground"><LockIcon className="mr-1 inline size-3 align-[-1.5px]" />Only you see this conversation. {
       shared.may.update ? `${shared.people.length > 2 ? `All ${shared.people.length} of you` : "You all"} share its memory.` : `${writers} can update its memory.`}</p>}
-    {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">A stand-in model is answering from sample data.</p>}
+    {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">The assistant runs on this computer, with sample data.</p>}
   </>;
 }
 

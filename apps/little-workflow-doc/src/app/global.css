@@ -9,9 +9,8 @@
   both themes. Everything else stays neutral so the docs are easy to read.
 */
 :root {
-  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-text), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-code), ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-heading: var(--font-display), var(--font-body), ui-sans-serif, sans-serif;
 
   --color-fd-background: #ffffff;
   --color-fd-foreground: #121212;
@@ -71,7 +70,6 @@ html > body[data-scroll-locked] { margin-right: 0 !important; --removed-body-scr
 a, button { -webkit-tap-highlight-color: transparent; }
 button { cursor: pointer; }
 a:focus-visible, button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--color-fd-ring); outline-offset: 3px; border-radius: 4px; }
-h1, h2, h3, .stack-brand, .stack-item-name { font-family: var(--font-heading); }
 code, pre, kbd { font-family: var(--font-mono); }
 .skip-link { position: fixed; top: 12px; left: 16px; z-index: 100; transform: translateY(-160%); border-radius: 8px; padding: 12px 18px; color: var(--color-fd-primary-foreground); background: var(--color-fd-primary); font-size: 15px; }
 .skip-link:focus { transform: translateY(0); }
@@ -79,7 +77,7 @@ code, pre, kbd { font-family: var(--font-mono); }
 /* Brand and header */
 .stack-brand { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; letter-spacing: -.02em; font-size: 19px; font-weight: 650; }
 .stack-brand > .stack-icon { width: 30px; height: 30px; }
-.stack-brand-label { margin-left: 2px; color: var(--color-fd-muted-foreground); font-family: var(--font-sans); font-size: 15px; font-weight: 450; letter-spacing: 0; }
+.stack-brand-label { margin-left: 2px; color: var(--color-fd-muted-foreground); font-size: 15px; font-weight: 400; letter-spacing: 0; }
 #nd-nav { --fd-nav-height: 64px; height: 64px; background: color-mix(in srgb, var(--color-fd-background) 94%, transparent); }
 #nd-nav nav { max-width: 1200px; height: 64px; margin-inline: auto; padding-inline: 28px; }
 #nd-nav nav a { font-size: 15px; }
@@ -135,7 +133,7 @@ code, pre, kbd { font-family: var(--font-mono); }
 .scene { min-width: 0; overflow: hidden; border: 1px solid var(--color-fd-border); border-radius: 14px; background: var(--stack-surface); color: var(--color-fd-foreground); font-size: 14px; }
 .scene-body { padding: 20px 22px 8px; }
 .scene-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
-.scene-title { font-family: var(--font-heading); font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+.scene-title { font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
 .scene-proj { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-fd-muted-foreground); }
 .scene-proj b { width: 14px; height: 14px; border-radius: 4px; background: color-mix(in srgb, var(--color-fd-foreground) 18%, transparent); }
 .scene-drop { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .45s cubic-bezier(.2, .8, .2, 1), opacity .3s ease; }
@@ -190,7 +188,7 @@ code, pre, kbd { font-family: var(--font-mono); }
 .code-copy-error { width: 100%; font-size: 14px; color: var(--color-fd-muted-foreground); }
 
 .stack-footer { display: flex; align-items: center; justify-content: space-between; gap: 24px; width: min(1144px, calc(100% - 56px)); padding: 32px 0 40px; margin: auto auto 0; border-top: 1px solid var(--color-fd-border); }
-.footer-brand { display: inline-flex; align-items: center; gap: 10px; font-family: var(--font-heading); font-size: 17px; font-weight: 650; white-space: nowrap; }
+.footer-brand { display: inline-flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 650; white-space: nowrap; }
 .stack-footer nav { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; font-size: 15px; color: var(--color-fd-muted-foreground); }
 .stack-footer nav a:hover { color: var(--color-fd-foreground); }
 
@@ -203,12 +201,11 @@ code, pre, kbd { font-family: var(--font-mono); }
 .stack-docs-layout #nd-sidebar a[data-active='true'] { font-weight: 600; color: var(--color-fd-foreground); background: var(--color-fd-muted); }
 /* Group labels. The phone drawer is a separate element, so it is named too. */
 .stack-docs-layout #nd-sidebar p,
-.stack-docs-layout #nd-sidebar-mobile [data-radix-scroll-area-viewport] p { font-family: var(--font-heading); font-size: 14px; font-weight: 600; }
+.stack-docs-layout #nd-sidebar-mobile [data-radix-scroll-area-viewport] p { font-size: 14px; font-weight: 600; }
 .stack-docs-layout #nd-page { padding-bottom: 72px; max-width: 800px; }
 .stack-docs-layout #nd-page > h1 { font-size: 42px; font-weight: 650; letter-spacing: -.03em; line-height: 1.1; text-wrap: balance; }
 .stack-docs-layout #nd-page > p { font-size: 18px; line-height: 1.6; text-wrap: pretty; }
 .stack-docs-layout .prose { --tw-prose-body: var(--color-fd-foreground); font-size: 16px; line-height: 1.75; }
-.stack-docs-layout .prose :where(h2, h3, h4) { font-family: var(--font-heading); }
 .stack-docs-layout .prose h2 { font-size: 28px; font-weight: 650; letter-spacing: -.02em; margin-top: 2.2em; }
 .stack-docs-layout .prose h3 { font-size: 21px; font-weight: 650; letter-spacing: -.01em; }
 .stack-docs-layout .prose :not(pre) > code { font-size: .86em; border-radius: 5px; }
@@ -271,7 +268,7 @@ code, pre, kbd { font-family: var(--font-mono); }
   .stack-brand > .stack-icon { width: 28px; height: 28px; }
   .water-inner { padding: 0 16px 48px; }
   .water-canvas { height: 80vw; }
-  .water-copy h1 { font-size: 44px; }
+  .water-copy h1 { font-size: 42px; }
   .water-copy .hero-description { margin-top: 18px; font-size: 17px; }
   .water-copy .hero-actions { margin-top: 26px; gap: 24px; }
   .hero-description { font-size: 18px; margin-top: 18px; }

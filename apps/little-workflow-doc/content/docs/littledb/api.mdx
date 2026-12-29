@@ -67,7 +67,7 @@ curl --fail-with-body --silent --show-error \
 | `POST /v1/resolve` | `resolve`. Add `ingest` to send `bootstrap` or `schema`. | Send a subject’s `kind` and `slug`. The result includes the selected version and its `content`. |
 | `POST /v1/resolve/batch` | `resolve`. Add `ingest` if any item sends `bootstrap` or `schema`. | Send `{"items":[...]}` with up to 100 resolve requests. You get a result per item in request order. |
 
-Use `harness` or `workflow` for `kind`. Pass a stable `stickyKey`, such as your session ID, to keep a conversation on the same side of a trial. See [Resolve: which version to run](/docs/littledb#resolve-which-version-to-run) for bootstrap behavior.
+Use `harness` or `workflow` for `kind`. Pass a stable `stickyKey`, such as your session ID, to keep a conversation on the same side of a trial. See [Resolve: which version to run](/docs/littledb/client#resolve-which-version-to-run) for bootstrap behavior.
 
 ```bash
 curl --fail-with-body --silent --show-error \
@@ -244,7 +244,7 @@ requires a browser-approved terminal sign-in. Project keys cannot use these rout
 
 For a project part, the CLI resolves the slug to a public project ID through
 `GET /api/org/projects`. Request decisions require a browser session. See
-[memory commands](/docs/littledb/cli#manage-ask-littledb-and-reviewer-memory) for
+[memory commands](/docs/littledb/cli/memory#manage-ask-littledb-and-reviewer-memory) for
 command syntax and JSON output.
 
 ## Limits

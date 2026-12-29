@@ -83,7 +83,7 @@ test("what one person says about themselves stays with them", async () => {
   await until(async () => !(await knows(una.cookie, id)).notes.length);
   await his.say(his.main(id), "Remember that hotels are booked by Max");
   await until(async () => (await knows(una.cookie, id)).notes.length);
-  assert.deepEqual(words(await his.say(his.main(id), "Forget this again: Hotels are booked by Max")).slice(-2), ["Forgot a memory", "I forgot it again. Nobody here has it now."]);
+  assert.deepEqual(words(await his.say(his.main(id), "Undo this memory: Hotels are booked by Max")).slice(-2), ["Forgot a memory", "I forgot it again. Nobody here has it now."]);
   await until(async () => !(await knows(una.cookie, id)).notes.length);
 });
 
@@ -149,7 +149,7 @@ test("where only some people can update the memory, the others change nothing in
   assert.equal(words(await hers.say(hers.main(id), "Remember that orders need nobody")).at(-1), 'Only Tao can update what I remember for everyone here. Say "Remember for me" when it is only for you.');
   // Also when the model tries.
   await hers.say(hers.main(id), "Remember for the team that orders need nobody");
-  await hers.say(hers.main(id), "Forget this again: Orders over 5000 euros need Ada");
+  await hers.say(hers.main(id), "Undo this memory: Orders over 5000 euros need Ada");
   const { notes: [note], lines, forget } = await knows(una.cookie, id);
   assert.deepEqual([lines, forget], [["Tao: Orders over 5000 euros need Ada"], false]);
   const owner = { kind: "assistant", id };
@@ -335,6 +335,9 @@ test("the instructions carry the assistant's name, what it is for and who can up
   assert.equal(text.match(/^# /gmu)!.length, 1, "what somebody wrote starts no part of its own");
   assert.match(text, /Only Tao can update Team memory/u);
   assert.match(text, /- Receipts from 50 euros/u);
+
+  assert.doesNotMatch(text, /Undo this memory/u, "this person has no such buttons");
+  assert.match(sharedInstructions({ name: "Finance", does: "" }), /writes "Undo this memory" or "Keep this only for me" takes back/u);
 
   const about = (knows?: string[] | null) => sharedInstructions({ name: "Finance", does: "", knows });
   assert.match(about(null), /never say that you don't know it/u);

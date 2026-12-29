@@ -1,0 +1,116 @@
+---
+title: Migration commands
+description: Give a coding agent the migration steps, check its work and preview the report.
+---
+
+These commands go with the guide [Move an agent to LittleDB](/docs/littledb/migrate).
+
+## Set up an agent migration
+
+```bash
+npx @little-stack/littledb@alpha migrate ./my-agent
+npx @little-stack/littledb@alpha migrate ./my-agent --agent all --json
+```
+
+The command installs the bundled `littledb-migrate` skill in `.claude/skills/`,
+`.agents/skills/`, or both. It defaults to the current folder and the agents
+found on an absolute, vetted `PATH`. With neither agent available it installs
+both copies. Stack hints come from local manifests. You can commit the skill
+or keep it out of Git. The installer replaces an intact older LittleDB
+installation. Review edited or manually installed copies before replacing
+them with `--force`. Use `--json` to get the detected agents and versions,
+stack hints, installation results and next steps on stdout.
+
+For an interactive migration, open the folder in Claude Code and enter
+`/littledb-migrate`, or open it in Codex and enter `$littledb-migrate`. The
+skill stops for confirmation of the migration route and for review of the
+report.
+
+```bash
+cd ./my-agent
+npx @little-stack/littledb@alpha migrate --run --agent claude --trust-project
+npx @little-stack/littledb@alpha migrate --run --agent claude --trust-project --continue --say "Yes, use the move route."
+```
+
+Use `--agent claude` or `--agent codex` to launch one agent on Unix. Each
+launch or continuation requires `--trust-project`, which consents to the
+project-controlled configuration, hooks and code the agent can load. This
+consent does not provide a sandbox. The command prompts for launch. Pass
+`--yes` to confirm without a terminal. The agent uses your existing sign-in
+and account usage. LittleDB makes no model or network requests. The agent
+can edit project files and keep its own session data outside the project.
+
+The Claude launcher requests file and skill tools, excludes project-local
+settings, disables non-managed hooks and isolates MCP configuration. It uses
+the interactive path when it detects a shared project settings file. Under
+`--run`, Claude Code cannot run `littledb migrate check`. To have Claude Code run
+the checks, start it yourself without `--run` and approve the command when it
+asks.
+Claude Code permits some Bash commands without approval, so these runs keep the
+shell unavailable. See [Claude Code permissions](https://code.claude.com/docs/en/permissions).
+
+Codex requires a Git work tree and uses its workspace-write sandbox and approval
+policy. The migration launcher puts the current LittleDB CLI first on the agent's
+`PATH` for the duration of the run. Through that launcher, `littledb migrate check`
+accepts only folders inside the trusted checkout and supports `--run-project`
+for local project checks. Keep deploys and network commands with the developer.
+Codex skips the user config file while retaining CLI authentication and falls
+back to manual setup when it detects project Codex configuration or execution
+rules that could start helpers or grant approvals outside the sandbox. Use the
+interactive Codex path if the CLI is installed inside the checkout or the
+launcher cannot create a private directory outside it. Organization-managed
+settings still apply.
+
+Launch progress shows activity and agent-reported cost or token counts.
+`littledb-migration/run.jsonl` is a private, Git-ignored record of run
+metadata, session IDs, shell call events, usage and exit codes. It excludes
+agent text, command text, tool output and your answers. Review
+`littledb-migration/plan.md` or `report.md`, then continue the saved session from the same folder. An agent
+with no saved migration session needs a fresh run or an interactive session.
+Press Ctrl-C to interrupt the agent.
+
+## Check a migration
+
+```bash
+npx @little-stack/littledb@alpha migrate check ./my-agent
+npx @little-stack/littledb@alpha doctor ./my-agent --json --only build,parity --run-project
+```
+
+Both commands default to the current folder. Use `--only` to select a comma-separated subset of `folder`, `instructions`, `build`, `connectors`, `typecheck`, `smoke`, `login`, `tracing-key`, `parity`, `deployed`, `turn` and `trace`. The project checks `build`, `typecheck` and `smoke` require `--run-project`. The last three checks require `--live`. The report marks disabled checks as `skip`.
+
+Use `--run-project` only when you trust the project and authorize execution in its folder. Build loads the agent and its modules, typecheck runs the local TypeScript compiler, and smoke uses the local `tsx` to run `scripts/little-smoke.mts` when present. Build and smoke set `LITTLE_DEMO=1` for projects that support keyless demo mode. LittleDB passes a limited environment with settings such as `PATH`, without forwarding API keys or loading dotenv values into the child environment. Project code runs with your account's file and network permissions and can read local credentials, write files or make requests. The execution notice goes to stderr.
+
+Only apps that send their own traces need an `ldb_` project key. The command checks `LITTLEDB_API_KEY` in the environment, `.env.local` and `.env`, in that order, and reports its type without printing the value.
+
+Record at least five parity cases as JSON Lines. Each line needs `id`, `input` (text or an object with a `messages` array) and `expected.output` (text). Add `expected.toolCalls` and `note` when useful. The check validates the file format and case count.
+
+The exit code is `0` for no failures, `1` for a failed check and `2` for a usage error. Human output includes repair hints. On valid invocations, `--json` writes one object with `ok`, `version`, `folder` and `checks` to stdout. Each check has an `id`, `status`, `detail` and `ms`, with `fix` where a repair is available. Statuses are `pass`, `warn`, `fail` and `skip`.
+
+### Verify a deployment or an existing trace
+
+```bash
+npx @little-stack/littledb@alpha migrate check agents/support --live --branch migrate
+npx @little-stack/littledb@alpha doctor --live --trace <id> --only trace
+```
+
+Use `--live` with exactly one of `--branch <name>` or `--trace <id>` after signing in with `littledb login`. In branch mode, `deployed` checks the named branch and reports its version, `turn` sends one message, and `trace` looks for that turn's trace. A production branch produces a warning and receives the message if the turn is selected. `--agent <name>` overrides the lowercased folder name. `--message <text>` overrides the default request for a one-word reply. The turn is a real model call billed to the project, and the agent can run tools. If you select `trace` with `--only` in branch mode, include `turn` to get the trace ID.
+
+Use `--trace <id>` for a trace from your own host or to verify a turn you already sent. That mode skips `deployed` and `turn`. `--wait <seconds>` bounds trace polling and defaults to 17 seconds based on the exporter's retry settings. The turn can run until it completes or you press Ctrl-C. Live checks work independently of `--run-project`. The CLI announces requests on stderr and reports reply length and tool names without printing the message or reply.
+
+## Preview a migration report
+
+Run `littledb migrate report [folder] [--show]` to print a JSON preview locally.
+It summarizes the migration stage, check outcomes, recorded agent usage and
+gaps in the migration guide. Review the preview for personal or project details.
+Edit `littledb-migration/status.json` to update the gaps and run the command again.
+
+The gaps are free text written by the coding agent. The CLI filters patterns it recognizes,
+and you should read the exact preview before sending. Use `littledb migrate report --send`
+and answer yes at a terminal to send to the signed-in LittleDB install. The launcher for
+`migrate --run` only runs checks. The terminal prompt is a CLI safeguard. The server
+authenticates the management key and cannot verify who approved the send. LittleDB records
+the sending organization under a pseudonym.
+
+When `littledb-migration/` exists, `migrate check` and `doctor` append check IDs,
+statuses, codes and durations to the local `checks.jsonl` history. You can
+delete that history or keep it out of Git.

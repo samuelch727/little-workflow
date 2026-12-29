@@ -1,0 +1,130 @@
+---
+title: Models, context and spending
+description: Choose models, set how long chats are shortened, and set credits and limits.
+---
+
+Use these commands to choose which models your agents run on and what they may spend. Sign in first with [`littledb login`](/docs/littledb/cli#sign-in).
+
+## Choose a model
+
+Set `MODEL_ID` to a model in the `provider/model` format. The list marks the default with `*` and shows where each agent’s model comes from.
+
+With a terminal sign-in, you approve each `models add`, `models rm`, or `models limit` in your browser, and you need to be an owner or admin. The command opens a page that shows the change. The list stays as it is until you approve it there. See [Request browser approval](/docs/littledb/cli/approvals#request-browser-approval) for `--reason` and `--no-wait`. An organization key that may change settings saves the list at once.
+
+To add a new model with `--own-key`, first set up a provider connection with a project or organization key under **Settings** → **Model providers**. LittleDB also needs a price for the model. If it has none, add one under **Settings** → **Model prices**. If either prerequisite is missing, the command exits with status `1` and reports what to add.
+
+```bash
+npx @little-stack/littledb@alpha models list
+npx @little-stack/littledb@alpha models add "$MODEL_ID" --own-key
+npx @little-stack/littledb@alpha models use "$MODEL_ID" --agent support -m "Try a model on support"
+npx @little-stack/littledb@alpha models use "$MODEL_ID" --agent support --branch dev
+npx @little-stack/littledb@alpha models limits
+npx @little-stack/littledb@alpha models limit "$MODEL_ID" --context 64000 --output auto
+npx @little-stack/littledb@alpha models rm "$MODEL_ID"
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `models [list]` | Lists models and current agent choices. |
+| `models limits [--json]` | Shows the context window and output limit for each allowed agent model, their sources, and the automatic values when a project override is saved. |
+| `models limit <provider/model> [--context <tokens\|auto>] [--output <tokens\|auto>] [--reason <text>] [--no-wait]` | Changes the named limits for a model already on the list. Use `auto` to clear an override. |
+| `models add <provider/model> [--credits or --own-key] [--default] [--reason <text>] [--no-wait]` | Adds or updates a model choice. |
+| `models rm <provider/model> [--reason <text>] [--no-wait]` | Removes a choice. Keep at least one model on the list. |
+| `models use <provider/model> --agent <agent> [--harness <slug>] [-m <reason>] [--now]` | Proposes a production switch for a live agent. `--now` switches at once without the tests. A terminal sign-in can't use `--now`, so make that switch in the browser. With nothing live, this sets the model choice for the agent. |
+| `models use <provider/model-or-default> --agent <agent> --branch <branch>` | Sets a branch override that uses your key. Use `default` to clear the override. |
+| `models upkeep [--agent <ref>] [--json]` | Shows the project's upkeep rules, monthly test spend, and recent runs with each candidate's outcome. Use `--agent` for one agent and the source of each setting. |
+| `models upkeep set [--agent <ref>] [--preset <name>] [--yes] [--json]` | Sets a preset or adjusts individual fields. With `--agent`, use `--inherit` to follow the project's upkeep rule. |
+| `models upkeep run --agent <ref> [--json]` | Starts a pass for an agent and reports what happened. A pass can start paid tests. |
+| `models events [--since <date>] [--json]` | Lists catalog events relevant to the project. When an assessment is available, shows its summary, any replacement model, and which upkeep paths it fits. `--since` accepts an ISO date or a timestamp with a time zone. |
+
+Use an agent slug, `harness:<slug>`, or a subject ID for `--agent`. In JSON mode the commands print the LittleDB response, including field sources and candidate outcomes where the server supplies them.
+
+The presets are `never-worse`, `trade`, `better`, `current`, `ask`, and `off`. Use `--floor <pct>` with `--preset trade`, for example `--floor 95` for 95%.
+
+| Setting | Flag |
+| --- | --- |
+| Paths to try | `--paths cheaper,better,successor` or `--paths none`. Choose any combination of paths. |
+| Where to find models | `--discover list` or `--discover providers`. |
+| When to look | `--schedule on-change`, `daily`, `weekly`, or `manual`. |
+| Quality floor | `--quality <0-1>` or `--quality live`. |
+| Cost and latency ceilings | `--cost <ratio>` and `--latency <ratio>`. A ratio of `1` means no increase over the live model. |
+| Preferred result | `--prefer cheapest`, `best`, or `newest`. |
+| Who switches | `--switch auto` or `--switch ask`. |
+| Monthly test budget in USD | `--test-budget <usd>` or `--test-budget none`. With `none`, the general project spend limits still apply. |
+
+Use `--reset <field>` with a flag name from the table, without `--`, to let the next level supply that field. Separate multiple names with commas. `--inherit` clears the agent's whole upkeep rule and preserves its other policy settings.
+
+For the model and context commands, the CLI uses `--littledb-url` first, then the LittleDB origin in the Setup table, then discovery. It looks for an explicit management key, `LITTLEDB_API_KEY` or a saved management key, in that order. A project API key selects its own project. Branch model switches use managed-agent credentials.
+
+With a project API key, use `read` to view upkeep and catalog events and to list models and model limits. Changing the model list, limits, or upkeep policy requires `admin`. Starting an upkeep pass or switching production requires `write`. The CLI warns before a change loosens the upkeep rule and prompts for confirmation. `--yes` confirms it in scripts. LittleDB requires a project owner to sign in directly for owner-only changes. If the API returns that message, make the change in the web app as an owner.
+
+## Manage context and output settings
+
+Use `context [--agent <name>] [--json]` to read the effective settings and their sources. The terminal shows the first 80 characters of summary instructions and their total length. Use `--json` for the full text. For an agent, a project setting or LittleDB’s default is used where the agent’s code sets none.
+
+```bash
+npx @little-stack/littledb@alpha context --agent support
+npx @little-stack/littledb@alpha context set --compress-at 90% --prepare-at 80% --keep 12000 --summaries on
+npx @little-stack/littledb@alpha context set --agent support --compress-at 24000 --max-output 4000
+npx @little-stack/littledb@alpha context set --agent support --summary-model same --summary-instructions-file ./summary-notes.txt
+```
+
+Use `context set` with `--agent <name>` to update an agent, or omit it to update the project. The command preserves other saved fields at that level when editing an individual setting.
+
+| Setting | Flag |
+| --- | --- |
+| When compression starts | `--compress-at <tokens\|N%>`. Use 1% to 100% with up to one decimal place for a percentage. |
+| When early summary preparation starts | `--prepare-at <tokens\|N%\|off>`. Use the same units as `--compress-at`, with a preparation point below the compression point. Use `off` to prepare summaries only at the compression point. |
+| Recent chat kept verbatim | `--keep <tokens>`. Use at least 1,000 tokens. |
+| Summaries | `--summaries on\|off`. |
+| Model that writes summaries | `--summary-model <id\|same>`. Use `same` for the agent’s own model. |
+| Extra summary instructions | `--summary-instructions <text\|none>` or `--summary-instructions-file <path>`. Use up to 4,000 characters of text or a UTF-8 file. Use `none` to clear the extra instructions. |
+| Summary spend per chat | `--max-summary-cost <usd>`. Use a nonnegative amount. |
+| Maximum reply size | `--max-output <tokens>`. On the project, `--max-output none` clears its output cap. On an agent, use `--inherit` to clear the agent’s settings. |
+| Turn compression off | `--off`. |
+| Clear the saved policy and output cap at the selected level | `--inherit` on its own. |
+
+Agents with MCP servers currently summarize only at the compression point. A summary model ID must be on the project’s model list and available to the organization. If the gateway refuses that model when the summary runs, for example because the cell does not offer Claude on credits, the agent’s own model writes the summary.
+
+With a project API key, use `read` to inspect context settings and `admin` to change the project. Agent updates require `write`. Editing individual compression fields also requires `read` so the CLI can preserve the agent’s other saved fields.
+
+## Read or adjust credits and limits
+
+Use the following commands to inspect settings or adjust a specific cap or limit.
+
+```bash
+npx @little-stack/littledb@alpha credits
+npx @little-stack/littledb@alpha credits compute
+npx @little-stack/littledb@alpha limits support --turns-per-user-per-day 200
+npx @little-stack/littledb@alpha budgets
+npx @little-stack/littledb@alpha budgets --tests 50
+```
+
+To remove the per-user daily cap, use `npx @little-stack/littledb@alpha credits caps --user-day off`. The command prints the updated caps.
+
+To open checkout, set `TOP_UP_USD` to the amount you choose.
+
+```bash
+npx @little-stack/littledb@alpha credits buy "$TOP_UP_USD"
+```
+
+To set up automatic top-up, choose a threshold in `TOP_UP_BELOW_USD` and an amount in `TOP_UP_USD`.
+
+```bash
+npx @little-stack/littledb@alpha credits auto --below "$TOP_UP_BELOW_USD" --amount "$TOP_UP_USD"
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `credits` | Shows the balance, caps, auto top-up setting and recent activity. |
+| `credits caps` with any of `--user-day <usd-or-off>`, `--project-month <usd-or-off>`, `--agent-minute <calls-or-off>` | Changes the selected caps and prints the updated settings. |
+| `credits auto --below <usd> --amount <usd>` or `credits auto off` | Sets or disables auto top-up. It needs a saved card when enabled. |
+| `credits buy <usd>` | Prints a checkout link when payment is available. |
+| `credits compute [off or record]` | Reads or sets the compute recording mode. |
+| `limits <agent> [flag <number> ...]` | Reads limits or changes the limits you name. |
+| `budgets [--json]` | Shows what the project's tests, reviews and judges cost this month, and their budgets. |
+| `budgets` with any of `--tests <usd-or-none>`, `--reviews <usd-or-none>`, `--automatic <on-or-paused>` | Changes a month's budget, or pauses LittleDB's automatic work. |
+
+Limit flags are `--turns-per-user-per-minute`, `--turns-per-user-per-day`, `--new-users-per-address-per-hour`, `--turns-per-connection-per-minute`, `--max-turn-seconds` and `--compute-seconds-per-user-per-day`. For the steps of an answer, use `agents settings <agent> --max-steps`.
+
+The budget for tests pays for the agents' own answers while LittleDB tests changes: $20 a month at first. A test that LittleDB would start waits when the month has no room for it. One that you start runs anyway, and counts.

@@ -1,4 +1,4 @@
-# The Little stack
+# Little Stack
 
 **Agents that get better from the conversations they have.**
 
@@ -6,63 +6,42 @@
 > public APIs, and persistence formats may change between releases. Not yet
 > recommended for production. See the [changelog](./CHANGELOG.md) for release notes.
 
-The Little stack is three things that fit together:
+Little Stack is a set of TypeScript packages for building AI agents, and a service that
+helps those agents get better after you ship them.
 
-- **LittleDB** is the product. It records what your agents and workflows do as
-  traces, scores them (code checks, AI judges, people, and what your users said),
-  and improves them: a reviewer reads the traces and proposes a change, LittleDB
-  tests the change on your own past conversations, checks it against your
-  guardrails, and puts it live or asks a person. It rolls back what makes things
-  worse. LittleDB needs an account; the server is not open source. The client in
-  this repository
-  ([`packages/littledb-client`](./packages/littledb-client)) is how an app talks to it.
-- **Little Harness and Little Workflow** are the SDK. You build agents with
-  Harness (sessions, tools, skills, files, artifacts, traces, chat connectors) and
-  bounded, durable jobs with Workflow (an agent designs the workflow, Workflow
-  validates and runs it). LittleDB traces both and improves both; they run fully
-  without it.
-- **Workspaces** are where an agent's work lives: each user's own folder, kept
-  between visits and ready when they return. Most turns run on the folder tier
-  (an emulated shell over the user's files, in process, in milliseconds). A
-  command that needs a real machine (git, a package manager, a build, tests)
-  wakes a container that sleeps again after ten idle minutes. Managed
-  workspaces come with LittleDB's hosted service (LittleDB account required);
-  self-hosted workspaces run with
-  Little Compute on rootless Podman (not included in this public source snapshot).
+| | What it is | Use it to |
+|---|---|---|
+| **Little Harness** | An open-source agent runtime | Build an agent that chats, uses tools and works with files |
+| **Little Workflow** | An open-source workflow library | Run a long job as saved steps, so it can stop, resume and be replayed |
+| **LittleDB** | A service with a web app (needs an account) | See what your agents did, score it, test a better version and put it live |
 
-The same agent folder (`agent.ts`, `tools/`, `skills/`, workflows) runs
-unchanged on a laptop or a Podman box today, and on the managed tier as it
-lands; only the sandbox builder differs. That portability, the merge-back of
-parallel children's work into one workspace, and the loop from real user
-outcomes back into the agent's configuration are what the stack is for. The
-runtime underneath is deliberately thin and replaceable.
+Each one works without the others. Harness and Workflow run on your machine or your server
+with no account. LittleDB also works with agents built on the AI SDK or another framework.
 
-```txt
-your app or the CLI
-  -> Little Harness (agent runtime)          <- Little Workflow (bounded, durable jobs)
-       -> workspace: folder tier, container on demand
-            managed: LittleDB's hosted service   self-hosted: Little Compute
-       -> traces, scores, user feedback  -> LittleDB
-       <- which version to run           <- LittleDB (resolve)
-```
+**Start here**
 
-Read the [Harness](https://little-stack.dev/docs/harness),
-[Workflow](https://little-stack.dev/docs/workflow), and
-[Compute](https://little-stack.dev/docs/compute) guides on little-stack.dev.
+- [Create a project](https://little-stack.dev/docs/get-started/setup) with an agent that already runs.
+- [Build an agent](https://little-stack.dev/docs/harness) with Little Harness.
+- [Connect an agent you already have](https://little-stack.dev/docs/littledb/connect-existing-agent) to LittleDB.
+- [How the parts fit together](https://little-stack.dev/docs/how-they-fit).
+
+The LittleDB server is not open source. Its client, which your app uses to talk to it, is in
+this repository.
 
 ## Packages
 
 | Package | Description |
 |---|---|
-| [`@little-stack/harness`](./packages/little-harness) | The agent runtime: sessions, tools, skills, files, traces, persistence, connectors, sandboxed execution, and the workflow harness adapter underneath Little Workflow. |
-| [`@little-stack/workflow`](./packages/little-workflow) | Workflow authoring, planner compilation, LWIR validation, durable Local World execution and replay, and the `little` CLI. |
-| [`@little-stack/littledb`](./packages/littledb-client) | The LittleDB client: one URL and one API key for traces, versions, scores, user feedback and experiments. Needs a LittleDB account. The LittleDB server is not open source. |
+| [`@little-stack/harness`](./packages/little-harness) | Build and run agents: sessions, tools, skills, files, sandboxes and chat connectors. |
+| [`@little-stack/workflow`](./packages/little-workflow) | Define, run, resume and replay workflows. Includes the `little` command. |
+| [`@little-stack/littledb`](./packages/littledb-client) | The LittleDB client and the `littledb` command. Needs a LittleDB account. |
+| [`@little-stack/create`](./packages/create) | The project generator behind `npm create @little-stack@alpha`. |
 
-Both published packages target **AI SDK 7** (`ai` is a peer dependency) and **Node.js 22+**:
+You need **Node.js 22 or newer** and **AI SDK 7** (`ai` is a peer dependency):
 
 ```sh
-pnpm add @little-stack/harness@0.2.0-alpha.6 ai@^7 zod @ai-sdk/anthropic    # the agent runtime
-pnpm add @little-stack/workflow@0.2.0-alpha.6 ai@^7 zod @ai-sdk/anthropic   # adds bounded, durable workflows
+pnpm add @little-stack/harness@alpha ai@^7 zod @ai-sdk/anthropic    # agents
+pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/anthropic   # workflows
 ```
 
 Create a project with an agent and a durable example workflow:
@@ -81,29 +60,22 @@ onlyBuiltDependencies:
   - better-sqlite3
 ```
 
-## Why Workflow
+## Why Little Workflow
 
-Existing durable-execution SDKs require humans to author the workflow. Little
-Workflow lets the *agent* be the author, with the developer providing the goal,
-capabilities, budgets, and steering, not the graph.
+Most workflow libraries need a person to write every step. With Little Workflow, you can give a
+goal, some tools and a budget, and a model plans the steps. You can also write the steps yourself.
 
-- **Agent-generated workflows.** Delegate the design of a complex workflow to a
-  planner model, not just its execution.
-- **Bounded parallel fan-out and fan-in.** A strong model plans once; cheap models do
-  the work concurrently.
-- **Durability.** Kill-and-resume across crashes via per-step memoization on a
-  durable event log.
-- **Replay and audit.** Every run is an append-only event log you can inspect and
-  replay deterministically.
-- **AI SDK-native.** Built on the [Vercel AI SDK](https://sdk.vercel.ai); bring any
-  `LanguageModel` from any provider.
+- **It resumes after a crash.** Each finished step is saved, so a restarted run does not repeat it.
+- **It runs steps in parallel, within limits you set.** A strong model can plan once while cheaper
+  models do the work.
+- **You can replay any run.** Every run is a list of saved events that you can read and play back.
+- **It uses the [AI SDK](https://ai-sdk.dev).** Bring a `LanguageModel` from any provider.
 
 ## Demos
 
-Runnable examples live in [`demos/`](./demos/README.md), each proving a different
-property of the runtime. A few highlights:
+Examples you can run are in [`demos/`](./demos/README.md). A few of them:
 
-| Demo | Proves | Needs an API key? |
+| Demo | What it shows | Needs an API key? |
 |---|---|---|
 | [`kill-resume`](./demos/kill-resume) | Kill-and-resume durability across a mid-run `SIGKILL`. | No |
 | [`remote-resume`](./demos/remote-resume) | Sandboxed bash in a child process and a remote session log; a killed harness resumes in a fresh process. | No |
@@ -111,8 +83,7 @@ property of the runtime. A few highlights:
 | [`support-command-center`](./demos/support-command-center) | One agent over CLI chat, a web UI, and Chat SDK connectors. | Yes (`DEEPSEEK_API_KEY`) |
 | [`kb-chatbot`](./demos/kb-chatbot) | A knowledge-base chatbot with attachments, citations, and outcome capture. | Yes (`DEEPSEEK_API_KEY`) |
 
-See [`demos/README.md`](./demos/README.md) for the exported examples, including which need the
-non-public LittleDB server. Compute-dependent examples are not included.
+See [`demos/README.md`](./demos/README.md) for the full list and what each one needs.
 
 ```sh
 pnpm install
@@ -126,6 +97,7 @@ pnpm --filter kill-resume demo   # keyless durability proof
 packages/little-harness     # the agent runtime primitives
 packages/little-workflow    # the workflow SDK + `little` CLI
 packages/littledb-client    # the LittleDB client (LittleDB account required)
+packages/create             # the project generator
 demos/                      # runnable demos
 apps/                       # documentation sites
 skills/                     # authored agent skills for the packages

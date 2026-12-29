@@ -43,10 +43,26 @@ const table = improvement.statements.filter(ts.isVariableStatement).flatMap((nod
 if (!table || !ts.isAsExpression(table) || !ts.isObjectLiteralExpression(table.expression)) {
   throw new Error('The command table in improvement.ts changed; update the source reader.');
 }
-const pairs = new Map(table.expression.properties.filter((node) => ts.isPropertyAssignment(node) && ts.isStringLiteral(node.name))
+const pairs = new Map(table.expression.properties.filter((node) => ts.isPropertyAssignment(node) && (ts.isStringLiteral(node.name) || ts.isIdentifier(node.name)))
   .map((node) => [node.name.text, node.initializer.elements[1]])
   .filter(([, flags]) => ts.isArrayLiteralExpression(flags))
   .map(([name, flags]) => [name, new Set([...flags.elements.map((flag) => flag.text), 'project', 'json'])]));
+
+// Some commands read their flags in their own file, before the switch in main.ts. For those, a flag
+// counts when a line about the command names it: a usage line anywhere, or a line of its own file.
+const sources = await Promise.all((await readdir(sourceDir))
+  .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
+  .map(async (name) => ({ name, lines: (await readFile(join(sourceDir, name), 'utf8')).split(/\n|\\n/) })));
+// `doctor` is another name for `migrate check`.
+const linesAbout = (command) => command === 'doctor' ? linesAbout('migrate') : sources.flatMap(({ name, lines }) =>
+  name === `${command}.ts` || name.startsWith(`${command}-`) ? lines
+    : lines.filter((line) => new RegExp(`(?:^|["'\`\\s|])${command} `).test(line)));
+const hasUsage = (command) => command === 'doctor' || sources.some(({ lines }) =>
+  lines.some((line) => new RegExp(`^\\s*(?:.*["'\`])?${command} [\\[<a-z-]`).test(line)));
+const inUsage = (command, flag) => linesAbout(command).some((line) => new RegExp(`--${flag}(?![\\w-])`).test(line));
+// `--list` and `--no-wait` stand alone in a usage line. `--note <text>` and `--mode off|on` don't.
+const standsAlone = (command, flag) => linesAbout(command).some((line) =>
+  new RegExp(`--${flag}(?:[\\])|"'\`]|$| (?:[\\[(|]|--))`).test(line));
 
 function value(node, env) {
   if (!node) return undefined;
@@ -263,24 +279,31 @@ export function checkBash(script) {
         const [name, inline] = arg.startsWith('--') ? arg.slice(2).split(/=(.*)/s) : [aliases.get(arg)];
         if (!name) throw new Error(`Unknown short flag ${arg}.`);
         used.push(name);
-        flags[name] = inline ?? (booleans.has(name) || name === 'help' || (positional[0] === 'triggers' && triggerBooleans.has(name)) ? 'true' : argv[++i]);
+        flags[name] = inline ?? (booleans.has(name) || name === 'help' || standsAlone(positional[0], name) || (positional[0] === 'triggers' && triggerBooleans.has(name)) ? 'true' : argv[++i]);
         if (flags[name] === undefined || flags[name].startsWith('--')) throw new Error(`--${name} needs a value.`);
       } else positional.push(arg);
     }
     const [command = 'help', ...args] = positional;
-    const pair = pairs.get(`${command} ${args[0]}`);
+    const pair = pairs.get(`${command} ${args[0]}`) ?? pairs.get(command);
     if (pair) {
-      for (const name of used) if (!pair.has(name) && !globals.has(name)) {
+      for (const name of used) if (!pair.has(name) && !globals.has(name) && !inUsage(command, name)) {
         throw new Error(`${command} ${args[0]} does not use --${name}. Source flags: ${[...pair].sort().join(', ')}.`);
       }
       checked++;
       continue;
     }
     const clause = commands.get(command);
-    if (!clause) throw new Error(`Unknown command ${command}.`);
+    if (!clause) {
+      if (!hasUsage(command)) throw new Error(`Unknown command ${command}.`);
+      for (const name of used) if (!globals.has(name) && !inUsage(command, name)) {
+        throw new Error(`No usage line of ${command} names --${name}.`);
+      }
+      checked++;
+      continue;
+    }
     const env = new Map([['flags', flags], ['args', args], ['legacy', false]]);
     const allowed = flagsIn(clause, env);
-    for (const name of used) if (!allowed.has(name) && !globals.has(name)) {
+    for (const name of used) if (!allowed.has(name) && !globals.has(name) && !inUsage(command, name)) {
       throw new Error(`${command} does not use --${name}. Source flags: ${[...allowed].sort().join(', ')}.`);
     }
     if (command === 'secrets' && !choicesIn(clause, 'action').has(args[0])) throw new Error('Unknown secrets action.');

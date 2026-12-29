@@ -93,7 +93,7 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
       return <Taught text={text}>
         {onAsk && <>
           <Button size="sm" variant="ghost" onClick={() => change("Kept a shared memory only for themselves", "Keep this only for me")}>Only for me</Button>
-          <Button size="sm" variant="ghost" onClick={() => change("Undid a saved memory", "Forget this again")}>Undo</Button>
+          <Button size="sm" variant="ghost" onClick={() => change("Undid a saved memory", "Undo this memory")}>Undo</Button>
         </>}
       </Taught>;
     }

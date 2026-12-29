@@ -1,69 +1,62 @@
 ---
-title: What Little Harness Is
-description: A zero-config agent runtime for tools, skills, files, traces, and isolated sessions.
+title: Little Harness
+description: A TypeScript library to build an AI agent with tools, skills, files and memory, and stream its replies to your app.
 ---
 
-Little Harness is an agent runtime for apps that need agents to use tools, skills, files, and scripts without making the developer design the sandbox, storage, artifact, or tracing layer first.
+Little Harness runs an AI agent inside your own app. You bring a model, instructions
+and tools. It does the rest of the work around the model:
 
-The developer-facing contract stays small: provide instructions, tools, optional skills, optional workflows, and optional Persistent Dirs. Little Harness creates the session workspace, isolates it from other sessions, stores large outputs as artifacts, records a trace, and returns a result. A `workflows` option lets the agent trigger a Little Workflow as a typed tool.
+- **It runs the turn.** It calls the model and your tools until the answer is done, and
+  streams the reply.
+- **It gives each chat its own folder.** The agent can read and write files there with
+  shell commands, apart from other chats.
+- **It keeps large results out of the prompt.** A big tool result becomes a file that the
+  agent can search.
+- **It writes a trace** of each model call, tool call and file, so you can see what
+  happened.
 
-```txt
-app request
--> Little Harness session
--> isolated workspace + skills + tools + artifacts
--> optional Persistent Dirs
--> assistant result + trace + persistence status
+```ts
+import { anthropic } from "@ai-sdk/anthropic";
+import { createHarness, generateHarness, localHost } from "@little-stack/harness";
+import { lookupOrder } from "./tools"; // An AI SDK tool of yours.
+
+const support = createHarness({
+  host: localHost(), // Runs here, and keeps files and traces in a local folder.
+  model: anthropic("claude-sonnet-5-5"),
+  system: "You help the customers of a bike shop.",
+  tools: { lookupOrder },
+});
+
+const result = await generateHarness({ harness: support, prompt: "Where is order 1001?" });
 ```
 
-## Product Boundary
+It uses the [AI SDK](https://ai-sdk.dev): the same models, tools and `useChat`.
 
-Little Harness is:
+## When to use it
 
-- a local-first agent runtime
-- an isolated session workspace
-- a tool and skill harness
-- an artifact-first file surface
-- a trace and persistence boundary
-- a first runtime target for just-bash
+| Your agent | Use |
+| --- | --- |
+| Answers with a model call and a few tools | The AI SDK alone is enough. [LittleDB](/docs/littledb/connect-existing-agent) can still improve it. |
+| Works with files, skills or shell commands, remembers people, or answers in Slack or WhatsApp | Little Harness |
+| Runs a job with several steps that must survive a crash | Little Harness with [Little Workflow](/docs/workflow) |
 
-Little Harness is not:
+You don't need containers, a separate server or LittleDB to use it.
 
-- a workflow compiler
-- a chat UI
-- a requirement to adopt Little Workflow
-- a reason to expose arbitrary host paths to the model
-- a requirement that developers define containers or microVMs before their first agent works
+## Start here
 
-## Where It Sits In The Stack
+- [Getting started](/docs/harness/v0.1.0-alpha/getting-started): create an agent and chat with it in your terminal.
+- [Embedding in your app](/docs/harness/v0.1.0-alpha/quickstart): call an agent from a route, a job or a worker.
+- [Core ideas](/docs/harness/v0.1.0-alpha/foundations): sessions, files, tools and traces.
 
-Little Harness is the SDK half of the Little stack, with Little Workflow. You
-build the agent here; [LittleDB](/docs/littledb), the product, traces what the
-agent does, scores it, and improves it. Harness needs nothing from LittleDB to
-run, and the connection is one `onEvent` hook. An agent's work lives in a
-[workspace](/docs/how-they-fit#workspaces): the folder tier is Harness's own
-just-bash sandbox, and a container joins only when a command needs one, managed
-on Cloudflare or self-hosted with Little Compute. See
-[How they fit](/docs/how-they-fit).
+## Build your agent
 
-## Start Here
+- [Tools](/docs/harness/v0.1.0-alpha/build-agents/tools) and [skills](/docs/harness/v0.1.0-alpha/build-agents/skills): what the agent can do and knows how to do.
+- [Memory](/docs/harness/v0.1.0-alpha/build-agents/memory): what it remembers between chats.
+- [Generating and streaming](/docs/harness/v0.1.0-alpha/build-agents/generating-and-streaming): routes, jobs and structured output.
+- [Chat connectors](/docs/harness/v0.1.0-alpha/build-agents/chat-connectors): Slack, WhatsApp and others.
+- [LittleDB with Little Harness](/docs/littledb/harness): see each reply and improve the instructions.
+- [`createHarness()`](/docs/harness/v0.1.0-alpha/reference/create-harness): every option.
 
-- [Setup](/docs/get-started/setup) — create a Node or Next.js project with a Harness agent (shared guide for all products)
-- [How they fit](/docs/how-they-fit) — Harness next to Workflow, LittleDB and workspaces
-- [Releases](/docs/releases) — what alpha.6 contains and what remains unpublished
-- [Guides and API](/docs/harness/v0.1.0-alpha) — the alpha developer API and local runtime (`@little-stack/harness` `0.2.0-alpha.3` in this release). Its URLs keep the historical `v0.1.0-alpha` segment so old links stay stable; that segment is not the package version.
-- [Getting Started](/docs/harness/v0.1.0-alpha/getting-started) — scaffold an agent workspace and chat with it from the CLI in minutes
-- [Embedding in Your App](/docs/harness/v0.1.0-alpha/quickstart) — tools, skills, artifacts, Persistent Dirs, and after-turn commits
-- [Foundations](/docs/harness/v0.1.0-alpha/foundations) — the concepts behind sessions, files, tools, persistence, and traces
-- [Runtime Overview](/docs/harness/v0.1.0-alpha/runtime) — the just-bash-backed local runtime
-- [Roadmap](/docs/harness/v0.1.0-alpha/roadmap) — where Little Harness goes after alpha
-
-## Experimental context policy
-
-The private SDK draft enables bounded model-view trimming through an opt-in
-policy. Canonical history stays caller-owned. Exact-source checkpoints replay
-without resampling, and progressive prefix reuse validates unchanged history.
-Paid summaries require durable per-turn admission. Managed paid summaries and
-current-turn Workflow compaction remain incomplete. See the package's
-`docs/context-policy.md` for the host contract, or
-[Sessions](/docs/harness/v0.1.0-alpha/foundations/sessions#experimental-context-policy)
-for the configuration.
+Install it with `pnpm add @little-stack/harness@alpha ai@^7`. It needs Node.js 22 or
+newer. The `v0.1.0-alpha` in these addresses is an old name that keeps links working. It
+isn't the version of the package: see [Releases](/docs/releases).

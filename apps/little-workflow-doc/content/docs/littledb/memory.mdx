@@ -1,11 +1,7 @@
 ---
 title: Managed memory
-description: Give an agent memory in layers you define, such as one for each person, one for each project and one for the whole company. LittleDB keeps and versions every memory, with review, history and a Memory tab that shows where each one came from. LittleDB account required.
+description: Give an agent memory in layers you define, such as one for each person, one for each project and one for the whole company. LittleDB keeps and versions every memory, with review, history and a Memory tab that shows where each one came from.
 ---
-
-<Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
-</Callout>
 
 Harness memory keeps what an agent learns as plain files it reads and edits.
 Managed memory keeps those files in LittleDB instead of a folder on your server.
@@ -229,8 +225,7 @@ The code names no layer. LittleDB loads the layers attached to this harness on
 its Memory tab and gives each one the keys it needs from the ones you pass. The
 harness's name comes from `db.managedHarness`. A harness without one passes its
 name in LittleDB as `subject`: `db.memory.layers({ subject: "finance-desk", keys })`.
-A `subject` you pass wins over the name from `db.managedHarness`. `subject` is
-optional from `0.2.0-alpha.7`. Earlier alphas need it.
+A `subject` you pass wins over the name from `db.managedHarness`.
 
 Give the host the same context type as the declaration, here `DeskContext`.
 TypeScript rejects the harness when the host has none.
@@ -281,7 +276,7 @@ export async function POST(request: Request) {
     extraBody: {
       userId: session.user.id,
       projectId: session.projectId,
-      name: session.user.displayName,
+      name: session.user.name,
     },
   }).toUIMessageStreamResponse();
 }
@@ -333,7 +328,7 @@ export async function GET(request: Request) {
     connection: "lc_example_dev", // The last part of the agent's connection URL.
     keys: { project: session.projectId },
     roles: await rolesForUser(session.user.id),
-    name: session.user.displayName,
+    name: session.user.name,
   });
   return Response.json({ token }, { headers: { "cache-control": "no-store" } });
 }
@@ -366,7 +361,7 @@ Choose the production URL or a branch's URL, add the key and its value, and
 select **Save keys**. Under each key, the page names the layers of that agent
 that use it.
 
-From a terminal, use the `settings` command, in the CLI from `0.2.0-alpha.7`:
+From a terminal, use the `settings` command:
 
 ```bash
 # Every chat on the production URL shares the riverside clinic's notes
@@ -499,7 +494,7 @@ unclear descriptions and moves files to clearer folders within the copy. Changes
 apply automatically. Pinned memories stay as they are.
 
 Choose **Tidy now** on a shared copy to run it on demand. The
-[memory CLI](/docs/littledb/cli#tidy-memory) can also request a tidy of one
+[memory CLI](/docs/littledb/cli/memory#tidy-memory) can also request a tidy of one
 personal copy using its exact person, organization, layer keys and environment.
 Shared-copy history shows what changed, with before and after revisions.
 Personal tidies show counts. To read a person's memories, use the audited
@@ -536,7 +531,7 @@ checks its option when you declare it. An empty string is invalid.
 Choose the environment in backend code. Hosted agents use the assignment of
 their branch. The trace `environment` tag keeps its existing meaning. To
 manage test environments and inspect their memory in a terminal, use
-the [memory CLI](/docs/littledb/cli#manage-memory-environments).
+the [memory CLI](/docs/littledb/cli/memory#manage-memory-environments).
 
 Attached memory copies stay pinned to the chat. A later turn that selects a
 different copy receives HTTP 409 and should start a new chat.

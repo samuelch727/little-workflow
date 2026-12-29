@@ -1,11 +1,7 @@
 ---
 title: Experiments and the eval worker
-description: Datasets with a sealed holdout split, proposals gated on experiments, and the eval worker that runs them inside your app. LittleDB account required.
+description: Datasets with a sealed holdout split, proposals gated on experiments, and the eval worker that runs them inside your app.
 ---
-
-<Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
-</Callout>
 
 An **experiment** runs a candidate version (and usually the live one, as a
 baseline) on the items of a **dataset**, and scores each run. LittleDB plans the
@@ -66,7 +62,7 @@ You can also start an experiment yourself with `POST /v1/experiments`
 ## From files
 
 Add `cases/<dataset>.jsonl` next to an agent or workflow and run
-[`littledb checks apply`](/docs/littledb/cli#checks-from-files). Each line
+[`littledb checks apply`](/docs/littledb/cli/improve#checks-from-files). Each line
 contains a stable `id`, `input` and optional `expected`, `split` and
 `metadata`. A signed-in person can attest imported answers in the browser.
 This path for API-created cases does not support per-case session parameters.

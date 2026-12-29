@@ -1,30 +1,39 @@
 ---
 title: Connect an agent you already have
-description: Add version resolution, traces, feedback and an eval worker to an existing agent.
+description: Add LittleDB to an app that calls the AI SDK. One call for each reply gives it the live instructions and sends the reply to LittleDB.
 ---
 
-Keep your entry point, tools and state. LittleDB then keeps each reply, reviews
-the replies that went wrong and improves the agent's instructions.
+This guide is for an app that calls the [AI SDK](https://ai-sdk.dev) itself, with
+`streamText`, `generateText` or `ToolLoopAgent`. You keep your model, tools and
+data. You change the place where your app writes a reply.
 
-- Your app uses the AI SDK: [connect it](#connect-an-ai-sdk-app) with one turn per reply.
-- It uses another framework: follow [steps 1 to 4](#1-resolve-the-configuration).
+<Callout title="Another framework?" type="info">
+  For the OpenAI Agents SDK, LangGraph.js, the Claude Agent SDK or your own loop,
+  follow [Connect another framework](/docs/littledb/connect-other-frameworks).
+</Callout>
 
-Install the client and make a key in your app's folder:
+At the end, each reply shows up in LittleDB, a thumbs down reaches the right reply,
+and LittleDB can test a better version of your instructions.
+
+## 1. Make a key
+
+You need Node.js 22 or newer and a LittleDB project. `<project>` is the project's slug, the
+short name in its address in LittleDB. An owner or admin of the organization has to approve
+the sign-in. Run this in your app's folder:
 
 ```sh
 npm install @little-stack/littledb@alpha
-npx littledb login --project <project>
-npx littledb keys create my-app --save-to .env.local
+npx @little-stack/littledb@alpha login --project <project>
+npx @little-stack/littledb@alpha keys create my-app --save-to .env.local
 ```
 
-The key sends your app's replies and thumbs, gets the live version and runs its
-tests. It can't read chats. Keep `.env.local` out of Git. If your LittleDB isn't at
-app.littledb.dev, add `--url <your LittleDB>` to `login`.
+This saves two values, `LITTLEDB_URL` and `LITTLEDB_API_KEY`. Keep `.env.local` out
+of Git, and keep both values on your server. The key can send replies and thumbs,
+get the live version and run tests. It can't read chats.
 
-Next.js loads `.env.local` by itself. Plain Node loads it with
-`--env-file=.env.local`, before the script's name. **Without `LITTLEDB_URL` the
-client is offline and says nothing**: your app runs its own instructions and
-sends no replies. So check the connection once:
+If your LittleDB isn't at app.littledb.dev, add `--url <your LittleDB>` to `login`.
+
+Check the connection once:
 
 ```ts title="check.ts"
 import { littleDBFromEnv } from "@little-stack/littledb";
@@ -32,283 +41,267 @@ import { littleDBFromEnv } from "@little-stack/littledb";
 console.log(await littleDBFromEnv().check());
 ```
 
-`node --env-file=.env.local check.ts` prints `ok: true` and your LittleDB's URL.
-If it also prints `offline: true`, the two settings were not loaded.
-
-**Who approves changes?** In the default `guarded` mode, a change can go live
-without a person. It must pass all required checks, stay within the risk limit
-(`autoPromote` defaults to `medium`) and have no review holds. If a change
-touches an active guardrail, or LittleDB is unsure the change respects it,
-a person must decide. Breaking an active guardrail blocks the change.
-
-To require approval every time, choose **A person approves every change**
-under **Going live** in the project or agent policy. This sets
-`policy.autonomy.mode` to `review`. Check for agent overrides if you set it
-at the project level. See [Guardrails and autonomy](/docs/littledb/guardrails).
-
-## Connect an AI SDK app
-
-Make one client for the whole app:
-
-```ts title="littledb.ts"
-import { littleDBFromEnv } from "@little-stack/littledb";
-
-export const db = littleDBFromEnv();
+```sh
+node --env-file=.env.local check.ts
 ```
 
-Then take one turn for each reply, where you call the AI SDK today:
+You should see `ok: true` and your LittleDB's address. If you see `offline: true`,
+the two values were not loaded. **Without `LITTLEDB_URL` your app still works, but it
+sends nothing and gives no error.** Next.js loads `.env.local` by itself. Plain Node
+needs `--env-file`, as above.
 
-```ts title="agent.ts"
-import { generateText, type ModelMessage } from "ai";
-import { hashUserId } from "@little-stack/littledb";
-import { db } from "./littledb";
+## 2. Take one turn for each reply
+
+Put your AI SDK call in one function. The website and the tests in step 5 both use
+it.
+
+```ts title="lib/support-agent.ts"
+import { anthropic } from "@ai-sdk/anthropic";
+import { littleDBFromEnv } from "@little-stack/littledb";
+import { isStepCount, streamText, type ModelMessage } from "ai";
+import { tools } from "./tools"; // Your own tools.
+
+export const db = littleDBFromEnv(); // One client for the whole app.
 
 export const support = db.aiSDK({
   slug: "support",
-  bootstrap: { system: instructions },
+  bootstrap: { system: "You help the customers of Example Shop. Answer briefly." },
 });
 
-type Chat = {
-  sessionId?: string;
-  userId?: string;
-  signal?: AbortSignal;
-};
-
-export async function answer(messages: ModelMessage[], chat: Chat) {
-  const turn = await support.turn({
-    sessionId: chat.sessionId,
-    userId: chat.userId && hashUserId(chat.userId),
-  });
-  const { text } = await generateText({
-    ...existingOptions, // your model, tools and limits
-    // The live version. It takes the place of `system`.
-    instructions: turn.content.system,
+export async function reply(
+  messages: ModelMessage[],
+  chat: { sessionId?: string; userId?: string; signal?: AbortSignal } = {},
+) {
+  const turn = await support.turn({ sessionId: chat.sessionId, userId: chat.userId });
+  const result = streamText({
+    model: anthropic("claude-sonnet-5-5"),
+    tools,
+    stopWhen: isStepCount(10),
     messages,
     abortSignal: chat.signal,
-    telemetry: turn.telemetry, // sends this reply to LittleDB
+    instructions: turn.content.system, // The live version of your instructions.
+    telemetry: turn.telemetry, // Sends this reply to LittleDB.
+    onError: ({ error }) => turn.fail(error), // Marks a reply that broke off.
   });
-  return { text, traceId: turn.traceId };
+  return { result, traceId: turn.traceId };
 }
 ```
 
-- **`slug`** is a name you choose. The agent appears in LittleDB with its first reply.
-- **`bootstrap`** holds the instructions in your code. They are the first version,
-  and what runs when LittleDB was never reached. Such a reply names no version.
-- **`sessionId`** names the chat and **`userId`** the person, both from your
-  server's own session. A chat keeps the version it started with for up to an
-  hour, and a new chat gets a new version within about 30 seconds.
-- **`schema`**, a Zod schema such as `z.object({ system: z.string().min(1) })`,
-  refuses a version that doesn't fit. The last good one runs in its place.
+You choose two values once:
 
-Save `traceId` with the reply. When the person rates it, check first that the
-reply is theirs, and don't let LittleDB break your own page:
+| Value | What it is |
+| --- | --- |
+| `slug` | The agent's name in LittleDB. The agent appears there with its first reply. |
+| `bootstrap` | The instructions you have in your code today. They become version 1. They also run when LittleDB was never reached. |
 
-```ts
-import { feedbackId, hashUserId } from "@little-stack/littledb";
+You pass two values with each reply. [Your app makes both](/docs/littledb/messages-and-ids):
 
-const user = hashUserId(userId);
-await db.feedback({
-  traceId,
-  thumbs: "down",
-  comment,
-  userId: user,
-  id: feedbackId(user, traceId),
-}).catch((error) => console.warn("Thumb not sent:", error.message));
+| Value | What it is | Where it comes from |
+| --- | --- | --- |
+| `sessionId` | The chat this reply belongs to | The chat's ID in your app. With `useChat`, the page sends it as `id`. |
+| `userId` | The person who asked | Your sign-in, through `hashUserId`. Never an email address or a name. |
+
+Both are optional. Without `sessionId`, LittleDB can't tell which replies belong
+together, and a chat could change version halfway. With it, a chat keeps the
+version it started with for up to an hour.
+
+`support.turn()` gives you:
+
+| Value | Use |
+| --- | --- |
+| `turn.content` | What to run: the live version, in the shape of your `bootstrap` |
+| `turn.telemetry` | Goes into the AI SDK call. It sends the question, the reply and each model and tool call. |
+| `turn.traceId` | The ID of this one reply. A thumb needs it. |
+| `turn.fail(error)` | Marks the reply as failed |
+
+## 3. Call it from your chat route
+
+`messages` is what `useChat` holds on the page: the whole chat so far, oldest
+message first.
+
+```ts title="app/api/chat/route.ts"
+import { hashUserId } from "@little-stack/littledb";
+import { convertToModelMessages, type UIMessage } from "ai";
+import { after } from "next/server";
+import { currentSession } from "@/lib/auth"; // Your site's session check.
+import { db, reply } from "@/lib/support-agent";
+
+export async function POST(request: Request) {
+  const session = await currentSession(request);
+  if (!session) return new Response("Sign in", { status: 401 });
+
+  // useChat sends its chat ID and the messages.
+  const { id, messages }: { id: string; messages: UIMessage[] } = await request.json();
+  const userId = hashUserId(session.user.id);
+
+  const { result, traceId } = await reply(await convertToModelMessages(messages), {
+    sessionId: `${userId}:${id}`, // The person in front: a chat ID is only theirs.
+    userId,
+    signal: request.signal,
+  });
+
+  after(() => db.flush()); // For a server that sleeps between requests.
+  return result.toUIMessageStreamResponse({
+    messageMetadata: () => ({ traceId }), // The page needs it for a thumb.
+  });
+}
 ```
 
-The `id` stands for one person and one reply, so a second thumb replaces the
-first. Your own message ID works in place of `traceId`. See
-[User feedback](/docs/littledb/feedback).
+Start your app and send a message. In LittleDB, open **Traces**. The new trace
+shows the question, the reply and each model and tool call. Open **Sessions** to
+see the whole chat.
 
-### When LittleDB is away
+## 4. Send a thumb
 
-A reply waits 2 seconds at most and then runs the last version it got, or the
-instructions in your code. `littleDBFromEnv({ dir: ".littledb" })` also keeps
-that version, unsent replies and thumbs in a folder, and sends them when LittleDB
-is back at the same URL, with the same key. The folder holds what people wrote, and the client keeps it out of Git.
-What LittleDB refuses, for example because the key is wrong, is dropped with a
-warning.
+The route gave each reply its trace ID, so the page knows which reply a person
+rates:
 
-Before a command or a server exits, call `await db.shutdown()` after the reply is
-shown. It sends what is left, and gives up after 5 seconds without progress.
+```tsx title="components/thumbs-down.tsx"
+import type { UIMessage } from "ai";
 
-### Let LittleDB test a change
+export function ThumbsDown({ message }: { message: UIMessage }) {
+  const { traceId } = message.metadata as { traceId: string };
+  return (
+    <button
+      onClick={() =>
+        fetch("/api/feedback", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          // `id` makes a second thumb on this reply replace the first.
+          body: JSON.stringify({ traceId, id: traceId, thumbs: "down" }),
+        })
+      }
+    >
+      Not helpful
+    </button>
+  );
+}
+```
 
-LittleDB tries a changed version on recorded chats before it goes live. Your app
-runs those tests, in a worker. Without a worker nothing is tested, so every
-change waits for a person.
+One route on your server passes it on, so the browser never holds the key:
 
-```ts title="worker.ts"
-import { answer, support } from "./agent";
+```ts title="app/api/feedback/route.ts"
+import { hashUserId } from "@little-stack/littledb";
+import { currentSession } from "@/lib/auth";
+import { db } from "@/lib/support-agent";
 
-const worker = support.evalWorker({
-  safeRuns: true, // Only while the tools change nothing outside a test.
-  answer: async (messages, run) => {
-    const { text } = await answer(messages, { signal: run.signal });
-    return text;
+const handler = db.feedbackHandler({
+  authorize: async (request) => {
+    const session = await currentSession(request);
+    return session ? { userId: hashUserId(session.user.id) } : null; // null answers 401
   },
 });
+
+export { handler as POST, handler as DELETE };
+```
+
+Trace IDs are random, so nobody can guess another person's. If you save chats in a
+database, save the trace ID with each reply. Then a thumb still works after a reload.
+[User feedback](/docs/littledb/feedback) adds comments, ratings and an ownership
+check.
+
+## 5. Let LittleDB test a change
+
+LittleDB tries a new version on recorded questions before it goes live. Your app
+runs those tests, because your app has the tools. That is a **worker**: a small
+program that runs next to your app.
+
+```ts title="worker.ts"
+import { reply, support } from "./lib/support-agent";
+
+const worker = support.evalWorker({
+  safeRuns: true, // Only if your tools change nothing real during a test.
+  answer: async (messages, run) => {
+    const { result } = await reply(messages, { signal: run.signal });
+    return await result.text;
+  },
+});
+
 process.once("SIGTERM", () => void worker.stop());
 await worker.start(); // Runs until it is stopped.
 ```
 
-Inside the worker, `support.turn()` gives the version under test. Run it as its
-own process, next to your app. It is quiet while there is nothing to test, and
-warns when LittleDB can't be reached. LittleDB's evals score the answers. Where you know
-the right answer, return `{ output: text, scores }` with a score of your own, as
-the [recipe](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-ai-sdk) does.
+The worker is a process of its own, so give it the same environment as your app:
 
-### Streams and AI SDK 6
+```sh
+npx tsx --env-file=.env.local worker.ts
+```
 
-`streamText` and `ToolLoopAgent` take the same `telemetry`. Pass it only to calls
-for this reply, and flush after the stream is read. An error in the middle of a
-stream reaches only `streamText`'s own callback, so pass
-`onError: ({ error }) => turn.fail(error)`.
+Inside the worker, `support.turn()` gives the version under test, so `reply` needs
+no change. LittleDB scores the answers with your [evals](/docs/littledb/evals). If
+your code knows the right answer, return `{ output, scores }` with a score of your
+own, as the
+[recipe](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-ai-sdk)
+does.
 
-AI SDK 6 differs in three ways:
+Without a worker nothing is tested, so every change waits for a person. If a test finds no
+worker, LittleDB says so on the [experiment](/docs/littledb/experiments).
+
+## Who approves a change?
+
+By default a tested change can go live without you. It must pass its tests, stay at
+or below medium risk, and touch none of your [guardrails](/docs/littledb/guardrails).
+
+To approve every change yourself, open **Going live** in the project's or the
+agent's policy and choose **A person approves every change**. An agent's own
+setting wins over the project's.
+
+## Details
+
+### When LittleDB is away
+
+Your app waits 2 seconds at most for the version. Then the reply runs the last live version
+your app got, or the instructions in your code.
+
+What your app couldn't send waits in memory and is tried again a few times. In a longer
+outage it is lost. To keep it, use `littleDBFromEnv({ dir: ".littledb" })`: unsent replies and
+thumbs go to a folder, and your app sends them when LittleDB is back. The folder holds what people wrote. The
+client keeps it out of Git. What LittleDB refuses, for example because the key is
+wrong, is dropped with a warning.
+
+Before a script or a server exits, call `await db.shutdown()`. It sends what is left
+and gives up after 5 seconds without progress.
+
+### Refuse a version that doesn't fit
+
+Pass `schema`, a Zod schema such as `z.object({ system: z.string().min(1) })`. A
+version that doesn't match never runs. The instructions in your code run in its place, and
+your app prints a warning.
+
+### Models called inside a tool
+
+Pass `turn.telemetry` only to calls that belong to this reply. A model call inside a
+tool can take it too, and shows up under that tool.
+
+### AI SDK 6
 
 - Use `system: turn.content.system` and
   `experimental_telemetry: turn.experimental_telemetry`. If your app already sets
-  it, keep yours: `{ ...yours, ...turn.experimental_telemetry }`.
-- Call `turn.fail(error)` in the catch block and rethrow.
-- It has no call IDs, so make one call at a time and keep the telemetry out of
-  calls inside tools.
+  telemetry, keep yours: `{ ...yours, ...turn.experimental_telemetry }`.
+- Call `turn.fail(error)` in your catch block, then throw the error again.
+- Version 6 has no call IDs. Make one model call at a time, and keep the telemetry
+  out of calls inside tools.
 
 ### What is sent
 
-The root span holds the last user message and the last top-level call's
-reply. Model spans hold the conversation and token usage. Local tools have
-their own spans. An error stays on the call that failed, or on its own span,
-so a successful fallback can finish the reply as OK.
+LittleDB gets the words of a chat, because it reviews them. **Tell your users.**
 
-The words of a chat are sent, because LittleDB reviews them. Tell your users.
-Mask what LittleDB must not see with [`redact`](/docs/littledb/private-network#mask-by-pattern).
-`captureContent: false` on the client or agent leaves out messages,
-reasoning, tool data, metadata and error text. LittleDB then can't tell why a
-reply was bad. It also turns off `recordInputs` and `recordOutputs` for the
-call, which your other integrations follow. To keep content for those, pass
-`{ ...turn.telemetry, recordInputs: true, recordOutputs: true }`.
+- **Sent**: the messages, the reply, tool inputs and results, token usage, errors.
+- **Never sent**: the bytes and links of files, a request's `headers`, and values
+  under keys such as `password` and `apiKey`.
+- **To hide some words**, mask them with
+  [`redact`](/docs/littledb/private-network#mask-by-pattern).
+- **To send no content**, set `captureContent: false` on the client or the agent.
+  LittleDB then can't tell why a reply was bad. This also turns off `recordInputs`
+  and `recordOutputs` for the call, which your other telemetry follows. To keep
+  content for those, pass
+  `{ ...turn.telemetry, recordInputs: true, recordOutputs: true }`.
 
-The bytes and links of files, a request's `headers`, and values under keys such
-as `password` and `apiKey` are never sent. Keep keys and personal information
-out of IDs and tags.
+Keep secrets and personal details out of IDs and tags.
 
-## 1. Resolve the configuration
+## Next
 
-Steps 1, 2 and 4 are for apps that don't use the AI SDK.
-
-Use the prompt and model name in your existing code as the bootstrap. Save
-one session ID per conversation so resolution stays consistent across turns.
-
-```ts
-const subject = { kind: "harness", slug: "support" } as const;
-const resolution = await db.resolve({ ...subject, bootstrap, stickyKey: sessionId });
-const config = resolution.content ?? bootstrap;
-```
-
-Pass `config` to your framework. Resolve with a bootstrap takes `resolve`
-and `ingest` on the project key. See [API key scopes](/docs/littledb/connect#what-the-api-key-needs).
-
-## 2. Ingest a turn and its spans
-
-A trace with just IDs, names, status and timings shows which steps ran and
-how long they took. To review what went wrong in a reply, the reviewer needs
-the question and answer.
-
-- The four recipes capture fictional turn text, model messages and tool inputs
-  and outputs by default. Set `LITTLEDB_CAPTURE_CONTENT=false` to omit them or
-  `LITTLEDB_CAPTURE_CONTENT=true` to include them again. The recipes read this
-  variable themselves.
-- The [Harness tracer](/docs/littledb/harness#trace-a-harness) also captures
-  available content by default. Set `captureContent: false` in the options
-  for `db.harnessTracer()` to omit it, or `true` to include it.
-- With direct `db.ingest()`, your code chooses the fields. The client's
-  `captureContent` setting does not filter the batch.
-
-**Before you send real conversations**, tell your users what goes to LittleDB
-and that models review it. Include only the text needed for review. Remove
-secrets and personal details from both the turn and its spans. Use opaque IDs and keep
-provider headers out of traces.
-
-Use one trace ID per turn. Convert the framework's model and tool callbacks
-to spans with that ID. For app turns, the server supplies its default environment when
-the trace leaves the field unset.
-
-```ts
-db.ingest({
-  traces: [{
-    id: traceId, kind: "turn", harness: subject.slug,
-    versionId: resolution.versionId ?? undefined, sessionId, startTime, endTime,
-    input: question, output: reply,
-  }],
-  spans,
-});
-```
-
-You can also [mask text by pattern](/docs/littledb/private-network#mask-by-pattern)
-when you create the client. This example masks only order IDs like `T-100`
-before the client queues traces and spans. It leaves session IDs and other
-structural fields unchanged.
-
-```ts
-import { littleDBFromEnv, redactStrings } from "@little-stack/littledb";
-
-const db = littleDBFromEnv({
-  redact: redactStrings((text) => text.replace(/\bT-\d+\b/g, "[order]")),
-});
-```
-
-## 3. Save the user's feedback
-
-Keep the trace ID with the reply. After checking the user can rate that
-reply, send their thumb from your server.
-
-```ts
-await db.feedback({ traceId, thumbs: "down" });
-```
-
-## 4. Run an eval case on its pinned version
-
-A case is one question, or a chat that ends with one. `caseMessages` from
-`@little-stack/littledb` reads both from `run.item.input`, also for the real
-chats that LittleDB records. The four support recipes use it, and compare the
-reply with `run.item.expected`. This is a fictional case:
-
-```json
-{
-  "input": {
-    "messages": [{ "role": "user", "content": "Has order T-100 shipped?" }]
-  },
-  "expected": "Order T-100 has shipped."
-}
-```
-
-The input can also be a string. A message list must end with a user message.
-
-The worker receives the assigned trace ID, case and version. Inside the
-callback, `db.resolve()` for that subject returns the pinned version.
-Use the assigned ID and experiment tags on its trace. Keep tools within a
-safe world when opting in to safe runs.
-
-```ts
-const worker = db.evalWorker({
-  subjects: [subject],
-  async run(run) {
-    const output = await runCase(run); // Run your existing turn and use run.trace.
-    return { output, scores: [{ name: "matches", value: Number(output === run.item?.expected) }] };
-  },
-});
-await worker.runOnce();
-```
-
-## Recipes
-
-| Framework | Example | Trace source |
-| --- | --- | --- |
-| Vercel AI SDK | [connect-ai-sdk](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-ai-sdk) | `db.aiSDK` telemetry |
-| OpenAI Agents SDK | [connect-openai-agents](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-openai-agents) | A local trace processor |
-| LangGraph.js | [connect-langgraph](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-langgraph) | Model and tool stream events |
-| Claude Agent SDK | [connect-claude-agent-sdk](https://github.com/samuelch727/little-workflow/tree/main/recipes/connect-claude-agent-sdk) | SDK messages and tool hooks, with offline replay |
-
-All four keep the experiment's assigned trace ID. If you already collect OpenTelemetry for app turns, see
-[LittleDB's OTLP support](/docs/littledb#opentelemetry-instead).
+- [User feedback](/docs/littledb/feedback): thumbs, ratings, comments and surveys.
+- [What LittleDB can change](/docs/littledb/reviews): how a review finds a cause and writes a fix.
+- [Experiments](/docs/littledb/experiments): add your own test questions.
+- [The LittleDB client](/docs/littledb/client): every method and setting.

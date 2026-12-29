@@ -1,0 +1,14 @@
+{
+  "title": "The littledb command",
+  "pages": [
+    "index",
+    "deploy",
+    "inspect",
+    "improve",
+    "models",
+    "approvals",
+    "memory",
+    "account",
+    "migrate"
+  ]
+}

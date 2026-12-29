@@ -1,79 +1,79 @@
 ---
-title: What Little Workflow Is
-description: The control plane and runtime for AI-generated, durable, inspectable workflows.
+title: Little Workflow
+description: Run a job with several steps. An AI plans the steps, each finished step is saved, and the job continues after a crash.
 ---
 
-Little Workflow is a TypeScript library for AI-generated work that must be bounded, durable, inspectable, and replayable.
+Little Workflow runs a job that is too long for one model call. You describe the job, its
+input and its output. An AI plans the steps, Little Workflow checks the plan, and then
+runs it.
 
-The developer describes a goal, inputs, schemas, model slots, tools, skills, and safety rules. An AI agent running in a structured **Harness** designs the workflow graph (Planner) and executes the resulting steps (Worker). A Fixer can repair a failed `code.run` step, but only with a custom worker harness: the default worker does not run `code.run` steps. Every run is observable through a unified event log and durable through per-step memoization, and filesystem **Memory Stores** accumulate across runs. To compose several workflows, hand them to a [Little Harness](/docs/harness) agent as typed tools.
+- **A crash doesn't start it over.** Each finished step is saved, and the run goes on from
+  there.
+- **It stays inside your limits.** A plan can only use the models and tools you gave it.
+- **You can look back.** Each run has a log of every step, with its cost.
 
-Little Workflow is optional. Most projects start with Little Harness and add a workflow when a job must be bounded, durable and replayable; see [How they fit](/docs/how-they-fit). To create a project with an agent and an optional sample workflow, use [Setup](/docs/get-started/setup).
+```ts
+import { anthropic } from "@ai-sdk/anthropic";
+import { defineWorkflow, runWorkflow } from "@little-stack/workflow";
+import { z } from "zod";
 
-```sh
-pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/anthropic   # or any AI SDK 7 provider
+const reviewApplicants = defineWorkflow({
+  id: "applicants.review",
+  description: "Score each applicant against the role, and explain each score.",
+  input: z.object({ role: z.string(), applicants: z.array(z.string()) }),
+  output: z.array(z.object({ score: z.number(), reason: z.string() })),
+  model: anthropic("claude-sonnet-4-6"),
+});
+
+const result = await runWorkflow(reviewApplicants, {
+  role: "Staff Engineer",
+  applicants: ["10 years of distributed storage", "2 years of frontend work"],
+});
+
+result.output; // One score and reason for each applicant.
+result.usage.costUsd; // What the run cost.
 ```
 
-This release is `@little-stack/workflow` `0.2.0-alpha.3`; publication and npm tag updates are a separate release step. It requires Node.js 22+ and AI SDK 7, which is a peer dependency. pnpm 10 projects must allow the `better-sqlite3` build; see the [Quickstart](/docs/workflow/v0.1.0-alpha/getting-started/quickstart#install).
+The [Quickstart](/docs/workflow/v0.1.0-alpha/getting-started/quickstart) runs a complete
+example.
 
-```txt
-WorkflowDefinition
--> Harness session (Planner)
--> planner draft LWIR
--> deterministic validation and repair
--> immutable WorkflowVersion
--> durable Run (workers execute each step via Harness)
--> artifacts, events, streams, replay, retry, fork
-```
+## Do I need it?
 
-## Key Primitives in v0.1.0-alpha
+Most apps don't at first. Start with [Little Harness](/docs/harness), and add a workflow
+when you see one of these:
 
-**Harness** is the agent runtime each role lives in — model + bash environment + scoped storage + tools + persistent agent loop. Think Claude Code or OpenCode. The SDK ships a default `workflowHarness`; devs can substitute by implementing the single `run(task, ctx)` interface. Every model call and tool call inside a harness session is event-logged for deterministic crash recovery.
+| You see | Little Workflow gives you |
+| --- | --- |
+| The same job runs over a list, and must finish every item | Parallel steps, each one saved |
+| A crash halfway costs you money or time | A run that continues where it stopped |
+| Someone asks what the job did, and why | A log you can replay without calling a model again |
 
-**Composition** happens on the Little Harness side. `asHarnessWorkflow` turns each workflow into a typed tool for a `createHarness` agent, which decides when to call which workflow and how to chain their outputs. There is no static pipeline IR. See [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).
+An agent can start a workflow as one of its tools. See
+[Compose with Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness).
 
-**Memory Stores** are persistent, filesystem-shaped collections of text documents mounted into each harness session at `/mnt/memory/workflow/`, `/mnt/memory/pipeline/`, and `/mnt/memory/org/`. Planners write lessons learned; future planners read them. Agents self-improve across runs without model fine-tuning.
+## The words
 
-## Product Boundaries
+| Word | Meaning |
+| --- | --- |
+| **Workflow** | Your description of a job: what goes in, what comes out, and which models and tools it may use |
+| **Plan** | The steps the AI made for the job, as JSON. The docs call this format LWIR. |
+| **Run** | One time the job was carried out |
+| **Step** | One part of a run: a model call, a tool call, a decision or a group of parallel steps |
+| **World** | Where runs are saved. By default that is a SQLite file on your machine. |
+| **Planner, Worker, Fixer** | The AI that makes the plan, the one that runs a step, and an optional one that repairs a failed code step |
 
-Little Workflow is:
+The [Workflow glossary](/docs/workflow/v0.1.0-alpha/reference/glossary) has more.
 
-- an AI workflow compiler
-- a durable execution runtime with harness-level crash recovery
-- an artifact-first audit system
-- a capability allowlist over model, tool, skill, and code access (the full firewall is post-alpha)
-- a local development experience through Local World
+## Start here
 
-Little Workflow is not:
+- [Quickstart](/docs/workflow/v0.1.0-alpha/getting-started/quickstart): define a workflow and run it.
+- [Define a workflow](/docs/workflow/v0.1.0-alpha/authoring/define-a-workflow): every field you can set.
+- [Overview](/docs/workflow/v0.1.0-alpha/getting-started): what happens from your description to a finished run.
+- [Workflow with LittleDB](/docs/littledb/workflow): see each run, and improve the steps' prompts.
+- [Comparisons](/docs/workflow/comparisons): how it differs from other tools.
 
-- a chat UI
-- a generic multi-agent framework
-- an n8n clone
-- a Temporal replacement
-- a low-code automation builder first
-
-## Where It Sits In The Stack
-
-Little Workflow is the SDK half of the Little stack, with Little Harness. A
-workflow's planner, worker and fixer roles run in a harness, so a workflow run
-lives in the same [workspace](/docs/how-they-fit#workspaces) as the agent that
-started it. [LittleDB](/docs/littledb), the product, records each run as a
-trace, scores it, and improves the workflow's step prompts and models the same
-way it improves an agent; `db.tracingWorld()` and `db.managedWorkflow()` are the
-two hooks. Workflow needs nothing from LittleDB or from a workspace engine to
-run. See [How they fit](/docs/how-they-fit).
-
-## Start Here
-
-- [Create a project](/docs/get-started/setup) — start a Little Harness agent with an optional workflow
-- [How they fit](/docs/how-they-fit) — Workflow next to Harness, LittleDB and workspaces
-- [Releases](/docs/releases) — what alpha.6 contains and what remains unpublished
-
-The **Guides and API** section keeps the `v0.1.0-alpha` segment in its URLs so old links stay stable. That segment is a historical URL, not the package version. The section covers the current alpha line, including the Harness, Memory Stores, Run Scratch, and Skills primitives, plus composition with Little Harness. See the [Roadmap](/docs/workflow/v0.1.0-alpha/roadmap) for post-alpha direction, and [Comparisons](/docs/workflow/comparisons) for where Little Workflow fits next to other tools.
-
-For authoring, use `defineWorkflow`: one model, inline tools, and plain input/output schemas, with the full config (several model slots, a planner config, a fixed plan) available on the same call. Start with the [Quickstart](/docs/workflow/v0.1.0-alpha/getting-started/quickstart).
-
-- [Overview](/docs/workflow/v0.1.0-alpha/getting-started) — Harness-based agent runtime, Memory, Skills
-- [Quickstart](/docs/workflow/v0.1.0-alpha/getting-started/quickstart) — define a workflow and run it in one call
-- [Define a Workflow](/docs/workflow/v0.1.0-alpha/authoring/define-a-workflow) — the ergonomic `defineWorkflow` front door
-- [Compose With Little Harness](/docs/workflow/v0.1.0-alpha/authoring/compose-with-harness) — hand workflows to an agent as typed tools
-- [Roadmap](/docs/workflow/v0.1.0-alpha/roadmap) — where Little Workflow is headed after the alpha
+Install it with `pnpm add @little-stack/workflow@alpha ai@^7 zod` and an AI SDK 7
+provider. It needs Node.js 22 or newer, and with pnpm 10 you must
+[allow one native build](/docs/workflow/v0.1.0-alpha/getting-started/quickstart#install).
+The `v0.1.0-alpha` in these addresses is an old name that keeps links working. It isn't
+the version of the package: see [Releases](/docs/releases).

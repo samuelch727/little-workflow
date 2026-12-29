@@ -4,13 +4,13 @@
     "index",
     "get-started",
     "how-they-fit",
-    "releases",
     "glossary",
+    "releases",
     "url-migration",
     "---Products---",
+    "littledb",
     "harness",
     "workflow",
-    "compute",
-    "littledb"
+    "compute"
   ]
 }

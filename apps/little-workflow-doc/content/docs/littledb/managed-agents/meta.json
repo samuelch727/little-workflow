@@ -1,4 +1,14 @@
 {
   "title": "Managed agents",
-  "pages": ["index", "try", "versions", "website", "secrets", "schedules", "users"]
+  "pages": [
+    "index",
+    "try",
+    "versions",
+    "website",
+    "files",
+    "triggers-and-workflows",
+    "secrets",
+    "schedules",
+    "users"
+  ]
 }

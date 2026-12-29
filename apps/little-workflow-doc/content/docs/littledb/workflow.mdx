@@ -1,11 +1,7 @@
 ---
 title: LittleDB with Little Workflow
-description: A tracing wrapper around any Workflow World that sends each run to LittleDB as a trace. LittleDB account required.
+description: A tracing wrapper around any Workflow World that sends each run to LittleDB as a trace.
 ---
-
-<Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
-</Callout>
 
 `db.tracingWorld(inner, options)` wraps a Little Workflow `World` so each run is
 also sent to LittleDB as a trace. The wrapper is still the inner World: reads,

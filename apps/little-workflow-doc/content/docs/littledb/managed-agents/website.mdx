@@ -1,10 +1,10 @@
 ---
 title: Connect a website
-description: Put a managed agent's chat on your website, file by file. The chat in the browser, one token route on your server, and the agent's code that reads who is asking.
+description: Put a managed agent's chat on your website, file by file. The chat in the browser, one route on your server, and the agent's code that reads who is asking.
 ---
 
 You will have a chat on your website that streams a managed agent's replies and
-tells the agent who is signed in.
+tells the agent who is signed in. A **managed agent** is one that LittleDB runs for you.
 
 ## How the parts connect
 
@@ -28,7 +28,7 @@ You write three files. Each step below builds one of them.
 | `agents/support/` | In LittleDB | The agent. Its code reads who is asking from `extraBody.userId`. |
 
 Your server never calls LittleDB, and it holds one secret: the agent's signing
-secret. [How your app connects](/docs/littledb/connect) compares this shape with
+secret. [How your app connects](/docs/littledb/connect) compares this with
 an agent on your own backend.
 
 The examples use Next.js. The token route is a plain `Request` handler and the
@@ -38,7 +38,9 @@ chat is a React component, so both move to another framework unchanged.
 ## Before you start
 
 - An agent deployed to a branch. The [Quickstart](/docs/littledb/quickstart)
-  deploys `support` to `dev`.
+  deploys `support` to `dev`. If you followed it, you already have steps 1 and 2, so
+  go to [step 3](#3-sign-the-person-on-your-server). It keeps its files under `src/`,
+  which the paths on this page leave out.
 - The packages in your website:
 
 ```bash
@@ -117,10 +119,15 @@ export function SupportChat({ chatId }: { chatId: string }) {
 }
 ```
 
-Render `<SupportChat chatId="..." />` on a page and send a message. The reply
-streams in. The same chat ID continues the same conversation, and a new ID
-starts a new one. LittleDB keeps the messages, so the page sends only the newest
-one.
+Render `<SupportChat chatId="chat_7" />` on a page and send a message. The reply
+streams in.
+
+- **`chatId` comes from your app.** The same ID continues a chat, and a new ID starts
+  one. Use the ID of the chat in your own database, or a fixed name such as `main` if
+  each person has one chat. See
+  [Who makes the chat ID?](/docs/littledb/messages-and-ids#who-makes-the-chat-id)
+- **`messages` is the chat so far**, one object for each message. LittleDB saves them,
+  so the page sends only the newest one.
 
 With no `user` option, the client makes an anonymous ID and keeps it in that
 browser. This version works after you explicitly choose anonymous access in step 1.
@@ -289,87 +296,6 @@ npx @little-stack/littledb@alpha deploy agents/support --branch dev -m "List the
 your page sends, so you can test a branch, a context and a user before the page
 exists.
 
-## Files from the user
-
-Send PNG, JPEG, WebP, GIF, PDF, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xlsm`,
-`.xls`), OpenDocument (`.odt`, `.ods`, `.odp`), PowerPoint (`.pptx`, `.ppt`),
-CSV, Markdown, or plain text files with a message.
-
-With the chat document converter off, the model can read UTF-8 CSV, Markdown,
-and plain text attachments as text. The service keeps Word (`.docx`, `.odt`,
-`.doc`), spreadsheets (`.xlsx`, `.xlsm`, `.xls`, `.ods`), and slide decks
-(`.pptx`, `.ppt`, `.odp`) as uploaded and sends the model an omission note.
-
-```ts
-// Plain client, with files selected in a file picker.
-const chat = agent.chat({ id: chatId });
-await chat.send({ text: "What does this show?", files: Array.from(selectedFiles) });
-
-// AI SDK useChat, with a FileList from the same picker.
-const { sendMessage } = useChat({ id: chatId, transport: agent.transport() });
-await sendMessage({ text: "What does this show?", files: selectedFiles });
-```
-
-Use an empty string for a file-only message. The client uploads each file to the
-chat and sends the returned reference. For a separate uploader, call
-`agent.uploadFile(chatId, file)` to get the file part. A transport accepts those
-parts and the data URLs that AI SDK creates from a file picker. Pass the file
-itself when you have an external URL. If your page saves its own AI SDK message
-state, upload first and give `sendMessage` the resulting file parts so the page
-stores references too.
-
-Before its first upload to a chat, the client asks the service for that chat's
-limits. The service can report separate upload limits for images, PDFs, word
-processing files, spreadsheets, slide decks, and text files. When the service
-offers a larger upload with a SHA-256, the client
-hashes the bytes it sends and includes `x-littledb-sha256` if the upload needs
-the higher limit. If the service first offers the higher limit in a refusal,
-the client can retry once with the hash.
-
-Browsers with image decoding and canvas support shrink PNG, JPEG, and WebP
-images to the edge the service reports for the chat or your own
-`resizeImages: { maxSide: 1600 }`, whichever is smaller when both are set.
-With neither edge, an image within the byte limits is sent as chosen.
-If an image exceeds the reported file limit, the browser tries to fit it as a JPEG before
-hashing it. Re-encoding drops embedded photo metadata such as location.
-For `chat.send`, the client also fits images to the combined limit for all
-files in the message. GIF, PDF, and other document uploads keep their original bytes.
-
-Set `resizeImages: false` in the `littleAgent` options or in an individual
-`uploadFile` call to send the original bytes and disable both kinds of fitting.
-
-For a stored image part, use the same chat ID and client to read the attachment
-with the user's credentials. Revoke the object URL when the preview is removed.
-
-```ts
-const image = document.querySelector<HTMLImageElement>("#attachment-preview")!;
-const objectUrl = URL.createObjectURL(await agent.readFile(chatId, imagePart));
-image.src = objectUrl;
-// When the preview is removed:
-URL.revokeObjectURL(objectUrl);
-```
-
-A failed upload stops the message before it is sent. Use `LittleAgentError.code`
-to identify the refusal. With `chat.send`, read the error on `chat.errorDetails`.
-For a size refusal the service can report three limits in bytes.
-
-- `maxBytes` is the limit for the file as sent, or the limit exceeded by a turn.
-- `maxBytesWithSha256` is the larger file limit available with a hash.
-- `maxMessageBytes` is the combined limit for all files in one message.
-
-Older services report a single limit in `maxBytes`. Limits can change when
-the chat's model changes.
-
-| Code | Meaning |
-| --- | --- |
-| `unsupported_attachment_type` | The service rejected the file format. |
-| `attachment_too_large` | A file or the combined files in a message exceed the service's size limit. |
-| `attachment_hash_mismatch` | The received bytes did not match the declared hash or length. Try again. |
-| `invalid_attachment` | The file reference is invalid for this chat. |
-| `attachments_unavailable` | Attachment support is unavailable for the turn. |
-| `model_cannot_read_images` | The agent's model cannot read image attachments. |
-| `model_cannot_read_pdfs` | The agent's model cannot read PDFs. |
-
 ## 6. Give the page tools
 
 An agent can call three kinds of tool:
@@ -503,147 +429,11 @@ shows. A page tool can't run while no page is open, and the agent is told so.
 returned page holds `chats` and a `cursor`. When the cursor is present, pass it
 as `agent.chats({ cursor })` to fetch the next page.
 
-## Show a person their triggers
-
-When your harness declares [`triggers: true`](/docs/harness/v0.1.0-alpha/build-agents/triggers#let-the-agent-set-triggers),
-a signed-in person can ask the agent to watch something or to remind them. `agent.triggers`
-shows that person what the agent set for them:
-
-```ts
-const { enabled, triggers, nextCursor } = await agent.triggers.list();
-
-for (const { id, chatId, description, status, when, nextAt, lastCheck, days } of triggers) {
-  // chatId: the chat it answers in, or null when it opens a new one each time
-  // status: "armed", "paused", "pending", "disarmed", "suspended" or "failed"
-  // when: { kind: "every", every: "15m" }, a cron, an at, or an event
-  // lastCheck: { at, result: "quiet" | "fired" | "failed" }, or null
-  // days: the last seven days, as { date, checks, fires }
-}
-
-await agent.triggers.get(id); // The same fields, and its last ten checks.
-await agent.triggers.pause(id);
-await agent.triggers.resume(id);
-await agent.triggers.remove(id);
-```
-
-`enabled` is false when this agent can't set triggers. An empty list with `enabled: true`
-means the person has none yet. A page holds up to 100. Pass `nextCursor` to
-`agent.triggers.list({ cursor })` for the next one.
-
-Each person reaches only their own. Another person's trigger id gives a `LittleAgentError`
-with status 404, the same as an unknown one. An anonymous visitor never has any. The page
-gets how a check ended, and never what the check read, what it cost, or the prompt it sends.
-To run, approve or inspect a trigger as the developer, use
-[`littledb triggers`](/docs/littledb/cli#triggers).
-
-A turn that a trigger or a schedule starts is saved in the chat as a user message with the
-trigger's prompt. In `agent.history(chatId)` that message carries
-`metadata.littledb.startedBy`, so your page can show "Your order watch fired" in its place:
-
-```ts
-type StartedBy = { kind: "trigger" | "schedule"; id: string; at: string };
-
-for (const message of await agent.history(chatId)) {
-  const startedBy = (message.metadata as { littledb?: { startedBy?: StartedBy } } | undefined)?.littledb?.startedBy;
-  if (startedBy) showWatchFired(startedBy.id, startedBy.at); // Your component.
-}
-```
-
-LittleDB sets this mark itself. A message from the page can't carry one.
-
-## Show a person their workflows
-
-When your harness sets [`dynamicWorkflows`](/docs/harness/v0.1.0-alpha/build-agents/dynamic-workflows#workflows-the-agent-defines),
-the agent can save a job that comes back as a workflow and run it in any later chat.
-`agent.workflows` shows a person the ones they can use, with the steps inside and their own runs:
-
-```ts
-for (const { name, description, lastRun, from, shared } of await agent.workflows.list()) {
-  // lastRun: { at, status: "running" | "completed" | "failed" | "stopped" }, or null
-  // from: { name } of the person who shares it, or null for their own
-  // shared: whom this person shares it with, or null
-}
-
-const { steps, runs } = await agent.workflows.get(name);
-await agent.workflows.remove(name); // Their own only.
-```
-
-`steps` is null until the first run has planned them. Every later run takes the same steps,
-in any chat, until the agent's tools or the workflow's input change. A person never sees
-another person's runs.
-
-A workflow belongs to the person it was made for. To let others use it, call `shareWorkflow` from
-your server, after your own check that this person may share:
-
-```ts
-import { shareWorkflow } from "@little-stack/littledb/agents/server";
-
-const response = await shareWorkflow(process.env.NEXT_PUBLIC_AGENT_URL!, process.env.LITTLEDB_USER_SECRET!, {
-  user: session.userId,
-  keys: { team: session.team }, // The same keys as in the person's chat token.
-  name: session.displayName, // What the others see beside it.
-  workflow: "monday_briefing",
-  people: { team: session.team }, // Or "everyone", or null for nobody else.
-  agents: ["front-desk"], // Other agents of this project that may offer it to those people.
-});
-```
-
-- The person has to run it once first, because its steps go with it. Until then the answer is 409.
-- The people who get it can't change it. After the person changes it, call `shareWorkflow` again
-  to give them the new one.
-- It runs for whoever starts it, as that person: your tools get that person's identity, and the
-  run is in that person's list.
-- Another agent doesn't get its tools. The workflow always runs in the agent that made it, and
-  the other agent gets the answer.
-- `people: null` without `agents` makes it private again.
-
-## Hear when the agent acted
-
-A trigger or a schedule can start a turn while nobody has your page open. Give LittleDB an
-address on your server, and it tells your app when such a turn has ended, so you can send an
-email or a push message:
-
-```bash
-npx @little-stack/littledb@alpha settings set support --turn-callback-url https://app.example/api/agent-acted
-```
-
-Mount `turnCallbackRoute` there as a POST handler, with the user secret that signs your user
-tokens:
-
-```ts
-import { turnCallbackRoute } from "@little-stack/littledb/agents/server";
-
-const secret = process.env.LITTLEDB_USER_SECRET;
-if (!secret) throw new Error("Configure LITTLEDB_USER_SECRET on the backend.");
-
-export const POST = turnCallbackRoute(secret, async ({ id, user, chatId, startedBy, status, reply }) => {
-  if (user === undefined || status !== "completed") return;
-  await notifyOnce(id, { user, chatId, text: reply }); // Your own email or push message.
-});
-```
-
-| Field | Meaning |
-| --- | --- |
-| `id` | The turn. Every try for it carries the same `id`, so use it to act once. |
-| `chatId` | The chat the turn ran in. |
-| `user` | The person, as your backend signed them. A schedule or one of your own triggers has none. |
-| `startedBy` | `{ kind: "trigger" \| "schedule", id }` |
-| `status` | `completed`, `failed`, or `waiting` for a person or a task. |
-| `reply` | What the agent wrote, when the turn completed. It can be empty. |
-| `version` | The deployment that ran the turn. |
-
-The helper checks the signature and the five-minute timestamp window, and answers 401 when
-either is wrong. When your handler throws, it answers 500 and LittleDB tries again after 1, 5
-and 30 seconds. Each try waits 10 seconds for an answer. A callback that never arrives changes
-nothing about the turn: the reply is in the chat.
-
-A turn that a person, a webhook or an email started sends nothing here. The address must be a
-public HTTPS one without user information or a fragment, so use a tunnel to try it on your
-laptop. Add `--branch <branch>` for a branch's own address, and use
-`settings set support --clear-turn-callback-url` to stop.
-
 ## Next
 
+- [Files in a chat](/docs/littledb/managed-agents/files): let people send images, PDFs and documents.
+- [Triggers and workflows on your page](/docs/littledb/managed-agents/triggers-and-workflows): show what the agent watches and runs for a person.
+- [User feedback](/docs/littledb/feedback): add a thumbs up and down.
 - [Users](/docs/littledb/managed-agents/users): anonymous or signed, and a person's data.
 - [Secrets and settings](/docs/littledb/managed-agents/secrets): secrets, origins and limits.
 - [Versions and branches](/docs/littledb/managed-agents/versions): move the website from `dev` to production.

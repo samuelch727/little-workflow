@@ -1,15 +1,14 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { startAgentServer, type AgentServer } from "@little-stack/harness/server";
-import { eq } from "drizzle-orm";
 import { agentFolder, localAssistant } from "./agents/assistant/local.ts";
 import { addressHere, cannotCall, passesOn, passOn } from "./connect.ts";
 import { signAppToken } from "./lib/app-token.ts";
+import { answersHere } from "./lib/assistants.ts";
 import { db } from "./lib/db.ts";
 import { connection } from "./lib/littledb.ts";
+import { noteTaught } from "./lib/local-memory.ts";
 import { assistantFolder, pageAnswer, saveTriggerAnswer } from "./lib/local.ts";
-import { notesOf } from "./lib/people.ts";
-import { user } from "./lib/schema.ts";
 import { standInModel } from "./world/stand-in.ts";
 
 // `npm run dev` starts two programs: the app, and beside it the assistant. The assistant has its own,
@@ -40,10 +39,8 @@ if (!connection()) {
       dataDir: assistantFolder,
       // For real answers, install a provider such as @ai-sdk/anthropic and put its model here.
       model: standInModel({ slow: true }),
-      teamNotes: person => {
-        const row = db().select({ team: user.team }).from(user).where(eq(user.id, person)).get();
-        return row && notesOf(row.team);
-      },
+      answers: answersHere,
+      onTaught: noteTaught,
       helpers: person => ({ url: `${process.env.APP_URL}/api/agent`, token: signAppToken(person) }),
       askPage: pageAnswer,
       onAnswer: saveTriggerAnswer,

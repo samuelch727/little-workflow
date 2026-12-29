@@ -17,7 +17,7 @@ before(async () => {
   server = await startAgentServer({
     agentDir: agentFolder, agentName: "assistant", dataDir: assistantFolder, port: 0, token: "a token for tests only", log: () => {},
     loadHarness: async () => await localAssistant({
-      dataDir: assistantFolder, model: standInModel(), askPage: pageAnswer, onAnswer: saveTriggerAnswer, teamNotes: () => undefined,
+      dataDir: assistantFolder, model: standInModel(), askPage: pageAnswer, onAnswer: saveTriggerAnswer, answers: () => ({}),
     }) as never,
   });
   Object.assign(process.env, { LOCAL_AGENT_URL: server.url, LOCAL_AGENT_TOKEN: "a token for tests only" });

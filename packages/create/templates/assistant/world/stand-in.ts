@@ -1,4 +1,5 @@
 import { MockLanguageModelV3 } from "ai/test";
+import { notInGroups, questionIn } from "../agents/assistant/group.ts";
 import { byCity, orderPlan, weeklySales } from "./drawings.ts";
 
 /**
@@ -10,12 +11,12 @@ export function standInModel({ slow = false } = {}) {
   const wait = (ms: number) => slow && new Promise(resolve => setTimeout(resolve, ms));
   return new MockLanguageModelV3({
     provider: "stand-in", modelId: "scripted",
-    doGenerate: async ({ prompt }) => {
-      const step = answer(prompt as Message[]);
+    doGenerate: async ({ prompt, tools }) => {
+      const step = possible(answer(prompt as Message[]), tools);
       return { content: contents(step), finishReason: finish(step), usage, warnings: [] };
     },
-    doStream: async ({ prompt }) => {
-      const step = answer(prompt as Message[]);
+    doStream: async ({ prompt, tools }) => {
+      const step = possible(answer(prompt as Message[]), tools);
       return { stream: new ReadableStream({
         async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
@@ -61,6 +62,11 @@ const contents = (step: Step) => typeof step === "string" ? [{ type: "text" as c
   : [step].flat().map(({ tool, input }) => ({ type: "tool-call" as const, toolCallId: crypto.randomUUID(), toolName: tool, input: JSON.stringify(input) }));
 const finish = (step: Step) => typeof step === "string" ? { unified: "stop" as const, raw: "stop" } : { unified: "tool-calls" as const, raw: "tool-calls" };
 
+/** A model calls only the tools it has, and a group chat has fewer. */
+const possible = (step: Step, tools: { name: string }[] = []): Step =>
+  typeof step !== "string" && [step].flat().some(({ tool }) => notInGroups.includes(tool) && !tools.some(({ name }) => name === tool))
+    ? "I can't do that in a group chat. Ask your own assistant for it." : step;
+
 const parts = (message?: Message): Part[] => typeof message?.content === "string" ? [{ type: "text", text: message.content }] : message?.content ?? [];
 const text = (message?: Message) => parts(message).map(part => part.text ?? "").join(" ");
 
@@ -68,9 +74,11 @@ const text = (message?: Message) => parts(message).map(part => part.text ?? "").
 function answer(prompt: Message[]): Step {
   const asked = prompt.findLastIndex(({ role }) => role === "user");
   // A helper's instructions stand in front of its task.
-  const request = text(prompt[asked]).replace(/^# You are a helper[\s\S]*\n# Your part\n\n/u, "");
+  const said = text(prompt[asked]).replace(/^# You are a helper[\s\S]*\n# Your part\n\n/u, "");
   const results = prompt.slice(asked + 1).filter(({ role }) => role === "tool").flatMap(parts).filter(({ type }) => type === "tool-result");
   const system = prompt.filter(({ role }) => role === "system").map(message => text(message)).join("\n");
+  // In a group chat the question stands under what the others wrote.
+  const request = questionIn(said, sharedIn(system).name ?? "") ?? said;
   const values = results.map(({ output }) => output?.value as any);
   const result = values.at(-1);
 
@@ -84,7 +92,7 @@ function answer(prompt: Message[]): Step {
 
   for (const [pattern, reply] of script) {
     const match = pattern.exec(request);
-    if (match) return reply({ match, step: results.length, result, results: values, system });
+    if (match) return reply({ match, step: results.length, result, results: values, system, said });
   }
   return "I can't answer that. I'm a stand-in with a small script, not a language model. Try one of these:\n\n"
     + "- How did we sell this week?\n- Remember that I like short answers\n- What do you remember about me?\n- Remember for my team that we answer dealers within a day\n- Tell me when any bike drops below 5\n"
@@ -92,7 +100,7 @@ function answer(prompt: Message[]): Step {
     + "- Show me our sales as a chart\n- Make me a page of our sales, week by week\n- Make me a page that shows what to order\n- Change my page \"Weekly sales\": show the cities too";
 }
 
-type Turn = { match: RegExpExecArray; step: number; result: any; results: any[]; system: string };
+type Turn = { match: RegExpExecArray; step: number; result: any; results: any[]; system: string; said: string };
 type Order = { id: string; model: string; quantity: number; totalEur: number; status: string; city?: string; due?: string };
 const euros = (amount: number) => `€${amount.toLocaleString("en-GB")}`;
 const sum = (orders: Order[], what: "quantity" | "totalEur") => orders.reduce((total, order) => total + order[what], 0);
@@ -153,7 +161,18 @@ function briefing({ find_orders: sales, stock_levels: stock, staff_directory: st
     + `- Away: ${away.map(({ name, away }) => `${name} until ${away!.until}`).join(", ")}`;
 }
 
+/** Which shared assistant it is in this conversation, and who can update the shared memory if this person can't. agents/assistant/shared.ts says it. */
+const sharedIn = (system: string) => ({ name: /^# You are (.+)$/mu.exec(system)?.[1], writers: /Only (.+?) can update Team memory/u.exec(system)?.[1] });
+
+const noteFile = (folder: "team" | "personal", fact: string) => `/persistent/memory/${folder}/${fact.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 40) || "note"}.md`;
+const writeNote = (folder: "team" | "personal", fact: string) =>
+  `cat > ${noteFile(folder, fact)} <<'MEMORY'\n---\ndescription: ${JSON.stringify(fact)}\n---\n\n${fact}\nMEMORY`;
+
 const script: [RegExp, (turn: Turn) => Step][] = [
+  [/\bwhat did (?:we|they) (?:write|say|agree)\b/iu, ({ said }) => {
+    const lines = [...said.matchAll(/^- (.+?), [^"]*: (".*")$/gmu)].map(([, who, text]) => `- ${who}: ${JSON.parse(text!)}`);
+    return lines.length ? `Since you last asked me:\n\n${lines.join("\n")}` : "Nothing since you last asked me.";
+  }],
   [/\bmake\b.*\bworkflow\b.*\bbriefing\b/iu, ({ step, result }) => {
     if (step === 0) return { tool: "define_workflow", input: briefingWorkflow };
     return result.run?.status === "completed" ? `${result.run.output}\n\nSay "Run my Monday briefing" when you want the next one, here or in another conversation.` : refused(result.run ?? result);
@@ -204,17 +223,26 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     } };
     return result.status === "armed" ? `I'll check the stock every hour and write to you here when a bike drops below ${below}.` : refused(result);
   }],
-  [/^(?:please )?remember (for (?:my|the) team )?(?:that )?(.+?)[.!]*$/iu, ({ match: [, team, said], step }) => {
-    const fact = said!.charAt(0).toUpperCase() + said!.slice(1);
-    if (step > 0) return team ? `Your team can read it now: ${fact}.` : `I'll remember that: ${fact}.`;
-    const name = fact.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 40) || "note";
-    const file = `---\ndescription: ${JSON.stringify(fact)}\n---\n\n${fact}\n`;
-    return { tool: "bash", input: { command: `cat > /persistent/memory/${team ? "team" : "personal"}/${name}.md <<'MEMORY'\n${file}MEMORY` } };
+  // What the two buttons under a shared memory say for the person.
+  [/^(keep this only for me|forget this again): (.+?)[.!]*$/iu, ({ match: [, what, fact], step }) => {
+    const keep = /^keep/iu.test(what!);
+    if (step > 0) return keep ? "Only I know that now, for you alone." : "I forgot it again. Nobody here has it now.";
+    return { tool: "bash", input: { command: `rm -f ${noteFile("team", fact!)}${keep ? `\n${writeNote("personal", fact!)}` : ""}` } };
   }],
-  [/what do you (?:remember|know) about (me|my team)/iu, ({ match: [, who], system }) => {
-    const section = system.split(`## /persistent/memory/${who!.toLowerCase() === "me" ? "personal" : "team"}`)[1]?.split("\n## ")[0] ?? "";
+  // In an assistant that people share, what one of them says is for everyone who shares it.
+  [/^(?:please )?remember (for (?:my|the) team |for me )?(?:that )?(.+?)[.!]*$/iu, ({ match: [, whom, said], step, system }) => {
+    const { name, writers } = sharedIn(system);
+    const fact = said!.charAt(0).toUpperCase() + said!.slice(1);
+    const team = whom ? !/me/iu.test(whom) : name !== undefined;
+    if (team && writers) return `Only ${writers} can update what I remember for ${name ? "everyone here" : "your team"}. Say "Remember for me" when it is only for you.`;
+    if (step > 0) return !team ? `I'll remember that: ${fact}.` : name ? `Everyone who shares ${name} has it now.` : `Your team can read it now: ${fact}.`;
+    return { tool: "bash", input: { command: writeNote(team ? "team" : "personal", fact) } };
+  }],
+  [/what do you (?:remember|know)(?: about (me|my team))?/iu, ({ match: [, who], system }) => {
+    const shared = sharedIn(system).name !== undefined;
+    const section = system.split(`## /persistent/memory/${who?.toLowerCase() === "me" || !who && !shared ? "personal" : "team"}`)[1]?.split("\n## ")[0] ?? "";
     const facts = [...section.matchAll(/^- [^:\n]+\.md: (.+)$/gmu)].map(([, fact]) => `- ${fact}`);
-    return facts.length ? `I remember:\n\n${facts.join("\n")}` : "Nothing yet. Tell me something to remember.";
+    return facts.length ? `${shared && !who ? "Everyone here taught me" : "I remember"}:\n\n${facts.join("\n")}` : "Nothing yet. Tell me something to remember.";
   }],
   [/add a note to (?:order )?(PB-\d+):? *(.+)$/isu, ({ match: [, order, note], step, result }) => {
     if (step === 0) return { tool: "add_order_note", input: { order: order!.toUpperCase(), note } };

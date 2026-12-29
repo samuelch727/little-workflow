@@ -50,8 +50,11 @@
     "role": {
       "$ref": "#/$defs/__schema32"
     },
-    "metadata": {
+    "action": {
       "$ref": "#/$defs/__schema33"
+    },
+    "metadata": {
+      "$ref": "#/$defs/__schema34"
     }
   },
   "$defs": {
@@ -324,6 +327,11 @@
       "maxLength": 50
     },
     "__schema33": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "__schema34": {
       "type": "object",
       "propertyNames": {
         "type": "string"

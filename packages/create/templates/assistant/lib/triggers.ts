@@ -8,7 +8,7 @@ import { pausedTrigger } from "./schema.ts";
 
 /** Pauses every trigger that is on. The person's own pauses stay theirs. */
 export async function pauseTriggers(person: Person) {
-  await Promise.all((await armedTriggers(person)).map(async id => {
+  await Promise.all((await everyTrigger(person)).filter(({ status }) => status === "armed").map(async ({ id }) => {
     // Noted first, so one that stops just before an error still goes on again later.
     db().insert(pausedTrigger).values({ person: person.id, id }).onConflictDoNothing().run();
     await ask(person, "POST", `/${encodeURIComponent(id)}/pause`);
@@ -24,20 +24,27 @@ export async function resumeTriggers(person: Person) {
   }));
 }
 
-type Page = { triggers: { id: string; status: string }[]; nextCursor: string | null };
+/** Removes what the person had watched in these conversations. */
+export async function removeTriggers(person: Person, chosen: (chat: string) => boolean) {
+  const triggers = (await everyTrigger(person)).filter(({ chatId }) => chatId && chosen(chatId));
+  await Promise.all(triggers.map(({ id }) => ask(person, "DELETE", `/${encodeURIComponent(id)}`)));
+}
 
-async function armedTriggers(person: Person) {
-  const armed: string[] = [];
+type Trigger = { id: string; status: string; chatId?: string | null };
+type Page = { triggers: Trigger[]; nextCursor: string | null };
+
+async function everyTrigger(person: Person) {
+  const all: Trigger[] = [];
   for (let cursor: string | null = ""; cursor !== null;) {
     const page: Page | null = await ask(person, "GET", "", cursor);
-    armed.push(...page?.triggers.filter(({ status }) => status === "armed").map(({ id }) => id) ?? []);
+    all.push(...page?.triggers ?? []);
     cursor = page?.nextCursor ?? null;
   }
-  return armed;
+  return all;
 }
 
 /** Calls LittleDB as this person, or the assistant that `dev.ts` started. Null means the trigger has ended or is gone. */
-async function ask(person: Person, method: "GET" | "POST", path: string, cursor = "") {
+async function ask(person: Person, method: "GET" | "POST" | "DELETE", path: string, cursor = "") {
   const agent = connection();
   const { LOCAL_AGENT_URL, LOCAL_AGENT_TOKEN } = process.env;
   if (!agent && !LOCAL_AGENT_URL) return null;
@@ -49,5 +56,5 @@ async function ask(person: Person, method: "GET" | "POST", path: string, cursor 
   });
   if (path && (response.status === 404 || response.status === 409)) return null;
   if (!response.ok) throw new Error(`The assistant answered ${response.status}.`);
-  return response.json();
+  return method === "DELETE" ? null : response.json();
 }

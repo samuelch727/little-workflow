@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { assistant as name } from "@/lib/brand";
 import { inSentence, momentWords } from "@/lib/dates";
-import { askInMain } from "@/lib/topics";
+import { askOwn } from "@/lib/places";
 import { cn } from "@/lib/utils";
 import { workflowPage, workflowTitle } from "@/lib/workflows";
 import { useLoaded } from "./use-loaded";
@@ -86,7 +86,7 @@ function Nothing() {
     </EmptyHeader>
     <EmptyContent>
       {["Make a workflow for our Monday briefing.", "Make a workflow that lists the orders that wait too long."].map(text =>
-        <Button key={text} variant="outline" nativeButton={false} className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" render={<Link href={askInMain(text)} />}><WorkflowIcon className="text-muted-foreground" />{text}</Button>)}
+        <Button key={text} variant="outline" nativeButton={false} className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" render={<Link href={askOwn(text)} />}><WorkflowIcon className="text-muted-foreground" />{text}</Button>)}
     </EmptyContent>
   </Empty>;
 }

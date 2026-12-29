@@ -1,5 +1,3 @@
-import type { Owner } from "./memory-access.ts";
-
 /** One thing the assistant remembers. `line` says it all in one line. */
 export type Note = {
   id: string; line: string; text: string; changedAt: string;
@@ -9,14 +7,19 @@ export type Note = {
   corrected?: boolean; why?: string;
   /** It is part of the project's files, so it cannot be taken out here. */
   fixed?: boolean;
+  /** LittleDB's trace of the reply that wrote it. */
+  trace?: string;
 };
+
+/** Whose notes a notebook opens. A shared assistant's notes are kept like a team's: see `notesOfAssistant`. */
+export type Keeper = { kind: "person" | "team"; id: string } | { kind: "company" };
 
 /** Where the assistant's notes are kept. */
 export type Notebook = {
-  notes(owner: Owner): Promise<Note[]>;
-  remove(owner: Owner, id: string): Promise<void>;
-  /** Every team that has notes. */
-  teams(): Promise<string[]>;
+  notes(keeper: Keeper): Promise<Note[]>;
+  remove(keeper: Keeper, id: string): Promise<void>;
+  /** Every team that has notes, and when they last changed. */
+  teams(): Promise<{ id: string; changedAt: string }[]>;
 };
 
 /** Reads a note's file. It begins with one line that says it all, between quotes or folded over several lines. */

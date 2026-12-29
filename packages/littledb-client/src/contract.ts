@@ -597,6 +597,8 @@ export const FeedbackRequestSchema = z
     tags: z.array(z.string().trim().min(1).max(50)).max(10).transform((tags) => [...new Set(tags)]).optional(),
     expected: z.string().min(1).max(4000).optional(),
     role: z.string().min(1).max(50).optional(),
+    /** What the user did in the app, such as "Undid a saved memory". Sent on its own: it isn't an opinion. */
+    action: z.string().trim().min(1).max(200).optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
   })
   .refine((feedback) => feedback.traceId !== undefined || feedback.sessionId !== undefined, {
@@ -607,9 +609,14 @@ export const FeedbackRequestSchema = z
     path: ["revision"],
   })
   .refine(
-    (feedback) =>
+    (feedback) => feedback.action !== undefined ||
       feedback.thumbs !== undefined || feedback.rating !== undefined || feedback.comment !== undefined || feedback.answers !== undefined,
-    { message: "Feedback needs thumbs, a rating, a comment or answers." },
+    { message: "Feedback needs thumbs, a rating, a comment, answers or an action." },
+  )
+  .refine(
+    ({ action, thumbs, rating, comment, answers, survey, name, selection, tags, expected, role }) => action === undefined ||
+      [thumbs, rating, comment, answers, survey, name, selection, tags, expected, role].every((field) => field === undefined),
+    { message: "Send an action on its own, without what the user said.", path: ["action"] },
   );
 
 /**

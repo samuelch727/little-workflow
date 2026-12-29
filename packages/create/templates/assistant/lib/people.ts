@@ -1,12 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { and, asc, eq, gt, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt } from "drizzle-orm";
+import { assistantsOf, stopWatching } from "./assistants.ts";
 import { auth, openSignUp } from "./auth.ts";
 import { assistant } from "./brand.ts";
 import { db } from "./db.ts";
+import { leaveAlone } from "./groups.ts";
 import { forget } from "./littledb.ts";
 import { Refused } from "./refused.ts";
 import { firstTeam, type Role } from "./roles.ts";
-import { invitation, mainChat, teamNotes, user } from "./schema.ts";
+import { invitation, teamNotes, user } from "./schema.ts";
 import { pauseTriggers, resumeTriggers } from "./triggers.ts";
 
 export type Person = {
@@ -87,27 +89,11 @@ export function listTeams(): TeamNotes[] {
   }));
 }
 
-/** Lets a team read another team's notes, or its own again. Each of its people then gets a new main conversation: see `chatsOf`. */
+/** Lets a team read another team's notes, or its own again. Each of its people then gets new conversations: see `talkWith` in `chats.ts`. */
 export function giveNotes(team: string, notes: string) {
   const teams = listTeams();
   if (![team, notes].every(name => teams.some(each => each.team === name || each.notes === name))) throw new Refused(404, "This team is not here any more.");
   db().insert(teamNotes).values({ team, notes }).onConflictDoUpdate({ target: teamNotes.team, set: { notes } }).run();
-}
-
-/**
- * LittleDB keeps a conversation on the team notes it started with, and refuses the next message when the
- * person's team reads other notes now. So that person gets a new main conversation, the last one in `main`.
- * The others, and every conversation from before `since`, can only be read.
- */
-export function chatsOf({ id, team }: Pick<Person, "id" | "team">) {
-  const notes = notesOf(team);
-  db().insert(mainChat).values({ person: id, number: 1, notes, since: new Date(0) }).onConflictDoUpdate({
-    target: mainChat.person,
-    set: { number: sql`${mainChat.number} + 1`, notes, since: new Date() },
-    setWhere: ne(mainChat.notes, notes),
-  }).run();
-  const { number, since } = db().select().from(mainChat).where(eq(mainChat.person, id)).get()!;
-  return { main: Array.from({ length: number }, (_, index) => index === 0 ? "main" : `main-${index + 1}`), since: since.getTime() };
 }
 
 /** Teams share a memory by name, so "workshop" becomes "Workshop" when that team exists. */
@@ -146,7 +132,11 @@ export async function changePerson(id: string, { role, team, blocked }: Change, 
   if (person.state === "removing") throw new Refused(409, `${person.name} is being removed.`);
   if (role || team) {
     const table = person.state === "invited" ? invitation : user;
+    const had = assistantsOf(person);
     db().update(table).set({ role, team: team && knownTeam(team) }).where(eq(table.id, id)).run();
+    // The assistants of the team they leave stay with that team.
+    const has = new Set(assistantsOf(findPerson(id)).map(each => each.id));
+    await stopWatching([id], had.map(each => each.id).filter(each => !has.has(each)));
   }
   if (blocked === undefined || person.state === "invited") return;
   // Blocking also signs the person out everywhere, and works when the assistant can't be reached.
@@ -172,7 +162,7 @@ export async function removePerson(id: string, headers: Headers) {
   }
   const { api } = auth();
   await api.banUser({ headers, body: { userId: id, banReason: removing } });
-  if (!await forget(id)) return false;
+  if (!await leaveAlone(person) || !await forget(id)) return false;
   await api.removeUser({ headers, body: { userId: id } });
   return true;
 }

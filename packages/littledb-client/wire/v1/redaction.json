@@ -118,6 +118,7 @@
       "tags": "structure",
       "expected": "content",
       "role": "structure",
+      "action": "structure",
       "metadata": "content"
     },
     "outcome": {

@@ -76,8 +76,8 @@ describe("schema classification and content-only admission", () => {
       expect(rulePaths(REDACTION_FIELDS[kind]).sort()).toEqual(paths);
       counts.push(paths.length);
     }
-    expect(counts).toEqual([40, 23, 9, 31, 12, 13]);
-    expect(counts.reduce((a, b) => a + b)).toBe(128);
+    expect(counts).toEqual([40, 23, 9, 32, 12, 13]);
+    expect(counts.reduce((a, b) => a + b)).toBe(129);
   });
   for (const kind of Object.keys(schemas) as Kind[]) {
     it(`${kind}: masks all content strings and keys, preserves all structure/numbers`, () => {
@@ -209,7 +209,7 @@ describe("caller validation before redaction", () => {
       expect(hook).not.toHaveBeenCalled();
     });
     for (const { input, message } of [
-      { input: { traceId: "t" }, message: "Invalid feedback: Feedback needs thumbs, a rating, a comment or answers." },
+      { input: { traceId: "t" }, message: "Invalid feedback: Feedback needs thumbs, a rating, a comment, answers or an action." },
       { input: { traceId: "t", comment: "x".repeat(4001) }, message: "Invalid feedback: comment: Too big: expected string to have <=4000 characters" },
     ]) {
       it(`preserves ${message} (redact: ${enabled})`, async () => {

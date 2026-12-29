@@ -1,23 +1,54 @@
 ---
 title: Releases
-description: Package versions, release notes and migrations for alpha.34.
+description: Package versions, release notes and migrations for alpha.35.
 ---
 
-The `0.2.0-alpha.34` release covers Little Harness, Little Workflow, the LittleDB
+The `0.2.0-alpha.35` release covers Little Harness, Little Workflow, the LittleDB
 client and Little Stack Create. These packages use the npm `alpha` tag. The
 LittleDB client needs a LittleDB account. The LittleDB server is not open source.
 Little Compute remains unpublished.
 
 | Product | Package | Status | Command |
 | --- | --- | --- | --- |
-| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.34` on `alpha` | `little-harness` |
-| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.34` on `alpha` | `little` |
-| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.34` on `alpha` | `littledb` |
-| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.34` on `alpha` | `npm create @little-stack@alpha` |
+| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.35` on `alpha` | `little-harness` |
+| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.35` on `alpha` | `little` |
+| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.35` on `alpha` | `littledb` |
+| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.35` on `alpha` | `npm create @little-stack@alpha` |
 | Managed workspaces | Part of the LittleDB service | LittleDB account required | No standalone npm package |
 | [Little Compute](/docs/compute) | `@little-stack/compute` | Unpublished | No public install path |
 
 The SDKs require Node.js 22+ and AI SDK 7.
+
+## Alpha.35 changes and migrations
+
+Alpha.35 has one breaking change, in the Team assistant template.
+
+- **Breaking, Little Stack Create:** the Team assistant
+  (`--template assistant`) has no topics. A person has one conversation with
+  each assistant, and it never ends. The `main_chat` table becomes `talk`, and
+  the app moves its rows when it starts. Old topics can still be read.
+- **Little Stack Create:** in the Team assistant, people share the assistants
+  they make, by name or with their whole team. Each person's conversation stays
+  their own, and the assistant's memory is for all of them. Group chats let
+  several people write to each other and tag a shared assistant to ask it.
+- **LittleDB client:** `db.logUserAction()` tells LittleDB's reviewer what
+  someone did in your app after a reply, such as undoing a saved memory. It is
+  never a complaint. Python has `log_user_action`. It needs a LittleDB service
+  that takes user actions, and the hosted LittleDB doesn't take them yet at
+  this release. Until it does, the call is refused: `onError` hears about it,
+  and your app carries on.
+- **Known issue:** in the Team assistant, Undo under a shared memory that the
+  assistant changed deletes that memory for everyone. Until a fix ships, don't
+  use Undo on a changed shared memory.
+
+### Migrate from alpha.34
+
+Code that uses the packages needs no change. An app made from the Team
+assistant template before alpha.35 keeps its topics. If you move it to the new
+template, the app moves the rows of `main_chat` into `talk` when it starts.
+
+The [alpha.35 changelog](https://github.com/samuelch727/little-workflow/blob/main/CHANGELOG.md#020-alpha35---2026-12-29)
+lists the changes.
 
 ## Alpha.34 changes and migrations
 
@@ -692,4 +723,4 @@ the client; installing the client does not install the LittleDB server.
 ## The `v0.1.0-alpha` URL segment
 
 The Harness and Workflow documentation keeps this historical URL segment so
-existing links work. The npm package version is `0.2.0-alpha.34`.
+existing links work. The npm package version is `0.2.0-alpha.35`.

@@ -15,11 +15,11 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Switch } from "@/components/ui/switch";
 import { WeekDots } from "@/components/week-dots";
-import { isClosed } from "@/lib/assistant";
-import { assistant as name } from "@/lib/brand";
+import { isClosed, whoIs, whoseChat } from "@/lib/assistant";
+import { assistant as ownName } from "@/lib/brand";
 import { inSentence, momentWords, whenWords } from "@/lib/dates";
+import { askOwn, assistantPage, chatPage, own } from "@/lib/places";
 import { useWork } from "@/lib/send";
-import { askInMain } from "@/lib/topics";
 import { cn } from "@/lib/utils";
 
 export function Watching() {
@@ -40,7 +40,6 @@ export function Watching() {
 }
 
 const results = { quiet: "Nothing new", fired: "Wrote to you", failed: "Failed" };
-const chatPage = (chat: string, main?: string) => chat === main ? "/" : `/t/${chat}`;
 
 function Row({ watch }: { watch: AgentTrigger }) {
   const { assistant, state } = useAssistant();
@@ -52,9 +51,9 @@ function Row({ watch }: { watch: AgentTrigger }) {
   const { id, status, when, days, lastCheck, skippedUntil, chatId } = watch;
   const title = watch.description ?? id;
   const stopped = status === "failed" || status === "suspended";
-  const main = state.main.at(-1);
+  const { id: whose, name, shared, stone } = whoIs(state, whoseChat(chatId ?? "")) ?? whoIs(state, own)!;
   // It answers where it was set, also when the person can no longer write there.
-  const earlier = chatId !== null && chatId !== main && isClosed(state, chatId) && state.chats.some(chat => chat.id === chatId);
+  const earlier = chatId !== null && isClosed(state, chatId) && state.chats.some(chat => chat.id === chatId);
 
   useEffect(() => {
     if (open) assistant.watch(id).then(({ checks }) => setChecks(checks), () => {});
@@ -69,6 +68,7 @@ function Row({ watch }: { watch: AgentTrigger }) {
             <span className={cn("font-medium", status !== "armed" && "text-muted-foreground")}>{title}</span>
             {stopped && <Badge variant="destructive">Stopped</Badge>}
           </span>
+          {shared && <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><AssistantMark stone={stone} className="size-4" />{name}</span>}
           <span className="text-sm text-muted-foreground">{status === "paused" ? "Paused" : status === "pending" ? "Waiting for approval"
             : skippedUntil ? `Skipped until ${inSentence(momentWords(skippedUntil))}, at the spending limit` : whenWords(when)}</span>
           <WeekDots days={days} className="mt-1 group-data-panel-open/row:hidden sm:hidden" />
@@ -85,15 +85,15 @@ function Row({ watch }: { watch: AgentTrigger }) {
         {!!checks?.length && <ul className="grid gap-2.5 text-sm">
           {checks.map(({ at, result }) => <li key={at} className="flex items-center gap-3">
             <span className={cn("mx-0.5 size-2 rounded-full", result === "fired" ? "bg-signal" : result === "failed" ? "bg-destructive" : "bg-muted-foreground/45")} />
-            <span className={cn(result === "quiet" && "text-muted-foreground")}>{result === "fired" ? <Link href={chatPage(chatId ?? main!, main)} className="underline underline-offset-4">{results.fired}</Link> : results[result]}</span>
+            <span className={cn(result === "quiet" && "text-muted-foreground")}>{result === "fired" ? <Link href={chatId ? chatPage(chatId) : assistantPage()} className="underline underline-offset-4">{results.fired}</Link> : results[result]}</span>
             <time dateTime={at} className="ml-auto text-muted-foreground tabular-nums">{momentWords(at)}</time>
           </li>)}
         </ul>}
-        {earlier && <p className="text-sm text-muted-foreground">It answers in <Link href={chatPage(chatId, main)} className="text-foreground underline underline-offset-4">an earlier conversation</Link>. To move it, ask {name} to set it again, then remove this one.</p>}
+        {earlier && <p className="text-sm text-muted-foreground">It answers in <Link href={chatPage(chatId)} className="text-foreground underline underline-offset-4">an earlier conversation</Link>. To move it, ask {name} to set it again, then remove this one.</p>}
         <div className="flex flex-wrap gap-2">
           {stopped
-            ? <Button onClick={() => router.push(askInMain(`"${title}" stopped working. Can you fix it?`))}>Ask {name} to fix it</Button>
-            : <Button variant="outline" onClick={() => router.push(askInMain(`Change "${title}": `))}>Ask {name} to change it</Button>}
+            ? <Button onClick={() => router.push(assistantPage(whose, `"${title}" stopped working. Can you fix it?`))}>Ask {name} to fix it</Button>
+            : <Button variant="outline" onClick={() => router.push(assistantPage(whose, `Change "${title}": `))}>Ask {name} to change it</Button>}
           {removing
             ? <><Button variant="destructive" disabled={busy} onClick={event => { event.currentTarget.closest("ul")?.focus(); void change("remove"); }}>Remove for good</Button><Button variant="ghost" autoFocus onClick={() => setRemoving(false)}>Keep it</Button></>
             : <Button variant="ghost" onClick={() => setRemoving(true)}>Remove</Button>}
@@ -108,11 +108,11 @@ function Nothing() {
     <EmptyHeader>
       <EmptyMedia><AssistantMark presence="watching" className="size-20" /></EmptyMedia>
       <EmptyTitle className="text-2xl">Nothing to watch yet</EmptyTitle>
-      <EmptyDescription className="text-base">Ask {name} in the chat, for example:</EmptyDescription>
+      <EmptyDescription className="text-base">Ask {ownName} in the chat, for example:</EmptyDescription>
     </EmptyHeader>
     <EmptyContent>
       {["Tell me when any bike drops below 5 in stock.", "Remind me in 1 hour to call Velo Parts."].map(text =>
-        <Button key={text} variant="outline" nativeButton={false} className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" render={<Link href={askInMain(text)} />}><EyeIcon className="text-muted-foreground" />{text}</Button>)}
+        <Button key={text} variant="outline" nativeButton={false} className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" render={<Link href={askOwn(text)} />}><EyeIcon className="text-muted-foreground" />{text}</Button>)}
     </EmptyContent>
   </Empty>;
 }

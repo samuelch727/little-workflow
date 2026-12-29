@@ -63,6 +63,7 @@ describe("db.memory.manage", () => {
       file({ id: "mfile_2", origin: { kind: "person", by: null, actorName: "Sam", note: "Fixed the time" } }),
       file({ id: "mfile_3", origin: { kind: "scan", by: null, actorName: null, note: null } }),
       file({ id: "mfile_4", origin: null }),
+      file({ id: "mfile_5", origin: { kind: "agent", by: null, traceId: "lh_turn_1" } }),
     ] } });
     const notes = await db.memory.manage({ environment: "dev" }).notes("msp_team", { keys: { team: "sales", org: "acme" } });
     expect(notes[0]).toEqual({
@@ -70,7 +71,8 @@ describe("db.memory.manage", () => {
       updatedAt: "2026-12-24T03:00:00.000Z", changedBy: { kind: "agent", id: "mei", name: "Mei" },
     });
     expect(notes[1]).toMatchObject({ changedBy: { kind: "person", name: "Sam" }, why: "Fixed the time" });
-    expect(notes.slice(2).map(({ changedBy }) => changedBy)).toEqual([{ kind: "littledb" }, { kind: "littledb" }]);
+    expect(notes.slice(2, 4).map(({ changedBy }) => changedBy)).toEqual([{ kind: "littledb" }, { kind: "littledb" }]);
+    expect(notes[4]).toMatchObject({ changedBy: { kind: "agent" }, traceId: "lh_turn_1" });
     expect(calls).toMatchObject([{ method: "GET", query: { org: "acme", keys: '{"team":"sales"}', env: "dev" } }]);
     expect(calls[0]!.headers).not.toHaveProperty("x-littledb-by");
     expect(() => db.memory.manage({ environment: "" })).toThrow(TypeError);

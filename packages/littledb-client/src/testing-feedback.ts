@@ -50,7 +50,7 @@ function feedbackDigest(body: FeedbackRequest): string {
   const comment = body.comment?.trim();
   return sha256Hex(JSON.stringify([
     body.name, body.thumbs, body.rating, body.answers, comment === "" ? undefined : comment, body.survey, body.userId, body.spanId,
-    body.selection, body.tags, body.expected, body.role,
+    body.selection, body.tags, body.expected, body.role, body.action,
   ]));
 }
 
@@ -87,6 +87,9 @@ function feedbackScores(body: FeedbackRequest, traceId: string, nextId: () => st
   if (comment !== undefined && body.thumbs === undefined && body.rating === undefined) {
     rows.push({ name: "comment", label: "comment", comment, metadata: { kind: "comment" } });
   }
+  if (body.action !== undefined) {
+    rows.push({ name: "action", label: body.action, metadata: { kind: "action", ...(body.traceId === undefined ? { about: "session" } : {}) } });
+  }
   const prefix = body.id === undefined ? undefined : `fbk_${sha256Hex(body.id).slice(0, 24)}_`;
   return rows.map((row) => ({
     ...row,
@@ -102,7 +105,7 @@ function feedbackScores(body: FeedbackRequest, traceId: string, nextId: () => st
     ...(body.expected === undefined ? {} : { expected: body.expected }),
     ...(body.role === undefined ? {} : { role: body.role }),
     metadata: {
-      ...body.metadata,
+      ...(body.action === undefined ? body.metadata : body.metadata && { data: body.metadata }),
       ...row.metadata,
       ...(body.userId === undefined ? {} : { userId: body.userId }),
       ...(body.id === undefined ? {} : { feedbackId: body.id }),
@@ -123,12 +126,17 @@ export function createTestFeedbackStore(
   const json = (status: number, body: unknown) => ({ status, body });
   const error = (status: number, code: string, message: string) => json(status, { error: { code, message } });
 
-  // Session feedback belongs to the latest root turn, even if a child or older batch arrived last.
-  function latestTrace(sessionId: string | undefined) {
+  /**
+   * Session feedback belongs to the latest root turn, even if a child or older batch arrived last.
+   * Two people's chats can have the same id: the one of `userId` comes first.
+   */
+  function latestTrace(sessionId: string | undefined, userId: string | undefined) {
     let latest: string | undefined;
     let time = -Infinity;
+    const users = usersOf(sessionId);
     for (const trace of traces.values()) {
       if (trace.sessionId !== sessionId) continue;
+      if (userId !== undefined && users.has(userId) && trace.userId !== userId) continue;
       if (trace.parentTraceId !== undefined && traces.get(trace.parentTraceId)?.sessionId === sessionId) continue;
       const start = typeof trace.startTime === "number" ? trace.startTime : Date.parse(trace.startTime);
       if (latest === undefined || start > time || (start === time && trace.id > latest)) {
@@ -137,6 +145,10 @@ export function createTestFeedbackStore(
       }
     }
     return latest;
+  }
+
+  function usersOf(sessionId: string | undefined) {
+    return new Set([...traces.values()].flatMap((trace) => trace.sessionId === sessionId && trace.userId !== undefined ? [trace.userId] : []));
   }
 
   function remove(id: string) {
@@ -155,7 +167,7 @@ export function createTestFeedbackStore(
       const parsed = FeedbackRequestSchema.safeParse(body);
       if (!parsed.success) return error(400, "bad_request", parsed.error.message);
       const input = parsed.data;
-      const traceId = input.traceId ?? latestTrace(input.sessionId);
+      const traceId = input.traceId ?? latestTrace(input.sessionId, input.userId);
       if (input.id !== undefined) {
         const fence = revisions.get(input.id);
         if (fence !== undefined) {
@@ -169,6 +181,12 @@ export function createTestFeedbackStore(
         }
       }
       if (traceId === undefined) return error(404, "not_found", "That session has no trace yet.");
+      if (input.action !== undefined && input.traceId === undefined) {
+        const users = usersOf(input.sessionId);
+        if (users.size > 1 && (input.userId === undefined || !users.has(input.userId))) {
+          return error(422, "session_ambiguous", "Several people have a chat with this sessionId. Send the userId of the chat's owner, or a traceId.");
+        }
+      }
       if (input.traceId !== undefined && input.sessionId !== undefined) {
         const trace = traces.get(traceId);
         if (!trace) return error(404, "not_found", "Trace not found.");

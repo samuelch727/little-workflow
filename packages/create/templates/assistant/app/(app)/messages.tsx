@@ -2,7 +2,8 @@
 
 import { useGenerativeChat } from "@little-ui/react/chat";
 import type { UIMessage } from "ai";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
+import { useWho } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { Reveal } from "@/components/reveal";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
@@ -28,14 +29,13 @@ type Props = {
   closed: boolean;
   /** The first message that came while the person was not looking. */
   away?: string;
-  /** Stands above the first message. */
-  top?: ReactNode;
   /** Takes what a button in the conversation says for the person. */
   onSend: (text: string) => void;
 };
 
 /** Everything that was said and done in a conversation. */
-export function Messages({ id, messages, entries, busy, closed, away, top, onSend }: Props) {
+export function Messages({ id, messages, entries, busy, closed, away, onSend }: Props) {
+  const { stone } = useWho();
   const [shown, setShown] = useState(page);
   // What was there when the page opened is simply there. What comes after it moves in.
   const [before] = useState(() => new Set(entries.map(({ id }) => id)));
@@ -49,7 +49,6 @@ export function Messages({ id, messages, entries, busy, closed, away, top, onSen
     <MessageScroller className="flex-1">
       <MessageScrollerViewport className="scrollbar-gutter-both" onScroll={event => { if (event.currentTarget.scrollTop < 600 && shown < entries.length) setShown(shown + page); }}>
         <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-4 px-4 py-6">
-          {shown >= entries.length && top}
           {rowsOf(entries.slice(-shown)).map(([entry, ...more]) => <MessageScrollerItem key={entry.id} messageId={entry.id} scrollAnchor={entry.id === anchor} className="[content-visibility:visible]">
             {entry.kind === "did" ? <Did entries={[entry, ...more]} before={before} />
               : entry.kind === "helper" ? <Helpers entries={[entry, ...more]} before={before} />
@@ -61,7 +60,7 @@ export function Messages({ id, messages, entries, busy, closed, away, top, onSen
           {/* It has the space above it inside, so nothing is left of it when it closes. */}
           <MessageScrollerItem messageId="thinking" className="-mt-4">
             <Reveal open={busy && isThinking(entries, messages)}>
-              <Marker role="status" className="pt-4"><MarkerIcon className="size-5"><AssistantMark presence="working" className="size-5!" /></MarkerIcon><MarkerContent className="shimmer">Thinking</MarkerContent></Marker>
+              <Marker role="status" className="pt-4"><MarkerIcon className="size-5"><AssistantMark stone={stone} presence="working" className="size-5!" /></MarkerIcon><MarkerContent className="shimmer">Thinking</MarkerContent></Marker>
             </Reveal>
           </MessageScrollerItem>
         </MessageScrollerContent>
@@ -72,7 +71,7 @@ export function Messages({ id, messages, entries, busy, closed, away, top, onSen
 }
 
 /** Short lines about what the assistant did share a row, and so do the helpers it asked together. */
-function rowsOf(entries: Entry[]) {
+export function rowsOf(entries: Entry[]) {
   const rows: [Entry, ...Entry[]][] = [];
   for (const entry of entries) {
     const row = rows.at(-1);

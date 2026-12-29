@@ -43,7 +43,7 @@ export function loadChat(session: string): UIMessage[] {
 
 const chatOf = (session: string) => session.slice(session.indexOf(".") + 1);
 const messagesOf = (session: string) => db().select().from(localMessage).where(eq(localMessage.session, session)).orderBy(asc(localMessage.at), sql`rowid`);
-const ofPerson = (person: string, { session }: typeof localMessage | typeof localName = localMessage) => sql`substr(${session}, 1, ${person.length + 1}) = ${`${person}.`}`;
+const ofPerson = (person: string, { session }: typeof localMessage | typeof localName = localMessage, start = "") => sql`substr(${session}, 1, ${person.length + 1 + start.length}) = ${`${person}.${start}`}`;
 
 /** A person's conversations, the newest first. A turn is counted when it has an answer. */
 export function listChats(person: string) {
@@ -81,14 +81,14 @@ export async function pageAnswer(toolCallId: string, signal?: AbortSignal): Prom
   return { error: signal?.aborted ? "The turn was stopped." : `The page did not answer within ${secondsToAnswer} s. The user may have left.` };
 }
 
-/** Deletes a person's conversations, files and memory on this computer. Their triggers stop with them. */
-export function forgetHere(person: string) {
-  db().delete(localMessage).where(ofPerson(person)).run();
-  db().delete(localName).where(ofPerson(person, localName)).run();
-  rmSync(join(assistantFolder, `person-${person}`), { recursive: true, force: true });
+/** Deletes a person's conversations on this computer, and their files and memory. Their triggers stop with them. With `start`, only the conversations whose name starts like that. */
+export function forgetHere(person: string, start?: string) {
+  db().delete(localMessage).where(ofPerson(person, localMessage, start)).run();
+  db().delete(localName).where(ofPerson(person, localName, start)).run();
+  if (start === undefined) rmSync(join(assistantFolder, `person-${person}`), { recursive: true, force: true });
   const sessions = join(assistantFolder, "sessions");
   for (const session of listFolder(sessions)) {
-    if (session.startsWith(`${person}.`)) rmSync(join(sessions, session), { recursive: true, force: true });
+    if (session.startsWith(`${person}.${start ?? ""}`)) rmSync(join(sessions, session), { recursive: true, force: true });
   }
 }
 

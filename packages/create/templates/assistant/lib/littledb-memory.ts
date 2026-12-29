@@ -21,22 +21,22 @@ export function littleDBMemory({ id, name }: Person): Notebook {
   const sharedLayers = async (kind: "team" | "company") =>
     (await layersOf(memory)).filter(({ personal, keys }) => !personal && keys.join() === (kind === "team" ? "team" : ""));
   return {
-    async notes(owner) {
-      if (owner.kind === "person") return (await memory.personNotes({ user: owner.id })).flatMap(({ notes }) => notes.map(noteOf));
-      const keys: Record<string, string> = owner.kind === "team" ? { team: owner.id } : {};
-      const notes = await Promise.all((await sharedLayers(owner.kind)).map(layer => memory.notes(layer.id, { keys })));
+    async notes(keeper) {
+      if (keeper.kind === "person") return (await memory.personNotes({ user: keeper.id })).flatMap(({ notes }) => notes.map(noteOf));
+      const keys: Record<string, string> = keeper.kind === "team" ? { team: keeper.id } : {};
+      const notes = await Promise.all((await sharedLayers(keeper.kind)).map(layer => memory.notes(layer.id, { keys })));
       return notes.flat().map(note => ({ ...noteOf(note), by: note.changedBy.id === id ? "You" : note.changedBy.name }));
     },
-    async remove(owner, note) {
-      await memory.removeNote(note, owner.kind === "person" ? { user: owner.id } : {});
+    async remove(keeper, note) {
+      await memory.removeNote(note, keeper.kind === "person" ? { user: keeper.id } : {});
     },
     async teams() {
       const layers = await Promise.all((await sharedLayers("team")).map(({ id }) => memory.layer(id)));
-      return layers.flatMap(({ copies }) => copies.flatMap(({ keys }) => keys.team ?? []));
+      return layers.flatMap(({ copies }) => copies.flatMap(({ keys, updatedAt }) => keys.team && updatedAt ? { id: keys.team, changedAt: updatedAt } : []));
     },
   };
 }
 
-function noteOf({ id, path, content, updatedAt, changedBy, why }: MemoryNote): Note {
-  return { id, ...noteFrom(content, path), changedAt: updatedAt, corrected: changedBy.kind === "littledb", why };
+function noteOf({ id, path, content, updatedAt, changedBy, why, traceId }: MemoryNote): Note {
+  return { id, ...noteFrom(content, path), changedAt: updatedAt, corrected: changedBy.kind === "littledb", why, trace: traceId };
 }

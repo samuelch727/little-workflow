@@ -1,20 +1,23 @@
 "use client";
 
 import type { GenerativeChat } from "@little-ui/react/chat";
-import { BookmarkIcon, CheckIcon, ChevronRightIcon, CircleSlashIcon, ClockIcon, EyeIcon, LoaderIcon, PenLineIcon, PlayIcon, WorkflowIcon } from "lucide-react";
+import { BookmarkIcon, CheckIcon, ChevronRightIcon, CircleSlashIcon, ClockIcon, EyeIcon, LoaderIcon, PenLineIcon, PlayIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
-import { useAssistant } from "@/components/assistant";
+import type { ReactNode } from "react";
+import { useAssistant, useWho } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { Markdown } from "@/components/markdown";
+import { firstName, PersonAvatar } from "@/components/person";
+import { showBeside } from "@/components/side-panel";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Marker, MarkerContent } from "@/components/ui/marker";
 import { Message, MessageContent, MessageHeader } from "@/components/ui/message";
-import { assistant as name } from "@/lib/brand";
 import { timeWords, whenWords } from "@/lib/dates";
 import type { Entry } from "@/lib/entries";
-import { send, useWork } from "@/lib/send";
+import type { Note } from "@/lib/notes";
+import { logAction, send, useWork } from "@/lib/send";
 import { cn } from "@/lib/utils";
 import { workflowPage } from "@/lib/workflows";
 import { Interface, PageCard } from "./interface";
@@ -58,13 +61,14 @@ type RowProps = {
 /** One thing in the conversation. */
 export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
   const { state, place } = useAssistant();
+  const { name, stone } = useWho();
   switch (entry.kind) {
     case "away": return <Marker variant="separator" className="text-foreground">
       <MarkerContent className="flex items-center gap-2 font-medium"><span className="size-2 rounded-full bg-signal" />While you were away</MarkerContent>
     </Marker>;
     case "you": return <Message align="end"><MessageContent><Bubble align="end" variant="muted"><BubbleContent className="rounded-2xl rounded-br-md px-3.5 text-base whitespace-pre-wrap md:text-[15px]">{entry.text}</BubbleContent></Bubble></MessageContent></Message>;
     case "task": return <Message><MessageContent>
-      <MessageHeader className="gap-2 px-0 font-normal"><AssistantMark className="size-4!" />{name} asked</MessageHeader>
+      <MessageHeader className="gap-2 px-0 font-normal"><AssistantMark stone={stone} className="size-4!" />{name} asked</MessageHeader>
       <p className="rounded-xl bg-assistant-soft/60 px-3.5 py-2.5 text-[15px] whitespace-pre-wrap">{entry.text}</p>
     </MessageContent></Message>;
     case "assistant": {
@@ -78,6 +82,20 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
         <Markdown writing={writing}>{text}</Markdown>
         {place.feedback && message.parts.findLast(part => part.type === "text")?.text === text && <Rate message={message.id} chat={chat} newest={newest} />}
       </MessageContent></Message>;
+    }
+    case "news": return <News notes={entry.notes} />;
+    case "taught": {
+      const { text, reply } = entry;
+      const change = (action: string, ask: string) => {
+        if (place.feedback) logAction(action, reply, chat);
+        onAsk?.(`${ask}: ${text}`);
+      };
+      return <Taught text={text}>
+        {onAsk && <>
+          <Button size="sm" variant="ghost" onClick={() => change("Kept a shared memory only for themselves", "Keep this only for me")}>Only for me</Button>
+          <Button size="sm" variant="ghost" onClick={() => change("Undid a saved memory", "Forget this again")}>Undo</Button>
+        </>}
+      </Taught>;
     }
     case "view": return <Interface entry={entry} ui={ui} chat={chat} />;
     case "page": return <PageCard entry={entry} />;
@@ -94,45 +112,85 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
       </ItemContent>
       {onAsk && <ItemActions className="relative"><Button size="sm" variant="outline" onClick={() => onAsk(`Run my workflow "${entry.title}"`)}><PlayIcon />Run</Button></ItemActions>}
     </Item>;
-    case "ask": return <Ask entry={entry} onAnswer={answer => state.questions[entry.call]?.answer(answer)} onAsk={onAsk} />;
+    case "ask": {
+      const { call, order, note } = entry;
+      return <Ask entry={entry} onDecide={async allow => state.questions[call]?.answer(allow ? await send("POST", "/api/order-notes", { order, note }) : { saved: false })} onAsk={onAsk} />;
+    }
     // Several of these share a row, in `Did` and in `Helpers`.
     case "did": case "helper": return null;
   }
 }
 
-const answers = {
-  waiting: { word: "Waiting for you", icon: ClockIcon },
+const few = 3;
+
+/** What others taught a shared assistant since the person was here. */
+export function News({ notes }: { notes: Note[] }) {
+  const { id, name } = useWho();
+  return <div className="arrive grid max-w-md gap-3 rounded-xl p-3.5 inset-ring inset-ring-signal/30">
+    <p className="flex items-center gap-2 text-sm font-medium"><span className="size-2 rounded-full bg-signal" />New since you were here</p>
+    {notes.slice(0, few).map(({ id, line, by }) => <div key={id} className="grid gap-1 text-[15px]">
+      <p>{line}</p>
+      {by && <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><PersonAvatar name={by} className="size-4 *:text-[7px]" />{firstName(by)} taught {name} this</p>}
+    </div>)}
+    {notes.length > few && <Button size="sm" variant="outline" className="justify-self-start" onClick={() => showBeside("about", id)}>{notes.length - few} more</Button>}
+  </div>;
+}
+
+/** What a shared assistant remembered for everyone who has it. `children` are buttons under it. */
+export function Taught({ text, children }: { text: string; children?: ReactNode }) {
+  const { name } = useWho();
+  return <div className="grid justify-items-start gap-1">
+    <div className="grid max-w-md gap-0.5 rounded-xl bg-assistant-soft px-3.5 py-2.5 text-[15px]">
+      <p className="flex items-center gap-1.5 text-[13px] font-medium text-assistant"><UsersIcon className="size-3.5" />Remembered for everyone in {name}</p>
+      {text.split("\n").map(line => <p key={line}>{line}</p>)}
+    </div>
+    {children && <div className="flex gap-1 text-muted-foreground">{children}</div>}
+  </div>;
+}
+
+const answers = (who: string) => ({
+  waiting: { word: `Waiting for ${who === "You" ? "you" : who}`, icon: ClockIcon },
   saving: { word: "Saving", icon: LoaderIcon },
-  allowed: { word: "You allowed it", icon: CheckIcon },
-  declined: { word: "You said no, so nothing was written", icon: CircleSlashIcon },
+  allowed: { word: `${who} allowed it`, icon: CheckIcon },
+  declined: { word: `${who} said no, so nothing was written`, icon: CircleSlashIcon },
   none: { word: "No answer in time, so nothing was written", icon: CircleSlashIcon },
+});
+
+type AskProps = {
+  entry: Extract<Entry, { kind: "ask" }>;
+  /** Who can allow it. */
+  who?: string;
+  /** Missing for everyone else. */
+  onDecide?: (allow: boolean) => Promise<unknown>;
+  onAsk?: (text: string) => void;
 };
 
 /**
  * The assistant asks before it changes anything, and the card shows exactly what will be written. Nothing is
  * written before Allow. Then the app writes it, not the assistant. The answer takes the place of the buttons.
  */
-function Ask({ entry: { order, note, answer }, onAnswer, onAsk }: { entry: Extract<Entry, { kind: "ask" }>; onAnswer: (answer: object) => void; onAsk?: (text: string) => void }) {
+export function Ask({ entry: { order, note, answer }, who = "You", onDecide, onAsk }: AskProps) {
   const { busy, error, run } = useWork();
-  const waiting = answer === "waiting";
-  const { word, icon: Icon } = answers[answer];
+  const waiting = answer === "waiting", mine = waiting && !!onDecide;
+  const { word, icon: Icon } = answers(who)[answer];
+  const decide = (allow: boolean) => void run(async () => { await onDecide?.(allow); });
   return <div role="group" aria-label={`Add a note to order ${order}?`}
     className={cn("max-w-md overflow-hidden rounded-xl bg-card text-sm transition-shadow duration-200", waiting ? "shadow-[0_0_0_1.5px_var(--waiting-line)]" : "shadow-raised")}>
     <div className="grid gap-2 p-3.5">
       <div className="flex items-center justify-between gap-3">
         <p className="font-medium">Add a note to order {order}</p>
-        {waiting && <span className="shrink-0 rounded-full bg-waiting-soft px-2 py-0.5 text-xs font-medium text-waiting">{word}</span>}
+        {mine && <span className="shrink-0 rounded-full bg-waiting-soft px-2 py-0.5 text-xs font-medium text-waiting">{word}</span>}
       </div>
       <blockquote className="border-l-2 pl-3 whitespace-pre-wrap text-muted-foreground">{note}</blockquote>
       {error && <p role="alert" className="text-destructive">{error}</p>}
     </div>
     <div className="swap items-center border-t bg-muted/40 px-2.5 py-2">
-      <div data-off={!waiting || undefined} inert={!waiting} className="flex justify-end gap-2 max-md:*:h-11 max-md:*:flex-1">
-        <Button variant="ghost" disabled={busy} onClick={() => onAnswer({ saved: false })}>Don't</Button>
-        <Button disabled={busy} onClick={() => void run(async () => onAnswer(await send("POST", "/api/order-notes", { order, note })))}><CheckIcon />Allow</Button>
-      </div>
-      <div data-off={waiting || undefined} className="flex items-center gap-2 px-1 text-[13px] text-muted-foreground">
-        <Icon className={cn("size-3.5 shrink-0", answer === "allowed" && "text-foreground", answer === "saving" && "animate-spin text-assistant")} />{!waiting && word}
+      {onDecide && <div data-off={!mine || undefined} inert={!mine} className="flex justify-end gap-2 max-md:*:h-11 max-md:*:flex-1">
+        <Button variant="ghost" disabled={busy} onClick={() => decide(false)}>Don't</Button>
+        <Button disabled={busy} onClick={() => decide(true)}><CheckIcon />Allow</Button>
+      </div>}
+      <div data-off={mine || undefined} className={cn("flex min-h-7 items-center gap-2 px-1 text-[13px]", waiting ? "font-medium text-waiting" : "text-muted-foreground")}>
+        <Icon className={cn("size-3.5 shrink-0", answer === "allowed" && "text-foreground", answer === "saving" && "animate-spin text-assistant")} />{!mine && word}
         {answer === "none" && onAsk && <Button size="sm" variant="outline" className="ml-auto" onClick={() => onAsk(`Add a note to order ${order}: ${note}`)}>Ask me again</Button>}
       </div>
     </div>

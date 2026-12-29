@@ -47,6 +47,8 @@ export type MemoryNote = {
   readonly changedBy: { readonly kind: "agent" | "person" | "code" | "littledb"; readonly id?: string; readonly name?: string };
   /** Why it changed, when that was written down. */
   readonly why?: string;
+  /** The reply that last changed it, when an agent did. */
+  readonly traceId?: string;
 };
 
 export type PersonMemoryNotes = {
@@ -82,7 +84,7 @@ export type MemoryManager = {
   removeNote(id: string, options?: { readonly user?: string | undefined }): Promise<void>;
 };
 
-type Origin = { kind: string; by: { id: string; label: string | null } | null; actorName?: string | null; note?: string | null };
+type Origin = { kind: string; by: { id: string; label: string | null } | null; actorName?: string | null; note?: string | null; traceId?: string | null };
 type File = { id: string; path: string; summary: string | null; content: string; updatedAt: string; origin: Origin | null };
 type Layer = { id: string; name: string; personal: boolean; keys: string[]; state: string };
 type Copy = { org: string; user: string | null; keyValues?: Record<string, string>; files: number; lastWriteAt: string | null };
@@ -102,6 +104,7 @@ function noteOf({ id, path, summary, content, updatedAt, origin }: File): Memory
     id, path, summary, content, updatedAt,
     changedBy: { kind, ...(origin?.by ? { id: appUser(origin.by.id) } : {}), ...(name ? { name } : {}) },
     ...(origin?.note ? { why: origin.note } : {}),
+    ...(origin?.kind === "agent" && origin.traceId ? { traceId: origin.traceId } : {}),
   };
 }
 

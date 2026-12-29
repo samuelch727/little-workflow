@@ -2,15 +2,17 @@ import { cookies } from "next/headers";
 import type { ReactNode } from "react";
 import { AppShell } from "@/components/app-shell";
 import { AssistantProvider } from "@/components/assistant";
+import { GroupsProvider } from "@/components/groups";
 import { mine } from "@/lib/chats";
+import { groupsOf } from "@/lib/groups";
 import { place } from "@/lib/littledb";
 import { memberPage } from "@/lib/session";
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const person = await memberPage();
-  const { name, role, team } = person;
+  const { id, name, role, team } = person;
   const open = (await cookies()).get("sidebar_state")?.value !== "false";
-  return <AssistantProvider place={place()} mine={mine(person)} me={{ name, role, team }}>
-    <AppShell open={open}>{children}</AppShell>
+  return <AssistantProvider place={place()} mine={mine(person)} me={{ id, name, role, team }}>
+    <GroupsProvider groups={groupsOf(person)} me={id}><AppShell open={open}>{children}</AppShell></GroupsProvider>
   </AssistantProvider>;
 }

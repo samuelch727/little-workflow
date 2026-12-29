@@ -73,6 +73,28 @@ export type FeedbackInput = {
   readonly metadata?: Readonly<Record<string, unknown>> | undefined;
 };
 
+/** What {@link UserActionOptions} say about an action: the reply or the chat it is about, who did it, and your own data. */
+export type UserActionOptions = {
+  /**
+   * The reply it is about, as your app has it: a message from `useChat`, `agent.chats()` or
+   * `db.chats`. LittleDB reads the trace from its `metadata.littledb.traceId`.
+   */
+  readonly message?: { readonly metadata?: unknown } | undefined;
+  /** The trace of that reply, when you have no `message`. */
+  readonly traceId?: string | undefined;
+  /**
+   * The chat. Without a `message` or `traceId` the action is about the whole chat. Give `userId`
+   * too, because two people can have a chat with the same id.
+   */
+  readonly sessionId?: string | undefined;
+  /** Who did it, pseudonymous. Without it LittleDB counts the person whose chat it is. */
+  readonly userId?: string | undefined;
+  /** Any JSON the reviewer should see with it, such as `{ orderId }`. Up to 4 KB. */
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+  /** Logging again with the same id replaces the earlier one. Without it every call counts. */
+  readonly id?: string | undefined;
+};
+
 /** `waiting`: LittleDB was away, so nothing is recorded yet. The feedback is in the client's `dir` and is sent later. */
 export type FeedbackResult = FeedbackReceipt & { readonly waiting?: true };
 export type { FeedbackRetracted, FeedbackSelection, FeedbackAnchor };
@@ -172,6 +194,35 @@ export function createFeedbackApi(deps: {
       return FeedbackRetractedSchema.parse(raw);
     },
   };
+}
+
+/** Every action counts, so each gets an id of its own: a retry then isn't a second one. */
+const actionId = () => `act_${randomUUID()}`;
+
+/** `db.logUserAction`. It never fails the app's own work: a problem on LittleDB's side goes to `onError`. */
+export function createUserActionLog(deps: Pick<FeedbackApi, "feedback"> & { readonly onError: LittleDBErrorHandler }) {
+  return async (action: string, options: UserActionOptions): Promise<void> => {
+    if (typeof action !== "string" || action.trim().length === 0) {
+      throw new TypeError('logUserAction needs what the person did, such as "Undid a saved memory".');
+    }
+    const { message, id = actionId(), ...rest } = options ?? {};
+    if (message === undefined && rest.traceId === undefined && rest.sessionId === undefined) {
+      throw new TypeError("logUserAction needs the reply it is about (message or traceId), or the chat (sessionId and userId).");
+    }
+    try {
+      const traceId = rest.traceId ?? (message === undefined ? undefined : traceOf(message));
+      const input: FeedbackRequest = { ...rest, metadata: rest.metadata && { ...rest.metadata }, traceId, id, action };
+      await deps.feedback(input);
+    } catch (error) {
+      deps.onError(error, { operation: "user action" });
+    }
+  };
+}
+
+function traceOf({ metadata }: { readonly metadata?: unknown }): string {
+  const littledb = isRecord(metadata) ? metadata.littledb : undefined;
+  if (isRecord(littledb) && typeof littledb.traceId === "string") return littledb.traceId;
+  throw new TypeError("This message has no LittleDB trace in its metadata. Pass the assistant's reply, or give the traceId.");
 }
 
 /** Who sent the feedback, as your app knows them. */
@@ -276,13 +327,15 @@ export function createFeedbackHandler(
       if (!parsed.success) return reply(400, problem("bad_request", "Invalid feedback selection."));
       selection = parsed.data;
     }
-    const ownId = rest.id ?? messageId;
+    // An action has no role, and more than one can be about the same message.
+    const isAction = rest.action !== undefined;
+    const ownId = rest.id ?? (isAction ? undefined : messageId);
     const candidate = {
       ...rest,
       ...target,
       userId,
-      role,
-      ...(metadata === undefined ? {} : { metadata: safeMetadata }),
+      ...(isAction ? { id: actionId() } : { role }),
+      ...(metadata === undefined ? {} : { metadata: isAction ? metadata : safeMetadata }),
       ...(selection === undefined ? {} : { selection }),
       ...(ownId === undefined ? {} : { id: typeof ownId === "string" ? feedbackId(userId, ownId, selection) : ownId }),
     };

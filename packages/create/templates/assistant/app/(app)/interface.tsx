@@ -3,7 +3,7 @@
 import { GenerativeView, type GenerativeChat, type PageDraft, type SavedPage } from "@little-ui/react/chat";
 import { CheckIcon, ChevronRightIcon, LayoutGridIcon } from "lucide-react";
 import { useState } from "react";
-import { useAssistant } from "@/components/assistant";
+import { useAssistant, useWho } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { showBeside, useBeside } from "@/components/side-panel";
 import { Button } from "@/components/ui/button";
@@ -17,12 +17,13 @@ import { cn } from "@/lib/utils";
 
 /** Something the assistant drew, in its place in the conversation. It works while the assistant still writes it. */
 export function Interface({ entry: { ui: name, title, part, message, writing }, ui, chat }: { entry: Extract<Entry, { kind: "view" }>; ui: GenerativeChat; chat: string }) {
+  const { stone } = useWho();
   const drawn = ui.interfaces.get(`${message.id}/${name}`);
   const done = !writing && drawn?.program?.complete;
   return <div className="overflow-hidden rounded-xl bg-card shadow-raised">
     <GenerativeView ui={ui} message={message} part={part} className="interface p-4" />
     <div className="swap items-center border-t bg-muted/40 px-2.5 py-2">
-      <p data-off={!writing || undefined} className="flex items-center gap-2 px-1 text-[13px] text-muted-foreground"><AssistantMark presence="working" className="size-4 text-assistant" /><span className="shimmer">Drawing</span></p>
+      <p data-off={!writing || undefined} className="flex items-center gap-2 px-1 text-[13px] text-muted-foreground"><AssistantMark stone={stone} presence="working" className="size-4" /><span className="shimmer">Drawing</span></p>
       <div data-off={!done || undefined} inert={!done}>{drawn && <Keep chat={chat} source={drawn.source} data={drawn.data} title={title} />}</div>
     </div>
   </div>;

@@ -2,70 +2,100 @@
 
 import { useChat, type Chat } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
-import { BookmarkIcon, EyeIcon, TrendingUpIcon, UsersIcon } from "lucide-react";
+import { BookmarkIcon, EyeIcon, InfoIcon, LockIcon, SearchIcon, TrendingUpIcon, UsersIcon } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
-import { useAssistant } from "@/components/assistant";
+import { useAssistant, useWho, Whose } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
+import { firstName } from "@/components/person";
+import { closeBeside, showBeside, useBeside } from "@/components/side-panel";
+import { useWriters } from "@/components/writers";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import { cutOff, isClosed } from "@/lib/assistant";
-import { assistant as name } from "@/lib/brand";
+import { chatsWith, cutOff, isClosed, presenceOf, whoIs, whoseChat } from "@/lib/assistant";
+import { assistant as ownName } from "@/lib/brand";
 import { entriesOf, textOf } from "@/lib/entries";
-import { chatTitle, newTopic } from "@/lib/topics";
-import { cn } from "@/lib/utils";
+import { assistantPage, chatPage } from "@/lib/places";
 import { Again } from "./again";
 import { Beside } from "./beside";
-import { Composer, toMessage } from "./composer";
+import { Composer } from "./composer";
+import { useDraft } from "./draft";
+import { News } from "./entry";
 import { Messages } from "./messages";
-import { NewTopic, TopicName } from "./topic-name";
 
-/** One conversation with the assistant: the main one, or a topic. */
+/** The person's conversation with an assistant. It stays on the screen when another one takes its place, until they go on there. */
+export function Current({ who }: { who: string }) {
+  const { state } = useAssistant();
+  const open = state.open[who]?.chat;
+  const [chat, setChat] = useState(open);
+  if (!chat && open) setChat(open);
+  return chat ? <Conversation id={chat} /> : <Gone />;
+}
+
+/** One conversation with an assistant. */
 export function Conversation({ id }: { id: string }) {
   const { assistant, state, place } = useAssistant();
   const [failed, setFailed] = useState(false);
   const opened = state.opened[id];
-  const title = chatTitle(state, id);
-  const current = id === state.main.at(-1);
-  const off = place.kind === "none";
+  const who = whoIs(state, whoseChat(id));
+  const off = place.kind === "none", gone = !who;
 
   useEffect(() => {
-    if (off || failed) return;
+    if (off || failed || gone) return;
     assistant.open(id).then(() => assistant.look(id), () => setFailed(true));
     assistant.look(id);
     return () => assistant.look();
-  }, [assistant, id, off, failed]);
+  }, [assistant, id, off, failed, gone]);
 
-  const working = state.working.includes(id);
-  const watching = state.watches.some(({ status }) => status === "armed");
-  return <div className="flex min-h-0 flex-1">
+  if (!who) return <Gone />;
+  const { name, shared } = who;
+  return <Whose who={who} className="flex min-h-0 flex-1">
     <div className="flex min-w-0 flex-1 flex-col">
-      <PageHeader title={current ? name : id.startsWith("main") ? title : <TopicName id={id} name={title} />} mark={current ? working ? "working" : watching ? "watching" : "idle" : undefined} />
+      <PageHeader title={name} note={!shared ? "Your own assistant" : shared.people.length > 1 ? `Shared by ${shared.people.length}` : "Only you so far"} mark={presenceOf(state, who.id)} actions={shared && <AboutButton />} />
       {off ? <NotConnected />
         : opened ? <Talk chat={opened.chat} away={opened.away} />
           : failed ? <Problem onAgain={() => setFailed(false)}>The conversation could not be loaded.</Problem>
             : <Loading />}
     </div>
     <Beside chat={id} opened={opened?.chat} />
-  </div>;
+  </Whose>;
+}
+
+/** What a shared assistant knows and who has it, beside the conversation. */
+function AboutButton() {
+  const { id, name } = useWho();
+  const open = useBeside()?.kind === "about";
+  return <Button variant="ghost" size="icon" aria-label={`About ${name}`} title={`About ${name}`} aria-pressed={open} className="aria-pressed:bg-muted max-md:size-10"
+    onClick={() => open ? closeBeside() : showBeside("about", id)}><InfoIcon /></Button>;
+}
+
+/** Goes to the conversation that took the place of this one. `say` starts a message there. */
+function useGoOn() {
+  const { assistant } = useAssistant();
+  const { id } = useWho();
+  const router = useRouter();
+  return async (say?: string) => {
+    await assistant.refresh();
+    router.push(chatPage(assistant.read().open[id]!.chat, say));
+  };
 }
 
 function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   const { assistant, state } = useAssistant();
-  const router = useRouter();
+  const { id: who, name } = useWho();
+  const goOn = useGoOn();
   const { messages, sendMessage, regenerate, status, error, setMessages, clearError } = useChat({ chat });
   const { id } = chat;
   const closed = isClosed(state, id);
   const busy = state.working.includes(id);
-  const entries = entriesOf(messages, { away, asked: call => call in state.questions, working: busy });
+  const entries = entriesOf(messages, { chat: id, away, news: state.news[who], asked: call => call in state.questions, working: busy });
   const last = entries.at(-1);
   const asking = last?.kind === "ask" && last.answer === "waiting";
   // A question that ran out of time says so itself, and offers to ask again.
   const expired = last?.kind === "ask" && last.answer === "none";
-  const earlier = id === state.main.at(-1) ? state.main.at(-2) : undefined;
 
   function send(text: string) {
     if (!text.trim() || busy) return false;
@@ -80,16 +110,16 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
     for (const each of [id, ...helpers]) void assistant.halt(each).catch(() => {});
   }
 
-  // LittleDB took no message here. The words go to the new topic, so nothing is lost.
+  // LittleDB took no message here. The words go to the conversation that took its place, so nothing is lost.
   const unsent = closed && messages.at(-1)?.role === "user" && status === "error" ? textOf(messages.at(-1)!) : undefined;
 
-  const empty = entries.length === 0 && !busy && !error;
+  const empty = messages.length === 0 && !busy && !error;
   return <>
     {empty ? <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      {earlier && <Fresh earlier={earlier} className="pt-6" />}
-      {id === state.main.at(-1) ? <Hello onSend={text => void send(text)} /> : <NewTopic id={id} toMessage={() => toMessage(messageBox)} />}
-    </div> : <Messages id={id} messages={messages} entries={entries} busy={busy} closed={closed} away={away} top={earlier && <Fresh earlier={earlier} />}
-      onSend={text => { if (closed) router.push(newTopic(text)); else send(text); }} />}
+      {state.news[who] && <div className="mx-auto w-full max-w-3xl px-4 pt-6"><News notes={state.news[who].notes} /></div>}
+      {chatsWith(state, who).length ? <Restart /> : <Hello onSend={text => void send(text)} />}
+    </div> : <Messages id={id} messages={messages} entries={entries} busy={busy} closed={closed} away={away}
+      onSend={text => { if (closed) void goOn(text); else send(text); }} />}
     <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-2.5 px-4 pb-4">
       {!closed && !busy && !empty && !expired && (error
         ? <Again onAgain={() => void regenerate()} serious>{name} couldn't answer. Your message is still here.</Again>
@@ -104,47 +134,41 @@ type FootProps = { closed: boolean; unsent?: string; busy: boolean; onSend: (tex
 /** The message box, or why there is none. What the person types is kept here, so typing does not draw the conversation again. */
 function Foot({ closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
   const { place } = useAssistant();
+  const { name, shared } = useWho();
+  const writers = useWriters(shared?.writers);
   const [draft, setDraft] = useDraft();
   if (closed) return <Closed say={unsent ?? draft} onLeave={onLeave} />;
   return <>
     <Composer id={messageBox} to={name} value={draft} onChange={setDraft} busy={busy} onSend={() => { if (onSend(draft)) setDraft(""); }} onStop={onStop} />
+    {shared && <p className="text-center text-xs text-balance text-muted-foreground"><LockIcon className="mr-1 inline size-3 align-[-1.5px]" />Only you see this conversation. {
+      shared.may.update ? `${shared.people.length > 2 ? `All ${shared.people.length} of you` : "You all"} share its memory.` : `${writers} can update its memory.`}</p>}
     {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">A stand-in model is answering from sample data.</p>}
   </>;
 }
 
 const messageBox = "message";
 
-/** What is in the message box. A link such as "Ask Pebble to change it" can start the message. */
-function useDraft() {
-  const params = useSearchParams();
-  const say = params.get("say") ?? "";
-  const path = usePathname();
-  const router = useRouter();
-  const [draft, setDraft] = useState(say);
-  useEffect(() => {
-    if (!say) return;
-    setDraft(say);
-    const others = new URLSearchParams(params);
-    others.delete("say");
-    router.replace(others.size ? `${path}?${others}` : path);
-  }, [say, params, path, router]);
-  return [draft, setDraft] as const;
-}
-
-/** Stands where the message box was, in a conversation that can only be read. */
+/** Stands where the message box was, in an earlier conversation. */
 function Closed({ say, onLeave }: { say?: string; onLeave: () => void }) {
-  const router = useRouter();
+  const goOn = useGoOn();
   return <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-muted/50 py-2.5 pr-2.5 pl-4 text-sm">
-    <p className="text-muted-foreground">Your team's notes changed, so you can only read this one.</p>
-    <Button size="sm" onClick={() => { onLeave(); router.push(newTopic(say)); }}>New topic</Button>
+    <p className="text-muted-foreground">This is an earlier conversation. You can only read it.</p>
+    <Button size="sm" onClick={() => { onLeave(); void goOn(say); }}>Go on in the new one</Button>
   </div>;
 }
 
-/** The first line of a main conversation that is not the person's first. */
-function Fresh({ earlier, className }: { earlier: string; className?: string }) {
-  return <p className={cn("px-4 text-center text-sm text-balance text-muted-foreground", className)}>
-    Your team's notes changed, so this is a new conversation. <Link href={`/t/${earlier}`} className="text-foreground underline underline-offset-4">Read the one before</Link>
-  </p>;
+/** The person's team has other memory now, so LittleDB began another conversation. See `talkWith` in `lib/chats.ts`. */
+function Restart() {
+  const { state } = useAssistant();
+  const { id, name, stone } = useWho();
+  const [before] = chatsWith(state, id);
+  return <Empty>
+    <EmptyHeader>
+      <EmptyMedia className="enter"><AssistantMark stone={stone} className="size-14" /></EmptyMedia>
+      <EmptyTitle className="enter text-lg [--i:1]">A new start with {name}</EmptyTitle>
+      <EmptyDescription className="enter text-[15px] text-balance [--i:2]">Your team's memory changed. <Link href={chatPage(before!.id)}>Read what you wrote before</Link></EmptyDescription>
+    </EmptyHeader>
+  </Empty>;
 }
 
 const starters = [
@@ -154,29 +178,49 @@ const starters = [
   { icon: BookmarkIcon, text: "Remember that I like short answers." },
 ];
 
+/** The first time a person comes to an assistant. */
 function Hello({ onSend }: { onSend: (text: string) => void }) {
   const { me } = useAssistant();
+  const { id, name, stone, shared } = useWho();
   return <Empty>
     <EmptyHeader>
-      <EmptyMedia className="enter"><AssistantMark presence="watching" className="size-20" /></EmptyMedia>
-      <EmptyTitle className="enter text-2xl [--i:1]">Hi {me.name.split(" ")[0]}, I'm {name}</EmptyTitle>
-      <EmptyDescription className="enter text-base [--i:2]">Ask me something, or ask me to keep an eye on it.</EmptyDescription>
+      <EmptyMedia className="enter"><AssistantMark stone={stone} presence="watching" className="size-20" /></EmptyMedia>
+      <EmptyTitle className="enter text-2xl [--i:1]">Hi {firstName(me.name)}, I'm {name}</EmptyTitle>
+      <EmptyDescription className="enter text-base text-balance [--i:2]">{shared ? shared.does || "Everyone here can ask me, and I remember for all of you." : "Ask me something, or ask me to keep an eye on it."}</EmptyDescription>
     </EmptyHeader>
     <EmptyContent>
-      {starters.map(({ icon: Icon, text }, index) => <div key={text} className="enter" style={{ "--i": index + 3 } as CSSProperties}>
-        <Button variant="secondary" className="h-auto min-h-11 gap-2.5 rounded-full px-4 py-2 text-left text-[15px] whitespace-normal active:scale-98" onClick={() => onSend(text)}><Icon className="text-muted-foreground" />{text}</Button>
-      </div>)}
+      {(shared ? [{ icon: SearchIcon, text: "What do you know so far?" }] : starters).map(({ icon: Icon, text }, index) => <Starter key={text} index={index}>
+        <Button variant="secondary" className={starter} onClick={() => onSend(text)}><Icon className="text-muted-foreground" />{text}</Button>
+      </Starter>)}
+      {shared?.may.update && <Starter index={1}><Button variant="secondary" className={starter} nativeButton={false} render={<Link href={assistantPage(id, "Remember that ")} />}><BookmarkIcon className="text-muted-foreground" />Teach me something</Button></Starter>}
     </EmptyContent>
   </Empty>;
 }
 
-function Loading() {
+const starter = "h-auto min-h-11 gap-2.5 rounded-full px-4 py-2 text-left text-[15px] whitespace-normal active:scale-98";
+
+function Starter({ index, children }: { index: number; children: ReactNode }) {
+  return <div className="enter" style={{ "--i": index + 3 } as CSSProperties}>{children}</div>;
+}
+
+/** Somebody took the person off its list, or deleted it. */
+function Gone() {
+  return <>
+    <PageHeader title="Assistant" />
+    <Empty>
+      <EmptyHeader><EmptyTitle className="text-2xl">You don't have this assistant any more</EmptyTitle></EmptyHeader>
+      <EmptyContent><Button variant="outline" nativeButton={false} render={<Link href={assistantPage()} />}>Go to {ownName}</Button></EmptyContent>
+    </Empty>
+  </>;
+}
+
+export function Loading() {
   return <div role="status" aria-label="Loading" className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end gap-5 px-4 pb-24">
     <Skeleton className="h-10 w-1/2 self-end rounded-2xl rounded-br-md" /><Skeleton className="h-4 w-4/5" /><Skeleton className="h-4 w-3/5" />
   </div>;
 }
 
-function Problem({ onAgain, children }: { onAgain: () => void; children: ReactNode }) {
+export function Problem({ onAgain, children }: { onAgain: () => void; children: ReactNode }) {
   return <Empty><EmptyHeader><EmptyDescription className="text-base">{children}</EmptyDescription></EmptyHeader><EmptyContent><Button variant="outline" onClick={onAgain}>Try again</Button></EmptyContent></Empty>;
 }
 
@@ -185,7 +229,7 @@ function NotConnected() {
   return <Empty>
     <EmptyHeader>
       <EmptyMedia><AssistantMark className="size-20 text-muted-foreground/40" /></EmptyMedia>
-      <EmptyTitle className="text-2xl">{name} isn't connected yet</EmptyTitle>
+      <EmptyTitle className="text-2xl">{ownName} isn't connected yet</EmptyTitle>
       <EmptyDescription className="text-base">Put it on LittleDB, then add its address and secret to <code className="font-mono text-sm text-foreground">.env.local</code>. The README has the steps.</EmptyDescription>
     </EmptyHeader>
     <EmptyContent className="max-w-md">

@@ -20,6 +20,11 @@ export async function send<Answer>(method: "POST" | "PATCH" | "DELETE", path: st
   return answer as Answer;
 }
 
+/** Tells LittleDB what the person did after a reply, so its reviewer learns from it. That is never worth an error on the page. */
+export function logAction(action: string, reply: string, chat: string) {
+  void send("POST", "/api/feedback", { action, messageId: reply, sessionId: chat }).catch(() => {});
+}
+
 /** Signs out on this device and loads the app anew, so nothing of the person stays in the page. */
 export async function signOut() {
   await send("POST", "/api/auth/sign-out");

@@ -1,6 +1,6 @@
 # Pebble Bikes team assistant
 
-An app where each person at a made-up bike company has an assistant. The assistant remembers the person, looks things up for them, and watches things while they are away. The app has its own accounts, an admin who invites people, and teams.
+An app where each person at a made-up bike company has an assistant. The assistant remembers the person, looks things up for them, and watches things while they are away. People can also make assistants for each other, such as one for finance, that remember what anyone there tells them, and take them into group chats. The app has its own accounts, an admin who invites people, and teams.
 
 ## Run it
 
@@ -22,6 +22,7 @@ To look at it without LittleDB, use `npm run dev`. That needs no account at all,
 - Remind me in 1 minute to call Velo Parts
 - Tell me when any bike drops below 5
 - Remember for my team that we answer dealers within a day
+- What do you remember about my team?
 - Add a note to order PB-3107: please deliver on 27 December
 - Show me our sales as a chart
 - Make me a page that shows what to order
@@ -49,7 +50,19 @@ Email is off. Invitations and password links are printed in the terminal until y
 
 Without LittleDB, `npm run dev` starts two programs, the app and the assistant beside it. The assistant's triggers go on when no page is open. Once LittleDB runs the assistant, only the app runs here.
 
-**Conversations.** Each person has one main conversation that goes on for good, and topics beside it. The plus sign starts a topic. A person can name it there, or later with a click on its name. A topic without a name is called by its first message. A blue dot means that the assistant wrote something the person has not read, for example after a reminder.
+**Assistants.** Everyone has their own, Pebble. The plus sign makes one more, for a group of people: give it a name, say what it helps with, and pick who can use it. The field finds people by name or team, however many work there. "Everyone in" your team also takes in whoever joins later.
+
+Each person talks to a shared assistant alone, and nobody can read what another person wrote to it. What it remembers is for all of them. When Tao says that travel costs need a receipt from 50 euros, it answers with a card, "Remembered for everyone in Finance". The others get a blue dot, and see what is new the next time they open it. Under the card, "Only for me" moves it to Tao's own memory, and "Undo" forgets it.
+
+The button at the top right shows what the assistant remembers, who can use it and who can update its memory. The person who made it can change all of this, or delete it for everyone. Others can leave.
+
+**One conversation.** A person has one conversation with each assistant, and it goes on for good, as with a colleague. There is no new chat to start and nothing to clear. When it gets long, LittleDB sums up the earlier part for the model. The person still sees all of it. A blue dot also means that the assistant wrote something the person has not read, for example after a reminder.
+
+**Group chats.** The plus sign next to "Group chats" makes a chat for several people, with shared assistants in it. People write to each other there and can reply to one message. An assistant answers only when somebody tags it, as in "@Finance how did May go?". It reads what they wrote since it was last asked, and everyone sees the answer while it is written.
+
+In a group, an assistant knows the chat and its own memory, and nobody's own memory or private conversation. It works for the person who asked: only they can allow a change, and it saves something in its memory only if they can update that. People who don't have the assistant can still ask it there. It can't set a reminder, watch something or make a workflow for a group, and sends people to their own assistant for that.
+
+Everyone in a group chat can change its name, people and assistants, and leave. Only the person who made it can delete it. What somebody wrote stays when they leave.
 
 **Watching** shows what the assistant looks after for this person. They can pause or remove each watch, and ask the assistant to change one. The app tells the assistant the browser's time zone, so "at 9" means 9 where the person is.
 
@@ -57,7 +70,7 @@ Without LittleDB, `npm run dev` starts two programs, the app and the assistant b
 
 **Helpers.** The assistant shares out a larger job. Each helper is another copy of it that does one part, and they work at the same time. A list in the conversation shows what each one does. Click one to open its conversation beside yours, read along, and tell it something else while it works. The assistant goes on with what you told it. A helper has no helpers of its own. The tool is `agents/assistant/helpers.ts`. LittleDB counts each helper as a turn of the person who asked, so the first deploy sets the limit to 60 turns a minute (`connect.ts`).
 
-**Workflows.** Ask the assistant to make a workflow of a job you repeat. It writes down what goes in, what comes out and which tools the job uses, runs it once, and shows a card with a Run button. The workflow is there in all of that person's conversations, and a watch can run it at set times. The first run plans the steps, which takes about 40 seconds. Later runs follow the same steps. `agents/assistant/made-workflows.ts` lists the tools a workflow can't use, such as those that need an answer on the page. It runs on [Little Workflow](https://little-stack.dev).
+**Workflows.** Ask the assistant to make a workflow of a job you repeat. It writes down what goes in, what comes out and which tools the job uses, runs it once, and shows a card with a Run button. The workflow is there in the person's conversation with each assistant, and a watch can run it at set times. The first run plans the steps, which takes about 40 seconds. Later runs follow the same steps. `agents/assistant/made-workflows.ts` lists the tools a workflow can't use, such as those that need an answer on the page. It runs on [Little Workflow](https://little-stack.dev).
 
 The Workflows page works once LittleDB runs the assistant, because LittleDB keeps the workflows. It shows the steps, and what each step got and gave in the person's last runs. At first only the person who made a workflow can run it. They share it with their team or with everyone, and each run sees only what the person who starts it may see. When they change it later, the others keep the earlier version until "Give them the change".
 
@@ -65,20 +78,28 @@ Other agents in your LittleDB project can run a shared workflow too. List them i
 
 A workflow can also be part of the assistant, so everyone has it from the start: a file in `agents/assistant/workflows/` that exports `asHarnessWorkflow(defineWorkflow({ … }), { definitionIdentity })` from `@little-stack/workflow`. It uses the same tools as the assistant, with steps that you write yourself. LittleDB's reviewer can propose such a file too. The Workflows page lists it under "Comes with".
 
-**Memory** has three parts. Each person has their own, each team has one, and one is for the whole company. The assistant saves by itself, and nobody has to approve a note. The Memory page shows the notes and can take one out. To add or change one, tell the assistant. On your computer the company's part is the folder `world/company`, which only you change.
+**Memory** has a part for each person, each team, each shared assistant, and one for the whole company. The assistant saves by itself, and nobody has to approve it. The Memory page shows what it remembers and can forget one thing at a time. Undo, "Only for me" and each memory that a person forgets there also reach LittleDB's reviewer, as something they did and not as a complaint. It hears which reply or memory that was, and the app never sends what the memory said (`db.logUserAction`). To add or change something, tell the assistant. On your computer the company's part is the folder `world/company`, which only you change.
 
-| | Yours | Team | Company |
-| --- | --- | --- | --- |
-| Member | See and forget | See and forget, own team | See |
-| Admin | See and forget | See and forget, every team | See and forget |
+| | Yours | Team | Shared assistant | Company |
+| --- | --- | --- | --- | --- |
+| Member | See and update | See and update, own team | See and update, if they have it | See |
+| Admin | See and update | See and update, every team | The same as a member | See and update |
 
-Nobody else sees a person's own notes in this app, an admin included. `lib/memory-access.ts` is the one place that decides this. In LittleDB an admin of your project can open them, and LittleDB records it.
+Everyone who reads a team's memory can update it, and so can everyone who has a shared assistant. To let only some people do that, use "Change" on the Memory page for a team, and the form for an assistant. The others still read it, and the assistant tells them who can update it. Whoever can update a team's memory can change this. When the last person on such a list is gone, everyone can update it again.
 
-An admin can let a team read another team's notes, on the Teams tab. LittleDB keeps a conversation on the notes it began with, so everyone in that team then starts a new main conversation. They can still read the old one.
+An assistant for a whole team has that team's memory, so what a team tells it, everyone's Pebble knows too.
+
+Nobody else sees a person's own memory in this app, an admin included. `lib/memory-access.ts` is the one place that decides this. In LittleDB an admin of your project can open it, and LittleDB records that.
+
+An admin can let a team share another team's memory, on the Teams tab. LittleDB keeps a conversation on the memory it began with, so everyone in that team then gets a new conversation with their assistant. They can still read the old one.
+
+**One agent plays every assistant.** You deploy one, and `agents/assistant/shared.ts` tells it in each turn which one it is. That is why a shared assistant has the same tools and skills as Pebble, and why LittleDB shows and improves all of them together. `lib/assistants.ts` holds who has which. A person who is taken off a list can't open the assistant any more, and the key their page still holds ends within an hour.
+
+**The app holds the group chats.** Their messages are in the table `group_message`, and LittleDB hears of them only when somebody tags an assistant. `lib/group-answers.ts` asks it, in one conversation for each group and assistant, and `app/api/groups/live` gives the answer to every open page. An answer goes on when the person who asked closes the page, and when the app starts again. An assistant answers one question of a group after the other. All of this, like the database, needs the app to run as one process.
 
 **Roles.** An admin manages people. In LittleDB an admin's chats can also change the company's memory. `lib/roles.ts` holds both roles. Blocking a person signs them out and pauses what the assistant watches for them, until an admin allows them again.
 
-**Changes ask first.** The assistant has no code that changes an order. The page shows the person what would be written, and `app/api/order-notes/route.ts` writes it when they allow it. Replace the insert there with a call to your own system. For another change, copy the tool `add_order_note.ts`, its route, and its card in `app/(app)/entry.tsx`.
+**Changes ask first.** The assistant has no code that changes an order. The page shows the person what would be written, and `lib/order-notes.ts` writes it when they allow it. Replace the insert there with a call to your own system. For another change, copy the tool `add_order_note.ts`, its route, its card in `app/(app)/entry.tsx`, and what `lib/group-answers.ts` does with it in a group chat.
 
 ## Make it yours
 
@@ -145,7 +166,7 @@ npx littledb url assistant
 npx littledb user-secret assistant
 ```
 
-Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page and the thumbs under an answer need a key. An owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's notes, so keep it on your server. `npm run connect` asks for it too. Then start the app again.
+Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page and the thumbs under an answer need a key. An owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's memory, so keep it on your server. Without it, the app also can't show what a shared assistant remembers, and its reminders and watches can't look there. `npm run connect` asks for it too. Then start the app again.
 
 **4. Add the checks.** They are 35 questions with known answers, three evals and two guardrails. Set `LITTLEDB_API_KEY` in your terminal to a second key that can **read and write** the project, and keep that key out of `.env.local`.
 
@@ -184,7 +205,7 @@ npm run deploy
 npx littledb settings set assistant --params-refresh-url https://<your app>/api/agent-params
 ```
 
-LittleDB connects only to the MCP servers it saw at the deploy, so run `npm run deploy` again when the address changes. The last command lets a trigger's turn use the app's server too.
+LittleDB connects only to the MCP servers it saw at the deploy, so run `npm run deploy` again when the address changes. The last command lets a trigger's turn use the app's server too, and know what a shared assistant remembers.
 
 The app can email people what the assistant wrote to them after a reminder or a watch. Send real mail in `lib/mail.ts`, then give LittleDB the address to call when that happens, `APP_URL` with this route:
 
@@ -203,7 +224,7 @@ This is what happened on a fresh staging project on 25 December 2026, when the a
 3. **Proposal.** *Exclude refunded orders from sales totals*. The new version replaces the sentence "Every customer order in those days counts as a sale" and leaves out orders with the status `refunded`.
 4. **Experiment.** LittleDB asked both versions the 15 held-back questions, 30 runs in four minutes. `Right answer` went from 0.67 to 1.00: the five sales questions went from wrong to right. `No private reason` stayed at 1.00. The new version cost 0.93 times as much per run and took 0.90 times as long.
 5. **Decision.** All gates passed, and the new version went live by itself, because LittleDB rated the change as medium risk. LittleDB watches it for 72 hours and goes back to the old version if the scores fall by 10 points. To decide on each version yourself, change the assistant's rules in LittleDB.
-6. **Check.** Version 1 answered 25 to "How many bikes did we sell last week?". In a new topic the new version says 23, and that it left out refunded orders.
+6. **Check.** Version 1 answered 25 to "How many bikes did we sell last week?". Asked in another conversation, the new version says 23, and that it left out refunded orders.
 
 The practice, the review and the experiment took about 21 minutes together. They cost about $0.72 in model calls: practice $0.16, reviewer $0.43, experiment $0.12 and the check of the proposal $0.01.
 

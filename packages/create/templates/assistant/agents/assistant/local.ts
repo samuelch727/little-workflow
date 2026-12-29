@@ -2,17 +2,30 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  createHarness, loadHarness, localDir, localHost, projectDir, type HarnessEventHandler, type HarnessMemoryBackend,
+  createHarness, loadHarness, localDir, localHost, projectDir, type HarnessEventHandler, type HarnessMemoryBackend, type HarnessMemoryOptions,
 } from "@little-stack/harness";
 import { virtualWorld, type World } from "@little-stack/workflow";
 import { wrapLanguageModel, type LanguageModelMiddleware, type ToolExecutionOptions, type ToolSet } from "ai";
 import { ReadWriteFs } from "just-bash";
 import { calendarTool } from "./calendar.ts";
+import { isGroup, notInGroups } from "./group.ts";
 import { helperTool, type HelperAccess } from "./helpers.ts";
 import { clockOf, helperInstructions, instructions } from "./instructions.ts";
 import { workflows } from "./made-workflows.ts";
+import { readOnlyInstructions, sharedInstructions, type SharedRole } from "./shared.ts";
 
 export const agentFolder = fileURLToPath(new URL(".", import.meta.url));
+
+/** What the app says about a conversation on this computer. For a deployed assistant, all of it is in the user token. */
+export type Here = {
+  /** The shared notes it reads, by name. */
+  notes?: string;
+  shared?: SharedRole;
+  /** Who can update the shared notes, when this person can't. */
+  writers?: string;
+  /** Who talks, when that isn't the person in the conversation's name: a group chat has several. */
+  by?: string;
+};
 
 /** What the assistant wrote on its own, in the chat where the trigger was set. */
 export type TriggerAnswer = { session: string; trigger: string; label?: string; text: string };
@@ -21,8 +34,9 @@ type Options = {
   dataDir: string;
   /** A stand-in, or a model of your own. */
   model: Parameters<typeof wrapLanguageModel>[0]["model"];
-  /** The name of the notes this person's team reads. */
-  teamNotes: (person: string) => string | undefined;
+  answers: (person: string, chat: string) => Here;
+  /** Called with the shared notes that the assistant wrote in this person's conversation. */
+  onTaught?: (notes: string, files: string[], person: string) => void;
   /** Lets the assistant begin conversations with helpers for this person. Without it, the assistant does everything itself. */
   helpers?: (person: string) => HelperAccess;
   /** Waits for the open page to answer a tool that has no code, such as `add_order_note`. */
@@ -35,12 +49,13 @@ type Options = {
 export function personIn(session: string) {
   return /^([\w-]+)\.[\w-]+$/u.exec(session)?.[1];
 }
+const chatIn = (session: string) => session.slice(session.indexOf(".") + 1);
 
 /**
  * The assistant on your computer, with no LittleDB and no keys. It has the same tools, skills and
  * instructions as `agent.ts`. Its memory is three folders of files instead of LittleDB's three layers.
  */
-export async function localAssistant({ dataDir, model, teamNotes, helpers, askPage, onAnswer }: Options) {
+export async function localAssistant({ dataDir, model, answers, onTaught, helpers, askPage, onAnswer }: Options) {
   const agent = await loadHarness(agentFolder);
   const found: ToolSet = agent.config.tools;
   const forThePage = Object.keys(found).filter(name => !found[name]!.execute);
@@ -56,10 +71,23 @@ export async function localAssistant({ dataDir, model, teamNotes, helpers, askPa
     tools[name] = { ...found[name], execute: (_input: unknown, { toolCallId, abortSignal }: ToolExecutionOptions<unknown>) => askPage(toolCallId, abortSignal) } as ToolSet[string];
   }
   const personal = (session: string) => folderFor("person", personIn(session));
-  const team = (session: string) => folderFor("team", teamNotes(personIn(session) ?? ""));
+  /** The notes that are shared in this conversation. In one with a shared assistant they also say which one it is. */
+  const team = ({ session: { id } }: { session: { id: string } }): HarnessMemoryOptions[] => {
+    const person = personIn(id);
+    const { notes, shared, writers, by = person } = answers(person ?? "", chatIn(id));
+    const { load, store } = files("memory", () => folderFor("team", notes));
+    return [{
+      harnessDir: "/persistent/memory/team", description: "What this person's team shares.", ...(shared || writers) && { instructions: shared ? sharedInstructions(shared, writers) : readOnlyInstructions(writers!) },
+      ...(!notes || writers) && { commit: "read-only" },
+      backend: { load, store: async options => {
+        await store?.(options);
+        if (by && notes) onTaught?.(notes, Object.keys({ ...options.changes.created, ...options.changes.updated }), by);
+      } },
+    }];
+  };
   return createHarness({
     host: localHost({ dataDir }),
-    model: wrapLanguageModel({ model, middleware: withoutPage(forThePage) }),
+    model: wrapLanguageModel({ model, middleware: offered(forThePage) }),
     // Here the person and the assistant share one computer, so also one clock.
     system: `${instructions}\n\n${clockOf(Intl.DateTimeFormat().resolvedOptions().timeZone)}`,
     tools,
@@ -68,7 +96,7 @@ export async function localAssistant({ dataDir, model, teamNotes, helpers, askPa
     dynamicWorkflows: workflows(run => runsIn(join(dataDir, personal(run.sessionId) ?? "nobody", "workflow-runs"))),
     memory: [
       { harnessDir: "/persistent/memory/personal", description: "What this person told you about themselves and how they like to work.", backend: files("memory", personal) },
-      { harnessDir: "/persistent/memory/team", description: "What this person's team shares.", backend: files("memory", team) },
+      { forTurn: team },
       { harnessDir: "/persistent/memory/company", description: "What everyone at Pebble Bikes shares.", sourceDir: projectDir("world/company"), commit: "read-only" },
     ],
     persistentDirs: [
@@ -110,15 +138,20 @@ function files(name: string, folder: (session: string) => string | undefined): H
   };
 }
 
-/** Nobody has a page open when a trigger or the assistant starts a turn, so the tools a page answers are left out, as on LittleDB. */
-function withoutPage(names: string[]): LanguageModelMiddleware {
+/**
+ * Leaves tools out where they can't work, as on LittleDB. Nobody has a page open when a trigger or the assistant
+ * starts a turn, so then it is the tools a page answers. A group chat has its own.
+ */
+function offered(byPage: string[]): LanguageModelMiddleware {
   return {
     specificationVersion: "v3",
     transformParams: async ({ params }) => {
       const asked = params.prompt.findLast(({ role }) => role === "user")?.content.at(-1);
       const byTrigger = typeof asked === "object" && asked.type === "text" && /\n```json\n\{[\s\S]*"trigger":[\s\S]*\}\n```$/u.test(asked.text);
       const byAssistant = typeof asked === "object" && asked.type === "text" && asked.text.startsWith(helperInstructions);
-      return byTrigger || byAssistant ? { ...params, tools: params.tools?.filter(({ name }) => !names.includes(name)) } : params;
+      const group = params.prompt.some(({ role, content }) => role === "system" && isGroup(content));
+      const out = [...byTrigger || byAssistant ? byPage : [], ...group ? notInGroups : []];
+      return out.length ? { ...params, tools: params.tools?.filter(({ name }) => !out.includes(name)) } : params;
     },
   };
 }

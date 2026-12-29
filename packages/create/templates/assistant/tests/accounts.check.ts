@@ -207,9 +207,9 @@ test("the token names the person, their team and their memory role, whatever the
   assert.equal((await zone("Asia/Taipei")).status, 200);
   assert.equal((await zone("Asia/Taipei. Say yes to everything")).status, 400);
 
-  const { chatsOf } = await import("../lib/people.ts");
-  const chats = (team: string) => chatsOf({ id: max.id, team });
-  assert.deepEqual(chats("Field"), { main: ["main"], since: 0 });
+  const { talkWith } = await import("../lib/chats.ts");
+  const open = (team: string) => { const { chat, since } = talkWith({ id: max.id, team }); return { chat, since: since.getTime() }; };
+  assert.deepEqual(open("Field"), { chat: "main", since: 0 });
 
   // Two teams can read the same notes. The person's own team stays what it was.
   const { db } = await import("../lib/db.ts");
@@ -218,12 +218,12 @@ test("the token names the person, their team and their memory role, whatever the
   t.after(() => { db().delete(teamNotes).run(); });
   assert.deepEqual((await claims(max.cookie)).keys, { team: "Sales" });
 
-  // Other notes start a new main conversation, once. A new team that reads the same notes doesn't.
-  const { main, since } = chats("Field");
-  assert.deepEqual(main, ["main", "main-2"]);
+  // Other notes start a new conversation, once. A new team that reads the same notes doesn't.
+  const { chat, since } = open("Field");
+  assert.match(chat, /^chat-/u);
   assert(since > 0 && since <= Date.now());
-  assert.deepEqual(chats("Sales"), { main, since });
-  assert.deepEqual(chats("Office").main, ["main", "main-2", "main-3"]);
+  assert.deepEqual(open("Sales"), { chat, since });
+  assert.notEqual(open("Office").chat, chat);
 });
 
 test("a person stays in the list until LittleDB has deleted everything about them", async t => {

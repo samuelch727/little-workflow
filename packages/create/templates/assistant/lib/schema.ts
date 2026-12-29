@@ -81,13 +81,42 @@ export const teamNotes = sqliteTable("team_notes", {
   notes: text("notes").notNull(),
 });
 
-/** How many main conversations a person has had, and the team notes they read since when. See `chatsOf` in `people.ts`. */
-export const mainChat = sqliteTable("main_chat", {
-  person: text("person").primaryKey().references(() => user.id, { onDelete: "cascade" }),
-  number: integer("number").notNull(),
+/** An assistant that several people share. `assistants.ts` says who has it and what each of them may do. */
+export const sharedAssistant = sqliteTable("shared_assistant", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  /** What it helps with, in the words of the person who made it. The assistant reads this too. */
+  does: text("does").notNull(),
+  /** Which mark it has, from `stones` in `components/assistant-mark.tsx`. */
+  stone: integer("stone").notNull(),
+  owner: text("owner").references(() => user.id, { onDelete: "set null" }),
+  /** The team whose people all have it. Without one, its people are in `assistantPerson`. */
+  team: text("team"),
+  createdAt: moment("created_at").notNull().$defaultFn(() => new Date()),
+});
+
+export const assistantPerson = sqliteTable("assistant_person", {
+  assistant: text("assistant").notNull().references(() => sharedAssistant.id, { onDelete: "cascade" }),
+  person: text("person").notNull().references(() => user.id, { onDelete: "cascade" }),
+}, table => [primaryKey({ columns: [table.assistant, table.person] })]);
+
+/** The only people who can update a shared memory, by the name of its notes. Everyone who reads it can when it has none here. See `memory-writers.ts`. */
+export const memoryWriter = sqliteTable("memory_writer", {
+  memory: text("memory").notNull(),
+  person: text("person").notNull().references(() => user.id, { onDelete: "cascade" }),
+}, table => [primaryKey({ columns: [table.memory, table.person] })]);
+
+/** The conversation a person has with each assistant, and the shared notes it reads since when. See `talkWith` in `chats.ts`. */
+export const talk = sqliteTable("talk", {
+  person: text("person").notNull().references(() => user.id, { onDelete: "cascade" }),
+  /** A shared assistant, or `own`. */
+  assistant: text("assistant").notNull(),
+  chat: text("chat").notNull(),
   notes: text("notes").notNull(),
   since: moment("since").notNull(),
-});
+  /** When the person last saw what this assistant learned from the others. */
+  looked: moment("looked"),
+}, table => [primaryKey({ columns: [table.person, table.assistant] })]);
 
 /** How many turns of each conversation a person has read. */
 export const seenChat = sqliteTable("seen_chat", {
@@ -95,6 +124,52 @@ export const seenChat = sqliteTable("seen_chat", {
   chat: text("chat").notNull(),
   turns: integer("turns").notNull(),
 }, table => [primaryKey({ columns: [table.person, table.chat] })]);
+
+/** A chat of several people, with the assistants they can ask there. This app keeps what they write. See `groups.ts`. */
+export const groupChat = sqliteTable("group_chat", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  owner: text("owner").references(() => user.id, { onDelete: "set null" }),
+  createdAt: moment("created_at").notNull().$defaultFn(() => new Date()),
+});
+
+export const groupPerson = sqliteTable("group_person", {
+  group: text("group_id").notNull().references(() => groupChat.id, { onDelete: "cascade" }),
+  person: text("person").notNull().references(() => user.id, { onDelete: "cascade" }),
+  /** The last message they have read. */
+  seen: integer("seen").notNull().default(0),
+  addedAt: moment("added_at").notNull(),
+}, table => [primaryKey({ columns: [table.group, table.person] })]);
+
+/** An assistant in a group chat, with its own conversation about it. See `lineTo` in `group-answers.ts`. */
+export const groupAssistant = sqliteTable("group_assistant", {
+  group: text("group_id").notNull().references(() => groupChat.id, { onDelete: "cascade" }),
+  assistant: text("assistant").notNull().references(() => sharedAssistant.id, { onDelete: "cascade" }),
+  chat: text("chat").notNull(),
+  /** The shared notes that its conversation reads. */
+  notes: text("notes").notNull(),
+  /** The last message of the group that it was told about. */
+  told: integer("told").notNull().default(0),
+}, table => [primaryKey({ columns: [table.group, table.assistant] })]);
+
+export const groupMessage = sqliteTable("group_message", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  group: text("group_id").notNull().references(() => groupChat.id, { onDelete: "cascade" }),
+  /** Who wrote it, or who asked the assistant. What a person wrote stays for the others when they are removed. */
+  person: text("person").references(() => user.id, { onDelete: "set null" }),
+  /** The assistant whose answer it is. */
+  assistant: text("assistant").references(() => sharedAssistant.id, { onDelete: "set null" }),
+  /** How the answer of an assistant is going. What a person wrote has none. */
+  state: text("state").$type<"answering" | "done" | "stopped" | "failed">(),
+  text: text("text").notNull(),
+  /** Everything in an assistant's answer: its words, and what it did for them. */
+  parts: text("parts", { mode: "json" }).$type<UIMessage["parts"]>(),
+  /** The trace LittleDB has of an assistant's answer. */
+  trace: text("trace"),
+  /** The message it replies to, or the question it answers. */
+  replyTo: integer("reply_to"),
+  at: moment("at").notNull(),
+}, table => [index("group_message_group").on(table.group, table.id)]);
 
 /** The triggers that stopped when a person was blocked. See `triggers.ts`. */
 export const pausedTrigger = sqliteTable("paused_trigger", {
@@ -141,7 +216,7 @@ export const localMessage = sqliteTable("local_message", {
   at: moment("at").notNull(),
 }, table => [index("local_message_session").on(table.session, table.at)]);
 
-/** What a person called a topic. Without a row it has its first message as its name. */
+/** What the assistant called a helper. Another conversation has its first message as its name. */
 export const localName = sqliteTable("local_name", {
   session: text("session").primaryKey(),
   name: text("name").notNull(),
@@ -152,3 +227,10 @@ export const localAnswer = sqliteTable("local_answer", {
   toolCall: text("tool_call").primaryKey(),
   output: text("output", { mode: "json" }),
 });
+
+/** Who had the assistant write each shared note. LittleDB keeps this for a deployed one. */
+export const localNote = sqliteTable("local_note", {
+  notes: text("notes").notNull(),
+  file: text("file").notNull(),
+  person: text("person").notNull(),
+}, table => [primaryKey({ columns: [table.notes, table.file] })]);

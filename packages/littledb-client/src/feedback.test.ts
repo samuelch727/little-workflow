@@ -86,7 +86,7 @@ describe("feedback", () => {
   it("refuses feedback it can tell is invalid without asking LittleDB", async () => {
     const { fake, db } = setup();
     await expect(db.feedback({ thumbs: "up" })).rejects.toThrow(/traceId or a sessionId/u);
-    await expect(db.feedback({ traceId: "t1" })).rejects.toThrow(/thumbs, a rating, a comment or answers/u);
+    await expect(db.feedback({ traceId: "t1" })).rejects.toThrow(/thumbs, a rating, a comment, answers or an action/u);
     await expect(db.feedback({ traceId: "t1", rating: { value: 6 } })).rejects.toThrow(/rating\.value/u);
     await expect(db.feedback({ traceId: "t1", rating: { value: 3, scale: 11 } })).rejects.toThrow(TypeError);
     await expect(db.feedback({ traceId: "t1", comment: "x".repeat(4001) })).rejects.toThrow(/comment/u);
@@ -139,6 +139,66 @@ describe("retractFeedback", () => {
     await expect(db.feedback({ traceId: "t1", thumbs: "up", revision: 1 })).rejects.toThrow(/revision/u);
     await expect(db.feedback({ traceId: "t1", id, thumbs: "up", revision: 1.5 })).rejects.toThrow(TypeError);
     await expect(db.retractFeedback(id, { revision: -1 })).rejects.toThrow(TypeError);
+  });
+});
+
+describe("logUserAction", () => {
+  const reply = { id: "msg_1", role: "assistant", parts: [], metadata: { littledb: { traceId: "lh_turn_1" } } };
+  const actions = (fake: ReturnType<typeof setup>["fake"]) =>
+    [...fake.feedback.values()].map(({ name, label, traceId, author, metadata }) => ({ name, label, traceId, author, metadata }));
+
+  it("takes the reply as the app has it, and sends what the person did with the app's own data", async () => {
+    const { fake, db } = setup();
+    await db.logUserAction(" Undid a saved memory ", { message: reply, metadata: { memoryId: "mem_7", role: "shared" } });
+    expect(fake.requests.at(-1)?.body).toEqual({
+      action: "Undid a saved memory", traceId: "lh_turn_1", id: expect.stringMatching(/^act_/u), metadata: { memoryId: "mem_7", role: "shared" },
+    });
+    expect(actions(fake)).toEqual([{
+      name: "action", label: "Undid a saved memory", traceId: "lh_turn_1", author: undefined,
+      metadata: { kind: "action", data: { memoryId: "mem_7", role: "shared" }, feedbackId: expect.any(String) },
+    }]);
+  });
+
+  it("counts every call, unless they share an id", async () => {
+    const { fake, db } = setup();
+    for (const id of [undefined, undefined, "order_9", "order_9"]) await db.logUserAction("Cancelled the order", { traceId: "t1", id });
+    expect(actions(fake)).toHaveLength(3);
+  });
+
+  it("is about the whole chat with only a sessionId, and never lands on another person's", async () => {
+    const onError = vi.fn();
+    const { fake, db } = setup({ onError });
+    db.ingest({ traces: ["ann", "ben"].map((userId, i) => ({ id: userId, name: "turn", sessionId: "main", userId, startTime: at, endTime: at, status: "ok" as const, metadata: { i } })) });
+    await db.logUserAction("Exported the chat", { sessionId: "main", userId: "ann" });
+    expect(actions(fake)).toMatchObject([{ traceId: "ann", author: "ann", metadata: { kind: "action", about: "session" } }]);
+    expect(onError).not.toHaveBeenCalled();
+    await db.logUserAction("Exported the chat", { sessionId: "main" });
+    expect(actions(fake)).toHaveLength(1);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "session_ambiguous" }), { operation: "user action" });
+  });
+
+  it("throws when it isn't told what happened, or to what", async () => {
+    const { fake, db } = setup();
+    await expect(db.logUserAction(" ", { traceId: "t1" })).rejects.toThrow(/what the person did/u);
+    await expect(db.logUserAction("Undid it", {})).rejects.toThrow(/the reply it is about/u);
+    await expect((db.logUserAction as (action: string) => Promise<void>)("Undid it")).rejects.toThrow(/the reply it is about/u);
+    expect(fake.requests).toEqual([]);
+  });
+
+  it("never fails the app's own work when the reply has no trace or LittleDB is away", async () => {
+    const onError = vi.fn();
+    const { fake, db } = setup({ onError });
+    await db.logUserAction("Undid it", { message: { metadata: undefined } });
+    expect(String(onError.mock.calls[0]?.[0])).toMatch(/no LittleDB trace/u);
+    fake.override((request) => (request.path === "/v1/feedback" ? { status: 503, body: { error: { code: "unavailable", message: "busy" } } } : undefined));
+    await db.logUserAction("Undid it", { message: reply });
+    expect(onError).toHaveBeenLastCalledWith(expect.any(LittleDBError), { operation: "user action" });
+  });
+
+  it("can't be mixed with what the person said", async () => {
+    const { db } = setup();
+    const mixed = { traceId: "t1", action: "Undid it", thumbs: "down" as const };
+    await expect(db.feedback(mixed)).rejects.toThrow(/on its own/u);
   });
 });
 
@@ -313,6 +373,17 @@ describe("feedbackHandler", () => {
     expect(response.status).toBe(500);
     expect(await response.text()).not.toContain("session store down");
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs what the person did, without taking the place of their thumb", async () => {
+    const { fake, db } = setup();
+    const handler = db.feedbackHandler({ authorize: () => ({ userId: "u_1", role: "editor" }), resolveTrace: ({ messageId }) => `trace-${messageId}` });
+    const act = { messageId: "msg_1", action: "Undid a saved memory", metadata: { memoryId: "mem_7", role: "shared" } };
+    for (const body of [{ messageId: "msg_1", thumbs: "up" }, act, act]) expect((await handler(browser("POST", body))).status).toBe(201);
+    expect([...fake.feedback.values()].map(({ label, traceId, author, role, metadata }) => ({ label, traceId, author, role, data: metadata?.data }))).toEqual([
+      { label: "up", traceId: "trace-msg_1", author: "u_1", role: "editor", data: undefined },
+      ...Array.from({ length: 2 }, () => ({ label: "Undid a saved memory", traceId: "trace-msg_1", author: "u_1", role: undefined, data: { memoryId: "mem_7", role: "shared" } })),
+    ]);
   });
 
   it("needs an authorize function", () => {

@@ -11,11 +11,13 @@ import { createExporter, type ExporterStats, type LittleDBErrorHandler } from ".
 import {
   createFeedbackApi,
   createFeedbackHandler,
+  createUserActionLog,
   type FeedbackHandlerOptions,
   type FeedbackInput,
   type FeedbackResult,
   type FeedbackRetracted,
   type RetractFeedbackOptions,
+  type UserActionOptions,
 } from "./feedback.js";
 import {
   createOutcomeApi, outcomeId, type OutcomeInput, type OutcomeReceipt, type OutcomeRetracted, type RetractOutcomeOptions,
@@ -191,6 +193,13 @@ export type LittleDB = {
    * `revision`, LittleDB keeps it, so an older change to the id arriving later changes nothing.
    */
   retractFeedback(id: string, options?: RetractFeedbackOptions): Promise<FeedbackRetracted>;
+  /**
+   * Tell LittleDB what someone did in your app after a reply, such as "Undid a saved memory" or
+   * "Cancelled the order". LittleDB's reviewer sees it as a fact, apart from what users say, and it
+   * never counts as a complaint. It throws `TypeError` when you don't say what it is about. If
+   * LittleDB can't take it, `onError` hears about it and your app carries on.
+   */
+  logUserAction(action: string, options: UserActionOptions): Promise<void>;
   /**
    * A Fetch handler to mount on your own backend, so the browser can send feedback without the
    * API key: `authorize` names the user, the handler forwards with the key.
@@ -419,6 +428,7 @@ function createLittleDBClient(options: LittleDBOptions, offline: boolean, memory
     ingest: (batch) => exporter.enqueue(batch),
     feedback: (input) => feedbackApi.feedback(input),
     retractFeedback: (id, options) => feedbackApi.retractFeedback(id, options),
+    logUserAction: createUserActionLog({ ...feedbackApi, onError }),
     feedbackHandler: (handlerOptions) => createFeedbackHandler(handlerOptions, { ...feedbackApi, onError }),
     ...createOutcomeApi(transport, options.redact),
     outcomeSink: (sinkOptions = {}) => createOutcomeSink(sinkOptions, { ...feedbackApi, onError }),

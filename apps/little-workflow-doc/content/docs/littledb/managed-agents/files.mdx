@@ -1,0 +1,102 @@
+---
+title: Files in a chat
+description: Let people send images, PDFs and documents to a managed agent, show them again, and handle a file that is refused.
+---
+
+People can send files with a message to a [managed agent](/docs/littledb/managed-agents).
+The browser client uploads them for you.
+
+## Send a file
+
+```ts
+// Plain client, with files selected in a file picker.
+const chat = agent.chat({ id: chatId });
+await chat.send({ text: "What does this show?", files: Array.from(selectedFiles) });
+
+// AI SDK useChat, with a FileList from the same picker.
+const { sendMessage } = useChat({ id: chatId, transport: agent.transport() });
+await sendMessage({ text: "What does this show?", files: selectedFiles });
+```
+
+`agent` and `chatId` are the ones from [Connect a website](/docs/littledb/managed-agents/website#2-build-the-chat-in-the-browser).
+
+Use an empty string for a file-only message. The client uploads each file to the
+chat and sends the returned reference. For a separate uploader, call
+`agent.uploadFile(chatId, file)` to get the file part. A transport accepts those
+parts and the data URLs that AI SDK creates from a file picker. Pass the file
+itself when you have an external URL. If your page saves its own AI SDK message
+state, upload first and give `sendMessage` the resulting file parts so the page
+stores references too.
+
+## Which files work
+
+| Kind | Formats |
+| --- | --- |
+| Images | PNG, JPEG, WebP, GIF |
+| PDF | `.pdf` |
+| Text | CSV, Markdown, plain text (UTF-8) |
+| Word files | `.docx`, `.doc`, `.odt` |
+| Spreadsheets | `.xlsx`, `.xlsm`, `.xls`, `.ods` |
+| Slides | `.pptx`, `.ppt`, `.odp` |
+
+The model reads images and PDFs if it can, and text files as text. Word files,
+spreadsheets and slides need the chat document converter. With the converter off,
+LittleDB keeps the file and tells the model that it was left out.
+
+## Size limits
+
+Before its first upload to a chat, the client asks the service for that chat's
+limits. The service can report separate upload limits for images, PDFs, word
+processing files, spreadsheets, slide decks, and text files. When the service
+offers a larger upload with a SHA-256, the client
+hashes the bytes it sends and includes `x-littledb-sha256` if the upload needs
+the higher limit. If the service first offers the higher limit in a refusal,
+the client can retry once with the hash.
+
+Browsers with image decoding and canvas support shrink PNG, JPEG, and WebP
+images to the edge the service reports for the chat or your own
+`resizeImages: { maxSide: 1600 }`, whichever is smaller when both are set.
+With neither edge, an image within the byte limits is sent as chosen.
+If an image exceeds the reported file limit, the browser tries to fit it as a JPEG before
+hashing it. Re-encoding drops embedded photo metadata such as location.
+For `chat.send`, the client also fits images to the combined limit for all
+files in the message. GIF, PDF, and other document uploads keep their original bytes.
+
+Set `resizeImages: false` in the `littleAgent` options or in an individual
+`uploadFile` call to send the original bytes and disable both kinds of fitting.
+
+## Show a file again
+
+For a stored image part, use the same chat ID and client to read the attachment
+with the user's credentials. Revoke the object URL when the preview is removed.
+
+```ts
+const image = document.querySelector<HTMLImageElement>("#attachment-preview")!;
+const objectUrl = URL.createObjectURL(await agent.readFile(chatId, imagePart));
+image.src = objectUrl;
+// When the preview is removed:
+URL.revokeObjectURL(objectUrl);
+```
+
+## When an upload fails
+
+A failed upload stops the message before it is sent. Use `LittleAgentError.code`
+to identify the refusal. With `chat.send`, read the error on `chat.errorDetails`.
+For a size refusal the service can report three limits in bytes.
+
+- `maxBytes` is the limit for the file as sent, or the limit exceeded by a turn.
+- `maxBytesWithSha256` is the larger file limit available with a hash.
+- `maxMessageBytes` is the combined limit for all files in one message.
+
+Older services report a single limit in `maxBytes`. Limits can change when
+the chat's model changes.
+
+| Code | Meaning |
+| --- | --- |
+| `unsupported_attachment_type` | The service rejected the file format. |
+| `attachment_too_large` | A file or the combined files in a message exceed the service's size limit. |
+| `attachment_hash_mismatch` | The received bytes did not match the declared hash or length. Try again. |
+| `invalid_attachment` | The file reference is invalid for this chat. |
+| `attachments_unavailable` | Attachment support is unavailable for the turn. |
+| `model_cannot_read_images` | The agent's model cannot read image attachments. |
+| `model_cannot_read_pdfs` | The agent's model cannot read PDFs. |

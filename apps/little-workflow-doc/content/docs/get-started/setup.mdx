@@ -1,20 +1,60 @@
 ---
 title: Create a project
-description: Create a Node or Next.js project with a Little Harness agent, or add one to an existing Next.js app, with @little-stack/create.
+description: Create a Node or Next.js project with an agent that already runs, or add an agent to an app you have.
 ---
 
-From alpha.7, `@little-stack/create` creates a project with a Little Harness agent.
-Use `--workflow` to include a durable example. For older SDKs, use the
-[alpha.6 project setup guide](/docs/get-started/setup-alpha-6).
+`npm create @little-stack@alpha` makes a project with one Little Harness agent. The agent
+runs at once with a demo model, so you need no API key to try it.
 
-## Requirements
+You need Node.js 22 or newer.
 
-- Node.js 22 or newer.
-- AI SDK 7. `ai` is a peer dependency (`^7.0.0`) of both `@little-stack/harness` and
-  `@little-stack/workflow`, and you add an AI SDK 7 provider package for your models.
-- With pnpm 10, allow the `better-sqlite3` native build that Little Workflow's
-  Local World event store uses. pnpm skips dependency build scripts unless you
-  allow them:
+## New project
+
+For an agent that you use from the terminal or your own server:
+
+```bash
+npm create @little-stack@alpha my-app -- --template node --yes --install --verify
+```
+
+For a Next.js app with a chat page:
+
+```bash
+npm create @little-stack@alpha my-app -- --template next --yes --install --verify
+```
+
+Then talk to the agent:
+
+```bash
+cd my-app
+npm run little:agent
+```
+
+`LITTLE.md` in the new project says where the agent is, how to use a real model, and which
+commands you have.
+
+### Options
+
+| Option | What it does |
+| --- | --- |
+| `--template <name>` | `node`, `next`, `existing-next`, `existing-node`, or a [starter template](/docs/get-started/templates) |
+| `--workflow` | Adds a small Little Workflow example that the agent can call |
+| `--littledb` | Leaves the choice of model to your LittleDB project once the agent is deployed |
+| `--provider`, `--model` | Choose the real model. The default provider is `openai`. |
+| `--plan` | Shows the files and packages first and writes nothing |
+| `--yes` | Goes ahead without asking |
+| `--install`, `--no-install` | Installs the packages, or only writes the files |
+| `--verify` | Runs the agent once with the demo model to check the project |
+| `--allow-native-build` | Lets `better-sqlite3` build. Little Workflow needs it. |
+
+With pnpm, write the options without the extra `--`:
+
+```bash
+pnpm create @little-stack@alpha my-app --template node --yes --install --verify
+```
+
+Run `npm create @little-stack@alpha -- --help` for every option.
+
+If you add Little Workflow by hand with pnpm 10, allow that same build in `package.json`:
 
 ```json
 {
@@ -22,168 +62,101 @@ Use `--workflow` to include a durable example. For older SDKs, use the
 }
 ```
 
-## New project
+## Start from a template
+
+[Starter templates](/docs/get-started/templates) are whole projects, such as a support desk or
+a team assistant. List the ones in your version:
 
 ```bash
-npm create @little-stack@alpha my-app -- --template next --workflow --yes --install --allow-native-build --verify
-pnpm create @little-stack@alpha my-app --template node --yes --install --verify
-```
-
-Use `--template node` for a standalone agent or `--template next` for a Next.js
-app with a chat page. Run `npm create @little-stack@alpha -- --help` for all options.
-A new project defaults to the invoking package manager. For an existing app the
-project's lockfile or `packageManager` field takes precedence.
-
-## Use-case templates
-
-See them in [Starter templates](/docs/get-started/templates), or list the ones
-bundled in your version of Create. Use `--json` for their manifests, including
-preview status.
-
-```sh
 npm create @little-stack@alpha -- --list-templates
-npm create @little-stack@alpha -- --list-templates --json
-npm create @little-stack@alpha my-project -- --template NAME --plan
 ```
 
-Replace `NAME` with a name from the list and supply an empty target directory. Use
-`--yes --no-install` to generate files only, or `--yes --install --verify` to
-install and run the template's keyless check. A template that declares
-`better-sqlite3` needs `--allow-native-build` for installation. Follow the
-generated README for the first local run.
+Then create one in an empty folder. Use a name from the list in place of `support-desk`:
+
+```bash
+npm create @little-stack@alpha my-project -- --template support-desk --yes --install --verify
+```
+
+Some templates also need `--allow-native-build`. Follow the `README.md` in the new project for
+the first run.
 
 ## Start from a LittleDB agent
 
-Use `--agent` with `@little-stack/create` alpha.8 or later to bring a standard
-agent from the LittleDB web app into a local project with its current code,
-instructions, and stored and inline knowledge.
+If you made an agent in the LittleDB web app, you can get it as a project on your computer,
+with its instructions and knowledge files:
 
 ```bash
-npm create @little-stack@alpha my-app -- --agent support --littledb-url https://your-littledb.example --project my-project --install
+npm create @little-stack@alpha my-app -- --agent support --littledb-url https://app.littledb.dev --project my-project --install
 cd my-app
 npm run little:agent
-npm run little:smoke
 ```
 
-Create reuses your matching LittleDB CLI sign-in. In an interactive terminal it
-prints a link and code if you need to approve a new sign-in. For unattended
-setup, sign in first and pass `--yes`. Use `--plan` to preview the pulled files.
+Replace `support` with the agent's name and `my-project` with your project's slug. If you are not
+signed in, the command prints a link and a code to approve.
 
-All four templates support `--agent`. The project keeps its own package
-manifest and ignore rules. Local chat and smoke use the pulled instructions
-with a keyless model. LittleDB selects the deployed model. Run
-`npm run little:deploy` to deploy the agent to the project selected by your
-current LittleDB CLI sign-in.
+On your computer the agent uses the demo model. LittleDB chooses the model once the agent is
+deployed, with `npm run little:deploy`.
 
-Create imports only the standard deployment made in the web app. For a later
-refresh, follow the `littledb pull … --force` command in `LITTLE.md` after
-reviewing local edits. For a standard deployment, that refresh also restores
-`package.json` and `.gitignore` in the agent folder. You can delete those two
-files and use the project-level files.
+This works for an agent whose code was made in the web app. After you deploy your own code, use the
+`littledb pull` command in `LITTLE.md` to refresh the folder. Look at your local edits first,
+because `--force` replaces them.
 
-## Existing Next.js app
+<a id="existing-projects-and-littledb" />
+<a id="existing-projects-and-littledb-next-alpha" />
 
-Preview first, then apply:
+## Add an agent to an app you have
+
+Run these in your project's folder. First look at what would change:
 
 ```bash
-# Preview additive changes in an existing TypeScript App Router project
-npm create @little-stack@alpha -- --here --template existing-next --workflow --plan
-
-# Apply, explicitly allow the SQLite native build, and run keyless verification
-npm create @little-stack@alpha -- --here --template existing-next --workflow --yes --install --allow-native-build --verify
+npm create @little-stack@alpha -- --here --template existing-next --plan
 ```
 
-Leave out `--workflow` to add only the Harness agent. `--plan` previews the
-changes without writing. `--install` installs dependencies,
-`--allow-native-build` explicitly allows the SQLite native build, and `--verify`
-runs a keyless verification.
+Then apply it:
 
-`--here` always means the
-current directory and no longer selects the existing-app mode, so pass
-`--template existing-next` as above to add Little to an existing Next.js app. A new-project
-template (`node`, the default, or `next`) needs an empty target. The default
-provider is `openai`. Use `--provider` and `--model` to make a different choice.
+```bash
+npm create @little-stack@alpha -- --here --template existing-next --yes --install --verify
+```
 
-## What setup does
+Use `existing-next` for a Next.js 15 or 16 app with an App Router, written in TypeScript. Its
+`tsconfig.json` must set `moduleResolution` to `bundler`. Use `existing-node` for any other
+project.
 
-Setup detects `app/` or `src/app/`, places agent definitions beside the app,
-preserves routes, scripts, configuration and environment files, and rejects
-conflicts before writing. Rerunning a starter with the same choices is a no-op. It disables
-dependency lifecycle scripts and journals its writes so an interrupted run can be
-recovered.
+The command only adds files. It keeps your routes, scripts, configuration and environment files,
+and it stops before writing when a file is in the way. Running it again with the same options
+changes nothing.
+
+`--here` means the current folder. Without an `existing-…` template, that folder must be empty.
+
+To deploy the agent, follow the [LittleDB quickstart](/docs/littledb/quickstart). You need an
+account for that.
 
 ## Before you go to production
 
-- **The default demo is keyless.** It makes no model calls; real model calls are
-  opt-in.
-- **Add real authentication.** Live production chat requires application
-  authentication; replace the generated sample authentication assumptions. The
-  generated `LITTLE.md` describes the authentication and local persistence
-  assumptions.
-- **Replace local storage.** The generated filesystem and SQLite persistence is
-  for local development.
-- **LittleDB chooses the deployed model.** Use `--littledb` for a starter or `--agent` to import an agent. Deploy separately after checking your CLI sign-in.
-- **Workspaces beyond your machine stay outside setup.**
+- **Use a real model.** The demo model gives fixed answers.
+- **Add your own sign-in.** The generated chat route has a sample check that you must replace.
+  `LITTLE.md` says where it is.
+- **Move the storage.** The project saves its data in local files and SQLite, which are meant for your
+  own computer.
 
 ## Recover an interrupted setup
 
-Stop the installer first, then run rollback for the same project:
+If a setup was cut off, stop the installer and undo it:
 
 ```bash
-# Recover CLI-owned files after an interrupted transaction
 npm create @little-stack@alpha -- --here --rollback
 ```
 
-Rollback restores unchanged CLI-written content and preserves concurrent edits.
-
-`--rollback` needs a
-project directory or `--here`, the interrupted-setup error prints the exact
-recovery command, and recovery reports one of four outcomes. The library API
-is `recoverSetup()`, which can throw for an invalid journal or a still-running
-installer. See [Setup Recovery](/docs/get-started/setup-recovery).
+This removes what the command wrote and keeps anything you changed since. See
+[Setup recovery](/docs/get-started/setup-recovery) for each result it can report.
 
 ## Next steps
 
-- [Harness: Embedding in Your App](/docs/harness/v0.1.0-alpha/quickstart) to
-  configure the agent setup created.
-- [Workflow Quickstart](/docs/workflow/v0.1.0-alpha/getting-started/quickstart)
-  to define and run your own workflow.
-- [How they fit](/docs/how-they-fit) for what each product owns.
+- [Call the agent from your app](/docs/harness/v0.1.0-alpha/quickstart).
+- [Write your own workflow](/docs/workflow/v0.1.0-alpha/getting-started/quickstart).
+- [How the parts fit together](/docs/how-they-fit).
 
-<a id="existing-projects-and-littledb-next-alpha" />
-
-## Existing projects and LittleDB
-
-Follow the [LittleDB Quickstart](/docs/littledb/quickstart) to sign in, deploy, and find your first trace.
-
-For an existing project that is not a Next.js App Router app, use the additive
-`existing-node` template. It preserves your scripts and configuration and offers
-the same plan, conflict checks, journal and rollback as `existing-next`.
-
-```bash
-npm create @little-stack@alpha -- --here --template existing-node --plan
-npm create @little-stack@alpha -- --here --template existing-node --yes --install --verify
-```
-
-Every setup template includes `skills/answer-clearly/SKILL.md` beside the agent's
-`instructions.md` and `tools/`. The instructions mention this local starter skill.
-
-Add `--littledb` to any template to leave model selection to your LittleDB project
-when deployed. Local smoke and `little:agent` remain keyless. Without this flag,
-the existing demo/live-provider mode is unchanged. Generated `LITTLE.md` records
-the mode and explains switching; changing a previous setup's options does not
-silently overwrite its generated files.
-
-```bash
-# New project
-npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify
-# Existing Next.js App Router app
-npm create @little-stack@alpha -- --here --template existing-next --littledb --yes --install --verify
-# Another existing project
-npm create @little-stack@alpha -- --here --template existing-node --littledb --yes --install --verify
-```
-
-Deploying an agent to LittleDB requires an account; see [release status](/docs/releases).
+If you use SDK alpha.6 or older, see [its setup guide](/docs/get-started/setup-alpha-6).
 
 ## Move a Little project to LittleDB's model
 

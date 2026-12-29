@@ -1,17 +1,15 @@
 ---
-title: Getting Started
-description: Scaffold a Little Harness agent workspace and chat with it from the CLI in minutes.
+title: Getting started
+description: Create an agent in its own folder and chat with it in your terminal. It needs no key at first.
 ---
 
 import { Files, File, Folder } from 'fumadocs-ui/components/files';
 
-The fastest way to start is a **dedicated agent workspace** — a folder that holds one or more agents,
-each scaffolded and runnable from the CLI. You write an agent's behavior in `agent.ts`, drop tools and
-skills beside it as files, and `little-harness test` loads the folder and lets you chat with it.
+You will create a folder with one agent and chat with it in your terminal. The agent's
+behavior is in `agent.ts`, and its tools and skills are files beside it.
 
-You don't have to wire it into an existing app to try it — a standalone workspace is the simplest place
-to build, iterate, and test. (You can still embed Little Harness in your own app later; see the
-[Embedding in Your App](/docs/harness/v0.1.0-alpha/quickstart).)
+To call an agent from an app you already have, see
+[Embedding in your app](/docs/harness/v0.1.0-alpha/quickstart).
 
 ## 1. Create a workspace
 
@@ -22,9 +20,8 @@ npm create @little-stack@alpha my-agents -- --template node --yes --install --ve
 cd my-agents
 ```
 
-The starter includes a `support` agent, a keyless demo model and a smoke test.
-Use `--provider` and `--model` to select your live model. See
-[Create a project](/docs/get-started/setup) for Next.js and existing-app templates.
+You get a `support` agent, a demo model that needs no key, and a small test. For
+Next.js or an app you already have, see [Create a project](/docs/get-started/setup).
 
 <Files>
   <File name="little-harness.json" />
@@ -42,22 +39,13 @@ Use `--provider` and `--model` to select your live model. See
   </Folder>
 </Files>
 
-## 2. Review the model configuration
-
-`agents/support/agent.ts` loads the included demo model by default.
-For live calls, set the variables listed in `.env.little.example` in your
-environment, then set `LITTLE_DEMO=0`. The selected model is configured in
-`agents/support/live-model.ts`.
-
-## 3. Chat with it
+## 2. Chat with it
 
 ```bash
 npm run little:agent
 ```
 
-This loads the agent and opens an interactive REPL — type a message and the agent streams its reply.
-Reasoning and tool calls are printed as labeled blocks, including tool input and output when
-available. Type `:reset` to clear the conversation or `:exit` to quit.
+Type a message, and the agent answers:
 
 ```txt
 Chatting with 'support'. Type :exit to quit, :reset to clear the conversation.
@@ -67,9 +55,19 @@ you> what can you do?
 I help with support questions — I keep answers short and to the point.
 ```
 
+You also see its reasoning and tool calls, when there are any. `:reset` clears the chat
+and `:exit` ends it.
+
+## 3. Use a real model
+
+The demo model gives fixed answers. To use a real one, set the variables from
+`.env.little.example` in your environment and set `LITTLE_DEMO=0`. The model is chosen in
+`agents/support/live-model.ts`. `--provider` and `--model` choose it when you create the
+project.
+
 ## 4. Add tools and skills
 
-Anything you drop into the agent's folder is auto-discovered:
+Little Harness finds what you put into the agent's folder:
 
 - **Tools** — a file in `tools/` that default-exports an AI SDK `tool()`. The tool name is the
   filename (`tools/lookup_order.ts` → `lookup_order`).
@@ -106,8 +104,8 @@ npx little-harness test triage
 `little-harness new <name>` adds another agent to an existing workspace. Each agent is its own folder
 under `agents/`; run any of them by name.
 
-## Where to next
+## Next
 
-- [Agent Folders](/docs/harness/v0.1.0-alpha/build-agents/agent-folders) — the folder layout and discovery rules in depth.
-- [Embedding in Your App](/docs/harness/v0.1.0-alpha/quickstart) — tools, skills, streaming, persistence, and embedding `createHarness` in your own app.
-- [Core Mental Model](/docs/harness/v0.1.0-alpha/foundations) — sessions, files, tools, persistence, and traces.
+- [Agent folders](/docs/harness/v0.1.0-alpha/build-agents/agent-folders): every file the folder can hold.
+- [Embedding in your app](/docs/harness/v0.1.0-alpha/quickstart): call the agent from your own code.
+- [Core ideas](/docs/harness/v0.1.0-alpha/foundations): sessions, files, tools and traces.

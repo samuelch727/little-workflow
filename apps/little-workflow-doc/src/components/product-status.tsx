@@ -11,22 +11,22 @@ type ProductStatusEntry = {
 const PRODUCT_STATUS: Record<string, ProductStatusEntry> = {
   harness: {
     product: 'Little Harness',
-    status: 'On npm as @little-stack/harness@alpha.',
+    status: 'In alpha, on npm as @little-stack/harness@alpha.',
     available: true,
   },
   workflow: {
     product: 'Little Workflow',
-    status: 'On npm as @little-stack/workflow@alpha.',
+    status: 'In alpha, on npm as @little-stack/workflow@alpha.',
     available: true,
   },
   compute: {
     product: 'Little Compute',
-    status: 'Not published. The control plane is frozen, so there is no public install yet.',
+    status: 'Not published. The control plane is frozen, so there is no public install yet. UNRELEASED marks what is in the source only.',
     available: false,
   },
   littledb: {
     product: 'LittleDB',
-    status: 'The client is on npm as @little-stack/littledb@alpha and needs a LittleDB account. The server is not open source.',
+    status: 'In alpha. You need a LittleDB account.',
     available: false,
   },
 };
@@ -38,7 +38,7 @@ export function ProductStatus({ product }: { product: string | undefined }) {
   return (
     <aside aria-label={`${entry.product} release status`} data-product={product} className={`docs-product-status ${entry.available ? '' : 'docs-product-status-private'}`}>
       <StackIcon name={product as StackIconName} size={28} />
-      <p><strong>{entry.product}.</strong> {entry.status} Sections marked UNRELEASED are in the source only. <Link href="/docs/releases">Release notes</Link></p>
+      <p><strong>{entry.product}.</strong> {entry.status} <Link href="/docs/releases">Release notes</Link></p>
     </aside>
   );
 }

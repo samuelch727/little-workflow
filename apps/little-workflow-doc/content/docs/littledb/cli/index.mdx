@@ -1,0 +1,122 @@
+---
+title: The littledb command
+description: Sign in, and find the command you need.
+---
+
+`littledb` is LittleDB in your terminal. You can do almost anything with it that you can do
+in the web app, by hand or in CI. It is part of the `@little-stack/littledb` package.
+
+## Sign in
+
+Use Node.js 22 or newer. Replace `my-project` with the slug of your project.
+
+```bash
+npx @little-stack/littledb@alpha login --project my-project
+npx @little-stack/littledb@alpha whoami
+```
+
+`login` prints a link and a code. Open the link and ask an owner or admin of your
+organization to approve it:
+
+```text
+Open https://app.littledb.dev/cli/ABCD-EFGH
+Code: ABCD-EFGH
+Signed in to my-project / my-project.
+```
+
+`whoami` shows which organization and project your commands use. It reads the saved sign-in.
+With a key in `--key` or `LITTLEDB_MANAGEMENT_KEY`, it asks LittleDB. `logout` removes the
+sign-in from this computer. To end the key's access as well, revoke it in LittleDB.
+
+In text and tables, these pages write `littledb` for short. In your terminal, type
+`npx @little-stack/littledb@alpha` in its place, as the examples do. On npm, the name
+`littledb` alone belongs to a different package.
+
+## Commands you use most
+
+| Command | What it does |
+| --- | --- |
+| `littledb deploy agents/support --branch dev` | Puts one agent folder on the `dev` branch |
+| `littledb chat support --branch dev` | Talks to that agent |
+| `littledb promote support dev` | Puts what is on `dev` live |
+| `littledb rollback support` | Goes back to the version before |
+| `littledb status support` | Shows what is live, its address, and any live trial |
+| `littledb secrets set support SUPPORT_TOKEN` | Asks for a secret and saves it for the agent's tools |
+| `littledb keys create my-app` | Makes the key that your own app uses |
+| `littledb doctor` | Checks that a project is connected |
+
+Add `--help` to a command to see its options, or run `littledb help` for the full list.
+
+## Find a command
+
+| You want to | Page |
+| --- | --- |
+| Put an agent or a workflow on LittleDB, and talk to it | [Deploy and run](/docs/littledb/cli/deploy) |
+| See what is live and read past runs | [Look at agents and runs](/docs/littledb/cli/inspect) |
+| Add evals, decide on a proposal, or change the live version | [Test and improve](/docs/littledb/cli/improve) |
+| Choose models, or set credits and limits | [Models, context and spending](/docs/littledb/cli/models) |
+| Ask a person to approve a change | [Approvals in the browser](/docs/littledb/cli/approvals) |
+| Read or change what an agent remembers | [Memory](/docs/littledb/cli/memory) |
+| Manage projects, keys and your inbox, or call the API | [Projects, keys and inbox](/docs/littledb/cli/account) |
+| Move an agent that you already have | [Migration commands](/docs/littledb/cli/migrate) |
+
+## Use it in CI
+
+A browser sign-in needs a person. In CI, use a key instead:
+
+```bash
+export LITTLEDB_URL=https://app.littledb.dev
+export LITTLEDB_MANAGEMENT_KEY=...   # from your CI's secret store
+npx @little-stack/littledb@alpha deploy agents --all --branch dev --project my-project
+```
+
+`login --key <management-key>` checks a key and saves it. It also needs `--url` or
+`LITTLEDB_URL` when no sign-in is saved, so a key is never sent to a LittleDB you didn't
+name.
+
+The command looks for each value in this order:
+
+| Value | Where it looks |
+| --- | --- |
+| LittleDB address | `--url`, `LITTLEDB_URL`, your saved sign-in, then hosted LittleDB for a browser `login` |
+| Key | `--key`, `LITTLEDB_MANAGEMENT_KEY`, your saved sign-in |
+| Project | `--project`, `LITTLEDB_PROJECT`, your saved sign-in |
+| Address of managed agents | `LITTLEDB_AGENTS_URL`, or the one your LittleDB gives |
+
+Use an address without a path. The sign-in is saved in `~/.config/littledb/config.json`
+and works only for the LittleDB it came from. A browser sign-in has the `read` and
+`deploy` permissions.
+
+## Behind a company proxy
+
+The command reads `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` by itself, in capitals or small
+letters. It needs Node.js 22.21 or newer, or 24.5 or newer. If you set `NODE_USE_ENV_PROXY`
+yourself, it keeps your value. Add `--verbose` to a command to see why a connection failed. If your company inspects HTTPS, also set
+`NODE_EXTRA_CA_CERTS` to your company's CA file. Your app needs its own settings: see
+[Behind a company proxy](/docs/littledb/private-network#behind-a-company-proxy).
+
+## Exits and common failures
+
+Successful commands exit with status `0`. A command that throws prints an error to standard error and exits with `1`. Canceling a hidden secret prompt with Ctrl+C exits with `130`.
+
+| What you see | What to do |
+| --- | --- |
+| Sign-in denied or expired | Start sign-in again. If it was interrupted, rerun the same command to resume. |
+| HTTP 401 or sign-in points to another origin | Check your LittleDB URL and sign in again there. |
+| HTTP 403 with a scope error | Check the account and project, and ask an owner or admin to approve the needed scope. |
+| No agent destination or the requested branch is missing | Check that managed agents are available for your LittleDB. Use `status` to confirm the agent and branch. |
+| Workspace deployment incomplete | Check the result for every agent. Retry the workspace command. It reuses unchanged versions, and successful uploads stay deployed. |
+| User deletion incomplete | Read the retained-data details in the result and retry the same deletion. |
+| Chat reports an error | Check the connection, user mode and model. An interactive chat prints errors in the session. Piped chat exits on a failed turn. |
+
+## Limits
+
+- Build and deploy previews load your agent code locally. Use a folder you trust.
+- Schedules run on production. The CLI rejects a branch flag for schedules.
+- The `email` command manages settings. Inbound email is currently unavailable on hosted LittleDB.
+
+## Next
+
+- [Quickstart](/docs/littledb/quickstart) to deploy a starter and find its first trace.
+- [Inside a private network](/docs/littledb/private-network) for outbound access, proxies and certificates.
+- [HTTP API](/docs/littledb/api) for requests from your own app or agent.

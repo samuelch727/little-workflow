@@ -224,7 +224,7 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     return result.status === "armed" ? `I'll check the stock every hour and write to you here when a bike drops below ${below}.` : refused(result);
   }],
   // What the two buttons under a shared memory say for the person.
-  [/^(keep this only for me|forget this again): (.+?)[.!]*$/iu, ({ match: [, what, fact], step }) => {
+  [/^(keep this only for me|undo this memory): (.+?)[.!]*$/iu, ({ match: [, what, fact], step }) => {
     const keep = /^keep/iu.test(what!);
     if (step > 0) return keep ? "Only I know that now, for you alone." : "I forgot it again. Nobody here has it now.";
     return { tool: "bash", input: { command: `rm -f ${noteFile("team", fact!)}${keep ? `\n${writeNote("personal", fact!)}` : ""}` } };

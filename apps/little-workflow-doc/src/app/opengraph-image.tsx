@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { ImageResponse } from 'next/og';
 import { getStackIconDataUri } from '@/lib/stack-icon-artwork';
 
@@ -5,9 +7,11 @@ export const alt = 'Little Stack — Documentation for agents, durable workflows
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 
-export default function Image() {
+export default async function Image() {
+  // The image renderer can't use the site's web font, so it gets the font file (SIL OFL, see assets/fonts/OFL.txt).
+  const lexend = await readFile(join(process.cwd(), 'assets/fonts/Lexend-Regular.ttf'));
   return new ImageResponse(
-    <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', width: '100%', height: '100%', padding: '64px 72px', background: '#fcfcf9', color: '#242923', fontFamily: 'sans-serif' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', width: '100%', height: '100%', padding: '64px 72px', background: '#fcfcf9', color: '#242923', fontFamily: 'Lexend' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 20, fontSize: 32 }}>
         {/* The same static SVG geometry as the site mark, without idle eyes. */}
         <img src={getStackIconDataUri('brand')} alt="" width={52} height={52} />
@@ -23,6 +27,6 @@ export default function Image() {
         <span style={{ color: '#386844' }}>little-stack.dev</span>
       </div>
     </div>,
-    size,
+    { ...size, fonts: [{ name: 'Lexend', data: lexend, style: 'normal', weight: 400 }] },
   );
 }

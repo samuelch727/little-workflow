@@ -3,24 +3,33 @@ title: Sessions
 description: How Little Harness creates, resumes, and isolates agent sessions.
 ---
 
-A session is the durable boundary for one agent conversation or job. In the alpha API, `streamHarness()` and `generateHarness()` can create an ephemeral session or continue a stable app-provided session key.
+A session is one chat or one job of an agent. It has its own folder, so files from one
+chat never show up in another.
+
+## Who makes the session ID
+
+**Your app does.** Pass the same ID to continue a session, and a new one to start one:
 
 ```ts
 const result = streamHarness({
   harness,
   messages,
+  session: `${session.user.id}:${chatId}`,
 });
 ```
 
-The app can ignore sessions for one-shot work, or pass a stable id to continue the same workspace. The same rule applies to non-streaming calls.
+| You run | Use as the session ID |
+| --- | --- |
+| A chat | The chat's ID. `useChat` sends it as `id`. Put the person's ID in front, as above. |
+| A job | The job's ID |
+| One question, once | Nothing. Little Harness makes a session for that call only. |
 
-```ts
-const result = streamHarness({
-  harness,
-  messages,
-  session: chatId,
-});
-```
+A session ID is a key, not a permission: whoever sends it continues that session. The
+browser can send any chat ID, so build the session ID on your server from your own
+sign-in. [Messages, chats and IDs](/docs/littledb/messages-and-ids) explains the other
+IDs.
+
+`generateHarness()` takes the same `session`, for work without a chat:
 
 ```ts
 const result = await generateHarness({
@@ -31,30 +40,28 @@ const result = await generateHarness({
 });
 ```
 
-## What A Session Owns
+## What a session keeps
 
-A session owns:
+A session keeps:
 
-- the model context policy (the transcript is caller-owned: the client resends
-  `messages[]` each turn, and the session does not store it)
-- a private `/session/` workspace
-- host-staged files for future turns
-- artifact references created during the session
-- Persistent Dir checkouts and uncommitted changes
-- trace events
+- its private `/session/` folder
+- files that your app put there for a later turn
+- links to the artifacts made in it
+- its copy of each Persistent Dir, with changes that aren't saved yet
+- its trace
 
-## Concurrency Rule
+**It doesn't keep the messages.** Your app sends all of them with each turn, as
+`useChat` does by itself.
 
-One session never runs more than one turn at the same time.
+## Two requests at once
 
-If two requests target the same session, the host serializes them. Local Host
-queues same-session calls by default and can reject them when configured to do
-so. Different sessions can run concurrently.
+One session runs one turn at a time. A second request for the same session waits. You
+can set Local Host to refuse it instead. Different sessions run at the same time.
 
-## Out-Of-Band File Staging
+## Add a file without a message
 
-The app can add files to a session without pretending those files are a chat
-message.
+Your app can put a file into a session outside the chat, for example an import that
+finished in the background:
 
 ```ts
 const session = await harness.sessions.getOrCreate({
@@ -68,28 +75,19 @@ await session.files.write("/session/app-context/customer-history.csv", stream, {
 });
 ```
 
-The next `streamHarness({ session, messages })` call can reference the staged
-file in a short notice, or the developer can mention it through an Input Type or
-message. This is useful for background uploads, app-side imports, and files that
-arrive between chat turns.
+Tell the agent about it in the next message.
 
-## Isolation Rule
+## What sessions share
 
-Two sessions do not see each other's files by accident. Shared state only appears through an explicit Persistent Dir or through an app tool that deliberately reads shared data.
-
-This keeps the developer from debugging strange cases where one user's agent changed another user's working files.
-
-A session ID is a key, not a permission: whoever sends it continues that
-session. When the ID comes from a browser, check on your server that the
-signed-in person may use it, or build it from their user ID:
-
-```ts
-session: `${session.user.id}:${chatId}`,
-```
+Nothing, unless you say so. Two sessions share data only through a
+[Persistent Dir](/docs/harness/v0.1.0-alpha/foundations/persistent-dirs) or through a
+tool of yours that reads shared data.
 
 ## Extra Body Context
 
-`extraBody` is app-defined. Little Harness treats it as host metadata passed to tools, Persistent Dir callbacks, events, and traces, not as a built-in identity system.
+`extraBody` is an object of your own that goes with a turn. Use it to tell your tools
+who is asking. Little Harness passes it to tools, Persistent Dirs, events and traces, and
+gives its fields no meaning.
 
 Your server fills it for each turn, from its own sign-in:
 
@@ -128,30 +126,28 @@ export const listMyTickets = tool({
 });
 ```
 
-The developer decides which fields matter for storage, tools, policy, and audit.
 Whatever decides whose data a turn may use must come from your server. A user ID
 taken from the request body would let a browser act as anyone.
 [Chat on your own backend](/docs/littledb/own-backend) has the whole route.
 
 ## Experimental Context Policy
 
-Set `contextPolicy: {}` to enable compression at 90% of the model window, or
-override the trigger with `compressAt` as a token count or percentage. Use
-`keepRecentTokens` to control how much recent text stays verbatim. Summaries use
-the session model by default. Set `summaries: false` for trimming and dropping
-without a summary call, or set `maxSummaryCostUsdPerChat` to limit summary spend.
+A long chat can outgrow the model's context window. Set `contextPolicy: {}` on the
+harness to shorten what the model sees. The option is experimental. Your app's own
+messages don't change.
 
-The harness keeps the current request and newest tool round together. It can
-clip oversized text in the model view, and retry one rejected context before
-the failing step emits output. The client retains its canonical messages.
-Hosts can persist checkpoints and provider limits learned within the chat.
+| Option | Meaning |
+| --- | --- |
+| `compressAt` | When to start: a number of tokens or a percentage. Default: 90% of the model's window. |
+| `keepRecentTokens` | How much recent text stays word for word |
+| `summaries` | `false` drops old text without paying for a summary. By default the session's model writes one. |
+| `maxSummaryCostUsdPerChat` | The most that summaries of one chat may cost |
 
-The normal `maxOutputTokens` option on the Harness, turn hook or call is also the context output
-reserve. Managed hosts use the model maximum only when it is absent. See the package's
-`docs/context-policy.md` for projection, replay and paired managed-integration limitations.
+- The current request and the newest tool results stay together.
+- If the model refuses a prompt that is too long, Little Harness shortens it and tries
+  once more, before any of that step's output is shown.
+- `maxOutputTokens` also decides how much room is kept for the answer.
+- With plain Local Host, old text is dropped and not summarized.
 
-Soft triggers calibrate from the session's last measured model input and the byte estimate of
-that same request. Missing or incompatible samples use conservative bytes; the hard-window
-bound remains conservative. Short image/file inputs pass unchanged, and media remains retained
-when older text is projected. Built-in local-host paid summaries with a durable local store
-are a later item; the plain SDK default supplies trim only.
+The package's `docs/context-policy.md` has the details for people who write their own
+host.

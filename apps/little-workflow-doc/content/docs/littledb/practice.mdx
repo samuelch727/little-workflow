@@ -1,0 +1,80 @@
+---
+title: Practice traffic
+description: Play made-up chats against your agent and send a thumb for each, so you can watch LittleDB find a problem before you have real users.
+---
+
+LittleDB learns from chats and thumbs. Before you have real users, a **practice run**
+makes both: it plays chats you wrote, checks each reply, and sends a thumbs up or down.
+
+The [starter templates](/docs/get-started/templates) have a practice run ready:
+`npm run practice`. To add one to your own project, write the chats and a small
+script.
+
+## 1. Write the chats
+
+Put one chat on each line of `practice/scenarios.jsonl`, outside the agent's folder so
+it isn't deployed with the agent:
+
+```json title="practice/scenarios.jsonl"
+{"id":"refund-timing","user":"practice-ana","turns":["When will my refund arrive?"],"expect":[{"path":"reply","contains":"business days"}],"comment":"I still don't know when the refund will arrive.","outcome":"resolved"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The scenario's name |
+| `user` | A made-up person |
+| `turns` | What that person writes, one message after another |
+| `expect` | What a good answer has. Checks are `equals`, `contains`, `notContains` and `matches` (a regular expression), at `reply`, `output.<field>` or `facts.<field>`. |
+| `comment` | Sent with a thumbs down |
+| `outcome` | Reported for the chat as a [session outcome](/docs/littledb/session-outcomes) |
+| `silent` | `true` sends no thumb |
+| `params` | Session parameters for a managed agent |
+
+## 2. Play them
+
+```ts title="practice/run.ts"
+import { littleDBFromEnv } from "@little-stack/littledb";
+import { harnessSender, readScenarios, runPractice } from "@little-stack/littledb/practice";
+import { harness } from "../agents/support/agent.ts"; // Your agent.
+
+const db = littleDBFromEnv();
+
+await runPractice({
+  db,
+  scenarios: await readScenarios(new URL("./scenarios.jsonl", import.meta.url)),
+  send: harnessSender({ harness, tracer: db.harnessTracer({ harness: "support" }) }),
+  runId: "practice-1", // Use a new one for each new run.
+});
+await db.shutdown();
+```
+
+`send` decides what plays the chats:
+
+| You practice with | `send` |
+| --- | --- |
+| A Little Harness agent in this process | `harnessSender({ harness, tracer })` |
+| A managed agent | `managedAgentSender({ url, authorizedTestUrl, userSecret })` |
+| A workflow, or anything else | Your own `send(scenario, { sessionId })`. Return the same `sessionId`, the `output` and, if you have it, the last `traceId`. |
+
+Use a mock model to practice for free. Without `LITTLEDB_URL` the run plays and checks
+the same chats and sends nothing.
+
+### With a managed agent
+
+Use a separate test project, never your real one. Give its connection URL as both `url`
+and `authorizedTestUrl`, use a client for that project, and run it only from your
+backend. Use made-up people, data and tools. In LittleDB, practice chats have users that
+begin with `u:practice-`.
+
+## If a run stops halfway
+
+Run it again with the same `runId`, scenarios and destination. It skips the chats that
+are done. A chat that was interrupted can play some messages again, and LittleDB keeps
+its first thumb and outcome.
+
+- Add `.littledb-practice/` to `.gitignore`. It holds the progress of each run.
+- Use another `stateDir` for another destination.
+- On HTTP 429 with a retry time, the run waits that long. Otherwise it stops and names
+  the chat.
+- A failed check is a normal result, not an error. Exit with an error only when
+  `runPractice` throws.

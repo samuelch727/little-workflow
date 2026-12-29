@@ -1,28 +1,66 @@
-# @little-stack/littledb
+# LittleDB client
 
-The LittleDB client for Little Harness and Little Workflow apps: one URL and one API key.
+LittleDB records what your agent does, scores its replies, and helps you test a better version
+before people get it. This package connects your app to it. It has two parts:
 
-> `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
+- **The client**, `createLittleDB()`, that your server calls.
+- **The `littledb` command**, for your terminal and your CI.
 
-LittleDB is the product of the Little stack: tracing and self-improvement for agents. Little
-Harness and Little Workflow are the SDK that feeds it, and this client is the connection: it
-sends each Harness turn and Workflow run as a trace, forwards what users said, resolves which
-version to run, and runs LittleDB's experiments inside your app, where the tools and model keys
-are. Managed workspaces, part of LittleDB's hosted service, report each turn's tier and
-infrastructure cost through the same traces (the `compute` field). See the [LittleDB guide](https://little-stack.dev/docs/littledb) for service details.
+> You need a LittleDB account. The LittleDB server is not open source, and this package does not
+> install it. See the [release status](https://little-stack.dev/docs/releases).
+
+## Install
+
+You need Node.js 22 or newer.
+
+```sh
+pnpm add @little-stack/littledb@alpha
+npx @little-stack/littledb@alpha login
+```
+
+To deploy agent folders, also install `@little-stack/harness@alpha` and `ai@^7`. To deploy
+workflows, add `@little-stack/workflow@alpha`.
+
+## Connect an agent
+
+This records each reply of an AI SDK agent and runs the instructions that are live in LittleDB:
 
 ```ts
 import { createLittleDB } from "@little-stack/littledb";
+import { anthropic } from "@ai-sdk/anthropic";
+import { streamText } from "ai";
 
 const db = createLittleDB({ url: process.env.LITTLEDB_URL!, apiKey: process.env.LITTLEDB_API_KEY! });
+const support = db.aiSDK({ slug: "support", bootstrap: { system: "Answer briefly." } });
+
+// For each reply. Your app makes sessionId: it is the ID of the chat.
+const turn = await support.turn({ sessionId });
+const result = streamText({
+  model: anthropic("claude-sonnet-5-5"),
+  messages,
+  instructions: turn.content.system,
+  telemetry: turn.telemetry,
+});
 ```
 
-Nothing here puts LittleDB on your app's critical path. Traces and scores are queued and sent in
-batches in the background (retried, bounded, never thrown). `resolve` is cached and falls back
-to the last answer, then to the config in your code. Call `await db.shutdown()` before the
-process exits so the queue is sent.
+The guides on little-stack.dev explain each step:
 
-When LittleDB is away, a resolve answers after 2 seconds in all (`resolveTimeoutMs`). `flush()` and
+| Your agent uses | Guide |
+|---|---|
+| The AI SDK | [Connect an agent you have](https://little-stack.dev/docs/littledb/connect-existing-agent) |
+| Little Harness | [Connect a Harness agent](https://little-stack.dev/docs/littledb/harness) |
+| Little Workflow | [Connect a workflow](https://little-stack.dev/docs/littledb/workflow) |
+| Another framework | [Connect other frameworks](https://little-stack.dev/docs/littledb/connect-other-frameworks) |
+
+New to the words? Read [Messages, chats and IDs](https://little-stack.dev/docs/littledb/messages-and-ids).
+
+## When LittleDB is away
+
+Your app keeps working when LittleDB does not answer. Runs and scores are sent in the background and
+never throw. `resolve` gives the last answer it had, and then the version in your code. Call
+`await db.shutdown()` before the process exits, so that what is waiting gets sent.
+
+A resolve answers after 2 seconds in all (`resolveTimeoutMs`). `flush()` and
 `shutdown()` stop waiting once LittleDB has accepted no batch for 5 seconds (`flushTimeoutMs`). The
 clock starts again only when LittleDB accepts a batch, so this is not a limit on the whole wait.
 What is left is dropped, unless you set `dir`:
@@ -36,25 +74,9 @@ with what people wrote in them (after `redact`). They stay there until LittleDB 
 only to the address and key they were saved with. When you erase someone, empty the folder's
 `unsent` too.
 
-## Installation and commands
+The rest of this page is the reference for the package.
 
-Install the client with `pnpm add @little-stack/littledb@alpha`.
-For agent bundling, install `@little-stack/harness@alpha ai@^7` in your project;
-add `@little-stack/workflow@alpha` when using workflows. Harness and Workflow are
-optional peers so the tracing client and `littledb --help` work without them.
-Node.js 22 or newer is required. `esbuild` compiles agent folders and `typescript`
-reads their provenance, so both are runtime dependencies of the bundling command.
-
-```sh
-npx @little-stack/littledb@alpha --help
-npx @little-stack/littledb@alpha login --project my-project
-npx @little-stack/littledb@alpha deploy agents --all --branch dev --dry-run
-```
-
-The client needs a LittleDB account; the server is not open source.
-Installing this client does not install or deploy the server.
-
-### Behind a proxy
+## Use the command behind a proxy
 
 The `littledb` CLI automatically uses `HTTPS_PROXY` / `HTTP_PROXY` (or
 `https_proxy` / `http_proxy`), including URL credentials, and honors `NO_PROXY` /
@@ -71,7 +93,7 @@ See Node's [enterprise network configuration](https://nodejs.org/learn/http/ente
 This automatic startup applies to the CLI; apps using `createLittleDB` configure
 their own transport or Node proxy environment.
 
-### Behind a proxy in an app
+## Use the client behind a proxy
 
 Set these variables **before starting Node** when the app uses the built-in `fetch`:
 
@@ -789,7 +811,7 @@ when one answers at `LITTLEDB_TEST_URL` (default `http://127.0.0.1:7340`, key
 
 ## The `littledb` command
 
-The scoped package name must be typed in full with `npx`; the unscoped name belongs to a different package. The `littledb` command ships in `@little-stack/littledb` from `0.2.0-alpha.4`.
+The scoped package name must be typed in full with `npx`; the unscoped name belongs to a different package.
 
 ```sh
 npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify
@@ -973,7 +995,6 @@ The path is relative to the signed-in LittleDB origin. You can pass a JSON reque
 
 ### Request an action in the browser
 
-These commands need CLI 0.2.0-alpha.9 or later and matching server and browser support.
 Use the saved terminal sign-in. Choose a project in its organization with
 `--project <slug>` or `LITTLEDB_PROJECT`, or use the saved project. Only the
 person who authorized that sign-in can decide. Ordinary keys cannot request approval.

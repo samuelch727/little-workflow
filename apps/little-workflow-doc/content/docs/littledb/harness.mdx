@@ -1,11 +1,7 @@
 ---
 title: LittleDB with Little Harness
-description: Resolve the version a session runs, send each turn as a trace, record scores, and put agent-made workflows behind review. LittleDB account required.
+description: Resolve the version a session runs, send each turn as a trace, record scores, and put agent-made workflows behind review.
 ---
-
-<Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
-</Callout>
 
 A Harness agent connects to LittleDB in up to four places, each optional:
 
@@ -17,7 +13,7 @@ A Harness agent connects to LittleDB in up to four places, each optional:
 4. **Review** the workflows the agent defines, with a registry on `dynamicWorkflows`.
 
 All of it goes through one client on your server, made from `LITTLEDB_URL` and
-`LITTLEDB_API_KEY`. See [Connect](/docs/littledb#connect).
+`LITTLEDB_API_KEY`. See [Connect](/docs/littledb/client#create-the-client).
 
 To build a chat page on this, start with
 [Chat on your own backend](/docs/littledb/own-backend). It sets up the client,
@@ -113,7 +109,7 @@ To keep a sender's phone number or address out of LittleDB, add `triggerFrom` to
 | `versionId` | The version, when you have it without a resolution. |
 | `environment` | `production` by default: `trial` or `holdout` from the resolution, and `experiment` for a turn inside an eval worker run. |
 | `userId` | Your user's id, on every trace. |
-| `userIdFor` | `(sessionId) => userId`, for one tracer shared by sessions of different people. Asked when each turn begins, and used instead of `userId`. From `0.2.0-alpha.7`. |
+| `userIdFor` | `(sessionId) => userId`, for one tracer shared by sessions of different people. Asked when each turn begins, and used instead of `userId`. |
 | `traceId` | Put every turn the tracer sees in ONE trace, each turn a child of a root span. |
 | `traceIdFor` | Your own trace id per turn. The default is `turnTraceId(sessionId, turnId)`, stable across a replayed turn. |
 | `name` | The trace and root span name: `turn` by default, `session` with `traceId`. |
@@ -174,7 +170,7 @@ What a turn gets:
 - **Its version on the trace.** Every turn is traced with the version it ran,
   marked `trial` for a trial candidate and `holdout` for the project holdout.
   `trace: false` turns tracing off; `trace: { userId, captureContent, ... }` passes
-  tracer options. From `0.2.0-alpha.7`, `trace.userId` also takes a function of
+  tracer options. `trace.userId` also takes a function of
   the turn, so each trace names the person from `extraBody`: see
   [Define the agent](/docs/littledb/own-backend#2-define-the-agent).
 - **The default `apply`.** A version's `system` becomes the turn's system
@@ -334,7 +330,7 @@ await generateHarness({
 When LittleDB cannot answer, `resolution.fallback` says so (`last_known`,
 `bootstrap`, or `invalid` for content the schema rejected) and the content is
 the last live answer or your bootstrap. See
-[Resolve](/docs/littledb#resolve-which-version-to-run).
+[Resolve](/docs/littledb/client#resolve-which-version-to-run).
 
 ## Scores
 

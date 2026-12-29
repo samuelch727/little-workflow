@@ -7,13 +7,13 @@ import Link from 'next/link';
 const examples = [
   {
     id: 'agent', title: 'agent.ts', icon: FileCode2, language: 'TypeScript',
-    code: `import { createHarness, localHost }\n  from "@little-stack/harness";\nimport { openai } from "@ai-sdk/openai";\n\nexport const agent = createHarness({\n  host: localHost({ dataDir: ".little" }),\n  model: openai("gpt-5"),\n  system: "You help people get things done.",\n});`,
+    code: `import { createHarness, localHost }\n  from "@little-stack/harness";\nimport { anthropic } from "@ai-sdk/anthropic";\n\nexport const agent = createHarness({\n  host: localHost({ dataDir: ".little" }),\n  model: anthropic("claude-sonnet-5-5"),\n  system: "You help people get things done.",\n});`,
     href: '/docs/harness/v0.1.0-alpha/quickstart', link: 'Build your first agent',
     note: 'Bring your own model',
   },
   {
     id: 'setup', title: 'Terminal', icon: Terminal, language: 'Shell',
-    code: `# Create a Node or Next.js project\nnpx @little-stack/workflow@0.2.0-alpha.3 setup\n\n# Already have a Next.js app? Preview changes:\nnpx @little-stack/workflow@0.2.0-alpha.3 setup \\\n  --here --template existing-next --plan\n\n# Add --workflow to include a durable workflow.`,
+    code: `# Create a project with an agent\nnpm create @little-stack@alpha my-app\n\n# Already have a Next.js app? Preview the changes:\nnpm create @little-stack@alpha -- \\\n  --here --template existing-next --plan\n\n# Already have an agent? Connect it to LittleDB:\nnpm install @little-stack/littledb@alpha`,
     href: '/docs/get-started/setup', link: 'Follow the setup guide', note: 'Needs Node.js 22+ and AI SDK 7',
   },
 ] as const;

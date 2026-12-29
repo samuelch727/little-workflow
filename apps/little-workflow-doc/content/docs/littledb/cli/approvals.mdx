@@ -1,0 +1,124 @@
+---
+title: Approvals in the browser
+description: Ask for a change from the terminal that a person approves in the browser.
+---
+
+Some changes need a person. These commands prepare the change and open a page where that person says yes or no.
+
+## Request browser approval
+
+These commands need matching server support and the approval page.
+Use the saved browser-approved terminal sign-in. Select a project in
+its organization with `--project <slug>`, then `LITTLEDB_PROJECT` if the flag
+is absent. The saved project is the default. Selecting another project requires
+the organization recorded at sign-in. The server checks the current permissions
+and rejects ordinary management and project keys, including one saved by `login --key`.
+
+```bash
+npx @little-stack/littledb@alpha proposals approve <id> [--note <text>]
+npx @little-stack/littledb@alpha labels add <evaluator> <trace> <pass|fail|n/a> [--note <text>] [--version <id>]
+npx @little-stack/littledb@alpha labels add --batch '[{"evaluatorId":"<id>","traceId":"trace-1","verdict":"pass"},{"evaluatorId":"<id>","traceId":"trace-2","verdict":"fail"}]'
+npx @little-stack/littledb@alpha proposals allow <id> [json]
+npx @little-stack/littledb@alpha labels example <evaluator> <trace>
+npx @little-stack/littledb@alpha obligations label <obligation> <target> <json>
+npx @little-stack/littledb@alpha datasets attest-expected <dataset> <json>
+npx @little-stack/littledb@alpha evaluators attest-spec <evaluator> <json>
+npx @little-stack/littledb@alpha holdout update <json>
+npx @little-stack/littledb@alpha traces add-score <trace> <json>
+npx @little-stack/littledb@alpha memory decide <change> <approve|reject> --env <name>
+npx @little-stack/littledb@alpha guardrails request-edit <id> '{"status":"watch"}'
+npx @little-stack/littledb@alpha guardrails request-remove <id>
+npx @little-stack/littledb@alpha guardrails unlock agent/settings.json#model --subject harness:desk
+npx @little-stack/littledb@alpha settings request-outcomes '{"resolved":{"type":"success","matureAfterHours":24,"missing":"zero"}}'
+npx @little-stack/littledb@alpha keys request-revoke <key-id>
+npx @little-stack/littledb@alpha models add <provider/model> --own-key
+npx @little-stack/littledb@alpha api --approve POST /v1/proposals/<id>/approve '{"note":"Ready for review"}'
+npx @little-stack/littledb@alpha approvals status <id> [--project <slug>]
+```
+
+Only the person who authorized this terminal can decide. The command submits
+a request, prints its ID and link, opens the browser, then checks every five
+seconds. Review the actual change and the command's optional `--reason <text>`
+before deciding. The CLI accepts only the exact `/approve/<id>` link on your
+saved LittleDB HTTPS origin (HTTP is allowed on loopback). If the web app has
+a different origin, the CLI withholds the link. Check the Needs inbox directly.
+
+Add `--no-wait` to any request to print the link and ID without opening a
+browser or polling. Use `approvals status` with that ID, the same sign-in and
+the same target project for one status check. For example, if you requested
+review with `--project support`, also pass `--project support` when checking
+status. If a request is still pending at timeout, the CLI waits one more
+five-second interval and reads its status once more. Final JSON includes
+only the selected results with their original zero-based indexes, HTTP statuses
+and receipts. Denied, expired and failed requests exit unsuccessfully. Some
+selected changes can have been saved before a batch failed. If interrupted, check
+status. If execution is uncertain, inspect the changes or score settlement
+before taking further action. Never automatically resubmit.
+
+### Supported requests and limits
+
+`api --approve <METHOD> <path> [json]` accepts the literal routes below.
+Use a literal path and a JSON object, inline or via `--data @file`. Memory decisions require the single `env` query parameter. The other approval routes take paths without queries.
+The CLI validates the fields, compacts the JSON and hashes its exact UTF-8 bytes.
+It sends the request to `/v1/approvals`. It never invokes the action itself.
+Keep passwords, credentials and session data out of arguments, notes and reasons.
+
+- `POST /v1/proposals/<prp_id>/approve` takes an optional `note` of up to 4,000
+  characters. Omit JSON for an empty object. System decisions
+  require direct review. The combined before and after text limit is 100,000 characters.
+- `POST /v1/evaluators/<evl_id>/labels` takes `traceId`, `verdict` (`pass`, `fail`
+  or `n/a`), optional `version` (1–200 characters) and optional `note` (up to
+  10,000). A trace ID is 1–200 ASCII letters, digits or `_.:-`. For 1–10
+  distinct evaluator and trace pairs, use `labels add --batch` with an array
+  of those objects, each including `evaluatorId`. The reviewer can deselect items.
+- `POST /v1/proposals/<prp_id>/allow` takes an optional `note`. The approval shows
+  the held proposal and whether Allow continues to its trial or release.
+- `POST /v1/evaluators/<evl_id>/examples` takes `{traceId}`. The existing saved
+  human label supplies the verdict. Examples with additional source text or
+  a human label note need direct browser review.
+- `POST /v1/obligations/<obl_id>/targets/<obt_id>/label` takes `verdict` (`pass`
+  or `fail`), the prepared `historicalHash` and an optional `note`. The browser
+  displays an excerpt from the frozen output.
+- `POST /v1/datasets/<dst_id>/expected/attest` takes `kind` (`reviewed` or
+  `import`), `items` of `{id,inputHash,expectedHash,specVersion?}`, and optional
+  `source` and `note`. Use the stored pair hashes.
+- `POST /v1/evaluators/<evl_id>/spec/attest` takes `evaluatorVersion`, `specId`,
+  `specHash` and either `inputSetHash` or `inputHashes`, plus an optional `note`.
+- `PUT /v1/holdout` takes `{action:"disable"}`, `{action:"share",share}` with
+  a number from 0.01 to 0.05, or `{action:"include"|"exclude",subject}`. The
+  approver must be a project admin. Enable and Refresh stay in the browser.
+- `POST /v1/traces/<id>/scores` takes `name` and a finite `value` or a `label`,
+  with optional `comment` and `spanId`. The approval shows the existing score
+  when present. Score deletion stays in the browser.
+- `POST /v1/memory/changes/<mchg_id>/decide?env=<name>` takes `{action:"approve"|"reject"}`.
+  The environment is required, even for `production`. Requests cover one waiting
+  shared-memory change and show its current Review diff. Scan finds, pin-only approvals,
+  stale approvals, larger diffs, replacement edits, force and notes use Memory → Review.
+- `PATCH /v1/guardrails/<grd_id>` takes an edit to `text`, `checks`, `status`,
+  `strict` or `subject` that loosens the rule. `DELETE /v1/guardrails/<grd_id>`
+  takes an empty object. The project owner decides.
+- `PATCH /v1/settings` takes one field: `outcomes` or `agentModels`. Outcomes replace the definitions, with `null` clearing
+  them where policy allows. The browser requires an owner if the edit changes a
+  definition used by policy. `agentModels` takes the whole list as
+  `{models,default?}` and needs an owner or admin. The request ends if someone
+  else saves the list first. `models add`, `models rm` and `models limit` send it for you.
+- `POST /v1/org/management-keys/<mkey_id>/revoke` takes an empty object
+  inside `api --approve`. The named command takes the key ID and accepts
+  `--project` and `--no-wait`. The existing browser handler permanently
+  revokes an ordinary management key across this organization after the owner
+  types its exact ID. Create keys and revoke terminal sign-ins in the browser.
+
+For named commands that show `--batch`, send 1–10 same-kind objects. Each object
+contains the route body plus the identifiers from its path, spelled
+`proposalId`, `datasetId`, `evaluatorId`, `obligationId`, `targetId` or `traceId`
+as applicable. Use at most one example per evaluator and one label per
+obligation in each batch. For a score, each trace and score-name pair must
+be distinct. The browser lets the approver choose which items to run.
+
+Use public `prp_` and `evl_` IDs with their 26-character suffixes. A raw harness
+slug has 1–128 lowercase letters, digits, underscores or hyphens and starts with
+a letter or digit. The uppercase `%3A` separator is required. The reason limit
+is 1,000 characters, each compact action body is limited to 16,384 characters
+and the full request to 128,000. Requests expire after ten minutes. Each
+terminal may request up to 20 approvals in that window. Status records are
+scheduled for cleanup an hour after expiry.

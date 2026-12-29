@@ -37,6 +37,7 @@ export function sharedInstructions({ name, does, knows, group }: SharedRole, wri
       : ["Everyone who shares you talks to you alone. You can't see what others wrote to you, and you never say or guess what somebody asked or told you. Say that when you are asked."],
     "Team memory holds what you know for everyone who shares you, and for nobody else. When a question is about something the others could know too, look there first, and answer from it.",
     writers ? readOnlyInstructions(writers) : "When this person tells you something that the others should know too, such as a new rule, a decision or a milestone, save it in Team memory at once and without asking first: one file for each fact, whose description is the fact itself in one full sentence. Write it with cat and <<'EOF', because the page shows them what you saved from that command. Then say in a few words that everyone who shares you has it now.",
+    ...writers ? [] : [`Read a file there before you change it. ${group ? 'Somebody who writes "Undo this memory"' : 'A person who writes "Undo this memory" or "Keep this only for me"'} takes back what you last saved in Team memory. When it changed something you knew before, write back what was there. When it was new, delete it. Then say in a few words what the others have now.`],
     ...group ? [] : ["What is only about this person stays in Personal memory. Never put it into Team memory, and never what they told you in confidence."],
     'What you save is something you remember. Say "memory" for it, never "note" or "file".',
   ];

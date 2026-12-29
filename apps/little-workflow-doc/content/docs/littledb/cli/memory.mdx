@@ -1,0 +1,234 @@
+---
+title: Memory
+description: Read and change what agents, the reviewer and Ask LittleDB remember.
+---
+
+Use these commands to read and change memory. To learn what a layer is, read [Memory](/docs/littledb/memory). Sign in first with [`littledb login`](/docs/littledb/cli#sign-in).
+
+## Browse memory
+
+For `<layer>` or `--layer`, copy the ID (`msp_…`) or exact `slug` (such as
+`shop-notes`) from `littledb memory layers` in the selected project. The CLI
+looks up a slug once and uses an ID directly. If two layers have the same slug,
+use the ID.
+
+| Command | Result |
+| --- | --- |
+| `littledb memory people [--layer <layer>] [--q <text>] [--env <name>]` | Lists people with personal memory. You can select a layer and search by person ID or name. |
+| `littledb memory people open <user> [--org <org>] [--layer <layer>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]` | Records the open in the audit log, then prints the person's memory. For a managed person, use their agent slug or public ID. |
+| `littledb memory people forget <user> [--org <org>] [--env <name>] --yes` | Forgets the person's app memory. With `--env`, use a signed-in project admin session via `LITTLEDB_SESSION_TOKEN` and select the project. |
+| `littledb memory people forget <user> --agent <slug> [--scope <scope>] [--org <org>] [--env <name>] --yes` | Forgets the person's managed memory for that agent, scope and memory organization. |
+| `littledb memory list <layer> [--key name=value ...] [--env <name>]` | Lists one shared-layer copy. Pass each custom key separately. Use `--key org=<org>` for a specific app organization. |
+
+People list and open require project admin access. Set `LITTLEDB_URL` and supply a project admin API key through `LITTLEDB_API_KEY` or an organization manage key through `LITTLEDB_MANAGEMENT_KEY`. With an organization key, select the project with `--project` or `LITTLEDB_PROJECT`. The terminal login's default read and deploy key can list shared copies that members may open.
+
+For managed People Open and Forget, `--env <name>` selects the memory environment and `--scope branch:<name>` is the older spelling for the same environment.
+
+Managed Forget uses the agent slug and exact person ID. Omit `--yes` to preview the target. The memory organization defaults to `default`; pass `--org` for a different memory organization. A confirmed Forget requires an organization management key with `manage` scope or a signed-in admin session, and LittleDB records the action in the audit log. For a management key, set `LITTLEDB_MANAGEMENT_KEY` and `LITTLEDB_URL` and select the project with `--project` or `LITTLEDB_PROJECT`.
+
+### Work with shared memory documents
+
+These commands require a server with the memory document routes. Use the memory
+file ID (`mfile_…`) shown by `list` for `<file>`.
+
+| Command | Result |
+| --- | --- |
+| `littledb memory documents list <layer> [--key name=value ...] [--env <name>]` | Prints `{documents}` with current metadata for one shared copy. |
+| `littledb memory documents show <file> [--env <name>]` | Prints `{document}` with metadata for the current live revision. |
+| `littledb memory documents get <file> [--out <path>] [--env <name>]` | Saves the original to a new file and prints its path as JSON. |
+| `littledb memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--key name=value ...] [--env <name>] [--no-wait]` | Asks the browser to approve adding one local file to the selected shared copy. |
+| `littledb memory documents replace <file> <path> [--revision <id>] [--env <name>] [--no-wait]` | Asks the browser to approve replacing one original while preserving its memory path and text. |
+| `littledb memory documents pull <layer> --out <folder> [--key name=value ...] [--env <name>]` | Saves the selected copy's originals in a new folder and prints the count and manifest path as JSON. |
+
+Repeat `--key` for distinct copy keys and use `--key org=<org>` to select a memory
+organization. The commands accept `--project <slug>`. Production is the default
+environment. For a test copy, pass the same `--env` to `show` or `get` that you used
+to list it.
+
+The read commands use the same selected credential, project, and environment throughout. The
+credential needs project read permission and access to the layer. LittleDB audits
+admins-only document opens. A denial ends the command. The cell issues a short-lived
+ticket for the current revision and rechecks the revision and access during redemption.
+The CLI validates the downloaded size and SHA-256 against the listed metadata. If the
+ticket expires or the document becomes unavailable, run the command again to read
+current metadata. A pull is a sequence of individual authorized downloads.
+
+`get` defaults to the current folder and names the output by memory ID with the
+original extension when it is a simple alphanumeric extension. Its `--out` parent
+must exist. `pull` requires a new folder under an existing parent and uses the same
+filename rule. Its `manifest.json` maps each local file to the original filename,
+memory ID and path, listed revision, and SHA-256. A failed pull cleans up its output.
+The commands save originals to disk and print metadata or local paths to the terminal.
+
+For `add`, `<path>` is the local original. The CLI uses the same default memory path
+as the web app. For example, `Rate sheet Dec 2026.pdf` becomes `rate-sheet-dec-2026.md`,
+and `價目表 2026.xlsx` becomes `價目表-2026.md`. An empty normalized stem becomes
+`document.md`. Pass `--memory-path <path>` to choose a relative path in the layer.
+For `replace`, LittleDB binds the current revision. Use `--revision <id>` to supply
+the exact revision yourself.
+
+Add and replace require a saved terminal sign-in with project write access.
+Approve the exact file and destination in the browser. With `--no-wait`, a ready
+approval uploads immediately and a pending approval prints the browser link
+and exits. Repeat the command with the same sign-in and file to resume or recover
+a result that is still live. The existing limit is 25,000,000 bytes per upload.
+Use `--content-type` to set the media type.
+
+### Save a waiting Review document
+
+Use `littledb memory changes document <change> --path <path> [--suggestion <id>]
+[--out <path>] [--env <name>] [--project <slug>]`. Set `LITTLEDB_SESSION_TOKEN` to the
+current session of the person who may decide that change. Use the exact memory path
+from the waiting edit. Include `--suggestion` when downloading a specific current
+suggestion. The same credential and edit selector are used when the CLI opens the
+ticket and downloads the original.
+
+The CLI saves to a new local file. By default its name uses the change ID, optional
+suggestion ID, and the original extension if it is a simple alphanumeric extension.
+The CLI verifies the exact edit's reported size. Waiting edit metadata has no SHA-256,
+so the receipt reports `sha256Verified: false`.
+
+### Publish a layer and attach it to an agent
+
+A chat uses a layer once the layer is published and attached to the chat's agent.
+These commands need project admin access, except the two that list.
+
+```sh
+npx @little-stack/littledb@alpha memory layers starter
+npx @little-stack/littledb@alpha memory layer publish team
+npx @little-stack/littledb@alpha memory layer attach team --agent support
+```
+
+| Command | Result |
+| --- | --- |
+| `littledb memory layers` | Lists the project's layers with their IDs, slugs, keys and state. |
+| `littledb memory layers --agent <slug>` | Lists the IDs of the layers an agent uses, in the order it reads them. |
+| `littledb memory layer publish <layer>` | Publishes a draft. Its keys are fixed from then on. |
+| `littledb memory layer attach <layer> --agent <slug>` | Adds the layer after the ones the agent already uses. An agent can use up to eight. |
+| `littledb memory layer detach <layer> --agent <slug>` | Takes the layer off the agent and keeps its memory. |
+
+Attach and detach read the agent's list and write it back with your change, so
+avoid simultaneous edits. Attaching says so when the layer is still a draft or
+the agent's live version doesn't use memory layers.
+
+### Manage access to a memory layer
+
+These commands require a LittleDB server with layer access tables.
+Use `littledb memory roles` to see role names observed in production and when each was last seen.
+Project admins can run `littledb memory layers starter` to create Personal, Team and Company as drafts.
+
+Use the layer ID or slug to inspect the table and edit individual rows.
+
+```sh
+npx @little-stack/littledb@alpha memory layer access msp_team
+npx @little-stack/littledb@alpha memory layer set msp_team --role executive=write --role staff=suggest --signed-in read --anyone none
+npx @little-stack/littledb@alpha memory layer set msp_team --remove-role staff
+```
+
+Each row takes `none`, `read`, `suggest` or `write`. Personal layers cannot take
+`suggest`. A role name must match `[a-z0-9][a-z0-9._-]{0,62}`. You can repeat
+`--role` and `--remove-role` for distinct names. Removing a row lets the other
+matching roles or the fallback apply. Use `none` to keep a row that grants no access.
+When no role matches, `--signed-in` covers signed-in users and `--anyone` covers everyone else.
+
+Editing requires project admin access. The CLI reads the current table and writes
+the full table with your edits, so avoid simultaneous edits.
+
+`littledb memory changes [--waiting] [--env <name>]` lists waiting changes without
+printing chat text or file contents. It defaults to production. For example, use
+`littledb memory changes --waiting --env main` to see the `main` environment.
+Make decisions in Memory → Review.
+
+### Set learning on a shared layer
+
+| Command | Result |
+| --- | --- |
+| `littledb memory layer set <layer> --learn off\|daily\|weekly` | Sets how often LittleDB rereads new production chats for what no chat saved. A new shared layer starts with `daily`. |
+| `littledb memory layer set <layer> --finds save\|wait` | Sets what happens to what it finds. With `save`, where a new shared layer starts, they save themselves and wrong memories are corrected. With `wait`, they wait in Memory → Review. |
+| `littledb memory learn list <layer>` | Lists what each run saved, corrected, removed or suggested, newest first, with the reason for each fix. |
+| `littledb memory learn undo <layer> <run>` | Takes back everything one run did, with restored and left counts. |
+
+With `save`, learning also corrects or removes memories that later chats show to
+be wrong. It never changes a memory that a person or your code wrote, approved,
+restored or pinned. Those get a note in Updates.
+
+A memory that changed again after the run stays as it is and counts as left, so
+undo the newest run first. The two settings and `undo` require project admin access.
+
+### Tidy memory
+
+Tidy requires a LittleDB server with the feature enabled. Setting the weekly
+rule, requesting a tidy and undoing changes require project admin access.
+
+| Command | Result |
+| --- | --- |
+| `littledb memory layer set <layer> --tidy off\|weekly` | Sets the production schedule for a shared or personal layer. |
+| `littledb memory tidy <layer> [--person <user>] [--key name=value ...] [--env <name>]` | Requests a tidy of one exact copy and returns its tidy ID. Use `--person` for a personal copy. |
+| `littledb memory tidy list <layer> [--key name=value ...] [--env <name>]` | Lists one shared copy's tidies, newest first. |
+| `littledb memory tidy show <tidy> [--env <name>]` | Shows the tidy and its undo status. Shared tidies can include before and after revisions. Personal tidies show counts. |
+| `littledb memory tidy show <round> --round` | Shows a weekly round's counts and undo status while it is the layer's latest round. Find the round ID in layer settings or in a tidy that ran in that round. |
+| `littledb memory tidy undo <tidy> [--env <name>]` | Undoes one tidy, with restored and left counts. |
+| `littledb memory tidy undo <round> --round` | Undoes every copy in a production round, with copies, restored and left counts. |
+
+Pass one `--key` per layer key and use `--key org=<org>` for a memory organization
+other than `default`. Omit `--env` for production. Round commands use `--round`
+and take no `--env`. By-ID commands take the tidy or round ID alone as the target.
+
+Undo can return before it finishes. Its result contains counts at the time of
+the response. Run `show` for that tidy or the layer's latest round and check
+`undo.running`. Once it clears, `undo.restored` and `undo.left` are final.
+
+### Manage memory environments
+
+These commands and `--env` require a LittleDB server with memory environments.
+The CLI defaults to production. Names match
+`[a-z0-9][a-z0-9._-]{0,62}`. Production is built in.
+
+| Command | Result |
+| --- | --- |
+| `littledb memory env list` | Lists environments, layer counts and modes, and branch assignments. |
+| `littledb memory env create <name>` | Creates a test environment. |
+| `littledb memory env use <name> --agent <slug> --branch <branch>` | Assigns the agent branch to a test environment. |
+| `littledb memory env unassign --agent <slug> --branch <branch>` | Restores that branch's default environment. |
+| `littledb memory env layer <name> <layer> (--own \| --reads-production)` | Sets a mode using the layer ID or slug. Reads from production are read-only and require access to the exact production copy. |
+| `littledb memory env clear <name> --yes` | Clears the test environment's own copies, history and waiting changes. |
+
+Environment changes require project admin access. Select the project with
+`--project <slug>` when needed.
+
+## Manage Ask LittleDB and reviewer memory
+
+Use these commands when memory is enabled for your organization. `org memory`
+uses the general part of the signed-in organization by default. Pass
+`--project <slug>` to any `org memory` command to select a project's part.
+Owners and admins can change shared memory. A management key saved with
+`littledb login --key` needs `read` for shared reads and `manage` for shared
+changes.
+
+| Command | Result |
+| --- | --- |
+| `littledb org memory list [--removed] [--json]` | Lists titles and IDs across pages. Use `--removed` to find removed memories. |
+| `littledb org memory show <memory-id> [--json]` | Prints the title and text of a memory in the selected part. |
+| `littledb org memory add --file <path or ->` | Saves a new memory in the selected part. |
+| `littledb org memory edit <memory-id> --file <path or ->` | Replaces the title and text and keeps the pin state. |
+| `littledb org memory remove <memory-id>` | Removes the memory from the active list and retains its revisions. |
+| `littledb org memory pin <memory-id>` or `littledb org memory unpin <memory-id>` | Changes whether the memory is pinned. |
+| `littledb org memory history <memory-id> [--json]` | Lists revision IDs across pages. JSON includes the revision text. |
+| `littledb org memory restore <memory-id> <revision-id>` | Restores a saved revision as a new revision. |
+
+For add and edit, use a UTF-8 file with the title on the first line and the
+body on subsequent lines. The title can be up to 600 characters and the file
+can be up to 256 KiB. Use `--file -` to read from standard input. For example,
+`littledb org memory add --project support --file - < decision.txt` saves the
+decision in the `support` project's part.
+
+`littledb me memory` manages your own **About you** memory in the signed-in
+organization. Use `list [--removed] [--json]`, `show <memory-id> [--json]`,
+`edit <memory-id> --file <path or ->`, or `remove <memory-id>`. Use `pause`
+to stop Ask LittleDB reading or saving your personal memory, and `resume` to
+allow it again. These commands require a browser-approved terminal sign-in,
+currently available to organization owners and admins.
+
+JSON lists and history return an object with an `items` array. JSON show
+returns the memory object. Organization memory request decisions stay in the
+browser.

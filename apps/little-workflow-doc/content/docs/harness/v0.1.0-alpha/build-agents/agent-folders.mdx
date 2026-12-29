@@ -247,9 +247,6 @@ const harness = await loadHarness("agents/support", {
 
 ## Build agent folders for workerd
 
-**Ships in `0.2.0-alpha.3`:** `@little-stack/harness/compiler`, `/compiled`, and host-factory
-agent exports.
-
 `loadHarness()` uses Node filesystem discovery and a TypeScript module loader.
 For workerd, compile the folders on your build machine and bundle the generated
 static imports with your worker. The standalone `demos/workerd-folders` example
@@ -292,9 +289,9 @@ Keep imported tools stateless; module-level state is shared, while factory-local
 state belongs to that invocation. Existing default-exported Harnesses remain
 supported, with both `config.host` and `sessions` overridden by the supplied host.
 
-### Per-instance application context (alpha.4)
+### Per-instance application context
 
-Context forwarding is **not in `0.2.0-alpha.3`**. In this source version, both
+Both
 compiled loaders and Node's `loadHarness` accept trusted `context` and forward it
 as the factory's second argument. Existing `(host) => Harness` factories and
 Harness object exports keep working.

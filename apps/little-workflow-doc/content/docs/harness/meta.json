@@ -1,6 +1,6 @@
 {
   "title": "Little Harness",
-  "description": "Agent runtime · npm 0.2.0-alpha.3",
+  "description": "Build an agent",
   "icon": "Bot",
   "pages": [
     "index",

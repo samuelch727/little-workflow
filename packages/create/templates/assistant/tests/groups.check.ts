@@ -122,7 +122,8 @@ test("in a group an assistant uses its own memory, and only who may update it ca
   assert.deepEqual(drawnIn(taught), ["taught", "assistant"]);
   const { part } = await until(async () => {
     const known = await (await call("GET", `/api/assistants/${finance}`, { cookie: una.cookie })).json() as { part: { notes: { line: string; by?: string }[] } };
-    return known.part.notes.length > 1 && known;
+    // On this computer a memory is there a moment before the name of who taught it.
+    return known.part.notes.length > 1 && known.part.notes.every(({ by }) => by) && known;
   });
   assert.deepEqual(part.notes.map(({ line, by }) => `${by}: ${line}`).sort(), ["Tao: Graz pays in 60 days", "Tao: Travel costs need a receipt from 50 euros"], "it says who taught it, not which group");
   const news = async (who: Member) => (await as(who.cookie).then(assistantsOf)).find(each => each.id === finance)!.fresh;

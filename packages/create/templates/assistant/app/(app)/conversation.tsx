@@ -142,7 +142,7 @@ function Foot({ closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
     <Composer id={messageBox} to={name} value={draft} onChange={setDraft} busy={busy} onSend={() => { if (onSend(draft)) setDraft(""); }} onStop={onStop} />
     {shared && <p className="text-center text-xs text-balance text-muted-foreground"><LockIcon className="mr-1 inline size-3 align-[-1.5px]" />Only you see this conversation. {
       shared.may.update ? `${shared.people.length > 2 ? `All ${shared.people.length} of you` : "You all"} share its memory.` : `${writers} can update its memory.`}</p>}
-    {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">A stand-in model is answering from sample data.</p>}
+    {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">The assistant runs on this computer, with sample data.</p>}
   </>;
 }
 
@@ -230,13 +230,10 @@ function NotConnected() {
     <EmptyHeader>
       <EmptyMedia><AssistantMark className="size-20 text-muted-foreground/40" /></EmptyMedia>
       <EmptyTitle className="text-2xl">{ownName} isn't connected yet</EmptyTitle>
-      <EmptyDescription className="text-base">Put it on LittleDB, then add its address and secret to <code className="font-mono text-sm text-foreground">.env.local</code>. The README has the steps.</EmptyDescription>
+      <EmptyDescription className="text-base">Run this in the app's folder. It puts {ownName} on LittleDB and writes its address and secret to <code className="font-mono text-sm text-foreground">.env.local</code>. Then build and start the app again.</EmptyDescription>
     </EmptyHeader>
     <EmptyContent className="max-w-md">
-      <pre className="w-full overflow-x-auto rounded-lg border bg-muted/50 p-4 text-left font-mono text-sm leading-relaxed">{`npx littledb login
-npx littledb deploy agents/assistant
-npx littledb url assistant
-npx littledb user-secret assistant`}</pre>
+      <pre className="w-full overflow-x-auto rounded-lg border bg-muted/50 p-4 text-left font-mono text-sm leading-relaxed">npm run connect</pre>
     </EmptyContent>
   </Empty>;
 }

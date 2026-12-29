@@ -1,11 +1,7 @@
 ---
 title: What LittleDB can change
-description: LittleDB's reviewer reads your agent's runs and edits a copy of the agent, from its prompt to its code. Every change is tested before users see it, and you decide what stays out of reach. LittleDB account required.
+description: LittleDB's reviewer reads your agent's runs and edits a copy of the agent, from its prompt to its code. Every change is tested before users see it, and you decide what stays out of reach.
 ---
-
-<Callout title="LittleDB account required" type="info">
-  `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases).
-</Callout>
 
 A **review** looks at what your agent did and what people said about it, finds
 the cause that matters most, and fixes it in a private copy of the agent. The
@@ -41,7 +37,7 @@ on a rule of your business, such as how long a refund is possible. Write such ru
 
 When a fix depends on a rule that nobody wrote down, the review asks you and doesn't guess.
 The question waits in your inbox and on the issue. Your answer joins the agent's rules, with your
-name and the date, and the next review follows it. [Answer from the terminal](/docs/littledb/cli#answer-what-a-review-asks)
+name and the date, and the next review follows it. [Answer from the terminal](/docs/littledb/cli/improve#answer-what-a-review-asks)
 if you like.
 
 These rules are for reviews. The agent itself knows only what you give it.
@@ -58,7 +54,7 @@ it. One yes allows both. It can do that for:
 - **What the summaries of one long chat may cost.**
 
 A lower limit is a change like any other. The tests themselves have a budget of their own, $20 a month for each
-project at first. [Set all of these from the CLI](/docs/littledb/cli#set-what-an-answer-may-cost-and-how-many-steps-it-may-take).
+project at first. [Set all of these from the CLI](/docs/littledb/cli/inspect#set-what-an-answer-may-cost-and-how-many-steps-it-may-take).
 
 ## What it can never change
 
@@ -73,7 +69,7 @@ npx @little-stack/littledb@alpha guardrails lock agent/settings.json#model --sub
 npx @little-stack/littledb@alpha guardrails lock agent/source/tools/refund.ts --subject harness:support
 ```
 
-See [locks](/docs/littledb/cli#lock-what-littledb-must-not-change).
+See [locks](/docs/littledb/cli/improve#lock-what-littledb-must-not-change).
 
 ## Code
 
@@ -138,4 +134,4 @@ its change again as a proposal. `littledb deploy` says which of the two happened
 - **Suggested test cases.** When a run went wrong, a review suggests it as a case with the answer it
   should have had. It counts once you confirm or correct that answer on the dataset's **Suggested** tab.
 
-Both are in the [CLI](/docs/littledb/cli#see-what-reviews-keep-and-suggest) too.
+Both are in the [CLI](/docs/littledb/cli/improve#see-what-reviews-keep-and-suggest) too.

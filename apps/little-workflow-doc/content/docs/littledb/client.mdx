@@ -1,0 +1,189 @@
+---
+title: The LittleDB client
+description: Reference for @little-stack/littledb. Settings, every method, choosing a version, scores, outages and OpenTelemetry.
+---
+
+`@little-stack/littledb` is the client your server uses to talk to LittleDB. This
+page lists what it can do. To connect an app step by step, start with
+[Connect an agent you already have](/docs/littledb/connect-existing-agent) or
+[Chat on your own backend](/docs/littledb/own-backend).
+
+A managed agent doesn't need this client on your server. LittleDB connects the
+agent to your project when you deploy it.
+
+## Create the client
+
+```bash
+pnpm add @little-stack/littledb@alpha
+```
+
+```ts
+import { littleDBFromEnv } from "@little-stack/littledb";
+
+export const db = littleDBFromEnv();
+```
+
+Create it once and use it everywhere. It reads two variables:
+
+| Variable | Value |
+| --- | --- |
+| `LITTLEDB_URL` | The address you sign in at, such as `https://your-littledb.example` |
+| `LITTLEDB_API_KEY` | A project API key from **Settings → API keys**, or from [`littledb keys create`](/docs/littledb/cli/account#make-a-key-for-an-app) |
+
+`createLittleDB({ url, apiKey })` takes the two values as arguments instead.
+`db.check()` proves that they work. Each method needs certain
+[permissions on the key](/docs/littledb/connect#what-the-api-key-needs).
+
+### Without LittleDB
+
+With no `LITTLEDB_URL` the client is **offline**: it sends nothing, and your app
+runs the version in your code. So the same code runs on a laptop and in a test. A
+URL without a key is offline too, with one warning, and then `db.check()` throws.
+
+### When LittleDB is away
+
+Your app keeps answering:
+
+- **Traces and scores** go out in the background, in batches. They never throw into your
+  code. A batch is tried five times, and at most 10,000 traces, spans and scores wait in
+  memory. After that they are lost, unless the client has
+  [a folder for outages](/docs/littledb/harness#a-folder-for-outages).
+- **`db.resolve()`** answers from a cache. When it has to ask, it waits 2 seconds at most.
+  Then it gives the last live version, or the one in your code. After three failures in a
+  row it stops asking for 30 seconds.
+- Problems go to `onError`. By default that prints one `console.warn` a minute for
+  each kind of problem. The API key is never logged.
+
+Call `await db.shutdown()` before a short script exits, so what is queued gets
+sent. `db.flush()` sends it without stopping the client. Both give up after
+[five seconds without an accepted batch](/docs/littledb/harness#rollbacks-and-outages), and
+neither throws. `db.stats()` counts what was sent, dropped or still waits.
+
+## Methods
+
+### Run and trace an agent
+
+| Method | What it does | Guide |
+| --- | --- | --- |
+| `db.aiSDK()` | For an app that calls the AI SDK: gives each reply the live version and traces it | [An agent you already have](/docs/littledb/connect-existing-agent) |
+| `db.managedHarness()` | The same for a Little Harness agent | [Harness](/docs/littledb/harness#let-littledb-manage-the-prompt) |
+| `db.managedWorkflow()` | The same for the prompts and models of a workflow | [Workflow](/docs/littledb/workflow#with-a-managed-workflow) |
+| `db.resolve()` | Only says which version to run | [Below](#resolve-which-version-to-run) |
+| `db.harnessTracer()` | Only traces a Little Harness agent | [Harness](/docs/littledb/harness#trace-a-harness) |
+| `db.tracingWorld()` | Only traces workflow runs | [Workflow](/docs/littledb/workflow) |
+| `db.ingest()` | Sends traces and spans that you build yourself | [Other frameworks](/docs/littledb/connect-other-frameworks#1-wrap-your-agent-in-one-function) |
+
+### Say how a reply was
+
+| Method | What it does | Guide |
+| --- | --- | --- |
+| `db.feedback()`, `db.retractFeedback()` | Sends or withdraws what a user said | [User feedback](/docs/littledb/feedback) |
+| `db.feedbackHandler()` | A route for your server, so the browser can send feedback without the key | [User feedback](/docs/littledb/feedback#2-add-a-route-on-your-server) |
+| `db.outcomeSink()` | Sends chat reactions and Harness outcomes as feedback | [User feedback](/docs/littledb/feedback#reactions-in-slack-whatsapp-and-other-chat-apps) |
+| `db.score()` | Puts a score from your code on a trace | [Below](#scores) |
+
+### Test a change
+
+| Method | What it does | Guide |
+| --- | --- | --- |
+| `db.evalWorker()` | Runs LittleDB's experiments inside your app | [Experiments](/docs/littledb/experiments) |
+| `db.workflowEvalWorker()` | Runs the experiments of one workflow | [Experiments](/docs/littledb/experiments#workflows) |
+| `db.agentWorkflowEvalWorker()` | Runs the experiments on workflows that an agent made | [Experiments](/docs/littledb/experiments#workflows-an-agent-made) |
+| `db.agentWorkflowRegistry()` | Sends workflows that an agent makes to review first | [Harness](/docs/littledb/harness#agent-made-workflows-behind-review) |
+
+### Remember people
+
+| Method | What it does | Guide |
+| --- | --- | --- |
+| `db.memory.layers({ keys })` | Loads the memory layers attached to a `db.managedHarness` agent. Pass `subject` for a harness without that hook. | [Managed memory](/docs/littledb/memory#declare-memory-once-in-the-harness) |
+| `db.memory.attached()` | Loads the memory layers of one turn | [Managed memory](/docs/littledb/memory#define-layers-in-littledb) |
+| `db.memory.handler()`, `db.memory.forgetUser()` | Lets a person see and delete their memory, and forgets a deleted account | [Managed memory](/docs/littledb/memory#a-persons-memory-stays-private) |
+
+`db.request()` calls any other endpoint of the [HTTP API](/docs/littledb/api).
+
+## Resolve: which version to run
+
+A **version** is what can change about an agent, as plain JSON, such as
+`{ system, model }`. `db.resolve()` asks LittleDB which version a chat runs.
+`db.aiSDK()` and `db.managedHarness()` call it for you.
+
+```ts
+const resolution = await db.resolve({
+  kind: "harness",
+  slug: "support-desk",
+  stickyKey: sessionId, // The chat ID: one chat stays on one version.
+  bootstrap: { system: SYSTEM_PROMPT, model: "fast" },
+});
+
+const { system, model } = resolution.content as { system: string; model: string };
+```
+
+The **bootstrap** is the version in your code. It becomes version 1 the first time
+LittleDB sees the agent. If you edit it later, LittleDB opens a "Changed in code"
+proposal, and the live version keeps running until that proposal ships. See
+[Editing the prompt in code](/docs/littledb/harness#editing-the-prompt-in-code).
+
+| Option | Meaning |
+| --- | --- |
+| `kind` | `harness` for an agent, on any framework, or `workflow` |
+| `slug` | The agent's name in LittleDB |
+| `stickyKey` | Your chat ID. It keeps its version for an hour, checked again every 30 seconds (`revalidateMs`). A promotion doesn't change a running chat. A rollback does. |
+| `bootstrap` | The version in your code |
+| `schema` | A Zod schema. The content is checked and typed, and LittleDB checks new versions against it. |
+| `caller` | The workflow and step that run this agent |
+| `channel` | The release channel. Default `production` |
+
+| Field in the answer | Meaning |
+| --- | --- |
+| `content` | What to run |
+| `versionId`, `number` | The version, for traces and logs |
+| `mode` | `live`; `trial` when this chat tries a new version; `holdout` when it belongs to the small share kept on an older version; `pinned` in an experiment; `none` |
+| `fallback` | Set when your app isn't running LittleDB's answer: `last_known` or `bootstrap` when LittleDB can't be reached, `invalid` when the version didn't match `schema` |
+| `code` | What LittleDB did with your bootstrap once something is live: `in_sync`, `changed` (with the proposal it opened), `stale` (an older deploy) or `ignored` |
+| `model.reasoning` | The reasoning setting: a listed level, `"default"` or `{ custom: name }`. Older servers can omit it. |
+| `model.reasoningSource` | Where that setting comes from: `"version"`, `"agent"` or `"none"`. Older servers can omit it. |
+
+## Scores
+
+A score is a number or a label on a trace or on one of its spans. Use
+`db.score()` for what your own code can check:
+
+```ts
+db.score({ traceId, name: "task_success", value: 1, source: "code" });
+```
+
+`source` is `app` (the default), `human`, `judge`, `code`, `workflow` or
+`pushback`. What your users say goes through
+[User feedback](/docs/littledb/feedback) instead.
+
+Sending the same score again replaces it. The client makes the score's ID from the
+trace, span, name and source. Pass your own `id` to keep one score for each of
+something else, such as each rater.
+
+## OpenTelemetry instead
+
+If your app already exports OpenTelemetry, LittleDB takes those traces too, as
+OTLP/HTTP in JSON or protobuf:
+
+- Send them to `POST <url>/v1/otlp/v1/traces` with the header
+  `Authorization: Bearer <key>`.
+- Set the resource attribute `littledb.harness` (or `service.name`) to the agent's
+  name.
+
+LittleDB reads the GenAI conventions (`gen_ai.*`) and the AI SDK's telemetry
+(`ai.*`), including token usage. This only sends traces. To get versions and run
+experiments, use the client.
+
+## Entry points
+
+| Import | What is in it |
+| --- | --- |
+| `@little-stack/littledb` | The client, memory, feedback and worker types |
+| `@little-stack/littledb/harness` | The tracer, the outcome sink and the workflow registry |
+| `@little-stack/littledb/workflow` | The tracing World and the workflow eval workers |
+| `@little-stack/littledb/models` | Picks the provider and model for your own service |
+| `@little-stack/littledb/selection` | Browser helpers for feedback on selected text |
+| `@little-stack/littledb/agents/client` | The browser client for a managed agent, and page tools |
+| `@little-stack/littledb/agents/server` | Signs a person for a managed agent |
+| `@little-stack/littledb/contract` | Schemas and types of the HTTP API |
+| `@little-stack/littledb/testing` | An in-memory LittleDB for tests |

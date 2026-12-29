@@ -1,17 +1,18 @@
 ---
 title: How your app connects
-description: The three parts of an app that uses LittleDB, what you write in each one, and how they reach each other, for a managed agent and for an agent on your own backend.
+description: Compare an agent that LittleDB runs with an agent on your own server. What you write in the browser and on your server, and which keys you need.
 ---
 
-An app that uses LittleDB has three parts: the page in a person's browser, your
-server, and LittleDB. This page shows what you write in each part and how the
-parts reach each other. Two walk-throughs then build each shape file by file.
+A chat with an agent has three parts: the page in a person's browser, your server,
+and LittleDB. What you write depends on one choice: who runs the agent.
 
-## Two shapes
+If you already have an agent, you have made that choice.
+[Connect it](/docs/littledb/connect-existing-agent) and leave it where it is.
 
-Both shapes use a `createHarness` agent and the AI SDK's `useChat` on the page.
-They differ in who runs the agent. If you already have an agent on the AI SDK or
-another framework, [connect that one](/docs/littledb/connect-existing-agent).
+## Two ways
+
+Both ways use an agent made with [Little Harness](/docs/harness) and the AI SDK's
+`useChat` on the page.
 
 | | Managed agent | Your own backend |
 | --- | --- | --- |
@@ -20,7 +21,7 @@ another framework, [connect that one](/docs/littledb/connect-existing-agent).
 | Your server | Signs a short token that says who is signed in | Runs the agent and sends its traces to LittleDB |
 | Your server holds | The agent's signing secret | A project API key |
 | Choose it when | The agent's tools reach only public services | The agent is part of an app you run, or it needs data inside your network |
-| Walk-through | [Connect a website](/docs/littledb/managed-agents/website) | [Chat on your own backend](/docs/littledb/own-backend) |
+| Build it, file by file | [Connect a website](/docs/littledb/managed-agents/website) | [Chat on your own backend](/docs/littledb/own-backend) |
 
 ### Managed agent
 
@@ -40,8 +41,8 @@ sequenceDiagram
 3. The page sends each message straight to the agent's URL, with the token.
 4. LittleDB checks the token, runs your agent folder, and streams the reply to the page.
 
-The traces, saved chats and memory stay in your LittleDB project. Your server
-never calls LittleDB.
+The traces, saved chats and memory stay in your LittleDB project. Your server calls
+LittleDB only if you add [user feedback](/docs/littledb/feedback).
 
 ### Your own backend
 
@@ -85,7 +86,7 @@ connects in.
 
 ## Where the person comes from
 
-The rule is the same in both shapes: **your server says who is asking, from its
+The rule is the same both ways: **your server says who is asking, from its
 own sign-in. The browser never does.** Whoever names the person reads that
 person's chats and memory, so a value from the browser would let anyone act as
 anyone.
@@ -102,7 +103,10 @@ verified, so treat them like any form input.
 A managed agent can also take visitors who have no account. LittleDB then sets
 `userId` to `anon:<random id>`, and a signed person's ID starts with `u:`.
 
-Each walk-through has the code:
+The chat ID is different: your page may choose it.
+[Messages, chats and IDs](/docs/littledb/messages-and-ids) says who makes each ID.
+
+Each guide has the code:
 [Sign the person on your server](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server)
 for a managed agent, and
 [Add the chat route](/docs/littledb/own-backend#3-add-the-chat-route) for your
@@ -114,7 +118,7 @@ on the Managed memory page.
 
 ## Keys and environment variables
 
-| Variable | Shape | Lives on | What it is | Where you get it |
+| Variable | For | Lives on | What it is | Where you get it |
 | --- | --- | --- | --- | --- |
 | `LITTLEDB_URL` | Your own backend | Your server | Your LittleDB address, such as `https://your-littledb.example` | The address you sign in at |
 | `LITTLEDB_API_KEY` | Your own backend | Your server | A project API key | **Settings → API keys → Create key** |
@@ -143,7 +147,7 @@ A project API key carries scopes. Pick them when you create the key.
 | `db.feedbackHandler()`, `db.feedback()` | `feedback`, which `ingest` includes |
 
 The **For an app** preset holds `ingest` and `resolve`, and so does a key from
-[`littledb keys create`](/docs/littledb/cli#make-a-key-for-an-app). It can't read
+[`littledb keys create`](/docs/littledb/cli/account#make-a-key-for-an-app). It can't read
 chats. `read` includes `resolve`. Without either the agent keeps running the
 prompt in your code, and the client warns
 `HTTP 403: This needs the "resolve" permission.` The
@@ -190,6 +194,6 @@ in production.
 
 ## Next
 
-- [Connect a website](/docs/littledb/managed-agents/website): the managed agent shape, file by file.
-- [Chat on your own backend](/docs/littledb/own-backend): the own backend shape, file by file.
-- [Where your agent runs](/docs/littledb#where-your-agent-runs): how to choose between them.
+- [Connect a website](/docs/littledb/managed-agents/website): a chat with a managed agent, file by file.
+- [Chat on your own backend](/docs/littledb/own-backend): a chat with an agent on your server, file by file.
+- [Messages, chats and IDs](/docs/littledb/messages-and-ids): what each ID names, and who makes it.

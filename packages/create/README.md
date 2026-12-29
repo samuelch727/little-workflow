@@ -1,7 +1,7 @@
 # @little-stack/create
 
 Create a Node.js or Next.js project with a Little Harness agent and an optional
-durable Little Workflow example. Requires Node.js 22 or newer. See the [Create guide](https://little-stack.dev/docs/get-started/setup).
+durable Little Workflow example. Requires Node.js 22 or newer.
 
 ```sh
 npm create @little-stack@alpha my-app -- --template node --yes --install --verify

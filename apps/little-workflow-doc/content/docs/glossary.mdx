@@ -1,12 +1,34 @@
 ---
 title: Glossary
-description: Shared terms across Little Harness, Little Workflow, Little Compute and LittleDB, and where each product uses the same word differently.
+description: The words in these docs, and where two products use the same word for different things.
 ---
+
+For the words you meet first (message, chat, turn, session, trace, version) and the ID
+of each, read [Messages, chats and IDs](/docs/littledb/messages-and-ids).
 
 Each product also has its own glossary with more detail:
 [Harness](/docs/harness/v0.1.0-alpha/reference/glossary),
 [Workflow](/docs/workflow/v0.1.0-alpha/reference/glossary) and
 [Compute concepts](/docs/compute/concepts).
+
+## Chats and improvement
+
+| Term | Meaning |
+| --- | --- |
+| Message | One entry in a chat: what a person wrote, or what the agent answered. |
+| Chat | One conversation. LittleDB and Little Harness call it a session. Your app makes its ID. |
+| Turn | One message from a person and everything the agent does to answer it. |
+| Trace | LittleDB's record of one turn. A **span** is one model call or tool call in it. |
+| Version | The instructions, model and settings that a turn ran with. Your code has the first one, called the **bootstrap**. |
+| Review | LittleDB reads replies that went wrong and looks for the cause. |
+| Proposal | A new version that a review or a person suggests, with the reason. |
+| Experiment | Two versions answer the same questions, and LittleDB compares them. |
+| Trial | A share of live chats gets a new version before everybody does. |
+| Eval | A check that scores replies: an AI judge, a code check or rules. |
+| Eval worker | A small program next to your app that runs experiments with your own tools. |
+| Guardrail | Your rule for what LittleDB may not change. |
+| User feedback | What your users said about a reply: a thumb, a rating, a comment or a survey. |
+| Managed agent | An agent that LittleDB runs for you. |
 
 ## Units of work
 
@@ -43,10 +65,6 @@ others.
 | Agent folder | Harness | A folder with `agent.ts` plus `tools/` and `skills/`, loaded by the `little-harness` CLI or `loadHarness()`. |
 | LWIR | Workflow | The JSON workflow format the planner drafts and the validator checks. |
 | WorkflowVersion | Workflow | An immutable, validated workflow that runs execute. |
-| Version | LittleDB | One state of a harness or workflow as plain JSON content, such as `{ system, model }`. An app resolves which version to run; the config in its code is the bootstrap that becomes version 1. Private source. |
-| Proposal | LittleDB | A candidate version with a rationale and evidence, gated by an experiment or a trial and approved by policy or a person. Private source. |
-| Eval worker | LittleDB | The loop in your app that claims LittleDB's experiment runs, runs a version on a dataset item and reports scores. Private source. |
-| User feedback | LittleDB | What an app's end users said about a turn (a thumbs, a rating, a comment, survey answers), stored as scores with source `user` and weighed by reviews, trials and rollback next to the judges. Private source. |
 
 ## Integration and status
 

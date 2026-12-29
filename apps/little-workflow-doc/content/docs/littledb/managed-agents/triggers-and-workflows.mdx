@@ -1,0 +1,151 @@
+---
+title: Triggers and workflows on your page
+description: Show people what a managed agent watches for them and which workflows they can run, and hear on your server when the agent acted by itself.
+---
+
+A managed agent can work while nobody is chatting. A **trigger** is something it watches
+for a person, or does at a time they asked for. A **workflow** is a job it saved, so it
+can run it again.
+
+Your page can show both to the person they belong to. The examples use `agent` from
+[Connect a website](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server),
+with a signed-in person.
+
+## Show a person their triggers
+
+When your harness declares [`triggers: true`](/docs/harness/v0.1.0-alpha/build-agents/triggers#let-the-agent-set-triggers),
+a signed-in person can ask the agent to watch something or to remind them. `agent.triggers`
+shows that person what the agent set for them:
+
+```ts
+const { enabled, triggers, nextCursor } = await agent.triggers.list();
+
+for (const { id, chatId, description, status, when, nextAt, lastCheck, days } of triggers) {
+  // chatId: the chat it answers in, or null when it opens a new one each time
+  // status: "armed", "paused", "pending", "disarmed", "suspended" or "failed"
+  // when: { kind: "every", every: "15m" }, a cron, an at, or an event
+  // lastCheck: { at, result: "quiet" | "fired" | "failed" }, or null
+  // days: the last seven days, as { date, checks, fires }
+}
+
+await agent.triggers.get(id); // The same fields, and its last ten checks.
+await agent.triggers.pause(id);
+await agent.triggers.resume(id);
+await agent.triggers.remove(id);
+```
+
+`enabled` is false when this agent can't set triggers. An empty list with `enabled: true`
+means the person has none yet. A page holds up to 100. Pass `nextCursor` to
+`agent.triggers.list({ cursor })` for the next one.
+
+Each person reaches only their own. Another person's trigger id gives a `LittleAgentError`
+with status 404, the same as an unknown one. An anonymous visitor never has any. The page
+gets how a check ended, and never what the check read, what it cost, or the prompt it sends.
+To run, approve or inspect a trigger as the developer, use
+[`littledb triggers`](/docs/littledb/cli/deploy#triggers).
+
+A turn that a trigger or a schedule starts is saved in the chat as a user message with the
+trigger's prompt. In `agent.history(chatId)` that message carries
+`metadata.littledb.startedBy`, so your page can show "Your order watch fired" in its place:
+
+```ts
+type StartedBy = { kind: "trigger" | "schedule"; id: string; at: string };
+
+for (const message of await agent.history(chatId)) {
+  const startedBy = (message.metadata as { littledb?: { startedBy?: StartedBy } } | undefined)?.littledb?.startedBy;
+  if (startedBy) showWatchFired(startedBy.id, startedBy.at); // Your component.
+}
+```
+
+LittleDB sets this mark itself. A message from the page can't carry one.
+
+## Show a person their workflows
+
+When your harness sets [`dynamicWorkflows`](/docs/harness/v0.1.0-alpha/build-agents/dynamic-workflows#workflows-the-agent-defines),
+the agent can save a job that comes back as a workflow and run it in any later chat.
+`agent.workflows` shows a person the ones they can use, with the steps inside and their own runs:
+
+```ts
+for (const { name, description, lastRun, from, shared } of await agent.workflows.list()) {
+  // lastRun: { at, status: "running" | "completed" | "failed" | "stopped" }, or null
+  // from: { name } of the person who shares it, or null for their own
+  // shared: whom this person shares it with, or null
+}
+
+const { steps, runs } = await agent.workflows.get(name);
+await agent.workflows.remove(name); // Their own only.
+```
+
+`steps` is null until the first run has planned them. Every later run takes the same steps,
+in any chat, until the agent's tools or the workflow's input change. A person never sees
+another person's runs.
+
+A workflow belongs to the person it was made for. To let others use it, call `shareWorkflow` from
+your server, after your own check that this person may share:
+
+```ts
+import { shareWorkflow } from "@little-stack/littledb/agents/server";
+
+const response = await shareWorkflow(process.env.NEXT_PUBLIC_AGENT_URL!, process.env.LITTLEDB_USER_SECRET!, {
+  user: session.user.id,
+  keys: { team: session.team }, // The same keys as in the person's chat token.
+  name: session.user.name, // What the others see beside it.
+  workflow: "monday_briefing",
+  people: { team: session.team }, // Or "everyone", or null for nobody else.
+  agents: ["front-desk"], // Other agents of this project that may offer it to those people.
+});
+```
+
+- The person has to run it once first, because its steps go with it. Until then the answer is 409.
+- The people who get it can't change it. After the person changes it, call `shareWorkflow` again
+  to give them the new one.
+- It runs for whoever starts it, as that person: your tools get that person's identity, and the
+  run is in that person's list.
+- Another agent doesn't get its tools. The workflow always runs in the agent that made it, and
+  the other agent gets the answer.
+- `people: null` without `agents` makes it private again.
+
+## Hear when the agent acted
+
+A trigger or a schedule can start a turn while nobody has your page open. Give LittleDB an
+address on your server, and it tells your app when such a turn has ended, so you can send an
+email or a push message:
+
+```bash
+npx @little-stack/littledb@alpha settings set support --turn-callback-url https://app.example/api/agent-acted
+```
+
+Mount `turnCallbackRoute` there as a POST handler, with the user secret that signs your user
+tokens:
+
+```ts
+import { turnCallbackRoute } from "@little-stack/littledb/agents/server";
+
+const secret = process.env.LITTLEDB_USER_SECRET;
+if (!secret) throw new Error("Configure LITTLEDB_USER_SECRET on the backend.");
+
+export const POST = turnCallbackRoute(secret, async ({ id, user, chatId, startedBy, status, reply }) => {
+  if (user === undefined || status !== "completed") return;
+  await notifyOnce(id, { user, chatId, text: reply }); // Your own email or push message.
+});
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The turn. Every try for it carries the same `id`, so use it to act once. |
+| `chatId` | The chat the turn ran in. |
+| `user` | The person, as your backend signed them. A schedule or one of your own triggers has none. |
+| `startedBy` | `{ kind: "trigger" \| "schedule", id }` |
+| `status` | `completed`, `failed`, or `waiting` for a person or a task. |
+| `reply` | What the agent wrote, when the turn completed. It can be empty. |
+| `version` | The deployment that ran the turn. |
+
+The helper checks the signature and the five-minute timestamp window, and answers 401 when
+either is wrong. When your handler throws, it answers 500 and LittleDB tries again after 1, 5
+and 30 seconds. Each try waits 10 seconds for an answer. A callback that never arrives changes
+nothing about the turn: the reply is in the chat.
+
+A turn that a person, a webhook or an email started sends nothing here. The address must be a
+public HTTPS one without user information or a fragment, so use a tunnel to try it on your
+laptop. Add `--branch <branch>` for a branch's own address, and use
+`settings set support --clear-turn-callback-url` to stop.

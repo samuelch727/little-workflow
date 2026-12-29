@@ -1,19 +1,19 @@
-# little-workflow
+# Little Workflow
 
-Create a Node.js or Next.js project with `npm create @little-stack@alpha`. See the [Create guide](https://little-stack.dev/docs/get-started/setup).
+A TypeScript library for jobs that take many steps. You say what goes in, what must come out and
+which tools the job may use. A model plans the steps, or you write them yourself. Each finished
+step is saved on disk, so a run can stop, resume and be replayed.
 
-Local-first TypeScript workflows that an AI planner designs for itself. You describe the goal, schemas, a model, and tools. The planner compiles a bounded workflow graph (LWIR), and Little Workflow validates it, runs it durably in a local event store, and lets you replay and inspect every step.
+- **New project:** run `npm create @little-stack@alpha my-app -- --workflow`. See the [Create guide](https://little-stack.dev/docs/get-started/setup).
+- **Docs:** [little-stack.dev/docs/workflow](https://little-stack.dev/docs/workflow).
+- **See and improve your runs:** connect the workflow to [LittleDB](https://little-stack.dev/docs/littledb/workflow), which needs an account. Workflow runs without it.
 
-> **Alpha.** Breaking changes to the LWIR wire format, public APIs, and persistence formats are expected between alpha releases.
-
-> `@little-stack/littledb` needs a LittleDB account. The LittleDB server is not open source. See [release status](https://little-stack.dev/docs/releases). Little Compute remains unpublished.
-
-In the Little stack, Workflow and Harness are the SDK and LittleDB is the product. A workflow's planner, worker and fixer roles run in a harness, so a run lives in the same workspace as the agent that started it (managed by LittleDB's hosted service, account required, or self-hosted with Little Compute; not included in this public source snapshot), and LittleDB (account required; server not open source; client in [LittleDB client guide](https://little-stack.dev/docs/littledb)) records each run as a trace and improves the workflow's step prompts and models the same way it improves an agent. Workflow runs fully without either.
+> **Alpha.** Public APIs and the saved formats can change between releases. See the [release status](https://little-stack.dev/docs/releases).
 
 ## Install
 
 ```sh
-pnpm add @little-stack/workflow@0.2.0-alpha.6 ai@^7 zod @ai-sdk/anthropic   # or any AI SDK 7 provider
+pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/anthropic   # or any AI SDK 7 provider
 ```
 
 - **Node.js 22 or later.**

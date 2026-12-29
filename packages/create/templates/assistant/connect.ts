@@ -81,7 +81,7 @@ const here = ["--project", project];
 async function signIn() {
   const who = await littledb(["whoami"]).catch(() => "");
   if (!who) {
-    console.log("Sign in to LittleDB. An owner or admin of the organization approves it in the browser.");
+    console.log("Sign in to LittleDB. An owner or admin of the organization approves it in the browser.\nNo LittleDB account? Press Ctrl+C and run npm run dev, which needs none.");
     await show(["login"]);
   }
   const [address = "", place = ""] = (who || await littledb(["whoami"])).split("\n");

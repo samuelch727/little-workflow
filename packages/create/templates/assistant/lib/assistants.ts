@@ -7,7 +7,7 @@ import { db } from "./db.ts";
 import { askerHere } from "./group-answers.ts";
 import { forgetInGroups, tellGroups } from "./groups.ts";
 import { forgetChats } from "./littledb.ts";
-import { forgetNotes, sharedNotes } from "./memory.ts";
+import { forgetNotes, opensMemory, sharedNotes } from "./memory.ts";
 import { readersOf, setTeamWriters, setWriters, teamMemory, writersOf, type Reader, type Writer } from "./memory-writers.ts";
 import { namesOf } from "./names.ts";
 import type { Note } from "./notes.ts";
@@ -84,7 +84,7 @@ export const isAssistantNotes = (notes: string) => notes.toLowerCase().startsWit
 
 /** What the assistant is told about itself. `knows` is for a turn that can't open its notes. */
 export function roleOf({ name, does }: Pick<SharedAssistant, "name" | "does">, knows?: string[] | null): SharedRole {
-  return { name, does, ...knows !== undefined && { knows } };
+  return { name, does, ...knows !== undefined ? { knows } : opensMemory() && { tellsLater: true } };
 }
 
 /** Who can update the shared memory of a conversation instead of this person. Undefined when they can themselves. */

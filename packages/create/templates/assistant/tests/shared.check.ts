@@ -15,6 +15,7 @@ import { open, startLocalAssistant, until, words } from "./browser.ts";
 const { sharedInstructions } = await import("../agents/assistant/shared.ts");
 const { chatsWith, isClosed, presenceOf, whoIs } = await import("../lib/assistant.ts");
 const { assistantsOf } = await import("../lib/assistants.ts");
+const { whenWords } = await import("../lib/dates.ts");
 const { entriesOf } = await import("../lib/entries.ts");
 const { memoryPage } = await import("../lib/memory.ts");
 const { personFrom } = await import("../lib/people.ts");
@@ -140,10 +141,25 @@ test("the conversation says what was saved, for whom, and when nothing was", () 
   const print = (line: string, ...rest: string[]) => `printf -- '---\\ndescription: ${line}\\n---\\n\\n${line}\\n' ${rest.join(" ")}`;
   assert.deepEqual(saw(print("Lea signs above $500.", `> ${folder}/team/sign-off.md`)), [["taught", "Lea signs above $500."]]);
   assert.deepEqual(saw(`${print("Lea signs.", `> ${folder}/team/sign-off.md`)} && ${print("Prices without tax", `> ${folder}/personal/tax.md`)}`), [["taught", "Lea signs."]], "each in its own folder");
+  assert.deepEqual(saw(String.raw`cd ${folder} && printf '%s\n' '---' 'description: Tao'\''s answers are short.' '---' '' 'Short.' > personal/style.md`), [["did", "Remembered: Tao's answers are short."]]);
+  assert.deepEqual(saw(`cd ${folder}/team && { echo '---'; echo "description: Lea signs."; echo '---'; } > sign-off.md`), [["taught", "Lea signs."]]);
   // The words are in a variable, so the page can't show them.
   const loop = `cd ${folder}/team && for rule in head two; do case "$rule" in head) fact='The head signs.';; two) fact='Two sign.';; esac; ${print("%s", '"$fact"', '"$fact"', '> "$rule.md"')} || exit 1; done`;
   assert.deepEqual([saw(loop), saw(`sed -i 's/50/60/g' ${folder}/personal/limit.md`)], [[["taught", "What was just said"]], [["did", "Remembered: What was just said"]]]);
   assert.deepEqual([saw(`cat ${folder}/team/tax.md`), saw(`ls ${folder}/team/*.md 2>/dev/null`)], [[], []]);
+});
+
+test("a reminder that comes a single time doesn't say that it comes again and again", () => {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const card = (input: object) => {
+    const parts = [{ type: "tool-set_trigger", toolCallId: "set", state: "output-available", input: { id: "tea", ...input }, output: { status: "armed" } }];
+    const [entry] = entriesOf([{ id: "a", role: "assistant", parts }] as unknown as UIMessage[], { asked: () => false });
+    return entry?.kind === "watch" && whenWords(entry.when, entry.once);
+  };
+  const every = { kind: "every", every: "2m" }, cron = (days: string) => ({ kind: "cron", cron: `0 9 * * ${days}`, timezone });
+  assert.deepEqual([card({ when: every }), card({ when: every, once: true }), card({ when: { ...every, every: "1h" }, once: true })], ["Every 2 minutes", "Once, after 2 minutes", "Once, after 1 hour"]);
+  assert.equal(card({ when: cron("1-5"), once: true }), "Weekdays at 09:00, only once");
+  assert.deepEqual([card({ when: cron("1") }), card({ when: every, once: true, script: "checks/low.ts" })], ["Mondays at 09:00", "Every 2 minutes"], "a watch looks again and again until it is true");
 });
 
 test("where only some people can update the memory, the others change nothing in it", async () => {
@@ -329,7 +345,7 @@ test("a watch in a shared assistant gets what it knows from the app", async t =>
     return Response.json({ files: [{ id: "f", path: "f.md", summary: "We order at ten bikes", content: "---\ndescription: We order at ten bikes\n---\n\nTen, not five.", updatedAt: "2026-12-24T09:00:00.000Z", origin: { kind: "agent", by: null } }] });
   });
   assert.deepEqual(await ask(tao.id, chat, "turn-start"), { ...role, knows: ["Ten, not five."] });
-  assert.deepEqual(await ask(tao.id, chat, "tool"), role, "a turn from the page opens the memory itself");
+  assert.deepEqual(await ask(tao.id, chat, "tool"), { ...role, tellsLater: true }, "a turn from the page opens the memory itself, and hears that a reminder is told");
   assert.equal(await ask(tao.id, "main", "turn-start"), undefined);
   assert.equal(await ask(eva.id, chat, "turn-start"), undefined, "nothing for a person who doesn't have it");
 });
@@ -348,6 +364,10 @@ test("the instructions carry the assistant's name, what it is for and who can up
   assert.match(about(null), /never say that you don't know it/u);
   assert.match(about([]), /There is nothing in it\./u);
   assert.doesNotMatch(about(), /can't open Team memory/u, "a person is here, so it opens the memory itself");
+
+  const promise = /reminders and watches are told what Team memory holds/u;
+  assert.match(sharedInstructions({ name: "Finance", does: "", tellsLater: true }), promise);
+  assert.doesNotMatch(about(), promise, "without a key the app has nothing to tell");
 });
 
 test("the conversation a person had open before there were shared assistants is still open", () => {

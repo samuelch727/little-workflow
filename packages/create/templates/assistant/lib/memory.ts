@@ -20,9 +20,12 @@ export type Remembered = {
   shown: string; choices: string[]; teams?: TeamNotes[];
 };
 
+/** False when the app has no key for LittleDB. */
+export const opensMemory = () => !connection() || !littleDBFromEnv().offline;
+
 function notebook(person: Person): Notebook | null {
   if (!connection()) return localMemory(person);
-  return littleDBFromEnv().offline ? null : littleDBMemory(person);
+  return opensMemory() ? littleDBMemory(person) : null;
 }
 
 /** Null when the app has no key that can open the memory. */

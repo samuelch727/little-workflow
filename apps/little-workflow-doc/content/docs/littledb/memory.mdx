@@ -170,6 +170,12 @@ code declares starts with it off.
 - The layer's page shows what each run did, with one undo for the run. In a
   terminal, use `littledb memory learn list <layer>` and
   `littledb memory learn undo <layer> <run>`.
+- It and the [agent reviewer](/docs/littledb/reviews) leave each other issues.
+  When an agent keeps saving the same kind of mistake, the reviewer gets an
+  issue and looks at why. When the reviewer sees a wrong answer that came from
+  a shared memory, the check reads the chats behind that memory again. If they
+  don't settle it, the issue waits for a person. To list those, use
+  `littledb views issues --for person`.
 - A run costs at most $0.05 for each layer, on the project's judge model.
   Without new chats there is no run. Chats that don't fit wait for the next
   run.
@@ -617,6 +623,10 @@ export const forgetOwnNote = (user: { id: string; name: string }, noteId: string
 
 A note's `changedBy.kind` is `agent` for a chat, `person`, `code` for your
 backend, or `littledb`. Add `environment` to `manage()` for test memory.
+
+A note that an agent wrote has the `traceId` of the reply that last changed it. When a
+person removes such a note, [log it](/docs/littledb/feedback#log-what-people-did) on that
+reply, so LittleDB's reviewer learns which memories people don't want.
 
 ## Share memory with coding agents
 

@@ -117,6 +117,26 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.37] - 2026-12-29
+
+### LittleDB CLI
+
+- `littledb views issues` says which issues wait for the daily check of a shared memory or for a person, and `--for`
+  shows only those: `littledb views issues --for person`. The rest wait for the agent reviewer.
+
+### Little Stack Create
+
+- **Fixed:** in the Team assistant (`--template assistant`), a shared assistant refused a reminder that depends on something
+  it may learn later. With a LittleDB key, the app tells the reminder what the assistant knows by then, so it can be
+  promised now.
+- **Fixed:** in the Team assistant, a reminder that comes a single time was shown as "Every 2 minutes", and the line under
+  a saved memory could say "What was just said" instead of the memory.
+- **Fixed:** the first sign-up in the Team assistant could show Next's red "1 Issue" badge with
+  `npm start` and `npm run dev`. The app now fades in without that error.
+- **Fixed:** in the Team assistant, `npm start` failed at "Say hello to it" every time after a first try without a model
+  key, also once the project had a working model. Each try is a new conversation now.
+- **Fixed:** the Team assistant didn't start when LittleDB's address begins with `http://`.
+
 ## [0.2.0-alpha.36] - 2026-12-29
 
 ### LittleDB CLI

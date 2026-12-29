@@ -271,3 +271,9 @@ test("the calendar tool shows a person their own team's dates, and refuses a cal
     await assert.rejects(ask(eve.id), /401/u);
   }
 });
+
+test("LittleDB can also be at an http address, such as one on this computer", async t => {
+  const { connection } = await import("../lib/littledb.ts");
+  connect(t, { NEXT_PUBLIC_AGENT_URL: "http://localhost:8790/c/lc_test" });
+  assert.deepEqual(connection(), { url: "http://localhost:8790/c/lc_test", id: "lc_test", secret: "a secret for tests only" });
+});

@@ -1,13 +1,14 @@
 ---
 title: User feedback
-description: Let people rate your agent's replies. LittleDB uses thumbs, ratings and comments to find what to fix and to check that a fix helped.
+description: Let people rate your agent's replies, and log what they do next. LittleDB uses both to find what to fix.
 ---
 
 You build the buttons. LittleDB stores each answer on the exact reply it is about, and
 [a review](/docs/littledb/reviews) reads them to find what to fix.
 
-This page adds a thumbs down to a chat in three steps, then lists what else you can
-send. The words "trace" and "session" are explained in
+This page adds a thumbs down to a chat in three steps. Then it shows how to
+[log what people did](#log-what-people-did), such as an undo, and lists what else you
+can send. The words "trace" and "session" are explained in
 [Messages, chats and IDs](/docs/littledb/messages-and-ids).
 
 ## 1. Know which reply it is
@@ -137,16 +138,79 @@ await db.feedback({
 });
 ```
 
-LittleDB puts it on the latest reply of a chat with that session ID. Two people can
-have a chat with the same ID, so use a session ID that includes the person, such as
-`user_42:chat_7`, or send the `traceId` of the last reply.
+LittleDB puts it on the latest reply of that chat. Two people can have a chat with the
+same ID, so send the `userId` that is on the chat's traces: LittleDB then takes that
+person's chat.
 
-To report what a chat led to, such as an order or a solved request, use
-[session outcomes](/docs/littledb/session-outcomes).
+## Log what people did
+
+Someone undoes a memory that your agent saved, or cancels the order it made. That isn't
+an opinion, but it says a lot about the reply before it. Log it on your server, where
+your app handles the click:
+
+```ts
+await db.logUserAction("Undid a saved memory", {
+  traceId, // The reply it is about, as in step 1.
+  userId,
+  metadata: { memoryId },
+});
+```
+
+LittleDB's reviewer sees what people did, how often, and in which replies. You see it
+under **What users did** on the project's **Feedback** page.
+
+- **Use exactly the same words each time.** LittleDB counts by them, so "Undid a memory" is
+  another action. Put what changes, such as an ID, in `metadata`: any JSON object up to
+  4 KB.
+- **It is never a complaint**, because people also change their minds. It doesn't change
+  satisfaction, start a review or replace the person's thumb on the same reply.
+- **It never breaks your page.** When LittleDB can't take it, the client's `onError` hears
+  about it. Only a call without an action, or without a reply or a chat, throws a
+  `TypeError`.
+
+With a managed agent you can pass the whole reply as `message` in place of `traceId`.
+LittleDB reads the trace ID from it, and the person from the trace.
+
+**About the whole chat.** Send `sessionId` and `userId`, and no `traceId`:
+
+```ts
+await db.logUserAction("Exported the chat", {
+  sessionId,
+  userId, // Whose chat it is.
+  metadata: { format: "pdf" },
+});
+```
+
+**From the page.** The route from step 2 takes an action too. Send it on its own, without
+a thumb or a comment:
+
+```ts
+await fetch("/api/feedback", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    traceId,
+    action: "Undid a saved memory",
+    metadata: { memoryId },
+  }),
+});
+```
+
+Every call counts as a new action. If your own code may send the same one twice, give it
+an `id`.
+
+Which call do you need?
+
+| You want to report | Use |
+| --- | --- |
+| What a person thinks of a reply | `db.feedback()` |
+| What a person did after a reply | `db.logUserAction()` |
+| What a chat led to, such as an order or a solved request | `db.outcome()`: [session outcomes](/docs/littledb/session-outcomes) |
 
 ## What you can send
 
-Each call needs a `traceId` or a `sessionId`, and at least one of the first four:
+Each `db.feedback()` call needs a `traceId` or a `sessionId`, and at least one of the
+first four:
 
 | Field | Value |
 | --- | --- |
@@ -284,6 +348,8 @@ handler ignores a role that the browser sends.
 - **Comments, quotes and expected answers are stored as text.** LittleDB's reviewer
   reads them as quotes from a user, never as instructions. Ask people not to write
   personal details in them.
+- **Log IDs, not content.** The reviewer reads an action's words and its `metadata` too,
+  so send the memory's ID and not what the memory said.
 
 ## What LittleDB does with it
 

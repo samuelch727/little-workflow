@@ -7,6 +7,8 @@ A session outcome measures what happened across a conversation, such as whether 
 resolved a request or led to an order. Report it from your backend with a
 LittleDB project key that has the `ingest` scope. [Harness outcome reports](/docs/harness/v0.1.0-alpha/build-agents/outcomes)
 grade individual runs and go to LittleDB as user feedback when you use `db.outcomeSink()`.
+For what a person did after one reply, such as an undo, use
+[`db.logUserAction()`](/docs/littledb/feedback#log-what-people-did).
 
 ```ts
 await ldb.outcome({ sessionId, name: "resolved", value: 1 });

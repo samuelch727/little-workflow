@@ -150,7 +150,8 @@ async function memory() {
   await step("Say hello to it", async () => {
     const url = await littledb(["url", agent, ...here]);
     const user = await signUserToken(await littledb(["user-secret", agent, ...here]), { user: "setup", connection: basename(url) });
-    const chat = littleAgent(url, { user }).chat({ id: "hello" });
+    // A new conversation each time, because a conversation keeps the model it began with, also one that didn't answer.
+    const chat = littleAgent(url, { user }).chat({ id: `hello-${Date.now()}` });
     await chat.send("Hello");
     if (chat.error !== undefined) throw new Problem(`The assistant is deployed, but it did not answer: ${chat.error}`);
   });

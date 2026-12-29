@@ -85,9 +85,9 @@ Use an existing subject to get a version. The response’s `mode` tells you how 
 | --- | --- | --- |
 | `POST /v1/scores` | `ingest` | Send `{"scores":[...]}`. Each score needs a `traceId`, `name` and a numeric `value` or text `label`. |
 | `DELETE /v1/scores/:id` | `write` | Remove a score by its ID. |
-| `POST /v1/feedback` | `feedback` | Send a user’s answer for a trace or for the latest trace in a session. You get the trace ID and scores. |
+| `POST /v1/feedback` | `feedback` | Send a user’s answer, or an `action` the user took, for a trace or for the latest trace in a session. You get the trace ID and scores. |
 | `DELETE /v1/feedback/:id` | `feedback` | Withdraw a feedback report. You get a removed count. |
-| `GET /v1/feedback` | `read` | List feedback. Filter by trace, session, sentiment or tag. |
+| `GET /v1/feedback` | `read` | List feedback. Filter by trace, session, sentiment or tag. `signal=action` lists what users did. |
 | `GET /v1/feedback/summary` | `read` | Read totals and score summaries. |
 
 Send your app’s numeric outcome as a score. Send a user’s thumbs, rating, comment or survey answers as feedback. Reuse the feedback `id` when the answer changes. If you use `revision`, increase it on each change and withdrawal.

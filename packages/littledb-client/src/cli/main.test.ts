@@ -1064,6 +1064,8 @@ test("personal commands select the saved origin, use the right scope and return 
       body: { shared: true, position: 2 }, reply: { view: { ...view, shared: true, position: 2 } } },
     { args: ["views", "issues", view.id, "--q", "a&b"], method: "GET", path: "/v1/org/issues?view=view_example&q=a%26b",
       reply: { issues: [], nextCursor: null } },
+    { args: ["views", "issues", "--for", "person"], method: "GET", path: "/v1/org/issues?for=person", reply: { issues: [{ id: "iss_example", number: 4,
+      project: workspaceProject, title: "Wrong hours", severity: "high", state: "open", tags: [], runs: 2, users: 2, for: "person" }], nextCursor: null } },
     { args: ["views", "counts"], method: "GET", path: "/v1/org/views/project-counts", reply: { projects } },
     { args: ["views", "counts", "--project", "sample"], method: "GET", path: "/v1/views/project-counts", project: "sample", reply: { projects } },
     { args: ["views", "remove", view.id], method: "DELETE", path: "/v1/org/views/view_example", reply: ok },
@@ -3397,7 +3399,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.36 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.37 status support",
   );
 });
 

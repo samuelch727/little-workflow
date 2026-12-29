@@ -155,7 +155,7 @@ export type StreamHarnessOptions<TInput = unknown, TExtraBody = unknown, TOutput
       onError?: (error: unknown) => string;
       /** The reply message's id in the UI message stream. Default: `msg_` and a random UUID. */
       generateMessageId?: () => string;
-      /** Include reasoning parts in the UI message stream. Defaults to the AI SDK's behavior. */
+      /** Include reasoning parts in the UI message stream. Defaults to the harness's `sendReasoning`, then to the AI SDK's behavior. */
       sendReasoning?: boolean;
     };
   };
@@ -1033,7 +1033,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       const uiStream = toUIMessageStream({
         stream: uiSource,
         originalMessages: saved === undefined ? options.messages ?? [] : [],
-        sendReasoning: options.uiMessageStream?.sendReasoning,
+        sendReasoning: options.uiMessageStream?.sendReasoning ?? baseConfig.sendReasoning,
         generateMessageId: () => messageId,
         onError: (error: unknown) => {
           if (error instanceof AttachmentTurnToolError) return formatUiMessageStreamError?.(error) ?? "An error occurred.";

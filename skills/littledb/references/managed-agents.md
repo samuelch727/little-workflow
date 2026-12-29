@@ -210,6 +210,14 @@ it go on while the user is on another page of the app, hold
 `new Chat({ id, transport })` outside the component and pass `useChat({ chat })`.
 `resume: true` follows a reply that is still being written when a page opens.
 
+A page gets no model reasoning unless the agent's `createHarness` has
+`sendReasoning: true`. Then it streams as `reasoning` message parts, and
+`agent.history(chatId)` has it. It can repeat instructions, tool results and
+memory, and everyone who can open the chat reads it. LittleDB asks OpenAI and
+Claude 5 and later for a summary, also at the default level. Earlier Claude
+models think only at a level the developer chose. The model isn't given it again
+in a later turn.
+
 For an agent with `triggers: true`, `agent.triggers` is what it watches for the
 signed-in user: `list({ cursor? })` returns `{ enabled, triggers, nextCursor }`,
 `get(id)` adds the last `checks`, and `pause(id)`, `resume(id)` and `remove(id)`

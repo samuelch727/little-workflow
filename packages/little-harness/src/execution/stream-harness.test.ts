@@ -428,7 +428,13 @@ describe("streamHarness", () => {
     });
   });
 
-  it.each([undefined, false])("controls UI reasoning with sendReasoning set to %s", async (sendReasoning) => {
+  it.each([
+    { call: undefined, agent: undefined, sent: true },
+    { call: false, agent: undefined, sent: false },
+    { call: undefined, agent: false, sent: false },
+    { call: true, agent: false, sent: true },
+    { call: false, agent: true, sent: false },
+  ])("controls UI reasoning with sendReasoning (call: $call, harness: $agent)", async ({ call, agent, sent }) => {
     await withTempDir(async (dir) => {
       const reasoning = "Check the fixture before answering.";
       const answer = "Fixture checked.";
@@ -471,11 +477,12 @@ describe("streamHarness", () => {
         runtime: { bash: false },
         tools: { check_fixture: tool({ inputSchema: z.object({}), execute: async () => "ok" }) },
         onEvent: (event) => { events.push(event); },
+        ...(agent === undefined ? {} : { sendReasoning: agent }),
       });
       const result = streamHarness({
         harness,
         prompt: "Check the fixture.",
-        ...(sendReasoning === undefined ? {} : { uiMessageStream: { sendReasoning } }),
+        ...(call === undefined ? {} : { uiMessageStream: { sendReasoning: call } }),
       });
 
       const [chunksStream, messagesStream] = result.toUIMessageStream().tee();
@@ -491,7 +498,7 @@ describe("streamHarness", () => {
 
       const reasoningChunks = chunks.filter((chunk) => (chunk as { type: string }).type.startsWith("reasoning-"));
       const reasoningParts = message?.parts.filter((part) => part.type === "reasoning");
-      if (sendReasoning === false) {
+      if (!sent) {
         expect(reasoningChunks).toEqual([]);
         expect(reasoningParts).toEqual([]);
         expect(JSON.stringify(message)).not.toContain(reasoning);

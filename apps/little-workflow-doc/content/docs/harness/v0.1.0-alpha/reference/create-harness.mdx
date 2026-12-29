@@ -105,6 +105,19 @@ The LLM span records the requested level as `attributes.reasoning`, using
 local wrapper during the model call. A provider's interpretation of the value
 is separate. Thinking text remains subject to `trace.content.captureReasoning`.
 
+### `sendReasoning`
+
+`boolean`
+
+Whether the UI message stream has the model's reasoning, as it arrives. A call's own
+[`uiMessageStream.sendReasoning`](/docs/harness/v0.1.0-alpha/reference/stream-harness#uimessagestream)
+wins. Without either, the stream has it.
+
+An agent that [LittleDB hosts](/docs/littledb/managed-agents/website#show-the-models-reasoning)
+is the exception: there a page gets reasoning only with `sendReasoning: true`. Reasoning can
+repeat your instructions, what a tool answered and what the agent remembers, so decide who
+may read it before you turn it on.
+
 ### `tools`
 
 `ToolSet`

@@ -223,6 +223,9 @@
 }
 @keyframes caret { from { opacity: .75 } to { opacity: .2 } }
 
+/* What the assistant thinks now: the newest four lines, and they go out of sight at the top. */
+.newest-lines { display: flex; flex-direction: column; justify-content: end; max-height: 80px; overflow: hidden; mask: linear-gradient(transparent, #000 24px) bottom / 100% 80px no-repeat; }
+
 /* The assistant's mark. A stone, and the rings it makes in water. */
 .assistant-mark path { transform-box: fill-box; transform-origin: center; }
 .assistant-mark .stone { fill: currentColor; }

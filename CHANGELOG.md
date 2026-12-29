@@ -117,6 +117,20 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.39] - 2026-12-29
+
+### Little Harness
+
+- **Added:** `createHarness({ sendReasoning })` decides whether the UI message stream has the model's reasoning. A
+  call's own `uiMessageStream.sendReasoning` wins, and without either nothing changes. An agent that LittleDB hosts
+  sends its page no reasoning unless this is `true`.
+
+### Little Stack Create
+
+- **Added:** the Team assistant (`--template assistant`) shows what the model thinks, as it comes, and then folds it
+  into "Thought for 5s". It does so in every chat, in helpers and in group chats, where everyone in the group sees it.
+  `sendReasoning` in `agents/assistant/agent.ts` turns it off.
+
 ## [0.2.0-alpha.38] - 2026-12-29
 
 ### Little Stack Create

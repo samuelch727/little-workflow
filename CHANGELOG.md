@@ -130,6 +130,8 @@ Little Compute remains unpublished, with its first release candidate under Unrel
   Before, it deleted that memory for everyone.
 - The Team assistant's README starts with `npm run dev`, which needs no LittleDB account, and shows how to use a model of
   your own.
+- The Team assistant's page for an assistant that isn't connected yet names `npm run connect` instead of four older
+  commands. Two of its tests no longer fail by chance on a busy computer.
 
 ### Docs
 

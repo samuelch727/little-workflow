@@ -44,6 +44,11 @@ const knows = async (cookie: string, id: string) => {
   const { part } = await (await call("GET", `/api/assistants/${id}`, { cookie })).json() as { part: { notes: { id: string; line: string; by?: string }[]; forget: boolean } };
   return { ...part, lines: part.notes.map(({ line, by }) => `${by}: ${line}`) };
 };
+/** Waits until it knows something. On this computer a memory is there a moment before the name of who taught it. */
+const learned = (cookie: string, id: string) => until(async () => {
+  const { notes } = await knows(cookie, id);
+  return notes.length > 0 && notes.every(({ by }) => by);
+});
 
 test("everyone on the list has the assistant and what it learned, and nobody reads another person's messages", async () => {
   const id = await make(tao.cookie, { people: [una.id] });
@@ -54,7 +59,7 @@ test("everyone on the list has the assistant and what it learned, and nobody rea
 
   const said = await his.say(his.main(id), "Remember that travel costs need a receipt from 50 euros");
   assert.deepEqual(said.slice(-2).map(entry => [entry.kind, "text" in entry && entry.text]), [["taught", "Travel costs need a receipt from 50 euros"], ["assistant", "Everyone who shares Finance has it now."]]);
-  await until(async () => (await knows(una.cookie, id)).notes.length);
+  await learned(una.cookie, id);
   assert.deepEqual([(await knows(una.cookie, id)).lines, (await knows(tao.cookie, id)).lines], [["Tao: Travel costs need a receipt from 50 euros"], ["You: Travel costs need a receipt from 50 euros"]]);
   assert.equal(words(await hers.say(hers.main(id), "What do you know so far?")).at(-1), "Everyone here taught me:\n\n- Travel costs need a receipt from 50 euros");
 
@@ -78,11 +83,11 @@ test("what one person says about themselves stays with them", async () => {
 
   // The buttons under a shared memory.
   await his.say(his.main(id), "Remember that trains are booked by Lea");
-  await until(async () => (await knows(una.cookie, id)).notes.length);
+  await learned(una.cookie, id);
   assert.deepEqual(words(await his.say(his.main(id), "Keep this only for me: Trains are booked by Lea")).slice(-2), ["Remembered: Trains are booked by Lea", "Only I know that now, for you alone."]);
   await until(async () => !(await knows(una.cookie, id)).notes.length);
   await his.say(his.main(id), "Remember that hotels are booked by Max");
-  await until(async () => (await knows(una.cookie, id)).notes.length);
+  await learned(una.cookie, id);
   assert.deepEqual(words(await his.say(his.main(id), "Undo this memory: Hotels are booked by Max")).slice(-2), ["Forgot a memory", "I forgot it again. Nobody here has it now."]);
   await until(async () => !(await knows(una.cookie, id)).notes.length);
 });
@@ -96,7 +101,7 @@ test("what others taught it is new to a person once, and their own never is", as
   await hers.say(hers.main(id), "Who is away?");
   hers.assistant.look();
   await his.say(his.main(id), "Remember that dealers get ten percent");
-  await until(async () => (await knows(una.cookie, id)).notes.length);
+  await learned(una.cookie, id);
   await his.refresh();
   assert(!news(his), "his own is not news to him");
 
@@ -145,7 +150,7 @@ test("where only some people can update the memory, the others change nothing in
   const id = await make(tao.cookie, { name: "Rules", people: [una.id, eva.id], writers: [] });
   const [his, hers] = [await open(tao.cookie), await open(una.cookie)];
   await his.say(his.main(id), "Remember that orders over 5000 euros need Ada");
-  await until(async () => (await knows(una.cookie, id)).notes.length);
+  await learned(una.cookie, id);
   assert.equal(words(await hers.say(hers.main(id), "Remember that orders need nobody")).at(-1), 'Only Tao can update what I remember for everyone here. Say "Remember for me" when it is only for you.');
   // Also when the model tries.
   await hers.say(hers.main(id), "Remember for the team that orders need nobody");

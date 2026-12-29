@@ -52,6 +52,14 @@ With pnpm, write the options without the extra `--`:
 pnpm create @little-stack@alpha my-app --template node --yes --install --verify
 ```
 
+pnpm 11 and later leaves out releases that are less than a day old, so `@alpha` can give you
+an earlier one. The last line of the command says which version it used. For the newest, look
+up its number and write it in place of `alpha`:
+
+```bash
+pnpm view @little-stack/create@alpha version
+```
+
 Run `npm create @little-stack@alpha -- --help` for every option.
 
 If you add Little Workflow by hand with pnpm 10, allow that same build in `package.json`:

@@ -153,6 +153,44 @@ describe("bundled Create entry points", () => {
     await expect(stat(target)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("ignores the bare -- that pnpm passes on", async () => {
+    expect(await command(target, "--", "--template", name, "--yes", "--no-install"))
+      .toMatchObject({ code: 0, out: expect.stringContaining(`Little project ready, made with @little-stack/create ${version}.`) });
+  });
+
+  it("keeps a skipped build script from failing an install in pnpm 11 and later", async () => {
+    const settings = join(target, "pnpm-workspace.yaml");
+    const create = async (userAgent: string, ...args: string[]) => {
+      vi.stubEnv("npm_config_user_agent", userAgent);
+      await rm(target, { recursive: true, force: true });
+      const result = await scaffold("--yes", "--no-install", ...args);
+      expect(result.code).toBe(0);
+      return { shown: result.out.includes("strictDepBuilds"), written: await readFile(settings, "utf8").catch(() => null) };
+    };
+    const none = { shown: false, written: null };
+    expect(await create("pnpm/9.15.9 npm/? node/v22")).toEqual(none); // It can't read a settings file without packages.
+    expect(await create("pnpm/12.31.0 npm/? node/v22", "--package-manager", "npm")).toEqual(none);
+    expect(await create("pnpm/12.31.0 npm/? node/v22")).toEqual({ shown: true, written: "strictDepBuilds: false\n" });
+    // A second run changes nothing, and pnpm's own settings stay.
+    await writeFile(settings, "minimumReleaseAgeExclude:\n  - one@1.0.0\n");
+    expect(await scaffold("--yes", "--no-install")).toMatchObject({ code: 0, out: expect.stringContaining("Already configured") });
+    expect(await readFile(settings, "utf8")).toBe("minimumReleaseAgeExclude:\n  - one@1.0.0\n");
+
+    await writeFile(join(cwd, "pnpm-workspace.yaml"), "packages: [My-Fixture]\n");
+    expect(await create("pnpm/12.31.0 npm/? node/v22")).toEqual(none); // The workspace around it decides.
+  });
+
+  it("adds the pnpm setting to what pnpm wrote during the install, and installs again", async () => {
+    vi.stubEnv("npm_config_user_agent", "pnpm/11.29.1 npm/? node/v22");
+    const bin = join(cwd, "bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "pnpm"), "#!/bin/sh\nprintf 'minimumReleaseAgeExclude:\\n  - one@1.0.0\\n' > pnpm-workspace.yaml\n", { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
+    expect(await scaffold("--yes", "--install")).toMatchObject({ code: 0 });
+    expect(await readFile(join(target, "pnpm-workspace.yaml"), "utf8")).toBe("strictDepBuilds: false\nminimumReleaseAgeExclude:\n  - one@1.0.0\n");
+    expect(await scaffold("--yes", "--install")).toMatchObject({ code: 0 });
+  });
+
   it("requires native-build consent before writing and installs with only the named rebuild", async () => {
     await manifest({ nativeBuild: ["better-sqlite3"], verify: "node --test smoke.mjs" });
     expect(await scaffold("--yes", "--install")).toMatchObject({ code: 1, err: expect.stringMatching(/--allow-native-build for better-sqlite3/) });

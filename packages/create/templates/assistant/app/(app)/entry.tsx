@@ -101,7 +101,7 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
     case "page": return <PageCard entry={entry} />;
     case "watch": return <Item className="max-w-md rounded-xl bg-card shadow-raised hover:bg-muted/50" render={<Link href="/watching" />}>
       <ItemMedia className="size-8 rounded-lg bg-assistant-soft text-assistant"><EyeIcon className="size-4" /></ItemMedia>
-      <ItemContent><ItemTitle>{entry.title}</ItemTitle><ItemDescription>{whenWords(entry.when)}</ItemDescription></ItemContent>
+      <ItemContent><ItemTitle>{entry.title}</ItemTitle><ItemDescription>{whenWords(entry.when, entry.once)}</ItemDescription></ItemContent>
       <ItemActions><ChevronRightIcon className="size-4 text-muted-foreground" /></ItemActions>
     </Item>;
     case "workflow": return <Item className={cn("relative max-w-md rounded-xl bg-card shadow-raised", place.kind === "deployed" && "hover:bg-muted/50")}>

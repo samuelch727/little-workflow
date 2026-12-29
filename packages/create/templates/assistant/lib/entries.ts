@@ -28,7 +28,8 @@ export type Entry = { id: string } & (
   | { kind: "taught"; text: string; reply: string }
   /** A job that the assistant can run again, in every conversation of this person. */
   | { kind: "workflow"; name: string; title: string; text: string }
-  | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"] }
+  /** `once` is a reminder that comes a single time. */
+  | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"]; once: boolean }
   /** The assistant asks before it writes. `call` is the question's name in `State.questions`, for as long as `answer` is `waiting`. */
   | { kind: "ask"; call: string; order: string; note: string; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
 );
@@ -191,7 +192,7 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
     return output.status === "completed" ? { kind: "did", what: "ran", text: `Ran ${job}`, workflow: name } : undefined;
   }
   if (!done) return now && state.startsWith("input") && words[name] ? { kind: "did", what: "read", text: words[name][0], now } : undefined;
-  if (name === "set_trigger") return output.status === "armed" ? { kind: "watch", watch: input.id, title: input.description ?? input.id, when: input.when } : undefined;
+  if (name === "set_trigger") return output.status === "armed" ? { kind: "watch", watch: input.id, title: input.description ?? input.id, when: input.when, once: Boolean(input.once && !input.script) } : undefined;
   if (name === "remove_trigger") return { kind: "did", what: "changed", text: "Stopped watching" };
   const { team, other } = remembered(input);
   if (team.length && assistantIn(chat)) return { kind: "taught", text: team.join("\n"), reply };
@@ -214,7 +215,8 @@ const filledIn = /%s|\$\{?[a-z_]/iu;
  * of each say what is in it. One command can write several, from inside the folder too. `team` has what others read.
  */
 function remembered(input: Tool["input"]) {
-  const text = written(input);
+  // printf and echo can also have each line in quotes of its own. It then reads like the lines of one string.
+  const text = written(input).replace(/(["'])(description:.+?)\1(?=[\s;)]|$)/gmu, "\\n$2\\n");
   const saved = { team: [] as string[], other: [] as string[] };
   if (!text.includes("/persistent/memory")) return saved;
   const writes = [...text.matchAll(writing)].map(({ 0: { length }, index }) => index + length);
@@ -225,7 +227,7 @@ function remembered(input: Tool["input"]) {
   };
   // printf has the lines of a file in one, with the file after them. Otherwise the file comes first.
   for (const { 1: printed, 2: line, index } of text.matchAll(/(^|\\n)description: *(.+?)(?=\\n|$)/gmu)) {
-    if (!filledIn.test(line!)) save(line!.trim().replace(/^(["'])(.*)\1$/u, "$2"), printed && writes.find(end => end > index) || index);
+    if (!filledIn.test(line!)) save(line!.trim().replace(/^(["'])(.*)\1$/u, "$2").replaceAll("'\\''", "'"), printed && writes.find(end => end > index) || index);
   }
   // The person can still take it back when the command doesn't show the words.
   if (writes.length && !saved.team.length && !saved.other.length) save("What was just said", writes.at(-1)!);

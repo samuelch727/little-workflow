@@ -5,7 +5,7 @@ description: Turn "tell me when", "remind me" or "every Monday" into a trigger. 
 
 First choose the kind.
 
-- **A reminder or a report** has a time and no check. Call `set_trigger` with `when` and a prompt. You are done.
+- **A reminder or a report** has a time and no check. Call `set_trigger` with `when` and a prompt. You are done. One that comes a single time has a moment, `{ "kind": "at", "at": "2026-12-25T09:00:00+01:00" }`, also for "in ten minutes": run `date '+%Y-%m-%dT%H:%M:%S%z'` first to see what time it is.
 - **"Tell me when…"** needs a check: a small script that looks, without waking you, and says whether to.
 
 ## Write the check
@@ -50,7 +50,7 @@ Call `set_trigger` with:
 - `when`: `{ "kind": "every", "every": "1h" }` unless the person said how often. Look as seldom as the person can live with. A time of day is in the person's time zone: give a `cron` that zone as its `timezone`, and write an `at` with its offset, such as `2026-12-25T09:00:00+01:00`.
 - `script` and `args` of the check.
 - `description`: what is watched, in the person's words. They see it on the Watching page.
-- `then.prompt`: what to tell the person when it fires, and what the answer needs to know. Write that as plain facts. That turn can't look in Team memory, so it would doubt a fact that says "as recorded in Team memory".
+- `then.prompt`: what to tell the person when it fires, and what the answer needs to know. The moment has come then, so begin with "Tell the person" and leave the time out. Write what it needs to know as plain facts. That turn can't open Team memory, so it would doubt a fact that says "as recorded in Team memory".
 
 It fires when the answer changes from no to yes, not on every check. If it is already true now, tell the person now.
 

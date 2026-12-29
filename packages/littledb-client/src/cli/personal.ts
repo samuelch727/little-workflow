@@ -17,7 +17,7 @@ const usage = {
     "views create <name> [--filters <json>] [--shared]",
     "views update <view> [--name <name>] [--filters <json>] [--shared|--private] [--position N]",
     "views remove <view>",
-    "views issues [<view>] [--owner me|none|<id>] [--q <text>] [--limit N] [--cursor C]",
+    "views issues [<view>] [--owner me|none|<id>] [--for reviewer|memory_check|person] [--q <text>] [--limit N] [--cursor C]",
     "views counts [--project <slug>]",
   ],
   ask: [
@@ -44,7 +44,7 @@ function parse(group: Group, args: string[]) {
     parsed = parseArgs({ args, allowPositionals: true, options: {
       help: booleanFlag, verbose: booleanFlag, json: booleanFlag, shared: booleanFlag, private: booleanFlag,
       "no-wait": booleanFlag, project: stringFlag, tab: stringFlag, scope: stringFlag, limit: stringFlag,
-      cursor: stringFlag, filters: stringFlag, name: stringFlag, position: stringFlag, owner: stringFlag,
+      cursor: stringFlag, filters: stringFlag, name: stringFlag, position: stringFlag, owner: stringFlag, for: stringFlag,
       q: stringFlag, title: stringFlag, mode: stringFlag,
     } });
   } catch {
@@ -158,7 +158,9 @@ const projectCounts = projectRow.extend({ counts: z.object({
 }) });
 const issues = z.object({
   issues: z.array(z.object({ id: z.string(), number: z.number(), project: projectRow, title: z.string(),
-    severity: z.string(), state: z.string(), tags: z.array(z.string()), runs: z.number(), users: z.number() })),
+    severity: z.string(), state: z.string(), tags: z.array(z.string()), runs: z.number(), users: z.number(),
+    // Who works on it next. An older LittleDB leaves it out.
+    for: z.string().optional() })),
   nextCursor: z.string().nullable(), counts: z.record(z.string(), z.number()).optional(),
 });
 
@@ -180,10 +182,11 @@ async function views({ args: [action = "list", arg, ...extra], json, flags, requ
   }
   if (action === "issues") {
     const opts = flags({ limit, q: z.string().max(200).optional(), owner: z.string().min(1).max(200).optional(),
-      cursor: z.string().min(1).max(1000).optional() });
+      for: z.enum(["reviewer", "memory_check", "person"]).optional(), cursor: z.string().min(1).max(1000).optional() });
     const path = "/v1/org/issues" + query({ view: requireArgs(viewId.optional(), arg), ...opts });
     const page = await request(await savedOrgApiConnection(), issues, "GET", path);
-    return print(json, page, [...page.issues.map(i => `${i.project.slug} #${i.number}  ${i.state}  ${i.severity}  ${i.title}`), ...more(page.nextCursor)]);
+    return print(json, page, [...page.issues.map(i => `${i.project.slug} #${i.number}  ${i.state}  ${i.severity}  ${i.title}` +
+      (i.for === "person" ? "  for a person" : i.for === "memory_check" ? "  for the memory check" : "")), ...more(page.nextCursor)]);
   }
   if (action === "remove") {
     flags({});

@@ -91,7 +91,7 @@ npx @little-stack/littledb@alpha views remove <view-id>
 
 A new view is private unless you pass `--shared`. The list includes your own views and views shared with your organization. Use `--private` to stop sharing or `--position <number>` to reorder a view. Updating `--filters` replaces the whole filter object. It accepts arrays for `projects`, `subjects`, `state`, `severity` and `tags`, and strings for `owner`, `q` and `sort`.
 
-Use `views issues` without an ID for issues across the organization. Override a view with `--owner` or `--q` and page with `--limit` and `--cursor`. `views counts` shows agents, workflows, active issues, waiting changes and live trials for every project, or one selected project.
+Use `views issues` without an ID for issues across the organization. Override a view with `--owner` or `--q` and page with `--limit` and `--cursor`. `--for person` lists the issues that wait for a person, and `--for memory_check` those that the [daily memory check](/docs/littledb/memory#the-daily-check) works on. `views counts` shows agents, workflows, active issues, waiting changes and live trials for every project, or one selected project.
 
 ### Ask about a project
 

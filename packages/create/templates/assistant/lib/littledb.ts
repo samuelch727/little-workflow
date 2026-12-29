@@ -21,7 +21,7 @@ import { memoryRoles, type Sharing } from "./roles.ts";
 export function connection() {
   const { NEXT_PUBLIC_AGENT_URL: address, LITTLEDB_USER_SECRET: secret } = process.env;
   if (!address || !secret) return null;
-  const id = /^https:\/\/[^/?#]+\/c\/([\w-]{1,100})\/?$/u.exec(address)?.[1];
+  const id = /^https?:\/\/[^/?#]+\/c\/([\w-]{1,100})\/?$/u.exec(address)?.[1];
   if (!id) throw new Error("NEXT_PUBLIC_AGENT_URL must be the address LittleDB shows for the agent. It ends in /c/lc_…");
   return { url: address.replace(/\/$/u, ""), id, secret };
 }

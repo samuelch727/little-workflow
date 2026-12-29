@@ -235,8 +235,7 @@
 .ripples > * { transform-origin: 0 0; animation: breathe 7s cubic-bezier(.37, 0, .63, 1) infinite; animation-delay: calc(var(--ring) * .13s - 7s); }
 @keyframes breathe { 0%, 100% { transform: scale(1); opacity: var(--dim) } 44% { transform: scale(var(--open)); opacity: var(--lit) } }
 
-/* After the sign-in the screen has the app's background (`lib/gather.ts`), and the app fades in over it. A browser that can't do this shows the app at once. */
-@view-transition { navigation: auto; }
+/* After the sign-in the screen has the app's background (`lib/gather.ts`), and the app fades in over it. A browser that can't do this shows the app at once. `app/layout.tsx` turns it on. */
 ::view-transition-old(root) { animation: none; }
 ::view-transition-new(root) { animation: fade .6s ease-out backwards; mix-blend-mode: normal; }
 

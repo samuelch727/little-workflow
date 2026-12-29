@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import mermaid from 'mermaid';
+import { useTheme } from 'fumadocs-ui/provider/base';
+import mermaid, { type MermaidConfig } from 'mermaid';
 import {
   Check,
   Copy,
@@ -17,16 +18,61 @@ type MermaidProps = {
   chart: string;
 };
 
-mermaid.initialize({
-  startOnLoad: false,
-  securityLevel: 'strict',
-  theme: 'default',
-  themeVariables: {
-    fontFamily: 'var(--font-mono, ui-monospace)',
+const FONT = 'var(--font-mono, ui-monospace)';
+const CARD = '#111111'; // --color-fd-card in dark mode
+const TEXT = '#ededed';
+const LINE = '#b0b0b0';
+const BOX = '#2a2342';
+const EDGE = '#a48fe6';
+
+// Mermaid writes its colours into the SVG, so each theme needs a drawing of its own.
+const THEMES: Record<'light' | 'dark', MermaidConfig> = {
+  light: { theme: 'default', themeVariables: { fontFamily: FONT }, themeCSS: '' },
+  dark: {
+    theme: 'base',
+    themeVariables: {
+      darkMode: true,
+      fontFamily: FONT,
+      background: CARD,
+      textColor: TEXT,
+      lineColor: LINE,
+      primaryColor: BOX,
+      primaryTextColor: TEXT,
+      primaryBorderColor: EDGE,
+      edgeLabelBackground: '#262626',
+      clusterBkg: '#1b1b1b',
+      clusterBorder: '#4d4d4d',
+      titleColor: TEXT,
+      actorBkg: BOX,
+      actorBorder: EDGE,
+      actorTextColor: TEXT,
+      actorLineColor: EDGE,
+      signalColor: LINE,
+      signalTextColor: TEXT,
+      sequenceNumberColor: CARD,
+      labelBoxBkgColor: BOX,
+      labelBoxBorderColor: EDGE,
+      labelTextColor: TEXT,
+      loopTextColor: TEXT,
+      noteBkgColor: '#352e12',
+      noteBorderColor: '#b39a3e',
+      noteTextColor: TEXT,
+      activationBkgColor: '#3a3a3a',
+      activationBorderColor: LINE,
+    },
+    // A downloaded drawing keeps its light lines on a dark ground.
+    themeCSS: `background: ${CARD};`,
   },
-  flowchart: { htmlLabels: true, curve: 'linear' },
-  sequence: { useMaxWidth: true },
-});
+};
+
+const setTheme = (name: keyof typeof THEMES) =>
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    flowchart: { htmlLabels: true, curve: 'linear' },
+    sequence: { useMaxWidth: true },
+    ...THEMES[name],
+  });
 
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 4;
@@ -35,6 +81,7 @@ const ZOOM_LEVELS = [0.5, 0.6, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3
 
 export function Mermaid({ chart }: MermaidProps) {
   const id = useId().replace(/[^A-Za-z0-9_-]/g, '_');
+  const theme = useTheme().resolvedTheme === 'dark' ? 'dark' : 'light';
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // null follows the space there is; a number is the zoom that the reader chose.
@@ -55,8 +102,11 @@ export function Mermaid({ chart }: MermaidProps) {
 
   useEffect(() => {
     let cancelled = false;
+    setTheme(theme);
+    // Mermaid removes an element that has the ID it draws with. With an ID for each theme,
+    // the old drawing stays until the new one is ready.
     mermaid
-      .render(`m_${id}`, chart)
+      .render(`m_${id}_${theme}`, chart)
       .then(({ svg }) => {
         if (cancelled) return;
         // Strip the inline max-width and width="100%" mermaid emits so we
@@ -83,7 +133,7 @@ export function Mermaid({ chart }: MermaidProps) {
     return () => {
       cancelled = true;
     };
-  }, [chart, id]);
+  }, [chart, id, theme]);
 
   // Inject the SVG ourselves rather than via dangerouslySetInnerHTML.
   // dangerouslySetInnerHTML re-applies on every React re-render which wipes

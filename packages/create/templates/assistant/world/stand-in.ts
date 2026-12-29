@@ -21,6 +21,12 @@ export function standInModel({ slow = false } = {}) {
         async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           await wait(900);
+          controller.enqueue({ type: "reasoning-start", id: "thought" });
+          for (const delta of thoughtBefore(step, prompt as Message[]).split(/(?<=\s)/u)) {
+            controller.enqueue({ type: "reasoning-delta", id: "thought", delta });
+            await wait(30);
+          }
+          controller.enqueue({ type: "reasoning-end", id: "thought" });
           for (const part of contents(step)) {
             if (part.type === "text") {
               controller.enqueue({ type: "text-start", id: "text" });
@@ -61,6 +67,31 @@ const usage = {
 const contents = (step: Step) => typeof step === "string" ? [{ type: "text" as const, text: step }]
   : [step].flat().map(({ tool, input }) => ({ type: "tool-call" as const, toolCallId: crypto.randomUUID(), toolName: tool, input: JSON.stringify(input) }));
 const finish = (step: Step) => typeof step === "string" ? { unified: "stop" as const, raw: "stop" } : { unified: "tool-calls" as const, raw: "tool-calls" };
+
+/** What it thinks before it calls a tool. */
+const thoughts: Record<string, string> = {
+  find_orders: "They want numbers, so I shouldn't answer from memory. The orders have them: every sale has its day, its bike and its price. "
+    + "First I need the right days. A week starts on Monday here, and today is the last day I have data for.\n\nThen I add up the bikes and the euros myself, bike by bike. I'll watch for refunds, because they are in the same list.",
+  stock_levels: "This is about the warehouse. What is there changes every day, so I'll look at it now and not trust what I saw before.",
+  staff_directory: "The staff directory says who works here, and who is away until when. I'll read it there.",
+  company_calendar: "The calendar has this. It belongs to the company, so I only read it.",
+  ask_helper: "This has parts that don't need each other: the sales, the stock, the calendar and who is away. One helper for each can work at the same time. I'll wait for all of them and then put it together.",
+  show_ui: "A picture says this better than a table. The weeks go from left to right, and the numbers have to stay readable on a phone.",
+  save_page: "They want to keep this, so I'll save it as a page.",
+  open_page: "I have to see the page as it is now before I change anything in it.",
+  edit_ui: "Only one part has to change. The rest stays as it is.",
+  bash: "This is worth keeping. I'll write it down in a few words, so I find it again next time.",
+  test_trigger: "Before I rely on this check, I want to see that it is right: once with a bike that is low, and once with enough in stock.",
+  set_trigger: "I can't wait here for it. I'll set it up, and then I hear of it at the right moment.",
+  define_workflow: "They will want this every week. A workflow does the same steps in the same order each time, so I'll make one and try it once.",
+  add_order_note: "This changes an order. I may not do that alone, so I'll show exactly what I want to write and ask.",
+};
+function thoughtBefore(step: Step, prompt: Message[]) {
+  if (typeof step === "string") return "That is all I need. I'll keep the answer short and put what they asked for first.";
+  const { tool } = [step].flat()[0]!;
+  if (parts(prompt.at(-1)).at(-1)?.toolName === tool) return "That is one part of it. The next one is the same, so I'll go on.";
+  return thoughts[tool] ?? "I have done this before, so I know the steps.";
+}
 
 /** A model calls only the tools it has, and a group chat has fewer. */
 const possible = (step: Step, tools: { name: string }[] = []): Step =>

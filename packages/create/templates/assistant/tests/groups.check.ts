@@ -63,7 +63,7 @@ async function groups(who: Member) {
 }
 const wordsOf = (message: Shown) => message.kind === "person" ? `${message.person?.name}: ${message.text}`
   : `${message.assistant?.name}: ${message.parts.flatMap(part => part.type === "text" ? part.text : []).join("\n")}`;
-const drawnIn = (message: Shown) => message.kind === "answer" ? entriesOf([message.message], { chat: `with-${message.assistant?.id}-group`, asked: () => true, working: message.state === "answering" }).map(({ kind }) => kind) : [];
+const drawnIn = (message: Shown) => message.kind === "answer" ? entriesOf([message.message], { chat: `with-${message.assistant?.id}-group`, asked: () => true, working: message.state === "answering" }).map(({ kind }) => kind).filter(kind => kind !== "thought") : [];
 
 test("everyone in a group reads what the others write, at once", async () => {
   const id = await makeGroup(tao.cookie, { people: [una.id] });
@@ -100,6 +100,7 @@ test("an assistant answers when it is tagged, and hears what was written since",
   assert.match(wordsOf(await until(async () => { const last = await his.answer(id); return last.id > his.messages(id).at(-2)!.id && last; })), /asked me:\n\n- Tao: Then we agree\.$/u, "only what is new to it");
   const answers = theirs.messages(id).filter(message => message.kind === "answer");
   assert.deepEqual(answers.map(({ asker, about }) => [asker?.name, about?.text]), [["Eva", "@finance what did they write?"], ["Tao", "@Finance what did they write?"]]);
+  assert(answers.every(({ parts }) => parts.some(part => part.type === "reasoning" && part.text)), "everyone also sees what it thought");
 });
 
 test("in a group an assistant uses its own memory, and only who may update it can teach it", async () => {

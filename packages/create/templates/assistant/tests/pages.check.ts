@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createHmac, hkdfSync } from "node:crypto";
 import test, { after, before } from "node:test";
+import type { UIMessage } from "ai";
 import { call, connect, cookieOf, lastMail, member, site } from "./app.ts";
 import { open, signedIn, startLocalAssistant, until, words } from "./browser.ts";
 
 const { chatsWith, cutOff, isClosed, isNew } = await import("../lib/assistant.ts");
 const { db } = await import("../lib/db.ts");
+const { entriesOf } = await import("../lib/entries.ts");
 const { memoryPage } = await import("../lib/memory.ts");
 const { personFrom } = await import("../lib/people.ts");
 const { own } = await import("../lib/places.ts");
@@ -29,6 +31,38 @@ test("each person has their own conversation, and it is there on their next devi
   assert.deepEqual(await other.show("main"), []);
   await until(() => laptop.state.seen.main);
   assert.deepEqual(words(await (await open(una)).show("main")), said);
+});
+
+test("what the model thinks is one line above the answer, also on the next device", async () => {
+  const page = await open(ada);
+  await page.say("main", "How did we sell this week?");
+  const drawn = page.drawn("main");
+  assert.deepEqual(drawn.map(({ kind }) => kind), ["you", "thought", "did", "assistant"]);
+  const [, thought] = drawn;
+  assert(thought?.kind === "thought" && thought.now === undefined);
+  assert.match(thought.text, /^They want numbers[\s\S]*\n\nThat is all I need\./u, "what it thought before and after it looked");
+  const next = await open(ada);
+  await next.show("main");
+  assert.deepEqual(next.drawn("main").map(({ id, kind }) => [id, kind]), drawn.map(({ id, kind }) => [id, kind]));
+});
+
+test("a thought is the same line from before its first word until the answer begins", () => {
+  const thinks = (text: string, state = "streaming") => ({ type: "reasoning", text, state });
+  const tool = (state: string, output?: object) => ({ type: "tool-find_orders", toolCallId: "c1", state, input: {}, output });
+  const drawn = (...parts: object[]) => entriesOf([
+    { id: "q", role: "user", parts: [{ type: "text", text: "How did we sell?" }] },
+    ...parts.length ? [{ id: "a", role: "assistant", parts }] : [],
+  ] as UIMessage[], { asked: () => false, working: true }).slice(1).map(entry => [entry.kind, entry.id, "now" in entry ? entry.now : undefined, "text" in entry ? entry.text : ""]);
+  const line = "q-thought-0";
+  assert.deepEqual(drawn(), [["thought", line, "", ""]]);
+  assert.deepEqual(drawn(thinks("")), [["thought", line, "", ""]], "a provider can begin with nothing");
+  assert.deepEqual(drawn(thinks("The orders")), [["thought", line, "The orders", "The orders"]]);
+  const looked = [thinks("The orders have it.", "done"), tool("output-available", { orders: [] })];
+  const did = drawn(...looked).find(([kind]) => kind === "did")!;
+  assert.deepEqual(drawn(...looked), [["thought", line, "", "The orders have it."], did], "it thinks about what it found");
+  assert.deepEqual(drawn(...looked, thinks("Now I")), [["thought", line, "Now I", "The orders have it.\n\nNow I"], did]);
+  assert.deepEqual(drawn(...looked, thinks("Now I know.", "done"), { type: "text", text: "31", state: "streaming" }).map(([kind, id, now]) => [kind, id, now]),
+    [["thought", line, undefined], ["did", did[1], did[2]], ["assistant", "a-3", undefined]]);
 });
 
 test("each assistant has one conversation, and one from before can only be read", async () => {

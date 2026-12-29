@@ -22,6 +22,8 @@ export type Entry = { id: string } & (
   | { kind: "helper"; chat: string; task: string; name: string; answer?: string; now?: boolean }
   /** What the assistant asked a helper to do. It stands in the helper's conversation. */
   | { kind: "task"; text: string }
+  /** What it thought while it did the things beside it. `now` while it thinks: what it thinks at this moment, empty until the first word. */
+  | { kind: "thought"; text: string; now?: string }
   /** `now` while it still does this. `workflow` is the name of the one that ran. */
   | { kind: "did"; what: "read" | "remembered" | "changed" | "ran"; text: string; now?: boolean; workflow?: string }
   /** What the assistant saved for everyone who shares it. `reply` is the message that did. */
@@ -66,8 +68,19 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
   tell();
   const titles = new Map<string, string>();
   let from: { id: string; at?: string; title?: string } | undefined, request = "";
+  // Its name comes from its place in the turn, so it stays the same line from before the first word until it is over.
+  let turn = "", thoughts = 0;
+  const think = () => {
+    const last = entries.findLast(({ kind }) => kind !== "did");
+    if (last?.kind === "thought" && last.id.startsWith(`${turn}-thought-`)) return last;
+    const thought: Extract<Entry, { kind: "thought" }> = { id: `${turn}-thought-${thoughts++}`, kind: "thought", text: "" };
+    entries.push(thought);
+    return thought;
+  };
   for (const message of messages) {
     if (message.role === "user") {
+      turn = message.id;
+      thoughts = 0;
       // Nobody wrote this one. It is the instruction a watch carries for the assistant.
       const started = startedBy(message);
       from = started && { ...started, title: titles.get(started.id) ?? titles.get(started.id.replace(/\.[^.]*$/u, "")) };
@@ -89,6 +102,10 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
         entries.push({ id, kind: "assistant", text: part.text, writing: part.state === "streaming" && now, message, from });
         from = undefined;
       }
+      if (part.type === "reasoning" && part.text.trim()) {
+        const thought = think();
+        thought.text = [thought.text, part.text.trim()].filter(Boolean).join("\n\n");
+      }
       if (!isToolUIPart(part)) return;
       const tool = toolOf(part);
       const page = [...kept.values()].find(({ call }) => call === tool.call);
@@ -106,6 +123,7 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
     from = undefined;
     tell(message.id);
   }
+  if (working && isThinking(entries, messages)) think().now = thinkingIn(messages.at(-1));
   return entries;
 }
 
@@ -141,8 +159,16 @@ function keptIn({ parts }: UIMessage) {
   return kept;
 }
 
-/** True while the assistant works and nothing else on the page shows it: no word comes in, no line says what it does. */
-export function isThinking(entries: Entry[], messages: UIMessage[]) {
+/** What it thought since the last thing it said or did. */
+function thinkingIn(message?: UIMessage) {
+  if (message?.role !== "assistant") return "";
+  const { parts } = message;
+  const since = parts.findLastIndex(({ type }) => type !== "reasoning" && type !== "step-start") + 1;
+  return parts.slice(since).flatMap(part => part.type === "reasoning" ? part.text.trim() || [] : []).join("\n\n");
+}
+
+/** True while the assistant works and nothing else on the page shows it: no word of its answer comes in, no line says what it does. */
+function isThinking(entries: Entry[], messages: UIMessage[]) {
   const last = entries.at(-1);
   if (last?.kind === "view" && last.writing) return false;
   if (entries.some(entry => entry.kind === "helper" && entry.now)) return false;

@@ -133,6 +133,39 @@ With no `user` option, the client makes an anonymous ID and keeps it in that
 browser. This version works after you explicitly choose anonymous access in step 1.
 For signed access, add the `user` option from step 3 before sending your first message.
 
+### Show the model's reasoning
+
+A page gets the reply and the tool calls, and none of the model's reasoning. To stream
+that too, turn it on in the agent and deploy it:
+
+```ts title="agents/support/agent.ts"
+export default createHarness({
+  host: virtualHost(),
+  sendReasoning: true,
+});
+```
+
+It arrives before the words of the reply, as message parts of the type `reasoning`:
+
+```tsx
+{message.parts.map((part, index) =>
+  part.type === "reasoning" ? <details key={index} open={part.state === "streaming"}>
+    <summary>Thinking</summary>
+    {part.text}
+  </details> : part.type === "text" ? <span key={index}>{part.text}</span> : null
+)}
+```
+
+- **Everyone who can open the chat can read it.** Reasoning can repeat your
+  instructions, what a tool answered and what the agent remembers.
+- **Most providers send a summary.** LittleDB asks OpenAI, and Claude 5 and later, for one.
+  With your own key, OpenAI can refuse the request until your organization is
+  [verified](https://help.openai.com/en/articles/10910291-api-organization-verification).
+  Earlier Claude models think only at a reasoning level that you choose. DeepSeek sends
+  its reasoning as it is. A part can be empty, and a short answer can come without one.
+- **It stays with the chat**, so `agent.history` has it too. The model isn't given it
+  again with a later message. If you turn it off, pages no longer get what is saved.
+
 ## 3. Sign the person on your server
 
 For a site with accounts, your server says who is signed in. It signs that

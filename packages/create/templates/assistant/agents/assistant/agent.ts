@@ -77,6 +77,9 @@ export default createHarness<{}, Context>({
   },
   triggers: true,
   dynamicWorkflows: workflows(),
+  // The page shows what the model thinks, as it comes. It can repeat what a tool found and what the assistant remembers,
+  // and in a group chat everyone sees it. Without this line LittleDB sends none of it.
+  sendReasoning: true,
   turnOptions: ({ sessionId, extraBody }) => {
     const system = [extraBody?.littledb?.content?.instructions ?? managed.bootstrap.instructions];
     const { timeZone, shared, writers } = extraBody?.params ?? {};

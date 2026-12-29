@@ -142,9 +142,12 @@ async function answerOf(agent: LittleAgent, transport: ReturnType<LittleAgent["t
 /** What these tools gave back is drawn on the page. */
 const drawn = new Set(["show_ui", "edit_ui", "add_order_note"]);
 
-/** What a tool found stays in the app. The pages show only that it was used, and a memory can hold more than somebody asked for. */
+/**
+ * What a tool found stays in the app. The pages show only that it was used, and a memory can hold more than somebody
+ * asked for. What the assistant thinks goes to everyone in the group, and it can repeat some of that. To keep it from
+ * them, leave out the text of the reasoning parts here.
+ */
 function slim(part: UIMessage["parts"][number]): UIMessage["parts"][number] {
-  if (part.type === "reasoning") return { ...part, text: "" };
   if (!isToolUIPart(part) || part.state !== "output-available" || drawn.has(getToolName(part))) return part;
   const { error, exitCode } = (part.output ?? {}) as { error?: unknown; exitCode?: unknown };
   return { ...part, output: { ...error !== undefined && { error: true }, ...exitCode !== undefined && { exitCode } } };

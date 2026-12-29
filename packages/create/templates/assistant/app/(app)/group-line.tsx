@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { useMessageScroller } from "@/components/ui/message-scroller";
 import { timeWords } from "@/lib/dates";
-import { entriesOf, isThinking } from "@/lib/entries";
+import { entriesOf } from "@/lib/entries";
 import type { GroupMessage } from "@/lib/group-messages";
 import type { GroupAnswer, Sending, Shown } from "@/lib/group-store";
 import type { Group } from "@/lib/groups";
@@ -130,7 +130,7 @@ function Answer({ group, message, about, last, live, question, first, onReply, o
   const inside = group.assistants.find(each => each.id === assistant?.id);
   const answering = state === "answering";
   const chat = `${startOf(who.id)}group`;
-  const entries = entriesOf([answer], { chat, asked: () => answering, working: answering });
+  const entries = entriesOf([answer], { chat, asked: () => answering, working: answering && !first });
   const [there] = useState(() => new Set(entries.map(({ id }) => id)));
   const messages = useMemo(() => [...before, answer], [before, answer]);
   const tell = (text: string) => onSay(`@${who.name} ${text}`);
@@ -152,7 +152,7 @@ function Answer({ group, message, about, last, live, question, first, onReply, o
       {rowsOf(entries).map(([entry, ...more]) => {
         switch (entry.kind) {
           case "assistant": return <Markdown key={entry.id} writing={entry.writing}>{entry.text}</Markdown>;
-          case "did": return <Did key={entry.id} entries={[entry, ...more]} before={there} />;
+          case "did": case "thought": return <Did key={entry.id} entries={[entry, ...more]} before={there} />;
           case "view": return <Interface key={entry.id} entry={entry} ui={ui} chat={chat} />;
           case "ask": return <Ask key={entry.id} entry={entry} who={nameOf(asker)} onDecide={asker?.id === me.id ? allow => store.decide(group.id, id, entry.call, allow) : undefined} />;
           case "taught": return <Taught key={entry.id} text={entry.text}>
@@ -161,8 +161,7 @@ function Answer({ group, message, about, last, live, question, first, onReply, o
           default: return null;
         }
       })}
-      {answering && (first ? <p className="text-sm text-muted-foreground">Answering {first.id === me.id ? "you" : nameOf(first)} first</p>
-        : isThinking(entries, [answer]) && <p role="status" className="shimmer w-fit text-sm">Thinking</p>)}
+      {answering && first && <p className="text-sm text-muted-foreground">Answering {first.id === me.id ? "you" : nameOf(first)} first</p>}
       {(state === "stopped" || state === "failed") && <Marker>
         <MarkerIcon><CircleSlashIcon /></MarkerIcon><MarkerContent>{state === "stopped" ? "Stopped" : `${who.name} couldn't answer.`}</MarkerContent>
         {state === "failed" && inside && question && <Button size="sm" variant="outline" onClick={() => onSay(question)}>Ask again</Button>}

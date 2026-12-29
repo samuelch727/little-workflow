@@ -80,6 +80,8 @@ In a group, an assistant knows the chat and its own memory, and nobody's own mem
 
 Everyone in a group chat can change its name, people and assistants, and leave. Only the person who made it can delete it. What somebody wrote stays when they leave.
 
+**Thinking.** While the assistant works, the page shows what the model thinks, as it comes. Then it folds into "Thought for 5s", and a click opens all of it. GPT and Claude send a summary of their thoughts, and DeepSeek sends them all. They can repeat what a tool found or what the assistant remembers, and in a group chat everyone sees them. To leave them out everywhere, remove `sendReasoning` in `agents/assistant/agent.ts`. To leave them out of group chats only, see `slim` in `lib/group-answers.ts`.
+
 **Watching** shows what the assistant looks after for this person. They can pause or remove each watch, and ask the assistant to change one. The app tells the assistant the browser's time zone, so "at 9" means 9 where the person is.
 
 **Pages.** The assistant can answer with a live view: a chart, a table, or something to try, such as how many weeks of stock to cover. "Save as a page" under it keeps it, and the assistant does the same when asked for a page. A page opens beside the conversation, reads its data again each time, and keeps every version. At first only its maker can open it. They share it with their team or with everyone, and each person who opens it sees only the data they may see. More under [Pages](#pages).

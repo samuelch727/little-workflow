@@ -659,6 +659,13 @@ export type CreateHarnessOptions<TTools extends ToolSet = ToolSet, TExtraBody = 
   model?: LanguageModel;
   /** The reasoning level to inherit when a turn or hook supplies none. */
   reasoning?: HarnessReasoning | undefined;
+  /**
+   * Whether the UI message stream has the model's reasoning, as it arrives. A call's own
+   * `uiMessageStream.sendReasoning` wins. Without either, the stream has it, except from an agent
+   * that LittleDB hosts: there a page gets reasoning only when this is `true`, because it can repeat
+   * instructions, memory and tool results. Many providers send a summary, and some only when asked.
+   */
+  sendReasoning?: boolean;
   maxOutputTokens?: CallSettings["maxOutputTokens"];
   system?: string | ModelMessage | ModelMessage[];
   tools?: TTools;

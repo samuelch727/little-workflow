@@ -3,7 +3,7 @@
 import type { GenerativeChat } from "@little-ui/react/chat";
 import { BookmarkIcon, CheckIcon, ChevronRightIcon, CircleSlashIcon, ClockIcon, EyeIcon, LoaderIcon, PenLineIcon, PlayIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useAssistant, useWho } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { Markdown } from "@/components/markdown";
@@ -22,16 +22,23 @@ import { cn } from "@/lib/utils";
 import { workflowPage } from "@/lib/workflows";
 import { Interface, PageCard } from "./interface";
 import { Rate } from "./rate";
+import { ThoughtLabel, ThoughtText } from "./thought";
 
 const did = { read: CheckIcon, remembered: BookmarkIcon, changed: PenLineIcon, ran: WorkflowIcon };
 type DidEntry = Extract<Entry, { kind: "did" }>;
 
-/** What the assistant did, as small labels in one row. `before` are the ones that were there when the page opened. */
-export function Did({ entries, before }: { entries: Entry[]; before: Set<string> }) {
+/**
+ * What the assistant did, as small labels in one row, and what it thought meanwhile. `before` are the ones that were
+ * there when the page opened. `mark` stands beside the word while it thinks.
+ */
+export function Did({ entries, before, mark }: { entries: Entry[]; before: Set<string>; mark?: ReactNode }) {
   const { place } = useAssistant();
+  const [open, setOpen] = useState(false);
+  const thought = entries.find(entry => entry.kind === "thought");
   const label = "flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 text-[13px] arrive";
-  return <div className="flex flex-wrap gap-1.5">
+  return <div><div className="flex flex-wrap gap-1.5">
     {entries.map(entry => {
+      if (entry.kind === "thought") return <ThoughtLabel key={entry.id} thought={entry} open={open} onOpen={setOpen} mark={mark} className={cn("arrive", before.has(entry.id) && "animate-none!")} />;
       const { id, what, text, now, workflow } = entry as DidEntry;
       const Icon = did[what];
       const content = <>
@@ -45,7 +52,7 @@ export function Did({ entries, before }: { entries: Entry[]; before: Set<string>
         ? <Link key={id} href={href} className={cn(label, what === "remembered" ? "bg-assistant-soft text-assistant" : quiet, "outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50", still)}>{content}</Link>
         : <span key={id} className={cn(label, quiet, still)}>{content}</span>;
     })}
-  </div>;
+  </div>{thought && <ThoughtText thought={thought} open={open} />}</div>;
 }
 
 type RowProps = {
@@ -117,7 +124,7 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
       return <Ask entry={entry} onDecide={async allow => state.questions[call]?.answer(allow ? await send("POST", "/api/order-notes", { order, note }) : { saved: false })} onAsk={onAsk} />;
     }
     // Several of these share a row, in `Did` and in `Helpers`.
-    case "did": case "helper": return null;
+    case "did": case "thought": case "helper": return null;
   }
 }
 

@@ -43,7 +43,7 @@ async function open(cookie: string, id: string) {
   const as = <T>(run: () => T) => signedIn.run(cookie, run);
   await as(() => assistant.open(id));
   const { chat } = assistant.read().opened[id]!;
-  const screen = () => entriesOf(chat.messages, { asked: () => false });
+  const screen = () => entriesOf(chat.messages, { asked: () => false }).filter(({ kind }) => kind !== "thought");
   return { assistant, chat, as, screen, say: (text: string) => as(async () => { await chat.sendMessage({ text }); return screen(); }) };
 }
 

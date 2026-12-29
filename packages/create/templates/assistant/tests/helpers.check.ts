@@ -9,7 +9,7 @@ const { helperChat, isHelper, taskMessage } = await import("../agents/assistant/
 const { agentFolder, localAssistant } = await import("../agents/assistant/local.ts");
 const { signAppToken } = await import("../lib/app-token.ts");
 const { Assistant } = await import("../lib/assistant.ts");
-const { entriesOf, helperName, isThinking } = await import("../lib/entries.ts");
+const { entriesOf, helperName } = await import("../lib/entries.ts");
 const { assistantFolder, pageAnswer, saveTriggerAnswer } = await import("../lib/local.ts");
 const { standInModel } = await import("../world/stand-in.ts");
 
@@ -70,7 +70,8 @@ async function open(cookie: string) {
   const page = {
     assistant, chat,
     as: <T>(run: () => T) => signedIn.run(cookie, run),
-    screen: (id: string) => entriesOf(chat(id).messages, { asked: () => false, working: assistant.read().working.includes(id) }),
+    screen: (id: string) => page.drawn(id).filter(({ kind }) => kind !== "thought"),
+    drawn: (id: string) => entriesOf(chat(id).messages, { asked: () => false, working: assistant.read().working.includes(id) }),
     helpers: () => page.screen("main").filter(entry => entry.kind === "helper"),
   };
   await page.as(() => assistant.open("main"));
@@ -112,7 +113,7 @@ test("a person opens a helper at work and tells it something else, and the assis
   const page = await open(una);
   const said = page.as(() => page.chat("main").sendMessage({ text: ready }));
   const sales = await until(() => page.helpers().length === 4 && page.helpers()[0]);
-  assert(sales.now && !isThinking(page.screen("main"), page.chat("main").messages), "the line says that it works");
+  assert(sales.now && !page.drawn("main").some(entry => entry.kind === "thought" && entry.now !== undefined), "the line says that it works");
   await page.as(() => page.assistant.follow(sales.chat, sales.task, new AbortController().signal));
   await until(() => page.assistant.read().working.includes(sales.chat));
   assert.deepEqual(words(page.screen(sales.chat)), ["How did we sell in November and December, bike by bike?"]);

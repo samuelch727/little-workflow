@@ -382,9 +382,12 @@ streamHarness({
 
 ### `uiMessageStream`
 
-`{ onError?: (error: unknown) => string }`
+`{ sendReasoning?: boolean; onError?: (error: unknown) => string }`
 
-Optional UI message stream formatting options. `onError` maps thrown stream errors to the text sent
+Optional UI message stream formatting options. `sendReasoning: false` leaves the model's
+reasoning out of the stream, and `true` puts it in. Without it, the harness's
+[`sendReasoning`](/docs/harness/v0.1.0-alpha/reference/create-harness#sendreasoning) counts.
+`onError` maps thrown stream errors to the text sent
 in AI SDK `error` chunks. Keep the default for public web responses when server-side error details
 should stay hidden; local tools such as the CLI can pass a more detailed formatter.
 

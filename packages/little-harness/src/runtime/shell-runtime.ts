@@ -129,6 +129,11 @@ export type CreateShellRuntimeOptions = {
   usage?: (() => HarnessSandboxUsage | undefined) | undefined;
 };
 
+/** How a script writes a tool's name: `tools.web_fetch`, or `tools["get-page"]`. */
+function scriptToolName(name: string): string {
+  return /^[A-Za-z_$][\w$]*$/u.test(name) ? `tools.${name}` : `tools[${JSON.stringify(name)}]`;
+}
+
 /**
  * Builds a HarnessSandbox (system hints + the `bash` shell tool) around any command
  * executor. All observable behavior — harness.runtime.command.* events, tool-call events,
@@ -156,10 +161,12 @@ export function createShellRuntime(options: CreateShellRuntimeOptions): HarnessS
       const hints = [...workspaceHints(workspace), ...(options.hints ?? [])];
       if (advertiseToolBridge) {
         hints.push(
-          `Runtime JavaScript can call configured harness tools with js-exec. Available tools: ${
-            toolBridge.toolNames.map((name) => `tools.${name}(args)`).join(", ")
-          }.`,
-          "For complex or batched tool calls, run js-exec and call tools.<name>(args) from JavaScript.",
+          `js-exec runs JavaScript in bash, and a script can call your tools as async functions: ${
+            toolBridge.toolNames.map((name) => `${scriptToolName(name)}(args)`).join(", ")
+          }. Each takes the tool's own arguments and returns its result.`,
+          "Write one script instead of separate calls to run a tool over a list, to pass one result into the next call, or to keep only part of long results. " +
+            "Pass it as js-exec <<'EOF', run independent calls together with Promise.allSettled, and console.log what you need, because you see only what is printed. " +
+            "Call a tool directly for one or two calls, when you must read a result before you choose the next step, or when the person should see the call.",
         );
       }
       return hints;

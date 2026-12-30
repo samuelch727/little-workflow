@@ -75,6 +75,23 @@ again before using another installed version's subcommand help. Tables include
 remote mutations: select only the operation the user requested. Angle brackets
 are placeholders; where `|` separates alternatives, choose one token.
 
+### Project groups
+
+`littledb groups` lists names in project order with their kind, parent and last
+value. Names appear with the first production chat that carries them in
+`signUserToken`, for example `groups: { customer: "acme" }`. Listing needs project
+read access. Changes need project admin access.
+
+- `littledb groups add <name>` adds a group before a chat sends it.
+- `littledb groups set <name>` edits only the supplied fields. Both commands accept
+  `--keeps-apart` or `--only-sorts`, `--inside <group>` or `--not-inside`,
+  `--label <text>` and `--note <text>`. A group that only sorts can't be nested.
+- `littledb groups order <name> <name> ...` takes every name exactly once.
+- `littledb groups delete <name>` is refused for a terminal sign-in. Use LittleDB in the browser.
+
+Select the project with `--project <slug>`. Use `--json` for the original response.
+Group descriptions and order don't change memory, spending or access.
+
 ### Organizations and projects
 
 Use the saved login at its original origin. Check `whoami` before a requested change. A terminal sign-in uses its approver's current role. All commands below accept `--json`.

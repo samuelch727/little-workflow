@@ -58,11 +58,12 @@ export function littleWorkflowDynamicWorkflowFactory(
         return { ok: false, causeCode: "plan_invalid", message: parsed.message };
       }
 
-      if (parsed.plan.steps.length > submission.limits.maxSteps) {
+      const { maxSteps } = submission.limits;
+      if (maxSteps !== undefined && parsed.plan.steps.length > maxSteps) {
         return {
           ok: false,
           causeCode: "plan_invalid",
-          message: `Plan exceeds maxSteps (${submission.limits.maxSteps}).`,
+          message: `The plan has ${parsed.plan.steps.length} steps; at most ${maxSteps} are allowed.`,
         };
       }
 

@@ -255,7 +255,7 @@ dynamicWorkflows({
 });
 ```
 
-`maxSteps` caps a one-shot plan at **8** steps by default. Set `maxRuntimeMs` to give a single run a wall-clock budget. If it reaches that budget, it fails with `timeout`.
+`maxSteps` limits how many steps a one-shot plan may have; without it there is no limit. Set `maxRuntimeMs` to give a single run a wall-clock budget. If it reaches that budget, it fails with `timeout`.
 
 **v1 limitation:** a plan's `ai.generate` step is one model call with no tools and no bash, even when the agent has bash. A plan reaches tools only through `tool.call` steps.
 

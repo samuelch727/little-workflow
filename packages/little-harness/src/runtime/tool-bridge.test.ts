@@ -11,6 +11,7 @@ import type {
   HarnessRuntimeToolReplay,
   HarnessSession,
   HarnessToolExecutionContext,
+  JsonObject,
 } from "../types.js";
 import { createRuntimeToolBridge } from "./tool-bridge.js";
 import { paramsRefreshUnavailable } from "../connectors/tool-context.js";
@@ -116,6 +117,19 @@ describe("createRuntimeToolBridge", () => {
       expect(started.map((event) => event.payload?.args)).toEqual([
         runtimeToolArgs({ value: "same" }),
         runtimeToolArgs({ value: "same" }),
+      ]);
+    });
+  });
+
+  it("names the command that made a call where event hooks can read it", async () => {
+    await withTempDir(async (dir) => {
+      const { bridge, events } = await setupBridge(dir, {
+        tools: { ping: tool({ description: "Ping.", inputSchema: z.object({}), execute: async () => "pong" }) },
+        runtimeScope: () => ({ parentToolCallId: "bash_1" }),
+      });
+      await bridge!.invokeTool("ping", "{}");
+      expect(events.map(({ type, metadata }) => [type, metadata?.parentToolCallId])).toEqual([
+        ["harness.tool_call.started", "bash_1"], ["harness.tool_call.succeeded", "bash_1"],
       ]);
     });
   });
@@ -625,6 +639,109 @@ describe("createRuntimeToolBridge", () => {
     });
   });
 
+  it("leaves out a tool that needs a person's approval, and refuses to call it", async () => {
+    await withTempDir(async (dir) => {
+      const refund = vi.fn(async () => ({ refunded: true }));
+      const sometimes = vi.fn(async () => ({ refunded: true }));
+      const { bridge, events } = await setupBridge(dir, {
+        tools: {
+          lookup: tool({ description: "Look up a value.", inputSchema: z.object({}), execute: async () => ({ ok: true }) }),
+          refund: tool({ description: "Refund.", inputSchema: z.object({}), needsApproval: true, execute: refund }),
+          sometimes: tool({ description: "Refund.", inputSchema: z.object({}), needsApproval: async () => false, execute: sometimes }),
+        },
+      });
+
+      expect(bridge?.toolNames).toEqual(["lookup"]);
+      await expect(bridge!.invokeTool("refund", "{}")).rejects.toThrow(
+        "refund needs a person's approval, so a script can't call it. Call refund directly.",
+      );
+      await expect(bridge!.invokeTool("sometimes", "{}")).rejects.toThrow("needs a person's approval");
+      expect(refund).not.toHaveBeenCalled();
+      expect(sometimes).not.toHaveBeenCalled();
+      expect(events.map((event) => event.type)).toEqual([
+        "harness.tool_call.started", "harness.tool_call.failed", "harness.tool_call.started", "harness.tool_call.failed",
+      ]);
+    });
+  });
+
+  it("checks a script's input against the tool's schema and passes the parsed value", async () => {
+    await withTempDir(async (dir) => {
+      const search = vi.fn(async (input: unknown) => input);
+      const list = vi.fn(async (input: unknown) => input);
+      const { bridge, events } = await setupBridge(dir, {
+        tools: {
+          search: tool({
+            description: "Search.",
+            inputSchema: z.object({ query: z.string(), limit: z.number().default(5) }),
+            execute: search,
+          }),
+          list: tool({ description: "List.", inputSchema: z.object({ limit: z.number().default(3) }), execute: list }),
+        },
+      });
+
+      expect(await bridge!.invokeTool("search", "{\"query\":\"bikes\"}")).toBe("{\"query\":\"bikes\",\"limit\":5}");
+      expect(await bridge!.invokeTool("list", "")).toBe("{\"limit\":3}");
+      await expect(bridge!.invokeTool("search", "{\"query\":7}")).rejects.toThrow(/^Invalid input for search: query: /u);
+      await expect(bridge!.invokeTool("search", "")).rejects.toThrow(/^Invalid input for search: query: /u);
+      expect(search).toHaveBeenCalledOnce();
+      // The trace and a replay keep what the script sent.
+      expect(events[0]).toMatchObject({ payload: { args: runtimeToolArgs({ query: "bikes" }) } });
+      expect(events.at(-1)).toMatchObject({ type: "harness.tool_call.failed", payload: { toolName: "search" } });
+    });
+  });
+
+  it("gives a script the whole of a long result, also when the call is replayed", async () => {
+    await withTempDir(async (dir) => {
+      const page = { url: "https://example.com", text: "x".repeat(20_000) };
+      const tools = {
+        fetch_page: tool({ description: "Fetch.", inputSchema: z.object({}), execute: async () => page }),
+        read_text: tool({ description: "Read.", inputSchema: z.object({}), execute: async () => page.text }),
+      };
+      const first = await setupBridge(dir, { tools });
+      expect(JSON.parse(await first.bridge!.invokeTool("fetch_page", "{}"))).toEqual(page);
+      expect(JSON.parse(await first.bridge!.invokeTool("read_text", "{}"))).toBe(page.text);
+      expect(first.events[1]).toMatchObject({
+        type: "harness.tool_call.succeeded",
+        payload: { result: { type: "harness.tool_result_file", path: expect.stringContaining("/session/.tool-results/fetch_page/") } },
+      });
+
+      const log = first.events.map((event, index): DurableHarnessEvent => ({
+        type: event.type,
+        runId: "run_1",
+        sequence: index + 1,
+        payload: JSON.parse(JSON.stringify(event.payload)) as Record<string, unknown>,
+      }));
+      const second = await setupBridge(dir, { tools, runtimeToolReplay: { find: (candidate) => findToolReplay(log, candidate) } });
+      expect(JSON.parse(await second.bridge!.invokeTool("fetch_page", "{}"))).toEqual(page);
+      expect(JSON.parse(await second.bridge!.invokeTool("read_text", "{}"))).toBe(page.text);
+      expect(second.events).toEqual([]);
+    });
+  });
+
+  it("hands the tool the signal of the command that called it", async () => {
+    await withTempDir(async (dir) => {
+      const { bridge } = await setupBridge(dir, {
+        tools: {
+          wait: tool({
+            description: "Wait.",
+            inputSchema: z.object({}),
+            execute: async (_input, { abortSignal }) => new Promise((_resolve, reject) => {
+              abortSignal?.addEventListener("abort", () => reject(abortSignal.reason), { once: true });
+              started();
+            }),
+          }),
+        },
+      });
+      const command = new AbortController();
+      let started = () => command.abort(new Error("The command was cancelled."));
+      await expect(bridge!.invokeTool("wait", "{}", command.signal)).rejects.toThrow("The command was cancelled.");
+      // A call made after the command stopped doesn't start.
+      started = vi.fn();
+      await expect(bridge!.invokeTool("wait", "{}", command.signal)).rejects.toThrow("The command was cancelled.");
+      expect(started).not.toHaveBeenCalled();
+    });
+  });
+
   it("returns undefined when only bash or no tools are provided", async () => {
     await withTempDir(async (dir) => {
       const withoutTools = await setupBridge(dir, { tools: {} });
@@ -695,6 +812,7 @@ async function setupBridge(
   options: {
     tools: ToolSet;
     runtimeToolReplay?: HarnessRuntimeToolReplay;
+    runtimeScope?: () => JsonObject;
   },
 ): Promise<{
   bridge: ReturnType<typeof createRuntimeToolBridge>;
@@ -714,6 +832,7 @@ async function setupBridge(
     tools: options.tools,
     toolContext,
     ...(options.runtimeToolReplay === undefined ? {} : { runtimeToolReplay: options.runtimeToolReplay }),
+    ...(options.runtimeScope === undefined ? {} : { runtimeScope: options.runtimeScope }),
     emit: async (event) => {
       events.push(event);
       return {

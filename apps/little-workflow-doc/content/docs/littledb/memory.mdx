@@ -42,12 +42,37 @@ The keys are what make a layer yours:
 | `customer` | One for each customer | Everyone who chats about the same customer |
 | none | One for the whole LittleDB project | Everyone who chats with an agent that uses the layer |
 
-`person` and `org` are built in. Every other key is one you add, with a name you
-choose. Your backend sends each key's value with the chat, taken from your own
+`person` is built in. Every other key is one of your own groups, with a name you
+choose, and LittleDB finds a new one with its first chat. Your backend sends each key's value with the chat, taken from your own
 sign-in and never from what the person typed. A chat gets a layer only when it
 carries every key the layer needs: a signed-in person asking about project
 `alpha` gets their own notes and alpha's notes, and a chat with no project gets
 their own notes alone.
+
+### Customers never share a memory by accident
+
+A group that your backend sends keeps things apart. A layer has its own copies
+for each value of it, also when the group is not one of the layer's keys. If
+you send `customer` and `team`, a layer without any key has one copy for each
+customer, and a `team` layer has one for each team of each customer. This holds
+from the first chat that carries the group.
+
+`littledb groups` lists your groups. Two answers change what a group does:
+
+- **It only sorts.** A language or a plan doesn't keep people apart, so no layer
+  gets copies for it.
+- **It is always inside another group.** A team that is always inside a customer
+  doesn't split the customer's own layer, and the customer's teams share it.
+
+Say in a layer's `across` which groups it is shared across on purpose:
+
+```sh
+npx @little-stack/littledb@alpha api PATCH /v1/memory/layers/msp_company --data '{"across":["team"]}'
+```
+
+Once you say that a group keeps things apart, a chat that doesn't carry it no
+longer gets a shared layer that needs it. That way a sign-in that forgets the
+customer gets no memory of any customer.
 
 ## Roles and layer access
 
@@ -183,14 +208,12 @@ code declares starts with it off.
 ## Define layers in LittleDB
 
 1. **Add a key** under Memory, then Keys, unless the layer only uses `person`.
-   Name it what your backend will send, such as `project`. A project can have
-   up to 20 keys of its own.
+   Name it what your backend will send, such as `project`.
 2. **Add a layer** under Memory, then Layers. Pick its keys, write what belongs
    and what does not, and set its three rules. A new layer is a draft, and no
    chat gets a draft.
 3. **Publish it.** Its keys are fixed from then on.
-4. **Attach it to an agent** on the agent's Memory tab. An agent can use up to
-   eight layers.
+4. **Attach it to an agent** on the agent's Memory tab.
 5. **Declare the keys once** in your harness, as below.
 
 In a terminal, run `littledb memory layers` to see IDs and slugs in the project.

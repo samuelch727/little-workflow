@@ -925,7 +925,7 @@ js-exec -c 'const rows = await tools.queryCustomers({ plan: "enterprise" }); con
 
 Use this path when the model needs to batch many similar tool calls, build complex inputs programmatically, or combine tool output with scripts before returning a compact answer. The model can still call tools directly through the provider. The bridge adds a lower-token path through the same configured tool registry.
 
-Bridge calls share the same tool execution context, oversized result spooling, trace capture, abort signal, and durability replay as ordinary tool calls. Trace and durable payloads use `caller: "runtime"` and scope replay by the parent `bash` tool call id, so repeated identical `tools.x(args)` calls inside different bash commands do not collide.
+Bridge calls share the same tool execution context, trace capture, abort signal, and durability replay as ordinary tool calls. The input is checked against the tool's schema. A script gets the whole result, not the shortened one, and its calls run side by side up to `workflowBudgets.maxConcurrentToolCalls`. A tool with `needsApproval` is left out: the model calls it directly, so that a person sees the call first. Trace events carry the `bash` call's id as `parentToolCallId`. Trace and durable payloads use `caller: "runtime"` and scope replay by the parent `bash` tool call id, so repeated identical `tools.x(args)` calls inside different bash commands do not collide.
 
 MCP gateway tools are bridge-callable too:
 

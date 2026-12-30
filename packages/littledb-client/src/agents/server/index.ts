@@ -71,6 +71,12 @@ export type ShareWorkflowOptions = {
    * A user can share only with groups that they are in themselves.
    */
   readonly people: "everyone" | Readonly<Record<string, string>> | null;
+  /**
+   * Groups that `people` reaches across, such as `["team"]` for every team of the user's customer. People share a
+   * workflow only with those who have the same groups as they do. That holds for each group that keeps things apart in
+   * your project, unless you name it here. Name the group that is your customer only if a workflow may reach all customers.
+   */
+  readonly across?: readonly string[] | undefined;
   /** Other agents of the project that may offer it to those people. */
   readonly agents?: readonly string[] | undefined;
 };
@@ -86,12 +92,12 @@ export async function shareWorkflow(
   share: ShareWorkflowOptions,
   options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
 ): Promise<Response> {
-  const { user, groups, name, workflow, people, agents = [] } = share;
+  const { user, groups, name, workflow, people, across, agents = [] } = share;
   if ((share as { keys?: unknown }).keys !== undefined) throw new Error(keysAreGroups);
   const url = connectionRoute(connectionUrl, `/workflows/${encodeURIComponent(workflow)}/share`);
   const connection = /\/c\/([^/]+)\/workflows\/[^/]+\/share$/.exec(url.pathname)?.[1] ?? "";
   const token = await signUserToken(secret, { user, connection, use: "share", groups, name, expiresInSeconds: 60 });
-  return (options.fetch ?? fetch)(url, { method: "POST", redirect: "error", body: JSON.stringify({ people, agents }),
+  return (options.fetch ?? fetch)(url, { method: "POST", redirect: "error", body: JSON.stringify({ people, agents, across }),
     headers: { "content-type": "application/json", "x-little-user": token },
     ...(options.signal === undefined ? {} : { signal: options.signal }) });
 }

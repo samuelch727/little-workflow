@@ -115,8 +115,9 @@ export async function shareWorkflow(person: Person, name: string, sharing: Shari
   const agent = connection();
   if (!agent) throw new Refused(409, "Workflows can be shared once the assistant is in LittleDB.");
   const who = whoIs(person);
-  const people = { me: null, team: who.groups, all: "everyone" as const }[sharing];
-  const response = await share(agent.url, agent.secret, { ...who, workflow: name, people, agents });
+  // LittleDB keeps teams apart. "Everyone" is every team of the company, so it says so.
+  const to = { me: { people: null }, team: { people: who.groups }, all: { people: "everyone" as const, across: ["team"] } }[sharing];
+  const response = await share(agent.url, agent.secret, { ...who, ...to, workflow: name, agents });
   if (response.ok) return;
   if (response.status === 409) throw new Refused(409, (await response.json() as { error: string }).error);
   if (response.status === 404) throw new Refused(404, "This workflow is not here any more.");

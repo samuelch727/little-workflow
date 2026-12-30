@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { HarnessInputError } from "../errors.js";
-import { resolveDynamicWorkflows, DEFAULT_DYNAMIC_WORKFLOW_LIMITS } from "./config.js";
+import { resolveDynamicWorkflows } from "./config.js";
 
 const factory = { compile: () => ({ ok: false as const, causeCode: "plan_invalid" as const, message: "x" }) };
 
@@ -10,15 +10,13 @@ describe("resolveDynamicWorkflows", () => {
   });
   it("resolves defaults from an enabled config", () => {
     const resolved = resolveDynamicWorkflows({ enabled: true, factory });
-    expect(resolved?.limits).toEqual(DEFAULT_DYNAMIC_WORKFLOW_LIMITS);
-    expect(DEFAULT_DYNAMIC_WORKFLOW_LIMITS).toEqual({ maxSteps: 8 });
+    expect(resolved?.limits).toEqual({});
     expect(resolved?.exclude).toEqual([]);
     expect(resolved?.factory).toBe(factory);
   });
   it("merges partial limits and exclude", () => {
     const resolved = resolveDynamicWorkflows({ enabled: true, factory, exclude: ["d"], limits: { maxRuntimeMs: 60_000 } });
-    expect(resolved?.limits.maxRuntimeMs).toBe(60_000);
-    expect(resolved?.limits.maxSteps).toBe(8);
+    expect(resolved?.limits).toEqual({ maxRuntimeMs: 60_000 });
     expect(resolved?.exclude).toEqual(["d"]);
   });
   it("keeps extra model slots and refuses 'default' or an unusable slot name", () => {

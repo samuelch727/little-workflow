@@ -142,7 +142,6 @@ const publicErrors: readonly { status: number; code: string; message: string; co
       `littledb api PATCH /v1/memory/layers/<layer> --data '{"belongs":"...","notFor":"..."}'.`,
   },
   { status: 409, code: "conflict", message: "Only a draft memory layer can be published." },
-  { status: 400, code: "bad_request", message: "An agent can attach at most eight memory layers." },
   { status: 409, code: "conflict", message: "An archived agent cannot attach memory layers." },
   { status: 409, code: "conflict", message: "System agents and the LittleDB reviewer cannot attach memory layers." },
   ...["read", "write", "ingest", "resolve", "feedback", "admin"].map((scope) => ({
@@ -150,7 +149,9 @@ const publicErrors: readonly { status: number; code: string; message: string; co
   })),
 ];
 
-async function publicDiagnostic(response: Response, showTidyConflict: boolean) {
+type PublicProblem = (status: number, code: string, message: string) => boolean;
+
+async function readPublicDiagnostic(publicProblem: PublicProblem | undefined, response: Response, showTidyConflict: boolean) {
   const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   const tidyConflict = showTidyConflict && response.status === 409;
   if (!response.body) return;
@@ -173,13 +174,18 @@ async function publicDiagnostic(response: Response, showTidyConflict: boolean) {
     const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
     const body = JSON.parse(json) as { error?: { code?: unknown; message?: unknown } } | null;
     const { code, message } = body?.error ?? {};
+    if (typeof code === "string" && typeof message === "string" && publicProblem?.(response.status, code, message)) {
+      return { code, message, copy: undefined };
+    }
     // The Tidy now contract supplies a store-authored reason for this refusal.
     if (tidyConflict && code === "conflict" && typeof message === "string" && message.trim() && !/[\p{Cc}\p{Cf}]/u.test(message)) {
       return { code, message, copy: undefined };
     }
-    return publicErrors.find(({ status, code, message }) =>
+    const known = publicErrors.find(({ status, code, message }) =>
       status === response.status && code === body?.error?.code && message === body?.error?.message
     );
+    // Commands with their own public sentences also keep the server's exact wording for known errors.
+    return publicProblem && known?.copy ? { ...known, copy: undefined } : known;
   } catch {
     return undefined;
   } finally {
@@ -236,10 +242,13 @@ export async function requestApi(
   method: string,
   target: URL,
   body?: string,
-  { usingSavedLogin = false, showTidyConflict = false } = {},
+  { usingSavedLogin = false, showTidyConflict = false, publicProblem }: {
+    usingSavedLogin?: boolean; showTidyConflict?: boolean; publicProblem?: PublicProblem;
+  } = {},
 ) {
   const response = await fetchApi(connection, method, target, body);
   if (!response.ok) {
+    const publicDiagnostic = readPublicDiagnostic.bind(null, publicProblem);
     const status = `LittleDB API returned HTTP ${response.status}`;
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel().catch(() => undefined);

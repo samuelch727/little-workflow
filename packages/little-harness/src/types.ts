@@ -298,7 +298,7 @@ export type HarnessWorkflowBudgets = {
   readonly maxModelSteps: number;
   /** Execution attempts per turn across steps, including nested tools; replay does not spend a call. */
   readonly maxToolCallsPerTurn: number;
-  /** Concurrent execution chains per turn; nested tools share a slot and serialize siblings. */
+  /** Tools that run at the same time in a turn, a script's or workflow's calls included. A caller that waits for its own calls lends them its slot. */
   readonly maxConcurrentToolCalls: number;
   /** Workflow-run setting: concurrent child runs. */
   readonly maxConcurrentWorkflowRuns: number;

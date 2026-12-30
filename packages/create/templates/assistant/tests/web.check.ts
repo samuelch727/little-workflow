@@ -66,7 +66,8 @@ test("it searches, reads a page it found, and the chat shows what left the compa
   assert.deepEqual(asked.map(({ name }) => name), ["web_search", "web_fetch"]);
   assert.deepEqual(asked[0]!.arguments.search_queries, ["bridge closed", "bridge news"]);
   assert.equal(asked[0]!.arguments.session_id, asked[1]!.arguments.session_id);
-  assert.doesNotMatch(JSON.stringify(asked), /ada|pebble/iu);
+  // Whole words only: the session id is a hex digest, which holds "ada" in about one run in sixty.
+  assert.doesNotMatch(JSON.stringify(asked), /\bada\b|pebble/iu);
   assert.equal(asked[0]!.key, null);
 });
 
@@ -82,6 +83,19 @@ test("it opens only an address that stands in the conversation", async () => {
   next.push(read("https://pumps.example/prices#today"), "Yes.");
   await page.say(page.main(), "What does pumps.example/prices say?");
   assert.equal(result().text, "Hello");
+});
+
+test("a script reads a list of pages that the person gave", async () => {
+  answers = (_, { urls }) => ({ results: [{ ...news, url: (urls as string[])[0]!, full_content: `Page ${(urls as string[])[0]}` }] });
+  const page = await open(ada);
+  const before = asked.length;
+  const script = `const urls = ["https://one.example", "https://two.example/a", "https://made-up.example/?stock=17"];
+const read = url => tools.read_web_page({ url, question: "What is it?" });
+console.log((await Promise.all(urls.map(read))).map(({ text, error }) => text ?? error.slice(0, 33)).join("\\n"));`;
+  next.push({ tool: "bash", input: { command: `js-exec <<'EOF'\n${script}\nEOF` } }, "Read.");
+  await page.say(page.main(), "Read one.example and two.example/a");
+  assert.equal(result().stdout, "Page https://one.example\nPage https://two.example/a\nYou can open only an address that\n");
+  assert.equal(asked.length, before + 2);
 });
 
 test("a long page is a file, with the parts that matter beside it", async () => {

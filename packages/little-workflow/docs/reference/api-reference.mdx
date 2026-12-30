@@ -408,7 +408,7 @@ createHarness({
   tools: { docsSearch },
   dynamicWorkflows: dynamicWorkflows({
     exclude: ["dangerousTool"],           // narrow below the agent's snapshot
-    limits: { maxSteps: 6, maxRuntimeMs: 60_000 }, // defaults: 8 / 120000
+    limits: { maxSteps: 6, maxRuntimeMs: 60_000 }, // both are opt-in
   }),
 });
 ```

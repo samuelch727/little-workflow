@@ -117,6 +117,38 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.47] - 2026-12-30
+
+### Little Harness
+
+- **Changed:** a `js-exec` script can rely on the tools it calls. Its input is checked against the tool's schema, it gets
+  a long result whole instead of the shortened one, and calls it starts together run together, up to
+  `maxConcurrentToolCalls`. That limit now counts a script's and a workflow's own calls. Agents are told when one script
+  is better than many calls.
+- **Fixed:** a tool that a script or a plan calls gets the conversation in `messages`, as when the model calls it.
+- **Changed:** a tool with `needsApproval` is not offered to scripts, also when it is a function that may say no. A
+  script that calls it gets an error that says to call it directly.
+- **Fixed:** with `tieredSandbox()`, a command whose script had called a tool could run a second time on the next tier,
+  and the tool with it.
+- **Fixed:** `run_ad_hoc_plan` works with Claude, which sends some of a plan's fields as JSON text. A plan no longer stops
+  after eight steps.
+
+### LittleDB client
+
+- **Added:** `littledb groups` lists the groups that your app signs, such as a customer or a team, and says for each one
+  whether it keeps things apart or only sorts, and what it is always inside.
+- **Changed:** what one group's chats save in a memory layer stays with that group, also in a layer that doesn't have
+  the group as a key. A layer's `across` names the groups that it is shared across. An agent can use any number of
+  layers.
+- **Changed:** a workflow that a user shares with `"everyone"` or with a team stays with the people who have the same
+  groups. `shareWorkflow` takes `across`, such as `["team"]`, to reach every team of the user's customer.
+- **Changed:** a trace shows the tools that a script called below the command that ran it.
+
+### Little Stack Create
+
+- **Changed:** a workflow that a person of the Team assistant shares with everyone says that it is for every team.
+- **Changed:** the Team assistant (`--template assistant`) runs a tool over a list with one script instead of many calls.
+
 ## [0.2.0-alpha.46] - 2026-12-30
 
 ### LittleDB client

@@ -496,8 +496,10 @@ JavaScript as `tools.<name>(args)`. It defaults to `true` when `bash` and
 JavaScript are enabled. Set it to `false` when the model should only invoke
 tools directly through provider tool calls.
 
-Runtime Tool Bridge calls share normal tool context, spooling, trace events, and
-durability replay. They appear as tool events with `caller: "runtime"`.
+Runtime Tool Bridge calls share normal tool context, trace events, and
+durability replay. They appear as tool events with `caller: "runtime"` and the
+`parentToolCallId` of their `bash` call. A script gets a tool's whole result, not
+the shortened one, and can't call a tool that has `needsApproval`.
 
 Execution calls can override runtime policy for one turn:
 
@@ -708,7 +710,7 @@ the ceiling or tune the caps with options:
 
 | Field | Default |
 |---|---|
-| `limits.maxSteps` | `8` |
+| `limits.maxSteps` | Unset. The developer can limit how many steps a one-shot plan may have. |
 | `limits.maxRuntimeMs` | Unset. The developer can set a wall-clock budget for a one-shot run. |
 | `exclude` | `[]` |
 | `models` | none: plan steps use `default`, the agent's own model |
@@ -757,7 +759,7 @@ Limits with explicit turn or workflow-run scopes. Omitted fields keep their defa
 | Field | Default | Effect |
 |---|---|---|
 | `maxToolCallsPerTurn` | `100` | Counts execution attempts across all model steps in one turn, including failed and nested bridge calls. Excess calls return tool errors without execution. |
-| `maxConcurrentToolCalls` | `10` | Concurrent tool execution chains per turn, including bash and custom tools on every host. Nested bridge calls reuse their caller’s slot and serialize siblings. |
+| `maxConcurrentToolCalls` | `10` | Concurrent tool execution chains per turn, including bash and custom tools on every host. Nested bridge calls reuse their caller’s slot and take free ones, so a script’s calls run side by side up to this number. |
 | `toolDeadlineMs` | unset | Maximum time from invocation (including slot wait) to the tool result. |
 | `queueDeadlineMs` | unset | Workflow-run admission queue deadline only. |
 | `maxConcurrentWorkflowRuns` | `10` | Workflow-tool runs in flight at once per session; extra calls wait (FIFO). |

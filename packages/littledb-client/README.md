@@ -324,6 +324,21 @@ match `[a-z0-9][a-z0-9._-]{0,62}` and are readable by the token holder.
 Omitting roles preserves the previous wire format. See
 [Roles and layer access](https://little-stack.dev/docs/littledb/memory#roles-and-layer-access).
 
+## List a project's groups
+
+Run `littledb groups` with project read access to see the names sent in signed
+user tokens, in project order. A name appears with the first production chat
+that carries it. Each line shows whether the group keeps things apart or only
+sorts, what it is inside and the last value seen.
+
+Admins can use `littledb groups add <name>`, `littledb groups set <name>` and
+`littledb groups order <name> <name> ...`. For example, `littledb groups set team
+--keeps-apart --inside customer` describes a team within a customer. These
+settings don't change memory, spending or access. A terminal sign-in can't
+run `littledb groups delete <name>` successfully. Delete in the browser.
+Use `--project <slug>` to select a project, `--json` for the original response
+and `littledb groups --help` for all options.
+
 ## See what each customer costs
 
 Sign what a person belongs to as `groups`, and LittleDB keeps them on every charge. The names are yours:

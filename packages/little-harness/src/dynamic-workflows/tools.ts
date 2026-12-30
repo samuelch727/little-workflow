@@ -64,7 +64,8 @@ type RunInput = {
 /**
  * The `run_ad_hoc_plan` input, with the plan's full shape spelled out. With a bare
  * `{ type: "object" }` for `plan`, models guessed the field names (`kind`, `input`, `$input.x`)
- * and needed many submissions to find them.
+ * and needed many submissions to find them. Every field needs a `type`: Claude writes the value
+ * of an untyped one as JSON text.
  */
 function runInputSchema(modelSlots: readonly string[]) {
   const step: JSONSchema7 = {
@@ -92,7 +93,7 @@ function runInputSchema(modelSlots: readonly string[]) {
         type: "object",
         properties: {
           mode: { type: "string", enum: ["json", "text", "object", "array", "choice"] },
-          schema: { description: "JSON Schema the step's output must match (json, object or array mode)." },
+          schema: { type: "object", additionalProperties: true, description: "JSON Schema the step's output must match (json, object or array mode)." },
           values: { type: "array", items: { type: "string" }, description: "choice mode: the allowed answers." },
         },
         required: ["mode"],
@@ -126,20 +127,29 @@ function runInputSchema(modelSlots: readonly string[]) {
         required: ["steps", "output"],
         additionalProperties: false,
       },
-      input: { description: "The plan's input. Steps read it as {{ input.<field> }}." },
-      outputSchema: { description: "JSON Schema of the plan's result, or true for any value." },
+      input: {
+        type: "object",
+        additionalProperties: true,
+        description: "The plan's input. Steps read it as {{ input.<field> }}. {} when the steps read none.",
+      },
+      outputSchema: {
+        type: "object",
+        additionalProperties: true,
+        description: "JSON Schema of the plan's result. {} allows any value.",
+      },
     },
     required: ["purpose", "plan", "input", "outputSchema"],
     additionalProperties: false,
   });
 }
 
-function runDescription(modelSlots: readonly string[]): string {
+function runDescription(modelSlots: readonly string[], maxSteps: number | undefined): string {
   return [
     "Author and run a ONE-SHOT plan for a request no configured workflow fits. The plan is a step-DAG whose steps are `tool.call` (invoke one of your own tools/MCP handles) or `ai.generate` (one model call that writes text or JSON from its input; it calls no tools, so use `tool.call` steps for those) — no other step kinds are supported. It runs once, is not added to the workflow library, and is remembered for later recall via search_authored_plans. Provide `purpose`, `plan` (steps + output.from naming the terminal step), `input`, and `outputSchema`.",
     "A tool.call step is `{ id, uses: \"tool.call\", tool, with: { ...the tool's arguments } }`. An ai.generate step is `{ id, uses: \"ai.generate\", model, prompt, output? }`.",
     "Inside `with` values and `prompt`, write {{ input.<field> }} for the plan's input and {{ steps.<id>.output }} or {{ steps.<id>.output.<field> }} for an earlier step's result.",
     `Model slots for ai.generate: ${modelSlots.map((slot) => (slot === "default" ? "default (your own model)" : slot)).join(", ")}.`,
+    ...(maxSteps === undefined ? [] : [`A plan has at most ${maxSteps} steps.`]),
     "Every submission runs every step again, including tools that write or send something.",
   ].join("\n\n");
 }
@@ -166,7 +176,7 @@ export function createDynamicWorkflowTools(config: DynamicWorkflowToolsConfig): 
 
   return {
     run_ad_hoc_plan: withEffect(tool({
-      description: runDescription(modelSlots),
+      description: runDescription(modelSlots, config.dynamic.limits.maxSteps),
       inputSchema: runInputSchema(modelSlots),
       execute: async (args, executeOptions: ToolExecutionOptions<unknown> & { files?: unknown }) => {
         const allowed = dynamicAllowedCapabilities(config.parentSnapshot, config.dynamic.exclude, extraModelSlots);

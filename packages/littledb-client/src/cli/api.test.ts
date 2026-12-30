@@ -1134,3 +1134,190 @@ test.each([{ command: "pin", pinned: true }, { command: "unpin", pinned: false }
     );
   },
 );
+
+describe("project groups", () => {
+  const run = (...args: string[]) => main(["groups", ...args]);
+  const list = [
+    { name: "team", kind: "apart", inside: "customer", new: true, last_value: "sales" },
+    { name: "customer", kind: "apart", inside: null, new: false, last_value: "acme" },
+    { name: "plan", kind: "sorts", inside: null, new: false, last_value: null },
+  ];
+
+  test("shows every command in both help pages without making a request", async () => {
+    for (const args of [["--help"], ["groups", "--help"]]) {
+      write.mockClear();
+      await main(args);
+      const help = write.mock.calls.flat().join("");
+      for (const command of ["groups [", "groups add", "groups set", "groups order", "groups delete"]) {
+        expect(help).toContain(command);
+      }
+      expect(help).toContain("--keeps-apart | --only-sorts");
+      expect(help).toContain("--inside <group> | --not-inside");
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test("keeps the server order and shows one line per group", async () => {
+    request.mockResolvedValueOnce(Response.json({ groups: list }));
+    await run();
+    expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/groups", origin), expect.objectContaining({
+      method: "GET", headers: expect.objectContaining({ "x-littledb-project": "saved-project" }),
+    }));
+    expect(write.mock.calls.flat().join("").trim().split("\n")).toEqual([
+      "team · new, keeps things apart until you say otherwise · inside customer · last value sales",
+      "customer · keeps things apart · last value acme",
+      "plan · only sorts · no value yet",
+    ]);
+  });
+
+  test("keeps a chat's last value on one line and strips terminal controls", async () => {
+    request.mockResolvedValueOnce(Response.json({ groups: [{ ...list[0], last_value: "a\nb\x1b[31m" }] }));
+    await run();
+    expect(write.mock.calls.flat().join("").trim()).toMatch(/^team .*last value a[^\n\x1b]*b[^\n\x1b]*$/);
+  });
+
+  test("explains how to send the first group only for an empty list", async () => {
+    request.mockResolvedValueOnce(Response.json({ groups: [] }));
+    await run();
+    const output = write.mock.calls.flat().join("");
+    expect(output).toContain("signUserToken");
+    expect(output).toContain('groups: { customer: "acme" }');
+    expect(output).toContain("first chat");
+    write.mockClear();
+    request.mockResolvedValueOnce(Response.json({ groups: [{ name: "plan", kind: "other" }] }));
+    await expect(run()).rejects.toThrow(/group/i);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test("binds each request to the selected project with no fallback to the saved one", async () => {
+    vi.stubEnv("LITTLEDB_PROJECT", "first");
+    request.mockImplementation(async (_, init) => {
+      const project = new Headers(init?.headers).get("x-littledb-project");
+      return Response.json({ groups: [{ ...list[1], last_value: project }] });
+    });
+    await run();
+    expect(write.mock.calls.flat().join("")).toContain("last value first");
+    write.mockClear();
+    await run("--project", "second");
+    expect(write.mock.calls.flat().join("")).toContain("last value second");
+    expect(write.mock.calls.flat().join("")).not.toContain("first");
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    { args: [], method: "GET", path: "/groups", body: undefined },
+    { args: ["add", "org"], method: "POST", path: "/groups", body: { name: "org" } },
+    { args: ["add", "team", "--keeps-apart", "--inside", "org", "--label", "Our team", "--note", "A note"],
+      method: "POST", path: "/groups", body: { name: "team", kind: "apart", inside: "org", label: "Our team", note: "A note" } },
+    { args: ["add", "plan", "--only-sorts", "--not-inside"], method: "POST", path: "/groups",
+      body: { name: "plan", kind: "sorts" } },
+    { args: ["set", "order", "--keeps-apart"], method: "PATCH", path: "/groups/order", body: { kind: "apart" } },
+    { args: ["set", "team", "--inside", "customer", "--label=Sales", "--note="], method: "PATCH",
+      path: "/groups/team", body: { inside: "customer", label: "Sales", note: "" } },
+    { args: ["set", "plan", "--only-sorts", "--not-inside"], method: "PATCH", path: "/groups/plan",
+      body: { kind: "sorts", inside: null } },
+    { args: ["order", "team", "org", "order"], method: "PUT", path: "/groups/order", body: { names: ["team", "org", "order"] } },
+  ])("sends $args and preserves the original JSON", async ({ args, method, path, body }) => {
+    const json = '{ "groups": [], "id":9007199254740993, "text":"littledb login" }';
+    request.mockResolvedValueOnce(new Response(json, { status: method === "POST" ? 201 : 200 }));
+    await run(...args, "--project", "chosen", "--json");
+    expect(request).toHaveBeenCalledExactlyOnceWith(new URL(`/v1${path}`, origin), {
+      method, redirect: "manual",
+      headers: { accept: "application/json", authorization: `Bearer ${key}`, "x-littledb-project": "chosen",
+        ...(body && { "content-type": "application/json" }) },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    expect(write).toHaveBeenCalledExactlyOnceWith(json + "\n");
+  });
+
+  test("uses explicit memory credentials only with a matching project selection and an explicit origin", async () => {
+    vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", "ldbm_synthetic_admin");
+    await expect(run("add", "team")).rejects.toThrow("LITTLEDB_URL");
+    vi.stubEnv("LITTLEDB_URL", "https://other.example");
+    await expect(run("add", "team")).rejects.toThrow("project slug");
+    expect(request).not.toHaveBeenCalled();
+    await run("add", "team", "--project", "second");
+    expect(request).toHaveBeenCalledExactlyOnceWith(new URL("https://other.example/v1/groups"), expect.objectContaining({
+      method: "POST", headers: expect.objectContaining({
+        authorization: "Bearer ldbm_synthetic_admin", "x-littledb-project": "second",
+      }),
+    }));
+    expect(write).toHaveBeenCalledExactlyOnceWith("Added group team.\n");
+  });
+
+  test.each(["This needs an admin.", "This needs the project:admin permission."])("preserves %s without retrying", async message => {
+    request.mockResolvedValueOnce(Response.json({ error: { code: "forbidden", message } }, { status: 403 }));
+    await expect(run("set", "team", "--only-sorts", "--project", "second")).rejects.toThrow(message);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test("rejects making a group its own parent before sending anything", async () => {
+    await expect(run("set", "team", "--inside", "team")).rejects.toThrow("team is already inside team.");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test("does not widen public diagnostics on other routes or print credentials as group names", async () => {
+    for (const [command, message] of [
+      [["memory", "roles"], "There is no group called team."],
+      [["groups", "set", "team", "--inside", "org"], `There is no group called ${key}.`],
+    ] as const) {
+      request.mockResolvedValueOnce(Response.json({ error: { code: "bad_request", message } }, { status: 400 }));
+      await expect(main([...command])).rejects.toThrow(/^LittleDB API returned HTTP 400\.$/);
+    }
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test("stops at the terminal's browser-only delete denial without retries or approval", async () => {
+    const message = "Do this in LittleDB in your browser. A terminal sign-in can't.";
+    request.mockResolvedValueOnce(Response.json({ error: { code: "forbidden", message } }, { status: 403 }));
+    await expect(run("delete", "org", "--json")).rejects.toThrow(message);
+    expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/groups/org", origin), {
+      method: "DELETE", redirect: "manual",
+      headers: { accept: "application/json", authorization: `Bearer ${key}`, "x-littledb-project": "saved-project" },
+    });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["set", "team", "--inside", "absent", "There is no group called absent."],
+    ["set", "org", "--inside", "team", "team is already inside org."],
+    ["set", "team", "--inside", "plan", "plan only sorts, so nothing can be inside it."],
+    ["set", "plan", "--inside", "org", "plan only sorts, so it can't be inside another group."],
+    ["set", "org", "--only-sorts", "team, class are inside org. Take them out first."],
+  ])("prints the public group problem for %s %s %s", async (...args) => {
+    const message = args.pop()!;
+    request.mockResolvedValueOnce(Response.json({ error: { code: "bad_request", message } }, { status: 400 }));
+    await expect(run(...args)).rejects.toThrow(message);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [400, "bad_request", "There is no group called team. " + sample],
+    [400, "other", "There is no group called team."],
+    [409, "conflict", "Private note " + sample],
+    [500, "bad_request", "There is no group called team."],
+    [400, "bad_request", "There is no group called team.\n"],
+  ] as const)("hides unrecognized %s error bodies", async (status, code, message) => {
+    request.mockResolvedValueOnce(Response.json({ error: { code, message } }, { status }));
+    await expect(run("add", "team", "--note", sample)).rejects.toThrow(`LittleDB API returned HTTP ${status}.`);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test("rejects invalid operands, names, options and conflicting edits before requesting anything", async () => {
+    for (const args of [
+      ["list"], ["add"], ["add", "team", "extra"], ["set", "team"], ["order"], ["order", "org", "org"],
+      ["delete"], ["delete", "team", "--yes"], ["delete", "../team"], ["order", "team", "no.space"],
+      ["add", "Team"], ["add", "a".repeat(33)], ["set", "team", "--inside", "person"],
+      ...["person", "user", "agent", "scope", "model", "purpose"].map(name => ["add", name]),
+      ["--label", sample], ["add", "team", "--inside"], ["add", "team", "--note", sample, "--note", "again"],
+      ["set", "team", "--inside", "org", "--not-inside"], ["set", "team", "--only-sorts", "--inside", "org"],
+      ["add", "team", "--keeps-apart", "--only-sorts"], ["order", "org", "team", "--only-sorts"],
+      ["--json=false"], ["--project", "one", "--project", "two"], ["--project", "../other"], ["--approve"],
+    ]) {
+      await expect(run(...args)).rejects.toThrow(/groups --help|group name|project slug/i);
+    }
+    expect(request).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+});

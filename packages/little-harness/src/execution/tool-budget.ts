@@ -2,37 +2,42 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { HarnessWarning, HarnessWorkflowBudgets } from "../types.js";
 
 const TOOL_BUDGET = Symbol("Harness turn tool budget");
-type Frame = { gate: ToolBudget; children: Semaphore; signal: AbortSignal };
+type Frame = { gate: ToolBudget; lent: Semaphore; signal: AbortSignal };
 const execution = new AsyncLocalStorage<Frame>();
 const modelRefusals = new WeakSet<Error>();
 
 class Semaphore {
   private active = 0;
-  private waiting: Array<() => void> = [];
+  private waiting: Array<(slot: Semaphore) => void> = [];
   private idleWaiters: Array<() => void> = [];
   idle(): Promise<void> {
     return this.active === 0 ? Promise.resolve() : new Promise((resolve) => this.idleWaiters.push(resolve));
   }
   constructor(private readonly limit: number) {}
-  async acquire(signal: AbortSignal): Promise<() => void> {
+  /** Takes a slot from the first of these to have one free. */
+  static async acquire(slots: readonly Semaphore[], signal: AbortSignal): Promise<() => void> {
     signal.throwIfAborted();
-    if (this.active >= this.limit) {
-      await new Promise<void>((resolve, reject) => {
-        const ready = () => { signal.removeEventListener("abort", abort); resolve(); };
-        const abort = () => {
-          this.waiting = this.waiting.filter((item) => item !== ready);
-          reject(signal.reason);
+    let taken = slots.find((slot) => slot.active < slot.limit);
+    if (taken) taken.active++;
+    else {
+      taken = await new Promise<Semaphore>((resolve, reject) => {
+        const stop = () => {
+          signal.removeEventListener("abort", abort);
+          for (const slot of slots) slot.waiting = slot.waiting.filter((item) => item !== ready);
         };
-        this.waiting.push(ready);
+        const ready = (slot: Semaphore) => { stop(); resolve(slot); };
+        const abort = () => { stop(); reject(signal.reason); };
+        for (const slot of slots) slot.waiting.push(ready);
         signal.addEventListener("abort", abort, { once: true });
       });
-    } else this.active++;
-    if (signal.aborted) { this.release(); signal.throwIfAborted(); }
-    return () => this.release();
+    }
+    const slot = taken;
+    if (signal.aborted) { slot.release(); signal.throwIfAborted(); }
+    return () => slot.release();
   }
   private release(): void {
     const next = this.waiting.shift();
-    if (next) next();
+    if (next) next(this);
     else {
       this.active--;
       if (this.active === 0) this.idleWaiters.splice(0).forEach((resolve) => resolve());
@@ -75,18 +80,19 @@ class ToolBudget {
     };
     let release: (() => void) | undefined;
     try {
-      // A bash/bridge or workflow child belongs to its caller's execution chain. Serializing
-      // sibling children avoids both max=1 deadlock and a nested fan-out bypass.
-      release = await (parent?.gate === this ? parent.children : this.slots).acquire(controller.signal);
+      // A caller that waits for its children lends its own slot to one of them, so a limit of 1
+      // can't deadlock. Siblings that run at the same time take the turn's free slots, so a
+      // script or workflow never runs more at once than the limit allows.
+      release = await Semaphore.acquire(parent?.gate === this ? [parent.lent, this.slots] : [this.slots], controller.signal);
       controller.signal.throwIfAborted();
-      const frame = { gate: this, children: new Semaphore(1), signal: controller.signal };
+      const frame = { gate: this, lent: new Semaphore(1), signal: controller.signal };
       const running = execution.run(frame, () =>
         Promise.resolve().then(() => { controller.signal.throwIfAborted(); return invoke(controller.signal); }));
       const held = release;
       release = undefined;
       // Retain the physical slot until the underlying promise settles. Timeout only abandons
       // its result; it cannot terminate arbitrary JavaScript or undo external effects.
-      const releaseChain = async () => { await frame.children.idle(); held(); };
+      const releaseChain = async () => { await frame.lent.idle(); held(); };
       void running.then(releaseChain, releaseChain);
       return await new Promise<T>((resolve, reject) => {
         const stopped = () => reject(controller.signal.reason);

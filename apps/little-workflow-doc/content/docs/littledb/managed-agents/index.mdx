@@ -131,6 +131,25 @@ Production can run approved content from LittleDB; preview branches run their ow
 The schema bounds that content. Your tools and skills stay in your code.
 See [managed Harness content](/docs/littledb/harness#let-littledb-manage-the-prompt) and [Guardrails](/docs/littledb/guardrails) for the improvement model.
 
+## Scripts that call tools
+
+A deployed agent can write a script that calls its tools, as it can on your
+computer. Ask it to check ten websites, and it writes one loop over your
+`web_fetch` tool instead of ten calls. See
+[Call Tools From Runtime JavaScript](/docs/harness/v0.1.0-alpha/build-agents/tools#call-tools-from-runtime-javascript).
+
+- Each script runs in a Worker of its own that has your tools, the chat's files
+  and nothing else: no secrets, and no internet except where your agent's
+  `runtime.network` allows it. Your tools run where they always do.
+- A script has Node's built-in modules and no npm packages. Put what needs a
+  package in a tool.
+- Tools that run in the person's page, and tools with `needsApproval`, can't be
+  called from a script. The agent calls them directly.
+- A script may compute for one minute. Time spent waiting for tools doesn't count.
+- Once a turn uses the agent's container, `js-exec` is refused, and the agent
+  calls the tools directly.
+- In a trace, the calls a script made are listed below its `bash` step.
+
 ## Limits
 
 - A dry run imports trusted code; it does not isolate top-level side effects.

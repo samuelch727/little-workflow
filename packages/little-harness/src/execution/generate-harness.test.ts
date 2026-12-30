@@ -936,7 +936,7 @@ describe("generateHarness", () => {
     });
   });
 
-  it("spools large MCP gateway tool results when called through the generate runtime bridge", async () => {
+  it("gives a script the whole of a large MCP gateway result through the generate runtime bridge", async () => {
     await withTempDir(async (dir) => {
       const close = vi.fn(async () => {});
       const longResult = `MCP_SENTINEL_2481\n${"alpha\n".repeat(80)}`;
@@ -967,7 +967,7 @@ describe("generateHarness", () => {
                     toolName: "bash",
                     input: JSON.stringify({
                       command:
-                        "js-exec -c 'const result = await tools.mcp_call_tool({server:\"figma\",tool:\"search\",args:{query:\"alpha\"}}); console.log(result.path); if (!result.path) throw new Error(\"missing spooled MCP path\")' > /artifacts/mcp-runtime-path.txt",
+                        "js-exec -c 'const result = await tools.mcp_call_tool({server:\"figma\",tool:\"search\",args:{query:\"alpha\"}}); console.log(result)' > /artifacts/mcp-runtime-result.txt",
                     }),
                   },
                 ],
@@ -997,11 +997,9 @@ describe("generateHarness", () => {
         activeTools: ["bash"],
       });
 
-      const spooledPath = (await result.session.files.read("/artifacts/mcp-runtime-path.txt")).text().trim();
       assertCompletedTurn(result);
       expect(result.text).toBe("final after mcp runtime spooling");
-      expect(spooledPath).toMatch(/^\/session\/\.tool-results\/mcp_call_tool\/.+\.txt$/u);
-      expect((await result.session.files.read(spooledPath)).text()).toBe(longResult);
+      expect((await result.session.files.read("/artifacts/mcp-runtime-result.txt")).text()).toBe(`${longResult}\n`);
       expect(close).toHaveBeenCalledTimes(1);
     });
   });
@@ -1283,6 +1281,7 @@ describe("generateHarness", () => {
     await withTempDir(async (dir) => {
       let call = 0;
       const events: any[] = [];
+      const conversations: unknown[] = [];
       const model = new MockLanguageModelV3({
         provider: "test",
         modelId: "runtime-bridge-active-bash",
@@ -1319,7 +1318,10 @@ describe("generateHarness", () => {
           add: tool({
             description: "Add two numbers.",
             inputSchema: z.object({ a: z.number(), b: z.number() }),
-            execute: async ({ a, b }) => ({ sum: a + b }),
+            execute: async ({ a, b }, { messages }) => {
+              conversations.push(messages.map(({ role }) => role), JSON.stringify(messages));
+              return { sum: a + b };
+            },
           }),
         },
         onEvent: (event) => {
@@ -1335,6 +1337,8 @@ describe("generateHarness", () => {
       });
 
       assertCompletedTurn(result);
+      // A tool that a script calls sees the conversation, as it does when the model calls it.
+      expect(conversations).toEqual([["user"], expect.stringContaining("Use bash.")]);
       expect(result.text).toBe("final after runtime bridge");
       expect(events).toEqual(
         expect.arrayContaining([
@@ -1509,7 +1513,7 @@ describe("generateHarness", () => {
                     toolName: "bash",
                     input: JSON.stringify({
                       command:
-                        "js-exec -c 'const result = await tools.longLookup({query:\"alpha\"}); console.log(result.path); if (!result.path) throw new Error(\"missing spooled path\")' > /artifacts/runtime-bridge-path.txt",
+                        "js-exec -c 'console.log((await tools.longLookup({query:\"alpha\"})).length)' > /artifacts/runtime-bridge-length.txt",
                     }),
                   },
                 ],
@@ -1548,7 +1552,11 @@ describe("generateHarness", () => {
         activeTools: ["bash"],
       });
 
-      const spooledPath = (await result.session.files.read("/artifacts/runtime-bridge-path.txt")).text().trim();
+      // The script reads the whole result; the trace keeps the stand-in and its file.
+      expect((await result.session.files.read("/artifacts/runtime-bridge-length.txt")).text().trim()).toBe(String(longResult.length));
+      const spooledPath = events.find((event) =>
+        event.type === "harness.file.created" && String(event.metadata?.path).startsWith("/session/.tool-results/")
+      )?.metadata.path as string;
       assertCompletedTurn(result);
       expect(result.text).toBe("final after runtime spooling");
       expect(spooledPath).toMatch(/^\/session\/\.tool-results\/longLookup\/.+\.txt$/u);

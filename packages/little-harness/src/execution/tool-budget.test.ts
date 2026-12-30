@@ -165,6 +165,20 @@ it("shares a chain slot for nested bridge calls without permitting sibling fanou
   expect(peak).toBe(1);
 });
 
+it("runs a script's calls together, up to the turn's limit, with the caller's slot as one of them", async () => {
+  const ctx = turnToolBudget({ ...DEFAULT_WORKFLOW_BUDGETS, maxConcurrentToolCalls: 3 }, []);
+  let active = 0, peak = 0, done = 0;
+  const work = async () => { peak = Math.max(peak, ++active); await wait(2); active--; done++; };
+  const script = (calls: number) => executeWithToolBudget(ctx, "bash", undefined, () =>
+    Promise.all(Array.from({ length: calls }, () => executeWithToolBudget(ctx, "bridge", undefined, work))));
+  await script(7);
+  expect([peak, done]).toEqual([3, 7]);
+  // Several scripts at once share the same limit.
+  await Promise.all([script(5), script(5), script(5)]);
+  expect([peak, done]).toEqual([3, 22]);
+  await expect(executeWithToolBudget(ctx, "after", undefined, async () => "ok")).resolves.toBe("ok");
+});
+
 it("abort removes a waiter without leaking a slot", async () => {
   const ctx = turnToolBudget({ ...DEFAULT_WORKFLOW_BUDGETS, maxConcurrentToolCalls: 1 }, []);
   let release!: () => void;

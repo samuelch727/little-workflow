@@ -218,24 +218,27 @@ it("rejects a plan that references a tool outside the allowed set", () => {
   if (!result.ok) expect(result.causeCode).toBe("capability_not_allowed");
 });
 
-it("rejects a plan exceeding maxSteps", () => {
+it("rejects a plan with more steps than the developer allows, and has no limit of its own", () => {
   const factory = littleWorkflowDynamicWorkflowFactory();
-  const steps = Array.from({ length: 9 }, (_, i) => ({
+  const steps = Array.from({ length: 30 }, (_, i) => ({
     id: `s${i}`,
     uses: "tool.call" as const,
     tool: "echo",
     with: {},
+    ...(i === 0 ? {} : { needs: [`s${i - 1}`] }),
   }));
-  const result = factory.compile({
+  const compile = (limits: { maxSteps?: number }) => factory.compile({
     purpose: "big",
-    plan: { steps, output: { from: "s0" } },
+    plan: { steps, output: { from: "s29" } },
     input: {},
-    outputSchema: true,
+    outputSchema: {},
     allowed: { tools: ["echo"], models: ["default"], bash: false },
-    limits: { maxSteps: 8, maxRuntimeMs: 120_000 },
+    limits,
   });
-  expect(result.ok).toBe(false);
-  if (!result.ok) expect(result.causeCode).toBe("plan_invalid");
+  expect(compile({ maxSteps: 8 })).toMatchObject({
+    ok: false, causeCode: "plan_invalid", message: "The plan has 30 steps; at most 8 are allowed.",
+  });
+  expect(compile({})).toMatchObject({ ok: true });
 });
 
 it("runs an ai.generate plan with the default model slot threaded through capabilities", async () => {

@@ -203,6 +203,7 @@ describe("step tool calls", () => {
       artifacts: {},
       extraBody: { tenant: "t1" },
       toolReplay: { get: () => undefined },
+      messages: [{ role: "user", content: "Approve it." }],
     } as unknown as HarnessToolExecutionContext;
 
     await runWithCallerToolContext(caller, () => callStep(tools, "record_decision", decision("Approved.")));
@@ -212,6 +213,7 @@ describe("step tool calls", () => {
     const [first, second] = seen.map((options) => harnessToolContext(options));
     expect(first?.session.id).toBe("s1");
     expect(first?.extraBody).toEqual({ tenant: "t1" });
+    expect((first as { messages?: unknown }).messages).toEqual([{ role: "user", content: "Approve it." }]);
     expect(first?.idempotencyKey).toMatch(/^idem_[0-9a-f]{32}$/);
     expect(second?.idempotencyKey).toBe(first?.idempotencyKey);
     expect((first as { toolReplay?: unknown }).toolReplay).toBeUndefined();

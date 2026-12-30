@@ -5,7 +5,7 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.46`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.47`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
 
@@ -31,6 +31,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 | --- | --- | --- |
 | Start a project that uses LittleDB | [connect-and-trace.md](references/connect-and-trace.md) | `npm create @little-stack@alpha my-app -- --template node --littledb --yes --install --verify`, then `npx @little-stack/littledb@alpha login --project <slug>` |
 | Connect an app | connect-and-trace | `createLittleDB({ url, apiKey })` or `littleDBFromEnv()` (reads `LITTLEDB_URL` and `LITTLEDB_API_KEY`; without both it runs offline and mounts no managed memory); `await db.shutdown()` before exit |
+| Describe project groups | [cli.md](references/cli.md#project-groups) | `littledb groups` lists names sent in signed tokens. Admins can add, set and order groups. Delete in the browser. |
 | Give a Harness managed memory | connect-and-trace | Declare `db.memory.layers({ keys })` in `createHarness` with the `db.managedHarness` turn hook. Supply `subject` for a harness without that hook. Pass verified keys for future attachments. Custom hosts can use `db.memory.attached()` for one turn. |
 | Prove the connection | connect-and-trace | `await db.check()` returns `{ ok, url, ... }` or throws a `LittleDBError` naming the missing scope, a proxy, TLS or reachability problem |
 | Trace a Harness | connect-and-trace | Use `db.harnessTracer({ harness, resolution, userIdFor })` with `onEvent`, or opt into `db.managedHarness({ trace: { userId } })` with a per-turn callback that reads backend-authenticated context. |

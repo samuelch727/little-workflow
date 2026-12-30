@@ -6,10 +6,6 @@ import type {
   DynamicWorkflowsConfig,
 } from "./types.js";
 
-export const DEFAULT_DYNAMIC_WORKFLOW_LIMITS: DynamicWorkflowLimits = {
-  maxSteps: 8,
-};
-
 export type ResolvedDynamicWorkflows = {
   readonly factory: DynamicWorkflowFactory;
   readonly exclude: readonly string[];
@@ -38,8 +34,10 @@ export function resolveDynamicWorkflows(
       "dynamicWorkflows must be the result of dynamicWorkflows() from little-workflow (it injects the lowering factory). A bare `true` cannot work because little-workflow depends on little-harness.",
     );
   }
-  const limits = { ...DEFAULT_DYNAMIC_WORKFLOW_LIMITS, ...(input.limits ?? {}) };
-  assertPositiveInteger("limits.maxSteps", limits.maxSteps);
+  const limits = { ...(input.limits ?? {}) };
+  if (limits.maxSteps !== undefined) {
+    assertPositiveInteger("limits.maxSteps", limits.maxSteps);
+  }
   if (limits.maxRuntimeMs !== undefined) {
     assertPositiveInteger("limits.maxRuntimeMs", limits.maxRuntimeMs);
   }

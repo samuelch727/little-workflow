@@ -265,6 +265,8 @@ export type AgentWorkflow = {
   /** Whom the user shares it with, and the revision those people have. Set by `shareWorkflow` on your server. */
   readonly shared: {
     readonly people: "everyone" | Readonly<Record<string, string>> | null;
+    /** The groups that it reaches across, as `shareWorkflow` got them. */
+    readonly across?: readonly string[];
     readonly agents: readonly string[];
     readonly revision: number;
   } | null;

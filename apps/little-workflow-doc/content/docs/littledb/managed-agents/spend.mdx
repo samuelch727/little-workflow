@@ -61,15 +61,15 @@ The same person can belong to several of your customers. Split by both, and each
 
 ```ts
 const { rows } = await db.spend({ by: ["org", "user"] });
-// { key: "org=acme&user=samuel",  groups: { org: "acme",  user: "samuel" }, usd: 5.71, ... }
-// { key: "org=birch&user=samuel", groups: { org: "birch", user: "samuel" }, usd: 0.80, ... }
+// { key: "org=acme&user=amelia",  groups: { org: "acme",  user: "amelia" }, usd: 5.71, ... }
+// { key: "org=birch&user=amelia", groups: { org: "birch", user: "amelia" }, usd: 0.80, ... }
 ```
 
 `key` is one text for the pair, with the names in the order of the alphabet. It never changes, so you can save
 it in your own database. Pass it back to read that pair alone:
 
 ```ts
-await db.spend({ key: "org=acme&user=samuel", per: "month", from: "2026-01-01" });
+await db.spend({ key: "org=acme&user=amelia", per: "month", from: "2026-01-01" });
 ```
 
 ## In the terminal
@@ -77,7 +77,7 @@ await db.spend({ key: "org=acme&user=samuel", per: "month", from: "2026-01-01" }
 ```bash
 npx @little-stack/littledb@alpha spend --by org --from 2026-12-01 --to 2026-12-31
 npx @little-stack/littledb@alpha spend --by org,user --where plan=pro --csv > december.csv
-npx @little-stack/littledb@alpha spend --key "org=acme&user=samuel" --per month --from 2026-01-01
+npx @little-stack/littledb@alpha spend --key "org=acme&user=amelia" --per month --from 2026-01-01
 ```
 
 Another language can call [`GET /v1/spend`](/docs/littledb/api#spend).

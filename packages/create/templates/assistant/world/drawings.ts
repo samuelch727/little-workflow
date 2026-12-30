@@ -89,3 +89,45 @@ const first = [...rows].sort((a, b) => a.lasts - b.lasts)[0]
   rows={rows}
 />}
 `;
+
+/** Draws what the function of the live-pages skill keeps. */
+export const historyPage = `<script>
+const [time, setTime] = useState("Day")
+const [turn, setTurn] = useState(0)
+useEffect(() => {
+  const timer = setInterval(() => setTurn((turn) => turn + 1), 60000)
+  return () => clearInterval(timer)
+}, [])
+const { data, error } = useQuery("run", { function: "fn_000000000000", input: { hours: { Day: 24, Week: 168, Month: 720 }[time] }, turn })
+</script>
+
+<Stack direction="row" justify="between" align="center" wrap>
+  <ToggleGroup options={["Day", "Week", "Month"]} value={time} onChange={setTime} />
+  {data?.answer.since && <Text size="sm" tone="muted">Since {new Date(data.answer.since).toLocaleString("en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</Text>}
+</Stack>
+
+{error && <Callout tone="warning">{error}</Callout>}
+{!data && !error && <Skeleton height={320} />}
+
+<script>
+const servers = data?.answer.servers ?? []
+const words = time === "Day" ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }
+const speed = [], waiting = []
+for (const at of [...new Set((data?.answer.points ?? []).map((point) => point.at))]) {
+  const here = data.answer.points.filter((point) => point.at === at)
+  const label = new Date(at).toLocaleString("en-GB", words)
+  speed.push({ time: label, ...Object.fromEntries(here.map((point) => [point.server, Math.round(point.perSecond ?? 0)])) })
+  waiting.push({ time: label, ...Object.fromEntries(here.map((point) => [point.server, point.waiting])) })
+}
+</script>
+
+{speed.length > 0 && <Stack gap="lg">
+  ### Tokens per second
+
+  <AreaChart label="Tokens per second" data={speed} category="time" series={servers.map((server) => server.name)} stacked />
+
+  ### Most requests that waited
+
+  <LineChart label="Most requests that waited" data={waiting} category="time" series={servers.map((server) => server.name)} />
+</Stack>}
+`;

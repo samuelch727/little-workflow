@@ -3,7 +3,7 @@
 import { BookmarkIcon, Building2Icon, ChevronDownIcon, LockIcon, UsersIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, useOptimistic, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
+import { useId, useOptimistic, useState, useTransition, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { useAssistant } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
@@ -20,6 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWriters, Writers } from "@/components/writers";
+import { useInBrowser } from "@/hooks/use-in-browser";
 import { assistant } from "@/lib/brand";
 import { dayWords, inSentence } from "@/lib/dates";
 import type { SharedAssistant } from "@/lib/assistants";
@@ -170,11 +171,10 @@ function Row({ note, part, forget }: { note: Note; part: Kept; forget: string })
   </Collapsible></li>;
 }
 
-const never = () => () => {};
 
 /** The server does not know the person's time zone, so the day is written once the page runs in the browser. */
 function Day({ at, inside }: { at: string; inside: boolean }) {
-  const here = useSyncExternalStore(never, () => true, () => false);
+  const here = useInBrowser();
   return <time dateTime={at}>{!here ? "\u00a0" : inside ? inSentence(dayWords(at)) : dayWords(at)}</time>;
 }
 

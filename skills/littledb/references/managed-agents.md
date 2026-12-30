@@ -247,7 +247,7 @@ characters. `user`, `person`, `agent`, `scope`, `model` and `purpose` are taken.
 A memory layer whose key has a group's name keeps one copy per value.
 `db.spend({ by: ["org", "user"], from, to })` adds up what every combination cost,
 for the developer's own billing. Each row has a fixed `key` for its combination,
-`org=acme&user=samuel`; `db.spend({ key })` reads that one again. It needs a key
+`org=acme&user=amelia`; `db.spend({ key })` reads that one again. It needs a key
 with `read`, and `littledb spend` does the same in a terminal. Take groups from
 the session, never from the browser.
 Optional `name` takes 1–200 characters and excludes control characters. Use a

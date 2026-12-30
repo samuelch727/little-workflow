@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { MockLanguageModelV3 } from "ai/test";
 import { notInGroups, questionIn } from "../agents/assistant/group.ts";
 import { addresses } from "../agents/assistant/network.ts";
-import { byCity, orderPlan, weeklySales } from "./drawings.ts";
+import { byCity, historyPage, orderPlan, weeklySales } from "./drawings.ts";
 
 /**
  * A stand-in for a language model, so the app runs with no keys. It follows the small script in
@@ -136,7 +136,7 @@ function answer(prompt: Message[]): Step {
     + "- How did we sell this week?\n- Remember that I like short answers\n- What do you remember about me?\n- Remember for my team that we answer dealers within a day\n- Tell me when any bike drops below 5\n"
     + "- Remind me in 1 minute to call Velo Parts\n- Add a note to order PB-3107: please deliver on 27 December\n- Who is away?\n- What is on the calendar?\n- Get me ready for Monday's meeting\n- Make a workflow for our Monday briefing\n- Run my Monday briefing\n"
     + "- Show me our sales as a chart\n- Make me a page of our sales, week by week\n- Make me a page that shows what to order\n- Change my page \"Weekly sales\": show the cities too"
-    + (addresses.length ? "\n- Make me a dashboard of our model servers" : "");
+    + (addresses.length ? "\n- Make me a dashboard of our model servers\n- Keep a history of our model servers" : "");
 }
 
 type Turn = { match: RegExpExecArray; step: number; result: any; results: any[]; system: string; said: string };
@@ -226,6 +226,13 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     return `Here is what to know for Monday.\n\n${found.join("\n\n")}`;
   }],
   // The function and the page are those of the live-pages skill, for the servers in `network.ts`.
+  [/\bhistory\b.*\bmodel servers\b/iu, ({ step, result }) => {
+    if (!addresses.length) return "I can't read any server yet. Put its address into agents/assistant/network.ts, and start me again.";
+    if (step === 0) return { tool: "write_function", input: { title: "History of the model servers", code: modelServers().history, store: "model servers", schedule: { every: "1m" } } };
+    if (step === 1) return result.function ? { tool: "show_ui", input: { title: "History of the model servers", source: historyPage.replace("fn_000000000000", result.function) } } : `The function doesn't work. ${result.error}`;
+    if (step === 2) return { tool: "save_page", input: { uiId: result.uiId, title: "History of the model servers" } };
+    return "The page writes down the numbers of both servers every minute, also when nobody has it open. Its history begins now.";
+  }],
   [/\b(?:page|dashboard)\b.*\bmodel servers\b/iu, ({ step, result }) => {
     if (!addresses.length) return "I can't read any server yet. Put its address into agents/assistant/network.ts, and start me again.";
     const { code, page } = modelServers();
@@ -337,8 +344,9 @@ const script: [RegExp, (turn: Turn) => Step][] = [
 /** What a real model would copy from the skill, and fit to the servers it knows. */
 function modelServers() {
   const skill = readFileSync(new URL("../agents/assistant/skills/live-pages/SKILL.md", import.meta.url), "utf8");
-  const [, code, page] = /```ts\n([\s\S]*?)```[\s\S]*?```\n([\s\S]*?)```/u.exec(skill)!;
-  return { page: page!, code: addresses.reduce((code, { name, url }) => code.replace(new RegExp(`(name: "${name}", url: )"[^"]*"`, "u"), `$1${JSON.stringify(url.replace(/\/$/u, ""))}`), code!) };
+  const [, first, page, keeping] = /```ts\n([\s\S]*?)```[\s\S]*?```\n([\s\S]*?)```[\s\S]*?```ts\n([\s\S]*?)```/u.exec(skill)!;
+  const code = addresses.reduce((code, { name, url }) => code.replace(new RegExp(`(name: "${name}", url: )"[^"]*"`, "u"), `$1${JSON.stringify(url.replace(/\/$/u, ""))}`), first!);
+  return { page: page!, code, history: code.slice(0, code.indexOf("export default")) + keeping! };
 }
 
 const refused = ({ message }: { message?: string }) => `I couldn't set that up. ${message ?? ""}`.trim();

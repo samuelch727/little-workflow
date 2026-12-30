@@ -1,6 +1,6 @@
 ---
 name: live-pages
-description: Make a page that reads a server and keeps itself up to date, such as a dashboard of a model server, and that can wake you. Read it before you call write_function.
+description: Make a page that reads a server and keeps itself up to date, such as a dashboard of a model server. It can keep a history, do something every minute or every day while nobody looks, and wake you. Read it before you call write_function.
 ---
 
 You write a small function. The app runs it, and the page asks it for new numbers. You have no part in that, so it costs nothing and goes on when you are not here.
@@ -9,7 +9,9 @@ Read the show-and-keep skill too. What it says about a page holds here, except t
 
 ## 1. Look
 
-See what the server answers before you write: `curl -s http://…/metrics | grep -v '^#'`. When your shell can't reach it, write a function that gives back the first 3000 characters, and read those. The app may reach what you can't.
+Call open_page without an id first. It lists the person's pages. When one is about the same thing, change that one, as under "Change" below, and make no second one. That is also what "also show …" and "add …" mean. Its history goes on, and may already have what they ask for, while a new page begins with nothing.
+
+Then see what the server answers before you write: `curl -s http://…/metrics | grep -v '^#'`. When your shell can't reach it, write a function that gives back the first 3000 characters, and read those. The app may reach what you can't.
 
 ## 2. Write the function
 
@@ -54,10 +56,11 @@ export default async ({ last }) => {
 };
 ```
 
-- The file exports one async function as its default. It gets `{ input, last, data }` and returns an object that can be JSON. Nothing else is there: no packages, no files, no keys.
+- The file exports one async function as its default. It gets `{ input, last, data, db, scheduled }` and returns an object that can be JSON. Nothing else is there: no packages, no files, no keys.
 - `fetch` reads the addresses on your list, and only with GET. One goes after the other, also with `Promise.all`. Each gives up by itself after 10 seconds, so give it no `signal`: `AbortSignal` isn't there.
-- `last` is what it returned the time before, and undefined the first time. Take rates from it, and keep the history for a chart in it. It fills while somebody has the page open, or while the page may wake you.
+- `last` is what it returned the time before, and undefined the first time. Take rates from it, and keep the last hour for a chart in it. That fills only while somebody has the page open. For more, see "Keep a history".
 - It runs at most once in 5 seconds for everybody together, whatever the page asks, and has 60 seconds.
+- A day in it is the person's day: `new Date().setHours(0, 0, 0, 0)` is their midnight, and in SQL `date(at / 1000, 'unixepoch', 'localtime')` their date. It has no `Intl`, so return times as numbers, and let the page write them as words. The page is in their time zone too, so give it no `timeZone`.
 - Catch a server that doesn't answer, so the others still show.
 - Everybody who opens the page gets the same answer, so nothing personal may be in it. When it needs orders, stock, people or the calendar, set `perPerson` and read them with `await data.orders({ … })`. It then runs for each person apart, as that person.
 
@@ -144,18 +147,58 @@ const points = (data?.answer.points ?? []).slice(-90).map((point) => ({ ...point
 
 - Ask again as often as the thing changes: every 5 seconds for requests, every few minutes for a disk. What seldom changes needs only the Refresh button.
 - A button can write to you with `sendMessage("…")`, in the person's own conversation. Give one where they would want to ask you something about what they see. Write the message as they would say it, and so that it makes sense without the page.
-- The app writes under the page what it reads and how often, so the page says nothing about that.
+- The app writes under the page what it reads, how often, whether it goes on while nobody looks, and when it last did. So the page says nothing about that.
 
 Then keep it with save_page.
+
+## Keep a history
+
+When the person wants to look back, such as at last week, or when something should happen while nobody has the page open, give write_function a `store` and a `schedule`: `{ store: "model servers", schedule: { every: "1m" } }`. The function then has a SQLite database of its own in `db`, and the app runs it by itself. This goes where the last part of the function above stands:
+
+```ts
+export default async ({ input, db, scheduled }) => {
+  await db.query("create table if not exists load (server text, at integer, tokens integer, per_second real, running integer, waiting integer, cache real, primary key (server, at))");
+  const now = await Promise.all(servers.map((server) => read(server)));
+  const at = Date.now();
+  // The page runs this too, whenever somebody looks. Only the schedule writes something down.
+  if (scheduled) for (const { name, off, count, running, waiting, cache } of now) {
+    if (off) continue;
+    const [before] = await db.query("select at, tokens from load where server = ? order by at desc limit 1", [name]);
+    const perSecond = before && before.tokens <= count.tokens ? (count.tokens - before.tokens) / ((at - before.at) / 1000) : null;
+    await db.query("insert into load values (?, ?, ?, ?, ?, ?, ?)", [name, at, count.tokens, perSecond, running, waiting, cache]);
+  }
+  // Each point is ten minutes, or an hour. That is some hundred points at round times.
+  const { hours = 24 } = input;
+  const points = await db.query(
+    "select at / :step * :step as at, server, avg(per_second) as perSecond, max(waiting) as waiting from load where at > :since group by 1, 2 order by 1",
+    { step: hours > 48 ? 3_600_000 : 600_000, since: at - hours * 3_600_000 },
+  );
+  const [{ since }] = await db.query("select min(at) as since from load");
+  return { servers: now.map(({ count, ...server }) => server), points, since };
+};
+```
+
+- `await db.query(sql, values)` runs one statement and returns its rows as objects. `values` is a list for `?`, or an object for `:name`. What a statement writes is kept at once.
+- Write down more than the page shows today, such as the cache here. What wasn't written down is gone.
+- Let the query count, add up and group. A chart needs some hundred points, and a year of minutes is half a million rows.
+- Write only when `scheduled` is true. Everything else would add a row each time somebody looks.
+- Take a rate that you write down from the last row, as above. `last` can be from five seconds ago, when somebody has the page open.
+- The page asks for another time with `input`, such as `useQuery("run", { function: "…", input: { hours: 168 }, turn })`. The schedule runs it with the `input` that you give write_function.
+- write_function tries it on a copy, so nothing is written twice. When the function is changed later, the same `store` goes on with the same tables. A new column then needs `alter table`, and `select name from pragma_table_info('load')` says whether it is there.
+- A schedule is `{ every: "1m" }`, or a time of day where the person is, such as `{ at: "09:00", days: [1, 2, 3, 4, 5] }`. It runs on the computer that runs this app. While that is off or asleep nothing runs, and afterwards it runs once.
+- With `perPerson` the schedule runs it only as the person who made the page, so nobody else has a history there.
+- The history begins now. Say so, and show from when it is until there is enough for the whole chart.
+
+It costs nothing, so it is on from the start. The person can stop it under the page and in Watching. To tell the person of the numbers, see "A report" below. When it has nothing to do with a server, it is a reminder: read the watch-something skill.
 
 ## Let it wake you
 
 When the person wants to hear of something, such as "tell me when requests keep waiting", give write_function `wakes`, and return `wake`: what you need to know to tell them, or null while all is well. Decide with `last` that it goes on for a while, so one busy moment is no news.
 
-When they have a page that shows it already, change that page and make no second one.
+It is off until the person switches it on under the page, so say that in one sentence. From then on the function runs once a minute, also when the page is closed, or by its `schedule` when it has one. You are woken once when it begins, and at most once an hour. With a schedule at a time of day you are woken each time that `wake` is there.
 
-It is off until the person switches it on under the page, so say that in one sentence. From then on the function runs once a minute, also when the page is closed. You are woken once when it begins, and at most once an hour.
+**A report**, such as "every morning at 9, tell me how many tokens the servers made the day before", is a second function on the page that keeps the numbers. It has the same `store`, `schedule: { at: "09:00" }` and `wakes: { when: "the numbers of the day before are there", rule: "Every day at 9" }`. It adds the day up from `db` and returns it as `wake`. Show it on the page too, since a page runs only what it draws. Make no reminder for this: at 9 your shell may not reach the server, and the numbers are in the page.
 
 ## Change
 
-A function never changes, so the versions of a page before go on working. To change one: open_page, read_function with the id in the page, write_function with the new code, then edit_ui to put the new id in, and save_page. Its history begins again.
+A function never changes, so the versions of a page before go on working. To change one: open_page, read_function with the id in the page, write_function with the new code, then edit_ui to put the new id in, and save_page. What it had in `last` begins again. What it has in a `store` stays, when the new one has the same.

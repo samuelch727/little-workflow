@@ -17,7 +17,7 @@ const usage = `Usage: littledb ${spendUsage[0]}
 Splits what your hosted agents cost by the groups that your backend signs, such as org or plan, and by user, agent, model and purpose.
   littledb spend --by org --from 2026-12-01 --to 2026-12-31 --csv
   littledb spend --by org,user --where plan=pro
-  littledb spend --key "org=acme&user=samuel" --per month --from 2026-01-01
+  littledb spend --key "org=acme&user=amelia" --per month --from 2026-01-01
 Repeat --where for another name, or for another value of the same name. Days are in UTC.`;
 
 const NONE = "(none)";

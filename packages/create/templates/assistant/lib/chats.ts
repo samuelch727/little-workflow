@@ -3,6 +3,7 @@ import { z } from "zod";
 import { assistantsOf, notesOfAssistant, type SharedAssistant } from "./assistants.ts";
 import { db } from "./db.ts";
 import { notesOf, type Person } from "./people.ts";
+import { plannedPages, type Planned } from "./pages.ts";
 import { newChat, own } from "./places.ts";
 import { seenChat, talk } from "./schema.ts";
 import { wakesOf, type Wake } from "./wakes.ts";
@@ -20,6 +21,8 @@ export type Mine = {
   seen: Record<string, number>;
   /** The pages that may wake the person's own assistant. */
   wakes: Wake[];
+  /** Their own pages that do something by themselves. */
+  planned: Planned[];
 };
 
 export function mine(person: Person, learned?: Map<string, number>): Mine {
@@ -29,7 +32,7 @@ export function mine(person: Person, learned?: Map<string, number>): Mine {
     const { chat, since } = talkWith(person, assistant);
     return [assistant?.id ?? own, { chat, since: since.getTime() }] as const;
   });
-  return { assistants, open: Object.fromEntries(open), seen: Object.fromEntries(rows.map(({ chat, turns }) => [chat, turns])), wakes: wakesOf(person) };
+  return { assistants, open: Object.fromEntries(open), seen: Object.fromEntries(rows.map(({ chat, turns }) => [chat, turns])), wakes: wakesOf(person), planned: plannedPages(person) };
 }
 
 /**

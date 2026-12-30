@@ -1,30 +1,78 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { HarnessNetworkPolicy } from "@little-stack/harness";
 import { Bash } from "just-bash";
 
-// A program of its own, for the functions in `functions.ts`. It has no database, no keys and no files of the app, and
+// A program of its own, for the functions in `functions.ts`. It has nothing of the app's database, keys or files, and
 // inside it each function has a small computer of its own. It runs one at a time, and the app can end it when one hangs.
 
-export type Order = { code: string; input: unknown; last: unknown; network: HarnessNetworkPolicy; seconds: number };
+export type Order = {
+  code: string; input: unknown; last: unknown; network: HarnessNetworkPolicy; seconds: number;
+  /** Its schedule runs it, and no page. */
+  scheduled: boolean;
+  /** The file with the function's own database. */
+  store?: string;
+};
 export type Report = { answer: unknown } | { error: string } | { read: number; source: string; query: unknown };
 export type Found = { read: number; value?: unknown; error?: string };
 
 /** Around the function: what it gets, and where its answer goes. */
 const main = `import answer from "./function.ts";
-const { input, last } = await tools.begin({});
-const data = new Proxy({}, { get: (_, source) => (query = {}) => tools.read({ source, query }) });
-await tools.end({ answer: await answer({ input, last, data }) });`;
+const { input, last, scheduled } = await tools.begin({});
+const data = new Proxy({}, { get: (_, source) => async (query = {}) => tools.read({ source, query }) });
+const db = { query: async (sql, values = []) => tools.query({ sql, values }) };
+await tools.end({ answer: await answer({ input, last, scheduled, data, db }) });`;
+
+/** In bytes. A database that is full takes nothing new until something is deleted. */
+const largest = 1024 ** 3;
+/** In characters. More than this doesn't fit into a function at once. */
+const longest = 8_000_000;
+
+function openStore(file: string) {
+  const store = new DatabaseSync(file, { timeout: 5000 });
+  store.exec("PRAGMA journal_mode = WAL");
+  const { page_size: size } = store.prepare("PRAGMA page_size").get() as { page_size: number };
+  store.exec(`PRAGMA max_page_count = ${Math.floor(largest / size)}`);
+  return store;
+}
+
+/** What a statement can begin with. The rest of SQL can open other files, as ATTACH and VACUUM INTO do. */
+const allowed = /^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*(?:select|with|values|insert|replace|update|delete|create|alter|drop)\b/iu;
+
+function ask(store: DatabaseSync, { sql, values }: { sql: string; values: unknown[] | Record<string, unknown> }) {
+  if (!allowed.test(sql)) throw new Error("A statement begins with SELECT, WITH, INSERT, UPDATE, DELETE, CREATE, ALTER or DROP.");
+  const statement = store.prepare(sql);
+  // SQLite takes the first statement and says nothing of the others.
+  if (/[^\s;]/u.test(sql.slice(statement.sourceSQL.length).replace(/--[^\n]*|\/\*[\s\S]*?\*\//gu, ""))) throw new Error("Give db.query one statement at a time.");
+  const rows: string[] = [];
+  let length = 0;
+  const given = Array.isArray(values) ? values.map(asValue) : [Object.fromEntries(Object.entries(values).map(([name, value]) => [name, asValue(value)]))];
+  for (const row of statement.iterate(...given as SQLInputValue[])) {
+    rows.push(JSON.stringify(row));
+    if ((length += rows.at(-1)!.length) > longest) throw new Error(`This gives more than ${rows.length} rows, too many to read at once. Let the query group or limit them.`);
+  }
+  return `[${rows.join(",")}]`;
+}
+
+/** SQLite knows text, numbers and null. A whole number stays one, so `at / ?` gives whole numbers too. */
+const asValue = (value: unknown): SQLInputValue => typeof value === "boolean" || Number.isSafeInteger(value) ? BigInt(value as number)
+  : value !== null && typeof value === "object" ? JSON.stringify(value) : value as SQLInputValue ?? null;
 
 const report = (message: Report) => void process.send!(message);
 const reads = new Map<number, (found: Found) => void>();
 let count = 0;
 
-async function run({ code, input, last, network, seconds }: Order) {
+async function run({ code, input, last, scheduled, network, seconds, store: file }: Order) {
   let done: { answer?: unknown } | undefined;
+  const store = file && openStore(file);
   const shell = new Bash({
     files: { "/function.ts": code, "/main.ts": main }, network, executionLimits: { maxJsTimeoutMs: seconds * 1000 },
     javascript: { invokeTool: async (tool, json) => {
       const given = json ? JSON.parse(json) : {};
-      if (tool === "begin") return JSON.stringify({ input, last });
+      if (tool === "begin") return JSON.stringify({ input, last, scheduled });
+      if (tool === "query") {
+        if (!store) throw new Error("This function has no database. Give it a `store`.");
+        return ask(store, given);
+      }
       if (tool === "end") {
         done = given;
         return "null";
@@ -36,8 +84,8 @@ async function run({ code, input, last, network, seconds }: Order) {
       return JSON.stringify(found.value);
     } },
   });
-  const { stderr } = await shell.exec("js-exec -m /main.ts");
-  report(done ? { answer: done.answer } : { error: stderr.trim() || "It gave no answer." });
+  const { stderr } = await shell.exec("js-exec -m /main.ts").finally(() => store && store.close());
+  report(done ? { answer: done.answer } : { error: stderr.replace(/at \w+ \(just-bash:[^)]*\): /u, "").trim() || "It gave no answer." });
 }
 
 process.on("message", (message: Order | Found) => {

@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai";
-import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import type { FunctionDraft } from "../agents/assistant/functions.ts";
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import type { FunctionDraft, Schedule } from "../agents/assistant/functions.ts";
 import type { Role, Sharing } from "./roles.ts";
 
 // Every table of this app. After a change here, run `npm run db:generate`. It writes the change to
@@ -192,6 +192,8 @@ export const page = sqliteTable("page", {
   id: text("id").primaryKey(),
   owner: text("owner").notNull().references(() => user.id, { onDelete: "cascade" }),
   sharing: text("sharing").$type<Sharing>().notNull(),
+  /** Its owner stopped what its functions do by themselves. */
+  paused: integer("paused", { mode: "boolean" }).notNull().default(false),
 }, table => [index("page_owner").on(table.owner)]);
 
 /** Every version of a page, from 1. The newest one is the page. */
@@ -205,6 +207,14 @@ export const pageVersion = sqliteTable("page_version", {
   at: moment("at").notNull(),
 }, table => [primaryKey({ columns: [table.page, table.version] })]);
 
+/** A database for the functions of one person's assistant. What is in it is in a file of its own. See `stores.ts`. */
+export const pageStore = sqliteTable("page_store", {
+  id: text("id").primaryKey(),
+  owner: text("owner").references(() => user.id, { onDelete: "set null" }),
+  /** What the assistant calls it. */
+  name: text("name").notNull(),
+}, table => [uniqueIndex("page_store_name").on(table.owner, table.name)]);
+
 /** A function that the assistant wrote for its pages. It never changes: a new version is a new one, so an earlier version of a page goes on working. See `functions.ts`. */
 export const pageFunction = sqliteTable("page_function", {
   id: text("id").primaryKey(),
@@ -216,6 +226,10 @@ export const pageFunction = sqliteTable("page_function", {
   input: text("input").notNull(),
   perPerson: integer("per_person", { mode: "boolean" }).notNull(),
   wakes: text("wakes", { mode: "json" }).$type<FunctionDraft["wakes"]>(),
+  store: text("store").references(() => pageStore.id, { onDelete: "set null" }),
+  schedule: text("schedule", { mode: "json" }).$type<Schedule>(),
+  /** Of the person it was written for. Its days and hours are in this one. */
+  timeZone: text("time_zone"),
 });
 
 /** The last answer of a function to each input. It gets that back when it runs again. */
@@ -230,6 +244,9 @@ export const functionAnswer = sqliteTable("function_answer", {
   /** When it ran last, and what went wrong then. */
   ranAt: moment("ran_at").notNull(),
   error: text("error"),
+  /** When its schedule ran it last, and what it wanted to wake somebody for then. */
+  plannedAt: moment("planned_at"),
+  wake: text("wake", { mode: "json" }),
 }, table => [primaryKey({ columns: [table.function, table.input, table.person] })]);
 
 /** Whether a page may wake a person's assistant. See `waking.ts`. */

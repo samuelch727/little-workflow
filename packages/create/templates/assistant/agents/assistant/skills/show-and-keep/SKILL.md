@@ -19,6 +19,8 @@ What it looks like, from top to bottom. Leave out what the question doesn't need
 3. One chart. Bars compare things and weeks, stacked when the parts matter. A line shows many days. The orders begin on 2 November 2026, so a week before that is not empty but unknown: leave it out. Write a week as the day it begins, such as "2 Nov".
 4. A table with the details. People also read it on a phone, so use four columns at most, with the answer in the second one, right after the name. Put what it was worked out from in one line below.
 
+The app's own colors fit nearly everything, so set none. Use `Theme` and `color` when the person asks for a look, or when a color has a meaning they know, such as that of a team.
+
 The app puts a frame around all of it. So use a `Card` only to hold several things of the same kind, never around one chart or one number.
 
 This one shows bikes sold by week:

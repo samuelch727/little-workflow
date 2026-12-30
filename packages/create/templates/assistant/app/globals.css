@@ -194,6 +194,18 @@
 .beside { animation: beside .22s var(--ease-out) backwards; }
 @keyframes beside { from { opacity: 0; transform: translateX(16px); } }
 
+/* What fills the screen. A list it stands in must let it out: the conversation keeps to itself what it draws. */
+.full-screen { position: fixed; inset: 0; z-index: 50; width: auto; max-width: none; border: 0; border-radius: 0; animation: fade .2s var(--ease-out); }
+[data-slot="message-scroller-viewport"]:has(.full-screen) { contain: none; mask: none; }
+
+/* While the person pulls the edge of a panel, a game under the pointer would take the movements. */
+body:has([role="separator"][data-pulled]) iframe { pointer-events: none; }
+
+/* A game or a 3D scene with nothing beside it has no border of its own. Where it fills its place, it gets the height of that, less the line with its buttons. */
+.scene [role="group"] { border: 0; border-radius: 0; }
+.scene > [aria-hidden] { display: none; }
+.scene-fills { flex: 1 1 0; min-width: 0; min-height: 0; container-type: size; --scene-height: calc(100cqh - 2.75rem); }
+
 /* What a card of the setup guide is about. */
 [data-guided]:not(:focus-within) { outline: 2px solid var(--assistant); outline-offset: 3px; animation: guided 1.6s var(--ease-out) 2; }
 @keyframes guided { from { outline-color: transparent; outline-offset: 10px; } }

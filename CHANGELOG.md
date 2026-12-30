@@ -117,6 +117,16 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.43] - 2026-12-30
+
+### Little Stack Create
+
+- **Added:** the Team assistant (`--template assistant`) can make what little-ui can: 3D games, simulations and drawing
+  tools, street maps, and views in colors that a person asks for. A game runs in a locked frame that `app/frame/route.ts`
+  serves, and a map gets its streets from OpenFreeMap. An app that exists already needs `@little-ui/frame-web`.
+- **Added:** a page, or a view in a conversation of the Team assistant, can fill the whole screen, and people pull the
+  edge of the panel beside a conversation to resize it. The browser keeps the width.
+
 ## [0.2.0-alpha.42] - 2026-12-30
 
 ### Little Stack Create

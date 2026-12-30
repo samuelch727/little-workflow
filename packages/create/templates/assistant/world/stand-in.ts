@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { MockLanguageModelV3 } from "ai/test";
 import { notInGroups, questionIn } from "../agents/assistant/group.ts";
 import { addresses } from "../agents/assistant/network.ts";
-import { byCity, historyPage, orderPlan, weeklySales } from "./drawings.ts";
+import { bikeGame, byCity, customerMap, historyPage, orderPlan, weeklySales } from "./drawings.ts";
 
 /**
  * A stand-in for a language model, so the app runs with no keys. It follows the small script in
@@ -135,7 +135,7 @@ function answer(prompt: Message[]): Step {
   return "I can't answer that. I'm a stand-in with a small script, not a language model. Try one of these:\n\n"
     + "- How did we sell this week?\n- Remember that I like short answers\n- What do you remember about me?\n- Remember for my team that we answer dealers within a day\n- Tell me when any bike drops below 5\n"
     + "- Remind me in 1 minute to call Velo Parts\n- Add a note to order PB-3107: please deliver on 27 December\n- Who is away?\n- What is on the calendar?\n- Get me ready for Monday's meeting\n- Make a workflow for our Monday briefing\n- Run my Monday briefing\n"
-    + "- Show me our sales as a chart\n- Make me a page of our sales, week by week\n- Make me a page that shows what to order\n- Change my page \"Weekly sales\": show the cities too"
+    + "- Show me our sales as a chart\n- Make me a page of our sales, week by week\n- Make me a page that shows what to order\n- Change my page \"Weekly sales\": show the cities too\n- Make me a 3D game\n- Show me our customers on a map"
     + (addresses.length ? "\n- Make me a dashboard of our model servers\n- Keep a history of our model servers" : "");
 }
 
@@ -256,6 +256,12 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 2) return { tool: "edit_ui", input: { uiId: opened.uiId, edits: [byCity] } };
     if (step === 3) return { tool: "save_page", input: { uiId: result.uiId, title, pageId } };
     return "It shows the cities too now, with their share of the total.";
+  }],
+  [/\b(page\b.*)?\b(?:(game|3D)|map)\b/iu, ({ match: [, page, game], step, result }) => {
+    const title = game ? "Parcel run" : "Our customers";
+    if (step === 0) return { tool: "show_ui", input: { title, source: game ? bikeGame : customerMap } };
+    if (step === 1 && page) return { tool: "save_page", input: { uiId: result.uiId, title } };
+    return game ? "Collect the parcels and mind the cones. It gets faster with each one." : "Press a city to see how many bikes went there.";
   }],
   [/\b(page|chart|show me)\b.*\b(?:(sales|sell|sold)|stock|order)\b/iu, ({ match: [, how, sales], step, result, system }) => {
     const title = sales ? "Weekly sales" : "What to order";

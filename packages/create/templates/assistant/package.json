@@ -24,6 +24,7 @@
     "@little-ui/ai-sdk": "0.1.0-alpha.2",
     "@little-ui/catalog": "0.1.0-alpha.2",
     "@little-ui/components": "0.1.0-alpha.2",
+    "@little-ui/frame-web": "0.1.0-alpha.2",
     "@little-ui/little-harness": "0.1.0-alpha.2",
     "@little-ui/react": "0.1.0-alpha.2",
     "@modelcontextprotocol/sdk": "^1.32.3",

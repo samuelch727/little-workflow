@@ -28,7 +28,7 @@ const Amounts = z.object({
 });
 const Totals = Amounts.extend({ people: z.number(), answers: z.number() });
 const Row = Totals.extend({
-  /** One text for this combination, such as `org=acme&user=samuel`, with what `where` and `key` keep. It is the same in every answer. */
+  /** One text for this combination, such as `org=acme&user=amelia`, with what `where` and `key` keep. It is the same in every answer. */
   key: z.string(),
   /** `null` is a charge without that group. */
   groups: z.record(z.string(), z.string().nullable()),

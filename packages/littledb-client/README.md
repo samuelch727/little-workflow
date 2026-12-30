@@ -332,7 +332,7 @@ Sign what a person belongs to as `groups`, and LittleDB keeps them on every char
 const token = await signUserToken(secret, { user, connection, groups: { org: "acme", plan: "pro" } });
 
 const spend = await db.spend({ by: ["org", "user"], from: "2026-12-01", to: "2026-12-31" });
-// spend.rows[0]: { key: "org=acme&user=samuel", groups: { org: "acme", user: "samuel" }, usd: 5.71, ... }
+// spend.rows[0]: { key: "org=acme&user=amelia", groups: { org: "acme", user: "amelia" }, usd: 5.71, ... }
 ```
 
 `littledb spend --by org --csv` does the same in a terminal. See

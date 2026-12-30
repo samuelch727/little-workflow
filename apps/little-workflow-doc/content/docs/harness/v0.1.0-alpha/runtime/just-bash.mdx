@@ -70,14 +70,13 @@ tools inside `js-exec` as `tools.<name>(args)`.
 js-exec -c 'const result = await tools.queryCustomers({ plan: "enterprise" }); console.log(result.path ?? JSON.stringify(result))'
 ```
 
-This is the default path for complex, batched, or programmatically assembled
-tool inputs. The model can still call the same tools directly through the
-provider; the bridge simply gives it a scriptable route when emitting many large
-tool-call JSON payloads would be brittle or token-heavy.
+This is the path for complex, batched, or programmatically assembled tool
+inputs. The model can still call the same tools directly through the provider.
+[Call Tools From Runtime JavaScript](/docs/harness/v0.1.0-alpha/build-agents/tools#call-tools-from-runtime-javascript)
+says what a script can and can't do.
 
-Bridge calls use the same configured tool definitions, execution context,
-spooling policy, abort signal, traces, and durability replay as ordinary tool
-calls. Trace and durable events use `caller: "runtime"` and scope replay by the
+Bridge calls use the same configured tool definitions, execution context, abort
+signal, traces, and durability replay as ordinary tool calls. Trace and durable events use `caller: "runtime"` and scope replay by the
 parent `bash` tool call id so repeated identical bridge calls in different bash
 commands do not collide.
 

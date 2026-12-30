@@ -1,5 +1,6 @@
-import type { ToolSet } from "ai";
+import { asSchema, type ToolSet } from "ai";
 import { canonicalJson } from "../events/durability.js";
+import { combineToolSignals } from "../execution/tool-budget.js";
 import { toolCallEventData } from "../execution/tool-events.js";
 import { mcpToolMetadata } from "../mcp-tool-metadata.js";
 import { HarnessInputError } from "../errors.js";
@@ -13,7 +14,8 @@ import type {
   HarnessToolExecutionContext,
   JsonObject,
 } from "../types.js";
-import { errorFromReplayEnvelope, wrapToolsWithHarnessContext } from "./tools.js";
+import { callerMessages } from "./step-tools.js";
+import { errorFromReplayEnvelope, unspooledToolResult, wrapToolsWithHarnessContext } from "./tools.js";
 
 const RUNTIME_TOOL_NO_ARGS = { type: "harness.runtime_tool.no_args" } as const;
 
@@ -24,10 +26,15 @@ const RUNTIME_TOOL_NO_ARGS = { type: "harness.runtime_tool.no_args" } as const;
  * holding tool implementations or credentials. Replay short-circuiting, durable call
  * identity (callIndex per canonical args+scope), and harness.tool_call.* emission all live
  * behind this interface.
+ *
+ * Input is checked against the tool's `inputSchema`, as it is for a call the model makes. A long
+ * result reaches the script whole: only the model's own context gets the shortened stand-in.
  */
 export type RuntimeToolBridge = {
+  /** The tools a script can call. A tool with `needsApproval` is left out and refuses the call. */
   readonly toolNames: readonly string[];
-  invokeTool(path: string, argsJson: string): Promise<string>;
+  /** `signal` stops this call only, for example when the command that made it was cancelled. */
+  invokeTool(path: string, argsJson: string, signal?: AbortSignal): Promise<string>;
 };
 
 export type RuntimeToolBridgeOptions<TExtraBody = unknown> = {
@@ -56,7 +63,9 @@ export function createRuntimeToolBridge<TExtraBody = unknown>(
   const bridgeToolEntries = Object.entries(options.tools)
     .filter(([name, harnessTool]) => isExposedRuntimeTool(name, harnessTool))
     .sort(([left], [right]) => left.localeCompare(right));
-  const toolNames = bridgeToolEntries.map(([name]) => name);
+  const toolNames = bridgeToolEntries
+    .filter(([, harnessTool]) => !requiresApproval(harnessTool))
+    .map(([name]) => name);
   if (toolNames.length === 0) {
     return undefined;
   }
@@ -67,7 +76,7 @@ export function createRuntimeToolBridge<TExtraBody = unknown>(
 
   return {
     toolNames,
-    async invokeTool(path, argsJson) {
+    async invokeTool(path, argsJson, signal) {
       validateRuntimeToolPath(path);
 
       const scope = options.runtimeScope?.();
@@ -129,7 +138,7 @@ export function createRuntimeToolBridge<TExtraBody = unknown>(
         ...(scope === undefined ? {} : { scope }),
       });
       if (replay?.kind === "completed") {
-        return serializeRuntimeToolResult(replay.result);
+        return serializeRuntimeToolResult(await unspooledToolResult(replay.result, options.toolContext));
       }
       if (replay?.kind === "failed") {
         throw errorFromReplayEnvelope(replay.error);
@@ -146,12 +155,18 @@ export function createRuntimeToolBridge<TExtraBody = unknown>(
         scope,
       });
       try {
-        if (options.toolContext.turnToolGate !== undefined && harnessTool?.needsApproval !== undefined && harnessTool.needsApproval !== false) {
-          throw new HarnessInputError("Runtime tool requires approval.", { toolName: path });
+        if (requiresApproval(harnessTool)) {
+          throw new HarnessInputError(
+            `${path} needs a person's approval, so a script can't call it. Call ${path} directly.`,
+            { toolName: path },
+          );
         }
-        const result = await execute(parsedArgs.executeInput, {
+        const input = await validatedToolInput(path, harnessTool, parsedArgs.executeInput);
+        signal?.throwIfAborted();
+        const result = await execute(input, {
           toolCallId: executionToolCallId,
-          abortSignal: options.abortSignal,
+          messages: callerMessages(),
+          abortSignal: combineToolSignals(options.abortSignal, signal),
         } as Parameters<typeof execute>[1]);
         await emitToolCallEvent(options, {
           type: "harness.tool_call.succeeded",
@@ -164,7 +179,7 @@ export function createRuntimeToolBridge<TExtraBody = unknown>(
           startedAt,
           result,
         });
-        return serializeRuntimeToolResult(result);
+        return serializeRuntimeToolResult(await unspooledToolResult(result, options.toolContext));
       } catch (error) {
         await emitToolCallEvent(options, {
           type: "harness.tool_call.failed",
@@ -199,6 +214,37 @@ function isExposedRuntimeTool(name: string, harnessTool: unknown): boolean {
 
 function hasExecuteFunction(value: unknown): value is { execute: (...args: unknown[]) => unknown } {
   return typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).execute === "function";
+}
+
+/** Nobody can answer an approval request in the middle of a script. */
+function requiresApproval(harnessTool: unknown): boolean {
+  const needsApproval = (harnessTool as { needsApproval?: unknown } | undefined)?.needsApproval;
+  return needsApproval !== undefined && needsApproval !== false;
+}
+
+/** The AI SDK checks a call the model makes; nothing else checks one a script makes. */
+async function validatedToolInput(toolName: string, harnessTool: ToolSet[string] | undefined, input: unknown): Promise<unknown> {
+  const inputSchema = harnessTool?.inputSchema;
+  const validate = inputSchema === undefined ? undefined : asSchema(inputSchema).validate;
+  if (validate === undefined) return input === undefined ? {} : input;
+  let checked = await validate(input);
+  if (checked.success) return checked.value;
+  if (input === undefined) {
+    // `tools.list()` means "no arguments", which most schemas spell `{}`.
+    const empty = await validate({});
+    if (empty.success) return empty.value;
+    checked = empty;
+  }
+  throw new HarnessInputError(`Invalid input for ${toolName}: ${inputIssues(checked.error)}`, { toolName });
+}
+
+function inputIssues(error: Error): string {
+  const issues = (error as { issues?: unknown }).issues;
+  if (!Array.isArray(issues) || issues.length === 0) return error.message;
+  return issues.map((issue: { path?: unknown; message?: unknown }) => {
+    const path = Array.isArray(issue.path) ? issue.path.map(String).join(".") : "";
+    return path === "" ? String(issue.message) : `${path}: ${String(issue.message)}`;
+  }).join("; ");
 }
 
 function parseRuntimeToolArgs(argsJson: string): ParsedRuntimeToolArgs {
@@ -284,7 +330,8 @@ async function emitToolCallEvent<TExtraBody>(
     type: event.type,
     occurrenceId: event.toolCallId,
     payload: eventData.payload,
-    metadata: eventData.metadata,
+    // The command whose script made the call, so a trace can show the call below it.
+    metadata: { ...eventData.metadata, ...(event.scope?.parentToolCallId === undefined ? {} : { parentToolCallId: event.scope.parentToolCallId }) },
   });
 }
 

@@ -440,6 +440,22 @@ describe("harnessTracer", () => {
     expect(replayedTool).toMatchObject({ status: "ok", type: "tool", input: { item: 1 }, output: "Recovered" });
   });
 
+  it("puts the tools a script called below the bash command that ran it", async () => {
+    const { event, spans } = recordLiveSpans();
+    const inner = { toolName: "lookup", caller: "runtime", parentToolCallId: "script" };
+    await event("harness.tool_call.started", { toolCallId: "script", toolName: "bash" });
+    await event("harness.tool_call.started", { toolCallId: "one", ...inner });
+    await event("harness.tool_call.succeeded", { toolCallId: "one", ...inner });
+    await event("harness.tool_call.succeeded", { toolCallId: "script", toolName: "bash" });
+    // A replay can deliver just the end of a call.
+    await event("harness.tool_call.failed", { toolCallId: "two", ...inner });
+    const [bash] = spans().filter(({ name }) => name === "bash");
+    expect(bash).not.toMatchObject({ parentId: bash!.id });
+    expect(spans().filter(({ name }) => name === "lookup").map(({ parentId, status }) => [parentId, status])).toEqual([
+      [bash!.id, "running"], [bash!.id, "ok"], [bash!.id, "error"],
+    ]);
+  });
+
   it("keeps the shared root lifecycle and turn hierarchy across live updates", async () => {
     const { event, spans } = recordLiveSpans({ traceId: "shared" });
     await event("harness.session.started");

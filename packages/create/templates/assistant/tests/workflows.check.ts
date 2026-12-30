@@ -25,12 +25,12 @@ test("a person shares a workflow through this app, with their own team or with e
     seen.push({ path: `${request.method} ${request.url}`, claims, body: await request.json() });
     return answer();
   });
-  for (const [sharing, people] of [["team", { team: "Field" }], ["all", "everyone"], ["me", null]] as const) {
+  for (const [sharing, to] of [["team", { people: { team: "Field" } }], ["all", { people: "everyone", across: ["team"] }], ["me", { people: null }]] as const) {
     assert.equal((await share(sharing)).status, 204);
     const { path, claims, body } = seen.pop()!;
     assert.equal(path, "POST https://agents.example/c/lc_test/workflows/monday_briefing/share");
     assert.deepEqual([claims.sub, claims.use, claims.keys, claims.name], [max.id, "share", { team: "Field" }, "Max"]);
-    assert.deepEqual(body, { people, agents: [] });
+    assert.deepEqual(body, { ...to, agents: [] });
   }
 
   assert.equal((await share("team", { cookie: "" })).status, 401);

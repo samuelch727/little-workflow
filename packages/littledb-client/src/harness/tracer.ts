@@ -208,6 +208,8 @@ function sessionTrigger(metadata: Readonly<Record<string, unknown>>): Trigger | 
 
 type OpenSpan = {
   readonly id: string;
+  /** The step it ran in, when that isn't the turn. */
+  readonly parentId?: string;
   readonly name: string;
   readonly type: "llm" | "tool";
   readonly startTime: string;
@@ -602,7 +604,7 @@ export function createHarnessTracer(
     return {
       traceId: turn.traceId,
       id: open.id,
-      parentId: turn.spanId,
+      parentId: open.parentId ?? turn.spanId,
       name: open.name,
       type: open.type,
       startTime: open.startTime,
@@ -610,6 +612,12 @@ export function createHarnessTracer(
       ...(open.provider === undefined ? {} : { provider: open.provider }),
       attributes: open.attributes,
     };
+  }
+
+  /** The bash command whose script made this tool call, as its span's parent. */
+  function callingCommand(turn: Turn, metadata: Record<string, unknown>): Pick<OpenSpan, "parentId"> {
+    const command = stringValue(metadata.parentToolCallId);
+    return command === undefined ? {} : { parentId: boundedId("tool", turn.turnId, command) };
   }
 
   function startSpan(turn: Turn, key: string, open: OpenSpan): void {
@@ -890,6 +898,7 @@ export function createHarnessTracer(
         const toolName = stringValue(metadata.toolName) ?? "tool";
         const open: OpenSpan = {
           id: boundedId("tool", turn.turnId, callId),
+          ...callingCommand(turn, metadata),
           name: clipText(toolName, 500),
           type: "tool",
           startTime: event.timestamp,
@@ -930,6 +939,7 @@ export function createHarnessTracer(
         const started = turn.open.get(`tool:${callId}`);
         const open: OpenSpan = started ?? {
           id: boundedId("tool", turn.turnId, callId),
+          ...callingCommand(turn, metadata),
           name: clipText(toolName, 500),
           type: "tool",
           startTime: event.timestamp,

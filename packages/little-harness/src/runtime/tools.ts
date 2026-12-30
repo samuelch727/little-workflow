@@ -1,6 +1,6 @@
 import { combineToolSignals, executeWithToolBudget, refusedByToolBudget } from "../execution/tool-budget.js";
 import type { ToolOutcome } from "../execution/turn-journal.js";
-import type { ToolSet } from "ai";
+import type { ModelMessage, ToolSet } from "ai";
 import { ASK_FOR_CALL, type CallAwareAsk } from "../human-input/tool.js";
 import { sha256Hex } from "../ids.js";
 import type { AgentToolInvocation } from "../sub-agents/turn.js";
@@ -190,7 +190,8 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                     });
                     let success = false;
                     try {
-                      const output = await runWithCallerToolContext(callContext, () => execute(input, {
+                      const { messages } = executeOptions as { messages?: ModelMessage[] };
+                      const output = await runWithCallerToolContext({ ...callContext, messages }, () => execute(input, {
                         ...executeOptions, ...refreshedContext, abortSignal, ...(child === undefined ? {} : { agents: child.agents }),
                       }));
                       success = true;
@@ -269,7 +270,31 @@ async function spoolToolResultIfNeeded<TExtraBody>(
     },
   });
 
-  return spooledResult(toolName, toolCallId, ref, serialized, policy);
+  const standIn = spooledResult(toolName, toolCallId, ref, serialized, policy);
+  spooledOriginals.set(standIn, result);
+  return standIn;
+}
+
+/** The whole results behind the stand-ins made in this process. */
+const spooledOriginals = new WeakMap<object, unknown>();
+
+/**
+ * The whole result behind a stand-in, for code that reads a tool's result itself. A stand-in
+ * from a replayed turn is read back from its file. Any other value is returned as it is.
+ */
+export async function unspooledToolResult<TExtraBody>(
+  value: unknown,
+  ctx: HarnessToolExecutionContext<TExtraBody>,
+): Promise<unknown> {
+  if (!isObject(value)) return value;
+  if (spooledOriginals.has(value)) return spooledOriginals.get(value);
+  const policy = resolveSpoolingPolicy(ctx.toolResultSpooling);
+  if (
+    policy === undefined || value.type !== "harness.tool_result_file" || value.truncated !== true ||
+    typeof value.path !== "string" || !value.path.startsWith(`${policy.outputDir}/`)
+  ) return value;
+  const file = await ctx.files.read(value.path);
+  return value.mediaType === "application/json" ? file.json() : file.text();
 }
 
 type ResolvedSpoolingPolicy = {

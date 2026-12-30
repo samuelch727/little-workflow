@@ -1,0 +1,62 @@
+---
+title: Project groups
+description: List the groups your app sends with chats, describe them and put them in order.
+---
+
+A group is a name your backend signs into a user token. For example, a chat
+can carry the value `acme` for the group `customer`.
+
+```ts
+const token = await signUserToken(secret, {
+  user,
+  connection,
+  groups: { customer: "acme" },
+});
+```
+
+The name appears with the first production chat that carries it. Test chats
+don't add names. Run the following command with project read access.
+
+```bash
+npx @little-stack/littledb@alpha groups --project my-project
+```
+
+Each line shows the name, what the group does, the group it's inside (if any)
+and the last value seen. A new group says “new, keeps things apart until you
+say otherwise”. Use `--keeps-apart` to confirm that choice or `--only-sorts`
+if the group only sorts.
+
+What keeps things apart decides who shares a memory and whom a shared workflow
+reaches. See [memory layers](/docs/littledb/memory#customers-never-share-a-memory-by-accident).
+The order, labels and notes only change how the list reads.
+
+## Change the list
+
+Project admins can add, edit and order groups with a terminal sign-in.
+For example, if `customer` is the only group, you can add `team` inside it.
+
+```bash
+npx @little-stack/littledb@alpha groups set customer --keeps-apart
+npx @little-stack/littledb@alpha groups add team --keeps-apart --inside customer --label "Team"
+npx @little-stack/littledb@alpha groups order customer team
+```
+
+| Command | Result |
+| --- | --- |
+| `littledb groups` | Lists groups in the project's order. |
+| `littledb groups add <name>` | Adds a group before a chat sends it. Accepts the same options as `set`. |
+| `littledb groups set <name>` | Updates the options you supply. |
+| `littledb groups order <name> <name> ...` | Sets the order. Give every name exactly once. |
+| `littledb groups delete <name>` | Requests deletion. A terminal sign-in is refused. Delete the group in LittleDB in your browser. |
+
+For `add` and `set`, choose at most one of `--keeps-apart` and `--only-sorts`.
+Use `--inside <group>` to name a parent or `--not-inside` to remove it.
+A group that only sorts can't be inside another group or have groups inside it.
+Use `--label <text>` and `--note <text>` to describe the group.
+
+Names start with a lowercase letter and can contain up to 32 lowercase letters,
+digits, underscores or hyphens in total. LittleDB reserves `person`, `user`,
+`agent`, `scope`, `model` and `purpose`.
+
+Every command accepts `--project <slug>` to select the project and `--json`
+to print the server's successful response unchanged.

@@ -92,10 +92,14 @@ const response = await shareWorkflow(process.env.NEXT_PUBLIC_AGENT_URL!, process
   name: session.user.name, // What the others see beside it.
   workflow: "monday_briefing",
   people: { team: session.team }, // Or "everyone", or null for nobody else.
+  // across: ["team"], // With "everyone": also the other teams of this person's customer.
   agents: ["front-desk"], // Other agents of this project that may offer it to those people.
 });
 ```
 
+- "everyone" means the people with the same groups as this person, so a workflow never reaches
+  another customer. This holds for every group that keeps things apart in your project
+  (`littledb groups` lists them). Name a group in `across` to reach across it.
 - The person has to run it once first, because its steps go with it. Until then the answer is 409.
 - The people who get it can't change it. After the person changes it, call `shareWorkflow` again
   to give them the new one.

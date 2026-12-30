@@ -2,7 +2,7 @@ import { combineToolSignals, executeWithToolBudget } from "../execution/tool-bud
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
-import type { InferToolInput, Tool, ToolSet } from "ai";
+import type { InferToolInput, ModelMessage, Tool, ToolSet } from "ai";
 import type { IFileSystem } from "just-bash";
 import { HarnessInputError, HarnessPersistenceError } from "../errors.js";
 import { filesystemError } from "../files/filesystem-error.js";
@@ -51,12 +51,20 @@ function onceOptions(tool: unknown): OnceOptions | undefined {
 
 /**
  * The harness context of the tool call that is running, so a workflow it starts can hand the same
- * context to the tools its steps call. Set by `wrapToolsWithHarnessContext`.
+ * context to the tools its steps call. Set by `wrapToolsWithHarnessContext`. `messages` are the
+ * conversation that call was made in, which the AI SDK promises to every tool.
  */
-const callerContext = new AsyncLocalStorage<HarnessToolExecutionContext<unknown>>();
+const callerContext = new AsyncLocalStorage<CallerToolContext>();
 
-export function runWithCallerToolContext<T>(ctx: HarnessToolExecutionContext<any>, run: () => T): T {
+type CallerToolContext = HarnessToolExecutionContext<any> & { messages?: ModelMessage[] | undefined };
+
+export function runWithCallerToolContext<T>(ctx: CallerToolContext, run: () => T): T {
   return callerContext.run(ctx, run);
+}
+
+/** The conversation of the tool call that is running, for the calls that its script makes. */
+export function callerMessages(): ModelMessage[] {
+  return callerContext.getStore()?.messages ?? [];
 }
 
 /**
@@ -83,7 +91,7 @@ export function withStepToolContext(
         const callerToolContext = callerContext.getStore();
         const {
           toolReplay: _modelCallReplay, turnToolGate, emitStepTool, refreshedToolContext, ...caller
-        } = callerToolContext ?? {};
+        } = callerToolContext ?? {} as Partial<CallerToolContext>;
         const stepContext: Record<string, unknown> = isObject(stepOptions) ? stepOptions : {};
         const executionSignal = combineToolSignals(
           stepContext.abortSignal as AbortSignal | undefined,
@@ -96,7 +104,10 @@ export function withStepToolContext(
               await callerToolContext?.beforeInvocation?.();
               abortSignal?.throwIfAborted();
             }
-            const result = await execute(input, { ...caller, ...refreshedToolContext?.(), ...stepContext, idempotencyKey, abortSignal });
+            const result = await execute(input, {
+              ...caller, ...refreshedToolContext?.(), ...stepContext, idempotencyKey, abortSignal,
+              messages: caller.messages ?? stepContext.messages ?? [],
+            });
             // A workflow step's tool can't show the model a file: its bytes go no further, gated
             // or not, and a `once` record keeps the same small JSON.
             return isToolContent(result) ? unstoredToolContent(result) : result;

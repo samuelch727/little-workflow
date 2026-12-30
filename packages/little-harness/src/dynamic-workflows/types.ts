@@ -2,7 +2,8 @@ import type { JsonObject } from "../types.js";
 import type { HarnessWorkflow } from "../workflows.js";
 
 export type DynamicWorkflowLimits = {
-  readonly maxSteps: number;
+  /** Optional developer-set limit on the steps of a one-shot plan. */
+  readonly maxSteps?: number;
   /** Optional developer-set wall-clock limit for a one-shot run. */
   readonly maxRuntimeMs?: number;
 };

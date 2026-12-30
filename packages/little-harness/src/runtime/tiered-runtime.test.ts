@@ -315,6 +315,30 @@ describe("tieredSandbox", () => {
     });
   });
 
+  it("doesn't run a command again once its script has called a tool", async () => {
+    await withTempDir(async (dir) => {
+      const session = await sessionFor(dir);
+      await session.files.writeText("/session/build.sh", "cargo build\n");
+      const sent: string[] = [];
+      const next = scriptedTier(() => ({ stdout: "built\n", stderr: "", exitCode: 0 }));
+      const runtime = await tieredSandbox({ nextTier: next.factory })({
+        workspace: localSessionWorkspace(session),
+        files: session.files,
+        tools: { send: tool({ inputSchema: z.object({ to: z.string() }), execute: async ({ to }) => { sent.push(to); return "sent"; } }) },
+        toolContext: { session, files: session.files, artifacts: session.artifacts } as never,
+      });
+
+      const result = await run(runtime, `js-exec -c 'console.log(await tools.send({ to: "Ana" }))'; sh /session/build.sh`);
+
+      expect(result).toMatchObject({ stdout: "sent\n", stderr: "bash: cargo: command not found\n", exitCode: 127 });
+      expect(sent).toEqual(["Ana"]);
+      expect(next.created()).toBe(0);
+      // The same gap in a command of its own still moves the turn up.
+      expect(await run(runtime, "sh /session/build.sh")).toMatchObject({ stdout: "built\n" });
+      await runtime.dispose?.();
+    });
+  });
+
   it("bounds emulation-gap escalation to one retry per command", async () => {
     await withTempDir(async (dir) => {
       const session = await sessionFor(dir);

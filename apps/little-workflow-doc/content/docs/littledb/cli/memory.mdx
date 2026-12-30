@@ -104,7 +104,7 @@ npx @little-stack/littledb@alpha memory layer attach team --agent support
 | `littledb memory layers` | Lists the project's layers with their IDs, slugs, keys and state. |
 | `littledb memory layers --agent <slug>` | Lists the IDs of the layers an agent uses, in the order it reads them. |
 | `littledb memory layer publish <layer>` | Publishes a draft. Its keys are fixed from then on. |
-| `littledb memory layer attach <layer> --agent <slug>` | Adds the layer after the ones the agent already uses. An agent can use up to eight. |
+| `littledb memory layer attach <layer> --agent <slug>` | Adds the layer after the ones the agent already uses. |
 | `littledb memory layer detach <layer> --agent <slug>` | Takes the layer off the agent and keeps its memory. |
 
 Attach and detach read the agent's list and write it back with your change, so

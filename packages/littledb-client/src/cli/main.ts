@@ -15,6 +15,7 @@ import { agentSettingsUsage, runAgentSettings } from "./agent-settings.js";
 import { budgetsUsage, runBudgets } from "./budgets.js";
 import { runSpend, spendUsage } from "./spend.js";
 import { codeEditingUsage, runCodeEditing } from "./code-editing.js";
+import { groupsUsage, runGroups } from "./groups.js";
 import { memoryUsage, runMemory } from "./memory.js";
 import { confirmMemoryRoles, connectionMemoryRoles, readRoleList } from "./memory-access.js";
 import { organizationMemoryUsage, runOrganizationMemory } from "./organization-memory.js";
@@ -219,7 +220,8 @@ Models and spending
   ${spendUsage.join("\n  ")}
   ${budgetsUsage.join("\n  ")}
 
-Memory and skills
+Groups, memory and skills
+  ${groupsUsage.join("\n  ")}
   ${memoryUsage.join("\n  ")}
   ${organizationMemoryUsage.join("\n  ")}
   ${skillUsage.join("\n  ")}
@@ -953,6 +955,9 @@ async function runMain(
     return runApi(argv.slice(1), (line) => {
       process.stdout.write(`${line}\n`);
     });
+  }
+  if (argv[0] === "groups") {
+    return runGroups(argv.slice(1), line => { process.stdout.write(`${line}\n`); });
   }
   if (argv[0] === "memory") {
     return runMemory(argv.slice(1), (line) => { process.stdout.write(`${line}\n`); }, (line) => { process.stderr.write(`${line}\n`); });

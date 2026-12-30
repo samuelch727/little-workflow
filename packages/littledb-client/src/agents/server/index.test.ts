@@ -183,11 +183,11 @@ it("shares a workflow with a token that is good for that only", async () => {
     { user: "user-1", groups: { team: "office" }, name: "Mei", workflow: "monday_briefing", people: { team: "office" }, ...share },
     { fetch: async (input, init) => { requests.push(new Request(input, init)); return Response.json({ shared: null }); } });
   expect((await send("https://agents.example/c/lc_fixture/")).status).toBe(200);
-  await send("https://agents.example/c/lc_fixture", { people: null, agents: ["desk"] });
+  await send("https://agents.example/c/lc_fixture", { people: "everyone", across: ["team"], agents: ["desk"] });
   expect(requests.map(({ url, method, redirect }) => [url, method, redirect])).toEqual(
     Array(2).fill(["https://agents.example/c/lc_fixture/workflows/monday_briefing/share", "POST", "error"]));
   expect(await Promise.all(requests.map(request => request.json()))).toEqual([
-    { people: { team: "office" }, agents: [] }, { people: null, agents: ["desk"] }]);
+    { people: { team: "office" }, agents: [] }, { people: "everyone", across: ["team"], agents: ["desk"] }]);
   const claims = JSON.parse(Buffer.from(requests[0]!.headers.get("x-little-user")!.split(".")[1]!, "base64url").toString()) as Record<string, number>;
   expect(claims).toMatchObject({ sub: "user-1", aud: "lc_fixture", use: "share", keys: { team: "office" }, name: "Mei" });
   expect(claims.exp! - claims.iat!).toBe(60);

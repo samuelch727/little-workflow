@@ -248,6 +248,11 @@ describe("createDynamicWorkflowTools", () => {
     expect(run.description).toContain("{{ input.<field> }}");
     expect(run.description).toContain("{{ steps.<id>.output }}");
     expect(run.description).toContain("default (your own model), fast");
+    expect(run.description).toContain("A plan has at most 8 steps.");
+    // Claude writes the value of a field without a type as JSON text.
+    expect(schema.properties.input.type).toBe("object");
+    expect(schema.properties.outputSchema.type).toBe("object");
+    expect(step.properties.output.properties.schema.type).toBe("object");
   });
 
   it("offers configured model slots to a plan and hands their models to the run", async () => {

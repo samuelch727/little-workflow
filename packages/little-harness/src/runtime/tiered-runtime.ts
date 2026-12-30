@@ -107,7 +107,8 @@ const MESSAGE_PREFIX = "little-harness:";
  *    Tier-0 result whose stderr shows just-bash missing a command or an option escalates
  *    and retries **the same command once**. That retry is the containment: stderr is
  *    script-writable, so a forged `bash: x: command not found` costs exactly one extra
- *    attempt and can never loop.
+ *    attempt and can never loop. A command whose script called a tool isn't retried, because
+ *    that would make the call again.
  *
  * Escalation is sticky: once a turn is on the higher tier every later command goes there,
  * because Tier-0 state has already been left behind and interleaving the two would make
@@ -128,11 +129,20 @@ export function tieredSandbox<TExtraBody = unknown>(
     (nextTier === undefined || nextTier.supportsCommandAbort === true);
   return async (options) => {
     const innerOptions = subordinateTierOptions(options);
-    const tier0Options = { ...innerOptions };
+    const calledTools = new Set<string>();
+    const tier0Options: CreateSandboxOptions<TExtraBody> = {
+      ...innerOptions,
+      emit: async (event) => {
+        const command = event.metadata?.parentToolCallId;
+        if (event.type === "harness.tool_call.started" && typeof command === "string") calledTools.add(command);
+        return innerOptions.emit?.(event);
+      },
+    };
     if (tiers.policy?.denyCommands) setTier0DeniedCommands(tier0Options, tiers.policy.denyCommands);
     const tier0 = tierExecutor(await tier0Factory(tier0Options));
     const tiering = createTierSwitch({
       tier0,
+      calledTools,
       innerOptions,
       nextTierFactory: nextTier?.factory,
       runtime: options.runtime,
@@ -338,6 +348,8 @@ type EscalationCause = {
 
 type CreateTierSwitchOptions<TExtraBody> = {
   readonly tier0: TierExecutor;
+  /** The commands, by tool call id, whose script has called a tool. */
+  readonly calledTools: ReadonlySet<string>;
   readonly innerOptions: CreateSandboxOptions<TExtraBody>;
   readonly nextTierFactory: HarnessSandboxFactory<TExtraBody> | undefined;
   readonly runtime: HarnessRuntimeOptions | undefined;
@@ -512,7 +524,7 @@ function createTierSwitch<TExtraBody>(options: CreateTierSwitchOptions<TExtraBod
         return result;
       }
 
-      const gap = detectEmulationGap(result, { matrix: options.matrix });
+      const gap = options.calledTools.has(toolCallId) ? undefined : detectEmulationGap(result, { matrix: options.matrix });
       if (gap === undefined) {
         return result;
       }

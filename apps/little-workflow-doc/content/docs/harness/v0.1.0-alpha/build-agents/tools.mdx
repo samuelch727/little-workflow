@@ -310,29 +310,42 @@ promise rejects with `HarnessParamsRefreshUnavailableError` and code
 
 ## Call Tools From Runtime JavaScript
 
-Tools can be called directly by the model through the provider, and they can
-also be called from just-bash JavaScript through the Runtime Tool Bridge:
+The model can call a tool directly, or write a script that calls it. Your
+configured tools are functions in `js-exec`, the shell's JavaScript, through the
+Runtime Tool Bridge. To read ten pages, the model writes one script instead of
+ten tool calls:
 
 ```bash
-js-exec -c '
-  const accounts = ["acct_1", "acct_2", "acct_3"];
-  const results = [];
-  for (const accountId of accounts) {
-    results.push(await tools.queryCustomers({ accountId }));
-  }
-  console.log(JSON.stringify(results));
-'
+js-exec <<'EOF'
+const urls = ["https://example.com", "https://example.org"]; // and eight more
+const pages = await Promise.allSettled(urls.map((url) => tools.web_fetch({ url })));
+pages.forEach((page, i) => console.log(urls[i], page.status === "fulfilled" ? page.value.title : page.reason.message));
+EOF
 ```
 
-This is useful when the model needs to construct large inputs, call the same
-tool many times, or combine tool results with `jq`, files, or scripts before the
-next model turn. It avoids asking the model to emit one large provider tool-call
-JSON object per operation.
+The model sees only what the script prints, so ten long pages cost it ten
+titles. The system prompt tells it when a script is the better choice: to run a
+tool over a list, to pass one result into the next call, or to keep only part of
+long results. You add nothing to a tool for this.
 
-The bridge uses the same tool definitions and context as ordinary calls:
-`ctx.files`, `ctx.artifacts`, `extraBody`, abort signals, trace capture, and
-automatic oversized result spooling all still apply. Bridged calls are traced
-and replayed as tool calls with `caller: "runtime"`.
+- A script's calls run at the same time, up to
+  [`maxConcurrentToolCalls`](/docs/harness/v0.1.0-alpha/reference/create-harness#workflowbudgets).
+  Each one counts toward `maxToolCallsPerTurn`, which is 100 by default. Raise
+  it for an agent that works through longer lists.
+- A script gets a tool's whole result, however long. Only the output of the
+  script itself is shortened for the model.
+- The input is checked against the tool's `inputSchema`. A wrong call throws
+  an error in the script, which says what was wrong.
+- A tool with `needsApproval` isn't available to scripts, because a person has
+  to see that call first. The model calls it directly.
+- The bridge uses the same tool definitions and context as ordinary calls:
+  `ctx.files`, `ctx.artifacts`, `extraBody`, abort signals and trace capture all
+  apply. A bridged call is traced and replayed as a tool call with
+  `caller: "runtime"` and the `parentToolCallId` of its `bash` call.
+
+Scripts run in every environment with JavaScript, including agents deployed to
+LittleDB. See
+[Scripts that call tools](/docs/littledb/managed-agents#scripts-that-call-tools).
 
 Disable the bridge with `runtime: { toolBridge: false }`, or disable the
 underlying route with `runtime: { javascript: false }` or `runtime: { bash:

@@ -101,6 +101,8 @@ function defineInputSchema(toolNames: readonly string[], modelSlots: readonly st
           "Optional: the model slots its model steps may use, such as only a cheaper one. Default: all of them. `default` is your own model.",
       },
       runWith: {
+        type: "object",
+        additionalProperties: true,
         description: "Optional: an input to run the workflow with right away, in this call.",
       },
     },

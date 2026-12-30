@@ -66,7 +66,8 @@ test("it searches, reads a page it found, and the chat shows what left the compa
   assert.deepEqual(asked.map(({ name }) => name), ["web_search", "web_fetch"]);
   assert.deepEqual(asked[0]!.arguments.search_queries, ["bridge closed", "bridge news"]);
   assert.equal(asked[0]!.arguments.session_id, asked[1]!.arguments.session_id);
-  assert.doesNotMatch(JSON.stringify(asked), /ada|pebble/iu);
+  // Whole words only: the session id is a hex digest, which holds "ada" in about one run in sixty.
+  assert.doesNotMatch(JSON.stringify(asked), /\bada\b|pebble/iu);
   assert.equal(asked[0]!.key, null);
 });
 

@@ -54,7 +54,7 @@ export const groupRules = ({ name, people }: GroupRole, own: string) => [
 ];
 
 /** Nobody would see what these do for a group, so they are for a conversation with one person. */
-export const notInGroups = ["set_trigger", "test_trigger", "remove_trigger", "define_workflow"];
+export const notInGroups = ["set_trigger", "test_trigger", "remove_trigger", "define_workflow", "write_function", "read_function"];
 
 export const groupGate: ToolGate = ({ name }) => notInGroups.includes(name)
   ? { action: "stub", result: { error: "This doesn't work in a group chat. A person can ask their own assistant for it." }, reason: "group chat" }

@@ -1,7 +1,7 @@
 "use client";
 
 import type { AgentTrigger, AgentTriggerCheck } from "@little-stack/littledb/agents/client";
-import { ChevronDownIcon, EyeIcon } from "lucide-react";
+import { ChevronDownIcon, EyeIcon, LayoutGridIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -21,6 +21,7 @@ import { inSentence, momentWords, whenWords } from "@/lib/dates";
 import { askOwn, assistantPage, chatPage, own } from "@/lib/places";
 import { useWork } from "@/lib/send";
 import { cn } from "@/lib/utils";
+import type { Wake } from "@/lib/wakes";
 
 export function Watching() {
   const { state, place } = useAssistant();
@@ -30,10 +31,11 @@ export function Watching() {
     <PageHeader title="Watching" />
     {state.watching === false || place.kind === "none" ? <NotOn />
       : state.watching === undefined ? <LoadingRows />
-        : watches.length === 0 ? <Nothing />
+        : watches.length === 0 && state.wakes.length === 0 ? <Nothing />
           : <div className="min-h-0 flex-1 overflow-y-auto">
             <ul tabIndex={-1} className="mx-auto w-full max-w-3xl divide-y px-4 py-2 outline-none">
               {watches.map(watch => <Row key={watch.id} watch={watch} />)}
+              {state.wakes.map(wake => <PageRow key={wake.page} wake={wake} />)}
             </ul>
           </div>}
   </>;
@@ -101,6 +103,23 @@ function Row({ watch }: { watch: AgentTrigger }) {
       </div>
     </CollapsibleContent>
   </Collapsible></li>;
+}
+
+/** A page that may wake the assistant. It is switched on under the page, and has everything else there. */
+function PageRow({ wake: { page, title, when, on } }: { wake: Wake }) {
+  const { assistant } = useAssistant();
+  const { busy, error, run } = useWork();
+  const words = when.charAt(0).toUpperCase() + when.slice(1);
+  return <li>
+    <div className="flex items-center gap-3 py-3">
+      <Link href={`/pages/${page}`} className="-my-1 -ml-2 grid min-w-0 flex-1 gap-1 rounded-lg px-2 py-1 outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50">
+        <span className={cn("font-medium", !on && "text-muted-foreground")}>{words}</span>
+        <span className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground"><LayoutGridIcon className="size-3.5 shrink-0" /><span className="truncate">{on ? `From the page ${title}` : "Paused"}</span></span>
+      </Link>
+      <Switch aria-label={`Watch: ${words}`} checked={on} disabled={busy} onCheckedChange={on => void run(() => assistant.letWake(page, on))} />
+    </div>
+    {error && <p role="alert" className="pb-3 text-sm text-destructive">{error}</p>}
+  </li>;
 }
 
 function Nothing() {

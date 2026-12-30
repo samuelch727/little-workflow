@@ -85,16 +85,25 @@ type InGroup = {
 export async function groupAgent(group: string, { by, notes, shared, writers, timeZone }: InGroup): Promise<LittleAgent> {
   const agent = connection();
   const user = groupUser(group);
-  if (!agent) {
-    const { localAgent } = await import("./local-agent.ts");
-    return littleAgent("http://localhost", { user, fetch: (input, init) => {
-      const request = new Request(input, init);
-      return answer(() => localAgent(request, { id: user }, new URL(request.url).pathname.split("/").slice(1)));
-    } });
-  }
+  if (!agent) return agentHere({ id: user });
   return littleAgent(agent.url, { user: () => signUserToken(agent.secret, {
     user, keys: { team: notes }, name: nameFor(by), connection: agent.id, roles: writers ? [] : memoryRoles("member"), params: { timeZone, shared, writers }, expiresInSeconds: 3600,
   }) });
+}
+
+/** This person's assistant, for the app to write to when they are not here. */
+export function agentOf(person: Person, timeZone?: string): LittleAgent {
+  const agent = connection();
+  return agent ? littleAgent(agent.url, { user: async () => (await userToken(person, { timeZone }))! }) : agentHere(person);
+}
+
+/** The assistant on this computer, called as LittleDB is. */
+function agentHere(user: Person | { id: string }) {
+  return littleAgent("http://localhost", { user: user.id, fetch: async (input, init) => {
+    const { localAgent } = await import("./local-agent.ts");
+    const request = new Request(input, init);
+    return answer(() => localAgent(request, user, new URL(request.url).pathname.split("/").slice(1)));
+  } });
 }
 
 const nameFor = ({ name }: Person) => name.replace(/\p{Cc}/gu, " ").slice(0, 200) || undefined;

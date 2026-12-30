@@ -5,6 +5,7 @@ import { db } from "./db.ts";
 import { notesOf, type Person } from "./people.ts";
 import { newChat, own } from "./places.ts";
 import { seenChat, talk } from "./schema.ts";
+import { wakesOf, type Wake } from "./wakes.ts";
 
 /** The name of a conversation. `places.ts` makes them, and `helper-chat.ts` those with a helper. */
 export const chatId = z.string().regex(/^[\w-]{1,100}$/u, "There is no such conversation.");
@@ -17,6 +18,8 @@ export type Mine = {
   open: Record<string, { chat: string; since: number }>;
   /** How many turns of each conversation the person has read. More turns than that means something new. */
   seen: Record<string, number>;
+  /** The pages that may wake the person's own assistant. */
+  wakes: Wake[];
 };
 
 export function mine(person: Person, learned?: Map<string, number>): Mine {
@@ -26,7 +29,7 @@ export function mine(person: Person, learned?: Map<string, number>): Mine {
     const { chat, since } = talkWith(person, assistant);
     return [assistant?.id ?? own, { chat, since: since.getTime() }] as const;
   });
-  return { assistants, open: Object.fromEntries(open), seen: Object.fromEntries(rows.map(({ chat, turns }) => [chat, turns])) };
+  return { assistants, open: Object.fromEntries(open), seen: Object.fromEntries(rows.map(({ chat, turns }) => [chat, turns])), wakes: wakesOf(person) };
 }
 
 /**

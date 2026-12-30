@@ -4,12 +4,14 @@ import { generativeUI } from "@little-ui/little-harness";
 import { z } from "zod";
 import { inApp } from "./app-address.ts";
 import { calendarTool } from "./calendar.ts";
+import { functionTools } from "./functions.ts";
 import { groupGate } from "./group.ts";
 import { isHelper } from "./helper-chat.ts";
 import type { HelperAccess } from "./helpers.ts";
 import { clockOf, helperInstructions, instructions } from "./instructions.ts";
-import { catalog, sources } from "./interfaces.ts";
+import { catalog, liveSources, sources } from "./interfaces.ts";
 import { workflows } from "./made-workflows.ts";
+import { addresses, addressInstructions, network } from "./network.ts";
 import { readOnlyInstructions, sharedInstructions, type SharedRole } from "./shared.ts";
 
 /** LittleDB keeps this text, tests changes to it and sends the current version with every turn. */
@@ -71,10 +73,13 @@ export default createHarness<{}, Context>({
   host: virtualHost<Context>(),
   // Charts, tables and things to try, drawn in the chat by little-ui. The person's browser saves and opens pages, as that person.
   tools: {
-    ...generativeUI({ catalog, sources }).tools({ pages: "client" }),
+    ...generativeUI({ catalog, sources: addresses.length ? liveSources : sources }).tools({ pages: "client" }),
+    // Pages that read the addresses in `network.ts` by themselves.
+    ...addresses.length > 0 && functionTools,
     // Its code runs in your app, so the assistant has it only once LittleDB knows the app's address.
     ...process.env.APP_URL && { company_calendar: calendarTool(personIn) },
   },
+  ...addresses.length > 0 && { runtime: { network: network() } },
   triggers: true,
   dynamicWorkflows: workflows(),
   // The page shows what the model thinks, as it comes. It can repeat what a tool found and what the assistant remembers,
@@ -83,6 +88,7 @@ export default createHarness<{}, Context>({
   turnOptions: ({ sessionId, extraBody }) => {
     const system = [extraBody?.littledb?.content?.instructions ?? managed.bootstrap.instructions];
     const { timeZone, shared, writers } = extraBody?.params ?? {};
+    system.push(addressInstructions());
     if (timeZone) system.push(clockOf(timeZone));
     if (shared) system.push(sharedInstructions(shared, writers));
     else if (writers) system.push(readOnlyInstructions(writers));

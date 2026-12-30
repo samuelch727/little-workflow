@@ -5,6 +5,7 @@ import { uiPages, type SavedPage } from "@little-ui/react/chat";
 import { isToolUIPart, type UIMessage } from "ai";
 import { isHelper } from "../agents/assistant/helper-chat.ts";
 import { catalog } from "../agents/assistant/interfaces.ts";
+import { isWoken } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import type { Presence } from "../components/assistant-mark.tsx";
 import type { SharedAssistant } from "./assistants.ts";
@@ -52,6 +53,12 @@ const secondsToAnswer = 115;
 
 /** Keeps what the assistant drew. The app does it as the person who is signed in. */
 const pages = uiPages("/api/ui");
+
+/** The app tries and keeps what the assistant wrote for a page, also as that person. */
+const functionsOfPages = {
+  write_function: (draft: object) => send<object>("POST", "/api/functions", draft),
+  read_function: ({ function: id }: { function: string }) => send<object>("GET", `/api/functions/${encodeURIComponent(id)}`),
+};
 
 /**
  * Everything the pages know about the assistants, in one place that lives as long as the tab. A conversation
@@ -179,7 +186,7 @@ export class Assistant {
     const away = news > 0 ? answers.at(-news)?.id ?? answers[0]?.id : undefined;
     // `tools` save and open pages, and need nobody. `add_order_note` waits for the person.
     const transport = withInterfaces(tools => this.#agentOf(id).transport({
-      tools: { ...tools, add_order_note: (_input, { toolCallId, signal }) => this.#ask(id, toolCallId, signal) },
+      tools: { ...tools, ...functionsOfPages, add_order_note: (_input, { toolCallId, signal }) => this.#ask(id, toolCallId, signal) },
     }), { catalog, messages, pages: this.pagesFrom(id) });
     let turns = 0;
     // The person can send a message while the page still asks whether an earlier answer goes on.
@@ -210,8 +217,9 @@ export class Assistant {
         },
       },
       onFinish: ({ isAbort, isError }) => {
+        // An answer that the page only reads can have begun after it loaded the conversation, so it loads that again.
+        if (sending) this.#finished.add(id);
         sending = false;
-        this.#finished.add(id);
         this.#talked.add(whoseChat(id));
         this.#works(id, this.#telling.has(id));
         // The new count comes with the list, and the person can be gone before that.
@@ -375,6 +383,12 @@ export class Assistant {
     await this.refresh();
   }
 
+  /** Lets a page wake the person's own assistant, or not. */
+  async letWake(page: string, wakes: boolean) {
+    await send("PATCH", `/api/pages/${page}`, { wakes, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    this.#set(await ownChats());
+  }
+
   /** The workflows this person can run: their own, and what others share with them. Only LittleDB keeps those. */
   workflows = () => this.#agent.workflows.list();
   /** One workflow with its steps and the person's last runs. Undefined when it is gone. */
@@ -390,7 +404,7 @@ const lastAsked = (messages: UIMessage[]) => messages.findLast(({ role }) => rol
 /** True when the person's last message has no answer, or one that stopped halfway. A finished answer ends with words. */
 export function cutOff(messages: UIMessage[]) {
   const asked = messages.findLast(({ role }) => role === "user");
-  if (!asked || startedBy(asked)) return false;
+  if (!asked || startedBy(asked) || isWoken(asked)) return false;
   const last = messages.at(-1)!;
   const end = last.parts.findLast(part => part.type === "text" || part.type === "step-start" || isToolUIPart(part));
   return last === asked || end?.type !== "text" || end.state === "streaming";
@@ -415,8 +429,9 @@ export function whoIs({ assistants }: Pick<State, "assistants">, id: string): { 
 }
 
 /** What an assistant does for this person now. */
-export function presenceOf({ working, watches }: Pick<State, "working" | "watches">, id: string): Presence {
+export function presenceOf({ working, watches, wakes }: Pick<State, "working" | "watches" | "wakes">, id: string): Presence {
   if (working.some(chat => whoseChat(chat) === id)) return "working";
+  if (id === own && wakes.some(({ on }) => on)) return "watching";
   return watches.some(({ status, chatId }) => status === "armed" && whoseChat(chatId ?? "") === id) ? "watching" : "idle";
 }
 

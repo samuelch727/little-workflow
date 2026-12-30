@@ -4,6 +4,7 @@ import { assistantsOf, stopWatching } from "./assistants.ts";
 import { auth, openSignUp } from "./auth.ts";
 import { assistant } from "./brand.ts";
 import { db } from "./db.ts";
+import { forgetFunctions } from "./functions.ts";
 import { leaveAlone } from "./groups.ts";
 import { forget } from "./littledb.ts";
 import { Refused } from "./refused.ts";
@@ -163,6 +164,7 @@ export async function removePerson(id: string, headers: Headers) {
   const { api } = auth();
   await api.banUser({ headers, body: { userId: id, banReason: removing } });
   if (!await leaveAlone(person) || !await forget(id)) return false;
+  forgetFunctions(id);
   await api.removeUser({ headers, body: { userId: id } });
   return true;
 }

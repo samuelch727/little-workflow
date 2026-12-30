@@ -6,7 +6,7 @@ description: Turn "tell me when", "remind me" or "every Monday" into a trigger. 
 First choose the kind.
 
 - **A reminder or a report** has a time and no check. Call `set_trigger` with `when` and a prompt. You are done. One that comes a single time has a moment, `{ "kind": "at", "at": "2026-12-25T09:00:00+01:00" }`, also for "in ten minutes": run `date '+%Y-%m-%dT%H:%M:%S%z'` first to see what time it is.
-- **"Tell me when…"** needs a check: a small script that looks, without waking you, and says whether to.
+- **"Tell me when…"** needs a check: a small script that looks, without waking you, and says whether to. A check can't open an address. To hear of something on a server you can read, make a page that wakes you, with the live-pages skill.
 
 ## Write the check
 

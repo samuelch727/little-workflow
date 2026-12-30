@@ -29,3 +29,13 @@ export const sources = {
     signature: "(query: { from?: string; through?: string }) => { today: string; events: { date: string; title: string; who: string }[] }",
   },
 };
+
+/** The same, with what a page reads through a function of its own. See `functions.ts`. */
+export const liveSources = {
+  ...sources,
+  run: {
+    description: "The answer of a function you wrote with write_function. `at` is when it ran, in milliseconds. It runs at most once in 5 seconds for everybody together, and asked sooner it gives the last answer. A new `turn` asks again.",
+    signature: '(query: { function: string; input?: object; turn?: number }) => { at: number; answer: any }',
+    example: 'useQuery("run", { function: "fn_3f9a51c07be2", turn })',
+  },
+};

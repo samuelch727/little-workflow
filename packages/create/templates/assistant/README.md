@@ -86,6 +86,8 @@ Everyone in a group chat can change its name, people and assistants, and leave. 
 
 **Pages.** The assistant can answer with a live view: a chart, a table, or something to try, such as how many weeks of stock to cover. "Save as a page" under it keeps it, and the assistant does the same when asked for a page. A page opens beside the conversation, reads its data again each time, and keeps every version. At first only its maker can open it. They share it with their team or with everyone, and each person who opens it sees only the data they may see. More under [Pages](#pages).
 
+**Live pages.** List the servers the assistant may read, such as your own vLLM or SGLang, and ask for a dashboard of them. The assistant writes a function for the page, and from then on the page reads the servers by itself, without the assistant. It has a Refresh button, and people choose how often it reads. What the page reads is listed under it, with the code. A button in a page can write a question to the assistant, which the person sends or changes. And a page can wake the assistant when something is wrong: a switch under the page allows it, and Watching lists it too. More under [Your own servers](#your-own-servers).
+
 **Helpers.** The assistant shares out a larger job. Each helper is another copy of it that does one part, and they work at the same time. A list in the conversation shows what each one does. Click one to open its conversation beside yours, read along, and tell it something else while it works. The assistant goes on with what you told it. A helper has no helpers of its own. The tool is `agents/assistant/helpers.ts`. LittleDB counts each helper as a turn of the person who asked, so the first deploy sets the limit to 60 turns a minute (`connect.ts`).
 
 **Workflows.** Ask the assistant to make a workflow of a job you repeat. It writes down what goes in, what comes out and which tools the job uses, runs it once, and shows a card with a Run button. The workflow is there in the person's conversation with each assistant, and a watch can run it at set times. The first run plans the steps, which takes about 40 seconds. Later runs follow the same steps. `agents/assistant/made-workflows.ts` lists the tools a workflow can't use, such as those that need an answer on the page. It runs on [Little Workflow](https://little-stack.dev).
@@ -146,6 +148,30 @@ The assistant writes each view as a small program of components, with little-ui.
 **Change how views look.** The colors of the charts are `--chart-1` to `--chart-5` in `app/globals.css`. What a good view has, and in which order, is in the skill `show-and-keep`.
 
 A view only reads. For something that changes data, let the assistant ask first, as the order note does.
+
+### Your own servers
+
+`agents/assistant/network.ts` lists the addresses that the assistant can read, on your own network or anywhere else. The list is empty at first, and the assistant can then read nothing outside this app. Add yours, such as a model server:
+
+```ts
+{ name: "vLLM", url: "http://192.168.1.20:8000/", about: "Our large language model. /metrics has its numbers." },
+```
+
+Start the app again, or run `npm run deploy` once LittleDB runs the assistant. Then ask "Make me a dashboard of our model servers". SGLang shows its numbers only when it starts with `--enable-metrics`.
+
+The list counts for the assistant's shell and for the functions it writes for a page. Both can read everything under an address with GET and HEAD, and nothing beside it. If a server needs a key, name its variable as `key` and put the key into `.env.local`. The app adds it to each request, so no model sees it. For the shell on LittleDB, also run `npx littledb secrets set assistant <the variable>`.
+
+**Who reaches your network.** A function runs on the computer that runs this app, so a page reaches what that computer reaches. The shell runs where the assistant runs. With `npm run dev`, or with LittleDB on your own machine, it reaches your network too. On LittleDB's servers it does not, so there the assistant learns your servers' numbers only through the function.
+
+**What a function can do.** `lib/functions.ts` runs it, in a program of its own without the database, your keys or your files.
+
+- It runs at most every 5 seconds, however many people look at the page. Who asks sooner gets the last answer. When the page gives it something to go by, such as which server, this counts for each of them.
+- It is stopped after 60 seconds.
+- It gets its own last answer back. That is how a page shows tokens per second, and a line for the last hour. The line grows only while somebody has the page open, or while the page may wake the assistant.
+- It can also read what the assistant's own tools read, such as orders. It then runs for each person apart and sees what that person may see.
+- When the assistant changes a function, it gets a new name. Earlier versions of the page keep the earlier one.
+
+**How a page wakes the assistant.** `lib/waking.ts` runs the functions of each page that somebody switched on once a minute, also when nobody has the page open. When a function finds something, it writes to that person's own assistant, once, and at most once an hour. The answer is in their conversation, under the name of the page. Each time costs one turn of the model.
 
 The app's data is in one SQLite file, through [Drizzle](https://orm.drizzle.team). `npx drizzle-kit studio` shows what is in it. Drizzle is pinned to a release candidate, because its stable version can't open the SQLite that comes with Node.js.
 

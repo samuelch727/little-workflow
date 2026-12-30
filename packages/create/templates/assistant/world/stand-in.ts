@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { MockLanguageModelV3 } from "ai/test";
 import { notInGroups, questionIn } from "../agents/assistant/group.ts";
+import { addresses } from "../agents/assistant/network.ts";
 import { byCity, orderPlan, weeklySales } from "./drawings.ts";
 
 /**
@@ -83,6 +85,7 @@ const thoughts: Record<string, string> = {
   bash: "This is worth keeping. I'll write it down in a few words, so I find it again next time.",
   test_trigger: "Before I rely on this check, I want to see that it is right: once with a bike that is low, and once with enough in stock.",
   set_trigger: "I can't wait here for it. I'll set it up, and then I hear of it at the right moment.",
+  write_function: "These numbers change all the time, and I shouldn't be asked for each of them. I'll write a small function that reads the servers, and the page asks that.",
   define_workflow: "They will want this every week. A workflow does the same steps in the same order each time, so I'll make one and try it once.",
   add_order_note: "This changes an order. I may not do that alone, so I'll show exactly what I want to write and ask.",
 };
@@ -121,6 +124,10 @@ function answer(prompt: Message[]): Step {
   const fired = /^([\s\S]*)\n```json\n([\s\S]*)\n```$/u.exec(request);
   if (fired) return report(fired[1]!.trim(), JSON.parse(fired[2]!));
 
+  // A page woke it. What the page found stands under its first line.
+  const woken = /^Nobody wrote this\.[\s\S]*\n(\{[\s\S]*\n\})\n/u.exec(request);
+  if (woken) return `${JSON.parse(woken[1]!).waiting} requests are waiting, and it has been more than a minute. Start another copy of the model, or send some of the work somewhere else.`;
+
   for (const [pattern, reply] of script) {
     const match = pattern.exec(request);
     if (match) return reply({ match, step: results.length, result, results: values, system, said });
@@ -128,7 +135,8 @@ function answer(prompt: Message[]): Step {
   return "I can't answer that. I'm a stand-in with a small script, not a language model. Try one of these:\n\n"
     + "- How did we sell this week?\n- Remember that I like short answers\n- What do you remember about me?\n- Remember for my team that we answer dealers within a day\n- Tell me when any bike drops below 5\n"
     + "- Remind me in 1 minute to call Velo Parts\n- Add a note to order PB-3107: please deliver on 27 December\n- Who is away?\n- What is on the calendar?\n- Get me ready for Monday's meeting\n- Make a workflow for our Monday briefing\n- Run my Monday briefing\n"
-    + "- Show me our sales as a chart\n- Make me a page of our sales, week by week\n- Make me a page that shows what to order\n- Change my page \"Weekly sales\": show the cities too";
+    + "- Show me our sales as a chart\n- Make me a page of our sales, week by week\n- Make me a page that shows what to order\n- Change my page \"Weekly sales\": show the cities too"
+    + (addresses.length ? "\n- Make me a dashboard of our model servers" : "");
 }
 
 type Turn = { match: RegExpExecArray; step: number; result: any; results: any[]; system: string; said: string };
@@ -216,6 +224,20 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 0) return meeting.map(([name, task]) => ({ tool: "ask_helper", input: { name, task } }));
     const found = (results as { answer?: string }[]).map(({ answer }, index) => `**${meeting[index]![0]}**\n\n${answer ?? "This one was stopped."}`);
     return `Here is what to know for Monday.\n\n${found.join("\n\n")}`;
+  }],
+  // The function and the page are those of the live-pages skill, for the servers in `network.ts`.
+  [/\b(?:page|dashboard)\b.*\bmodel servers\b/iu, ({ step, result }) => {
+    if (!addresses.length) return "I can't read any server yet. Put its address into agents/assistant/network.ts, and start me again.";
+    const { code, page } = modelServers();
+    if (step === 0) return { tool: "write_function", input: { title: "Model servers", code, wakes: { when: "requests keep waiting", rule: "More than 5, for a minute" } } };
+    if (step === 1) return result.function ? { tool: "show_ui", input: { title: "Model servers", source: page.replace("fn_000000000000", result.function) } } : `The function doesn't work. ${result.error}`;
+    if (step === 2) return { tool: "save_page", input: { uiId: result.uiId, title: "Model servers" } };
+    return "The page reads both servers every 5 seconds by itself. I can also tell you when requests keep waiting. Switch that on under the page.";
+  }],
+  [/\bhow busy\b.*\bmodel servers\b/iu, ({ step, result }) => {
+    if (!addresses.length) return "I can't read any server yet.";
+    if (step === 0) return { tool: "bash", input: { command: addresses.map(({ name, url }) => `echo "${name}: $(curl -sS ${url}metrics 2>&1 | grep -E 'num_(requests_running|running_reqs)\\{|not in allow|refused' | grep -oE '[^ ]+$')"`).join("\n") } };
+    return `Requests that run now:\n\n${(result.stdout as string).trim().split("\n").map(line => `- ${line}`).join("\n")}`;
   }],
   [/^change my page "(.+?)":/iu, ({ match: [, title], step, results, result }) => {
     const [list, opened] = results;
@@ -311,6 +333,13 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     return result?.events ? (result.events as { date: string; title: string }[]).map(({ date, title }) => `- ${date}: ${title}`).join("\n") : "I can't reach the calendar right now.";
   }],
 ];
+
+/** What a real model would copy from the skill, and fit to the servers it knows. */
+function modelServers() {
+  const skill = readFileSync(new URL("../agents/assistant/skills/live-pages/SKILL.md", import.meta.url), "utf8");
+  const [, code, page] = /```ts\n([\s\S]*?)```[\s\S]*?```\n([\s\S]*?)```/u.exec(skill)!;
+  return { page: page!, code: addresses.reduce((code, { name, url }) => code.replace(new RegExp(`(name: "${name}", url: )"[^"]*"`, "u"), `$1${JSON.stringify(url.replace(/\/$/u, ""))}`), code!) };
+}
 
 const refused = ({ message }: { message?: string }) => `I couldn't set that up. ${message ?? ""}`.trim();
 

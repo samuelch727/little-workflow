@@ -2,6 +2,7 @@
 
 import { MessageCircleIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { Abilities } from "@/components/abilities";
 import { PageHeader } from "@/components/app-shell";
 import { LivePage } from "@/components/live-page";
 import { EarlierVersion, PageMenu, Share } from "@/components/page-actions";
@@ -30,6 +31,7 @@ export function WholePage({ page }: { page: Page }) {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-4xl px-4 py-6 md:px-8 md:py-10">
         <LivePage page={page} onMessage={text => router.push(askOwn(text))} />
+        <Abilities page={page} className="mt-10" />
         <p className="mt-8 text-sm text-muted-foreground" suppressHydrationWarning>{owner.me ? "Yours" : `By ${owner.name}`}, changed {inSentence(dayWords(updatedAt))}</p>
       </div>
     </div>

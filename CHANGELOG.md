@@ -117,6 +117,19 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.40] - 2026-12-30
+
+### Little Stack Create
+
+- **Added:** in the Team assistant (`--template assistant`), a page can read your own servers by itself, such as a
+  dashboard of a vLLM or SGLang server. List the addresses in `agents/assistant/network.ts`. The assistant can then read
+  them with its shell, and write functions for its pages. A function runs in the app at most every 5 seconds, without
+  the assistant, and only reads.
+- **Added:** a page of the Team assistant can wake the assistant. A button in it writes a question for the person to
+  send, and a switch under it lets it tell the person when something is wrong, at most once an hour.
+- **Fixed:** an open conversation of the Team assistant always says why the assistant wrote on its own. The line above
+  the answer was missing when a watch began in the moment that the page loaded the conversation.
+
 ## [0.2.0-alpha.39] - 2026-12-29
 
 ### Little Harness

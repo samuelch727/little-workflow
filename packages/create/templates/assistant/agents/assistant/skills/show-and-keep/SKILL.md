@@ -68,7 +68,7 @@ A page is an interface that stays: it has its own place in the app, reads its da
 2. Call save_page with its `uiId` and a short title in the person's words, such as "Weekly sales".
 3. Say in one sentence what is on the page. The person sees it at once, so give no link. At first only they can open it, and they share it with the button on the page.
 
-A page stands on its own. Don't use `sendMessage` in it, and don't write "as you asked".
+A page stands on its own, so don't write "as you asked". A button in it can write to you with `sendMessage`. Whoever clicks it asks in their own conversation, so the message has to make sense there without the page.
 
 ## Change
 

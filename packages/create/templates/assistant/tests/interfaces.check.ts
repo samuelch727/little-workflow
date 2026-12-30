@@ -94,6 +94,22 @@ test("the assistant makes a page, and changes it from another conversation witho
   assert.deepEqual((await read(ada, card.page)).versions.map(({ version }) => version), [3, 2, 1]);
 });
 
+test("the assistant makes a 3D game and a street map, and a game can be a page", async () => {
+  const game = await (await open(ada, "topic-game")).say("Make me a page with a 3D game");
+  const card = game[1]!;
+  assert(card.kind === "page" && card.title === "Parcel run");
+  assert.match((await read(ada, card.page)).source, /^<Frame [\s\S]*from "three"[\s\S]*<\/Frame>\s*$/u);
+  assert.deepEqual(kinds(await (await open(ada, "topic-map")).say("Show me our customers on a map")), ["you", "view", "assistant"]);
+});
+
+test("a game gets an empty frame that is locked away from the app", async () => {
+  const { GET } = await import("../app/frame/route.ts");
+  const response = GET();
+  assert.match(response.headers.get("content-type")!, /^text\/html/u);
+  assert.equal(response.headers.get("connection-allowlist"), "()", "it can't reach anything");
+  assert.equal(response.headers.get("document-isolation-policy"), "isolate-and-credentialless", "it can't hold up the app");
+});
+
 test("a page is its maker's until they share it, and only they can change it", async () => {
   const { id, source } = (await signedIn.run(ada, () => pagesOf.save({ title: "Stock", source: "Hello" })));
   const others = async () => Promise.all([tao, una].map(async cookie => (await openPage(cookie, id)).status));

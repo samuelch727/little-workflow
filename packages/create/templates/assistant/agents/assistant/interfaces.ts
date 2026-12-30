@@ -1,9 +1,12 @@
-import { defaultCatalog, withoutColors } from "@little-ui/catalog";
+import { defaultCatalog, defineCatalog, frameSpec, mapSpec } from "@little-ui/catalog";
 
 // What the assistant can build an interface from. The app reads this file too, so both know the same parts and data.
 
-/** The components of little-ui. The assistant picks no colors, so every interface has the ones in `app/globals.css`. */
-export const catalog = withoutColors(defaultCatalog);
+/**
+ * All of little-ui. `Frame` is a web page that the assistant writes itself, for a game or a 3D scene, and `Map` a street map.
+ * An interface has the colors in `app/globals.css` until the assistant picks others. To keep it to those, wrap this in `withoutColors`.
+ */
+export const catalog = defineCatalog([...Object.values(defaultCatalog.components), frameSpec, mapSpec]);
 
 /**
  * The data an interface can read by itself, each time somebody opens it. The app answers, in `lib/sources.ts`, and never the

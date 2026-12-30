@@ -44,15 +44,6 @@ if (process.env.APP_URL) servers.push({
   auth: { param: { bearer: "appToken" } },
 });
 
-// A public server needs no account, such as Exa's web search. Exa (exa.ai) gets what the assistant searches for and
-// the addresses it opens. It is off, because LittleDB's requests to it were refused (HTTP 403) when this was written.
-// servers.push({
-//   id: "web",
-//   description: "The public web, through Exa's search. Search only for what anyone could look up, never for a person or a customer.",
-//   transport: { type: "http", url: "https://mcp.exa.ai/mcp" },
-//   tools: { include: ["web_search_exa", "web_fetch_exa"], rename: { web_search_exa: "search", web_fetch_exa: "fetch" } },
-// });
-
 // A server that needs your company's own account. LittleDB keeps the key as a secret of the agent,
 // `npx littledb secrets set assistant LINEAR_TOKEN`, and adds it to each request:
 // servers.push({

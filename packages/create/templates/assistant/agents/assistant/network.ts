@@ -37,7 +37,7 @@ export const network = (): HarnessNetworkPolicy => ({
 /** Added to what the assistant is told. */
 export const addressInstructions = () => addresses.length === 0 ? `# Servers and websites
 
-Your shell and your pages can't open any server or website. When someone wants numbers from one, say so in a sentence, and that the developer of this app can add its address in agents/assistant/network.ts. Don't build something else in its place.` : `# Servers you can read
+Your shell and your pages can't open any server or website. You can only read public pages yourself, with read_web_page. When someone wants a page that shows numbers from a server and keeps itself up to date, say in a sentence that it can't, and that the developer of this app can add its address in agents/assistant/network.ts. Don't build something else in its place.` : `# Servers you can read
 
 ${addresses.map(({ name, url, about }) => `- ${name}, ${url}: ${about}`).join("\n")}
 

@@ -39,7 +39,7 @@ export function Did({ entries, before, mark }: { entries: Entry[]; before: Set<s
   const { place } = useAssistant();
   const [open, setOpen] = useState(false);
   const thought = entries.find(entry => entry.kind === "thought");
-  const label = "flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 text-[13px] arrive";
+  const label = "flex min-h-7 max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-[13px] leading-5 arrive";
   return <div><div className="flex flex-wrap gap-1.5">
     {entries.map(entry => {
       if (entry.kind === "thought") return <ThoughtLabel key={entry.id} thought={entry} open={open} onOpen={setOpen} mark={mark} className={cn("arrive", before.has(entry.id) && "animate-none!")} />;
@@ -47,7 +47,7 @@ export function Did({ entries, before, mark }: { entries: Entry[]; before: Set<s
       const Icon = did[what];
       const content = <>
         <span className="swap *:size-3.5"><LoaderIcon data-off={!now || undefined} className="animate-spin text-assistant" /><Icon data-off={now || undefined} /></span>
-        <span className="truncate">{text}</span>
+        <span title={text} className="line-clamp-2 wrap-anywhere">{text}</span>
       </>;
       const still = before.has(id) && "animate-none!";
       const quiet = "bg-muted/50 text-muted-foreground inset-ring inset-ring-border";

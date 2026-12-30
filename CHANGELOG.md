@@ -126,6 +126,9 @@ Little Compute remains unpublished, with its first release candidate under Unrel
 
 ### Little Stack Create
 
+- **Added:** the Team assistant searches the public web and reads pages there, with links to where its answers come
+  from. The chat shows the words it searched for. Parallel does the search, and needs no account for it. A picture
+  from the web in an answer is a link now, so nothing is loaded before the person opens it.
 - **Added:** people can give the Team assistant (`--template assistant`) files: pictures, PDFs, tables and text, and Word
   files, spreadsheets and slides where LittleDB converts them. They pick, drop or paste them, and a phone offers its
   camera. The conversation shows the files again.

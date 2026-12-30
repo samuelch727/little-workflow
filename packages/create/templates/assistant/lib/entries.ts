@@ -49,6 +49,8 @@ const words: Record<string, [doing: string, done: string]> = {
   stock_levels: ["Checking the stock", "Checked the stock"],
   staff_directory: ["Looking people up", "Looked people up"],
   company_calendar: ["Reading the calendar", "Read the calendar"],
+  search_web: ["Searching the web", "Searched the web"],
+  read_web_page: ["Reading a web page", "Read a web page"],
   save_page: ["Saving the page", "Saved the page"],
   open_page: ["Looking through your pages", "Looked through your pages"],
   write_function: ["Writing a function", "Wrote a function"],
@@ -228,14 +230,21 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
     if (!done) return now ? { kind: "did", what: "ran", text: `Running ${job}`, now, workflow: name } : undefined;
     return output.status === "completed" ? { kind: "did", what: "ran", text: `Ran ${job}`, workflow: name } : undefined;
   }
-  if (!done) return now && state.startsWith("input") && words[name] ? { kind: "did", what: "read", text: words[name][0], now } : undefined;
+  if (!done) return now && state.startsWith("input") && words[name] ? { kind: "did", what: "read", text: words[name][0] + aboutWeb(name, input, state), now } : undefined;
   if (name === "set_trigger") return output.status === "armed" ? { kind: "watch", watch: input.id, title: input.description ?? input.id, when: input.when, once: Boolean(input.once && !input.script) } : undefined;
   if (name === "remove_trigger") return { kind: "did", what: "changed", text: "Stopped watching" };
   const { team, other } = remembered(input);
   if (team.length && assistantIn(chat)) return { kind: "taught", text: team.join("\n"), reply };
   if (team.length || other.length) return { kind: "did", what: "remembered", text: `Remembered: ${[...team, ...other].join(" ")}` };
   if (isForgetting(input)) return { kind: "did", what: "changed", text: "Forgot a memory" };
-  return words[name] && { kind: "did", what: "read", text: words[name][1] };
+  return words[name] && { kind: "did", what: "read", text: words[name][1] + aboutWeb(name, input, state) };
+}
+
+/** What it searched for left the company, so the person sees it word for word. Of a page they see whose it is. */
+function aboutWeb(name: string, { searches, url }: Tool["input"], state: string) {
+  if (state === "input-streaming") return "";
+  if (name === "search_web" && Array.isArray(searches)) return `: ${searches.join(", ")}`;
+  return name === "read_web_page" && typeof url === "string" ? ` on ${url.replace(/^https?:\/\/(?:www\.)?|[/?#].*$/giu, "")}` : "";
 }
 
 const written = (input: Tool["input"]) => Object.values(input).filter(value => typeof value === "string").join("\n");

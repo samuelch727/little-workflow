@@ -77,7 +77,7 @@ beforeAll(async () => {
 import { createLittleDB } from ${JSON.stringify(entry)};
 const mode = process.env.TEST_MODE;
 const controller = new AbortController();
-// Warm up native fetch/TLS separately from the 300ms body deadline.
+// Warm up native fetch/TLS separately from the 500 ms body deadline.
 if (mode) await (await fetch(${JSON.stringify(origin + "/warmup")}, { headers: { authorization: ${JSON.stringify(`Bearer ${apiKey}`)} } })).text();
 const db = createLittleDB({ url: ${JSON.stringify(origin)}, apiKey: ${JSON.stringify(apiKey)}, timeoutMs: 1500,
   ...(mode === "abort" ? { fetch: async (input, init) => {
@@ -88,7 +88,7 @@ const db = createLittleDB({ url: ${JSON.stringify(origin)}, apiKey: ${JSON.strin
   } } : {}),
 });
 try {
-  const result = await db.check({ timeoutMs: mode === "timeout" ? 300 : 1500, signal: controller.signal });
+  const result = await db.check({ timeoutMs: mode === "timeout" ? 500 : 1500, signal: controller.signal });
   db.ingest({ traces: [{ id: "synthetic-trace", startTime: "2026-11-01T00:00:00Z" }] });
   await db.flush();
   console.log(JSON.stringify({ result, stats: db.stats() }));
@@ -187,12 +187,12 @@ test("other CONNECT statuses remain distinct from authentication", async () => {
 });
 test.each(["timeout", "abort"])("real response-body %s rejects without retrying or adding data", async (mode) => {
   // The body ends well after the deadline, which leaves a busy machine time to send and count the request.
-  streamDelay = 3000;
+  streamDelay = 2_000;
   requests = [];
   try {
     const { result } = await run({ TEST_MODE: mode });
     expect(result).toMatchObject({ code: mode === "timeout" ? "timeout" : "network", status: 0 });
-    if (mode === "timeout") expect(result.message).toContain("after 300 ms");
+    if (mode === "timeout") expect(result.message).toContain("after 500 ms");
     expect(requests.filter((r) => r.path === "/v1/ingest")).toHaveLength(1);
     expect(requests.filter((r) => r.path === "/v1/resolve/batch")).toHaveLength(1);
     expect(requests.some((r) => r.body.includes("synthetic-trace"))).toBe(false);

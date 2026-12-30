@@ -1,5 +1,5 @@
 import type { UIMessage } from "ai";
-import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { FunctionDraft, Schedule } from "../agents/assistant/functions.ts";
 import type { Role, Sharing } from "./roles.ts";
 
@@ -272,6 +272,14 @@ export const localMessage = sqliteTable("local_message", {
   message: text("message", { mode: "json" }).$type<UIMessage>().notNull(),
   at: moment("at").notNull(),
 }, table => [index("local_message_session").on(table.session, table.at)]);
+
+/** The files that people gave the assistant on this computer. `hash` is the name of a file in the message that has it. */
+export const localFile = sqliteTable("local_file", {
+  session: text("session").notNull(),
+  hash: text("hash").notNull(),
+  mediaType: text("media_type").notNull(),
+  data: blob("data", { mode: "buffer" }).notNull(),
+}, table => [primaryKey({ columns: [table.session, table.hash] })]);
 
 /** What the assistant called a helper. Another conversation has its first message as its name. */
 export const localName = sqliteTable("local_name", {

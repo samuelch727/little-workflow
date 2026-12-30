@@ -1,7 +1,7 @@
 "use client";
 
 import type { AgentWorkflowRun, AgentWorkflowRunStep, AgentWorkflowStep } from "@little-stack/littledb/agents/client";
-import { CalendarIcon, ChevronRightIcon, CircleAlertIcon, CodeIcon, LayersIcon, LoaderIcon, PackageIcon, ReceiptTextIcon, SparklesIcon, SplitIcon, UsersIcon, WrenchIcon } from "lucide-react";
+import { CalendarIcon, ChevronRightIcon, CircleAlertIcon, CodeIcon, GlobeIcon, LayersIcon, LoaderIcon, PackageIcon, ReceiptTextIcon, SparklesIcon, SplitIcon, UsersIcon, WrenchIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { closeBeside, showBeside, SidePanel } from "@/components/side-panel";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,8 @@ const tools: Record<string, Look> = {
   stock_levels: [PackageIcon, "Checks the stock"],
   staff_directory: [UsersIcon, "Looks people up"],
   company_calendar: [CalendarIcon, "Reads the calendar"],
+  search_web: [GlobeIcon, "Searches the web"],
+  read_web_page: [GlobeIcon, "Reads a web page"],
 };
 const kinds: Record<string, Look> = {
   "ai.generate": [SparklesIcon, "The model works it out"],

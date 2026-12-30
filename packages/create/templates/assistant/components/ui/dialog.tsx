@@ -4,6 +4,7 @@ import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { cn } from "cn"
 
+import { DialogArea } from "@/components/dialog-area"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 
@@ -16,7 +17,7 @@ function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
 }
 
 function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
-  return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />
+  return <DialogPrimitive.Portal data-slot="dialog-portal" container={React.useContext(DialogArea)} {...props} />
 }
 
 function DialogClose({ ...props }: DialogPrimitive.Close.Props) {

@@ -45,6 +45,7 @@ import { agentAccessFlags, agentAccessPatch, agentAccessUsage, agentAccessView, 
 import { agentAttachmentFlags, agentAttachmentPatch, agentAttachmentUsage, confirmAgentAttachments, showAgentAttachments } from "./agent-attachment-settings.js";
 import { agentNetworkUsage, showAgentNetwork } from "./agent-network.js";
 import { codeChangeAfterDeploy } from "./agent-code-change.js";
+import { fixUsage, runFix } from "./fix.js";
 import { personalUsage, runPersonal } from "./personal.js";
 import { reviewUsage, runReview } from "./review.js";
 import { runSites, sitesUsage } from "./sites.js";
@@ -209,6 +210,7 @@ Outcomes, checks and improvement
   ${gatesUsage.join("\n  ")}
   ${reviewUsage.join("\n  ")}
   ${improvementUsage.join("\n  ")}
+  ${fixUsage.join("\n  ")}
 
 Models and spending
   ${modelLimitsUsage}
@@ -408,7 +410,11 @@ async function littledbApi<T = any>(
         : [],
     ) : [];
     const detail = safeMessage([`LittleDB ${response.status}: ${message}`, ...lines].join("\n"), scopedConnection ? [key] : []);
-    throw new ApiError(response.status, detail, typeof error === "object" ? error?.code : undefined);
+    const code = typeof error === "object" ? error?.code : undefined;
+    const hasServerMessage = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "application/json" &&
+      typeof error === "object" && typeof error?.message === "string" && !!error.message.trim() &&
+      !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(error.message);
+    throw new ApiError(response.status, detail, code, hasServerMessage);
   }
   onStatus?.(response.status);
   return data as T;
@@ -953,6 +959,10 @@ async function runMain(
   }
   if ((argv[0] === "org" || argv[0] === "me") && argv[1] === "memory") {
     return runOrganizationMemory(argv[0], argv.slice(2), (line) => { process.stdout.write(`${line}\n`); });
+  }
+  if (argv[0] === "fix") {
+    const request = scopedLittleDbApi(flags => directProjectConnection(flags, { projectKeyAcceptsSelector: false }));
+    return runFix(argv.slice(1), request, writeJson);
   }
   if (argv[0] === "inbox" || argv[0] === "views" || argv[0] === "ask") {
     return runPersonal(argv[0], argv.slice(1));

@@ -1073,6 +1073,20 @@ Inbox marks are personal. Use `unread` and `restore` to undo them. Inbox and iss
 
 Ask follows the reply in the selected project by polling. Use `--no-wait` to submit and return, `ask stream` to rejoin and `ask stop` to request cancellation. Use `ask list`, `create`, `update`, `seen`, `remove` and `ratings` to manage your conversations. Repeating the same rating clears it. Handle pending decisions in the app. Run each command group with `--help` for its arguments.
 
+### Ask for a fix
+
+```sh
+littledb fix "Support promises refunds on final sale items." --agent support --project shop
+littledb fix status 42 --project shop
+littledb fix list --agent support --project shop
+littledb fix check 42 --project shop
+littledb fix review 42 --project shop
+```
+
+The first command uses your saved sign-in and follows the Ask reply. Add `--no-wait` for the session and link right away. Open the link to answer questions. When Ask shows a fix card, mark replies and start the fix in the browser.
+
+Use the issue number or ID for `status`, `check` and `review`. Omit `--agent` from `list` to see all agents. With `LITTLEDB_API_KEY`, omit `--project`. Status and list need project `read` access. Check and review need `write` access. Check tries the eval on the same marks again. If a review broke off, was stopped or found nothing, `review` starts the review again. All five commands accept `--json` for the full response.
+
 ### Manage organization skills
 
 Organization admins can list, show and archive skills after signing in with browser approval using `littledb login`. Pass a skill name or ID to `show` and `archive`.

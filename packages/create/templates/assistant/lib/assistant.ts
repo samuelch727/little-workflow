@@ -2,7 +2,7 @@ import { Chat } from "@ai-sdk/react";
 import { littleAgent, LittleAgentError, type AgentTrigger, type ChatSummary, type LittleAgent } from "@little-stack/littledb/agents/client";
 import { addInterfaces, withInterfaces } from "@little-ui/ai-sdk/client";
 import { uiPages, type SavedPage } from "@little-ui/react/chat";
-import { isToolUIPart, type UIMessage } from "ai";
+import { isToolUIPart, type FileUIPart, type UIMessage } from "ai";
 import { isHelper } from "../agents/assistant/helper-chat.ts";
 import { catalog } from "../agents/assistant/interfaces.ts";
 import { isWoken } from "../agents/assistant/live.ts";
@@ -260,6 +260,23 @@ export class Assistant {
       if (!this.#state.working.includes(id)) void this.#goOn(id);
     }
   }
+
+  /** Gives the assistant a file for a message in this conversation. The message carries what comes back. `address` shows the file in this tab. */
+  async giveFile(id: string, file: File, address: string, signal?: AbortSignal): Promise<FileUIPart> {
+    const part = await this.#agentOf(id).uploadFile(id, file, { signal });
+    this.#files.set(part.url, Promise.resolve(address));
+    return part;
+  }
+
+  /** An address in this tab for a file of a conversation. */
+  addressOf(id: string, { url }: FileUIPart) {
+    const address = this.#files.get(url) ?? this.#agentOf(id).readFile(id, { url }).then(URL.createObjectURL);
+    this.#files.set(url, address);
+    address.catch(() => this.#files.delete(url));
+    return address;
+  }
+  /** The files that were shown in this tab. A file's name is the hash of what is in it, so it never changes. */
+  #files = new Map<string, Promise<string>>();
 
   /** Gives a helper the person's words. It leaves what it is doing and goes on from them. */
   async tell(id: string, text: string) {

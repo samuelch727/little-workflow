@@ -3,6 +3,7 @@
 import { XIcon } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { DialogArea } from "@/components/dialog-area";
 import { FullScreenBar, FullScreenButton, useFullScreen } from "@/components/full-screen";
 import { PanelEdge, usePanelWidth } from "@/components/panel-edge";
 import { Button } from "@/components/ui/button";
@@ -60,9 +61,10 @@ export function SidePanel({ title, note, actions, narrow, fills, footer, onClose
     // Where it covers the conversation, the keyboard has to go on in here.
     if (!matchMedia("(min-width: 64rem)").matches) panel.current?.focus();
   }, []);
-  return <aside ref={panel} tabIndex={-1} aria-label={title} onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !full) onClose(); }}
+  // A narrow one has no room for a dialog.
+  return <DialogArea value={narrow ? undefined : panel}><aside ref={panel} tabIndex={-1} aria-label={title} onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !full) onClose(); }}
     style={width === undefined ? undefined : { "--panel": `${width}%` } as CSSProperties}
-    className={cn("beside flex min-h-0 flex-col bg-background outline-none", full ? "full-screen" : ["max-lg:fixed max-lg:inset-0 max-lg:z-40 lg:relative lg:max-w-[calc(100%-22rem)] lg:min-w-72 lg:shrink-0 lg:border-l", narrow ? "lg:w-(--panel,21rem)" : "lg:w-(--panel,min(56%,60rem))"])}>
+    className={cn("beside flex min-h-0 flex-col bg-background outline-none", !narrow && "dialog-area", full ? "full-screen" : ["max-lg:fixed max-lg:inset-0 max-lg:z-40 lg:relative lg:max-w-[calc(100%-22rem)] lg:min-w-72 lg:shrink-0 lg:border-l", narrow ? "lg:w-(--panel,21rem)" : "lg:w-(--panel,min(56%,60rem))"])}>
     {!full && <PanelEdge panel={panel} width={width} onWidth={setWidth} />}
     {full ? <FullScreenBar title={title} onLeave={() => setFull(false)} /> : <header className="flex h-14 shrink-0 items-center gap-1 border-b pr-2 pl-4">
       <div className="mr-auto min-w-0 leading-tight">
@@ -76,5 +78,5 @@ export function SidePanel({ title, note, actions, narrow, fills, footer, onClose
     </header>}
     <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
     {footer && <div className="shrink-0 px-4 pb-4">{footer}</div>}
-  </aside>;
+  </aside></DialogArea>;
 }

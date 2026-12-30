@@ -117,6 +117,28 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.45] - 2026-12-30
+
+### LittleDB client
+
+- **Added:** `littledb fix "<what's wrong>" --agent <slug>` asks Ask LittleDB for a fix and prints the link where you
+  mark replies and start it. `littledb fix list`, `status`, `check` and `review` follow it from the terminal.
+
+### Little Stack Create
+
+- **Added:** the Team assistant searches the public web and reads pages there, with links to where its answers come
+  from. The chat shows the words it searched for. Parallel does the search, and needs no account for it. A picture
+  from the web in an answer is a link now, so nothing is loaded before the person opens it.
+- **Added:** people can give the Team assistant (`--template assistant`) files: pictures, PDFs, tables and text, and Word
+  files, spreadsheets and slides where LittleDB converts them. They pick, drop or paste them, and a phone offers its
+  camera. The conversation shows the files again.
+- **Fixed:** with a model of your own and without LittleDB, the Team assistant knew only the last message. It now reads
+  the whole conversation.
+- **Fixed:** a dialog in a page of the Team assistant (`--template assistant`) dimmed or blurred the whole window. It now
+  covers only the page, and the conversation beside it stays as it is. The same goes for Share and Delete of a page, and
+  for a dialog of a view in a conversation, which covers only the conversation. In a browser without CSS anchor
+  positioning, a dialog that the assistant drew still covers the window.
+
 ## [0.2.0-alpha.44] - 2026-12-30
 
 ### LittleDB client

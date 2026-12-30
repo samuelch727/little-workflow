@@ -1037,6 +1037,300 @@ const syntheticSession = { id: "chat_example", projectId: workspaceProject.id, t
 const syntheticChat = { session: syntheticSession, queued: [], items: [] };
 const chatPath = "/v1/assistant/sessions/chat_example";
 
+const syntheticFix = {
+  issue: { id: "iss_sample", number: 42, title: "Missing greeting", state: "fixing" },
+  agent: { id: "agt_sample", slug: "desk", name: "Desk" }, expected: "Say hello. See https://example.invalid/@desk.",
+  steps: [
+    { id: "rule", state: "skipped", detail: null },
+    { id: "issue", state: "done", detail: "#42 Missing greeting" },
+    { id: "eval", state: "done", detail: "Agrees with both marks." },
+    { id: "review", state: "done", detail: "Proposed a change." },
+    { id: "test", state: "done", detail: "Passed its tests." },
+  ],
+  evaluator: { id: "eval_sample", name: "Greeting" },
+  change: { id: "prp_sample", title: "Say hello", status: "passed" },
+  state: "needs_you", review_id: "rev_sample", started_at: syntheticTime, started_by_name: "Ada",
+};
+
+const deskLookup = { method: "GET", path: "/v1/fixes?subject=harness%3Adesk" };
+
+test("built fix checks the agent and sends the page context using the same saved sign-in", async () => {
+  const text = "  Missing greeting.\nPlease say hello.  ";
+  const { url, requests } = await service((path, _body, _method, headers) => {
+    fixtureProject(headers, "selected");
+    if (path === deskLookup.path) return { body: { fixes: [] } };
+    return { status: 201, body: running };
+  });
+  await saveParityLogin(url);
+  const link = url + "/ask/@desk/chat_example";
+  const running = { ...syntheticChat, session: { ...syntheticSession, status: "running", url: link } };
+  const cli = contextCli(url);
+  const args = ["fix", text, "--agent", "desk", "--project", "selected", "--no-wait"];
+  expect(JSON.parse((await cli(...args, "--json")).stdout)).toEqual(running);
+  const send = { method: "POST", path: "/v1/assistant/sessions", body: { message: {
+    text, context: { page: "subject", subject: "harness:desk", says: "This agent does something wrong." },
+  } } };
+  expect(requests).toEqual([deskLookup, send]);
+  expect((await cli(...args)).stdout).toBe("chat_example  ask  running  Synthetic\nLittleDB is reading the chats. Go on here: " + link + "\n");
+  expect(requests).toEqual([deskLookup, send, deskLookup, send]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test.each([
+  { status: "waiting", waiting: [{ tool: "propose_change" }, { tool: "start_fix" }], next: "Mark the replies and start the fix: " },
+  { status: "waiting", waiting: [{ tool: "propose_change" }], next: "Answer it here: " },
+  { status: "idle", waiting: [], next: "Continue here: " },
+])("built fix follows Ask to $status and leaves the verdict in the browser", async ({ status, waiting, next }) => {
+  const { url, requests } = await service((path, _body, _method, headers) => {
+    fixtureProject(headers, "fixture");
+    if (path === deskLookup.path) return { body: { fixes: [] } };
+    if (path === chatPath + "/stream") return { body: { rev: 3, status, stopRequested: false, staleAt: null, live: null } };
+    if (path === chatPath) return { body: finished };
+    return { status: 201, body: running };
+  });
+  await saveParityLogin(url);
+  const link = url + "/ask/@desk/chat_example";
+  const running = { ...syntheticChat, session: { ...syntheticSession, status: "running", url: url + "/ask" } };
+  const finished = { ...syntheticChat, session: { ...syntheticSession, rev: 3, status, waiting: waiting.length, url: link },
+    items: [{ kind: "assistant", at: syntheticTime, text: "Which replies are wrong?", seq: 1, extra: true }], waiting };
+  const cli = contextCli(url);
+  const args = ["fix", "Wrong greeting", "--agent", "desk"];
+  const reply = status === "waiting" ? "" : "Reply 1\n";
+  expect((await cli(...args)).stdout).toBe("chat_example\nWhich replies are wrong?\n" + reply + next + link + "\n");
+  expect(JSON.parse((await cli(...args, "--json")).stdout)).toEqual(finished);
+  const turn = [deskLookup, { method: "POST", path: "/v1/assistant/sessions" },
+    { method: "GET", path: chatPath + "/stream" }, { method: "GET", path: chatPath }];
+  expect(requests.map(({ method, path }) => ({ method, path }))).toEqual([...turn, ...turn]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test.each([
+  { status: 404, body: { error: { code: "not_found", message: "Harness or workflow not found" } }, error: 'No agent "missing" in this project.' },
+  { status: 404, body: { error: { code: "not_found", message: "Harness or workflow not found." } }, error: 'No agent "missing" in this project.' },
+  { status: 404, body: { error: { code: "not_found", message: "Project not found." } }, error: "LittleDB API returned HTTP 404." },
+  { status: 503, body: { error: { message: "private" } }, error: "LittleDB API returned HTTP 503." },
+  { status: 200, body: { fixes: null }, error: "LittleDB returned an unexpected response." },
+])("fix preflight stops before any POST on $error", async ({ status, body, error }) => {
+  const { url, requests } = await service((_path, _body, _method, headers) => {
+    fixtureProject(headers, "signed-in");
+    return { status, body };
+  });
+  await saveParityLogin(url);
+  await expect(contextCli(url, {})("fix", "Wrong greeting", "--agent", "missing", "--no-wait")).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: "Error: " + error + "\n",
+  });
+  expect(requests).toEqual([{ method: "GET", path: "/v1/fixes?subject=harness%3Amissing" }]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("fix uses a generic answer link for missing or malformed waiting cards", async () => {
+  await saveParityLogin(personalOrigin);
+  const stdout = output();
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const url = personalOrigin + "/ask";
+  const cards = [undefined, null, { tool: "start_fix" }, [], [null, "start_fix", {}, { tool: "START_FIX" }, { tool: "start_fix " }]];
+  for (const waiting of cards) {
+    fetch.mockResolvedValueOnce(Response.json({ fixes: [] }))
+      .mockResolvedValueOnce(Response.json({ ...syntheticChat, waiting, session: { ...syntheticSession, status: "waiting", waiting: 1, url } }));
+    await main(["fix", "Wrong greeting", "--agent", "desk"]);
+  }
+  expect(stdout()).toBe(("chat_example\nAnswer it here: " + url + "\n").repeat(cards.length));
+});
+
+test("fix --no-wait uses the card prompt if Ask already needs an answer", async () => {
+  await saveParityLogin(personalOrigin);
+  const stdout = output();
+  const url = personalOrigin + "/ask";
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ fixes: [] }))
+    .mockResolvedValueOnce(Response.json({ ...syntheticChat, waiting: [null, { tool: "start_fix" }],
+      session: { ...syntheticSession, status: "waiting", waiting: 1, url } }));
+  await main(["fix", "Wrong greeting", "--agent", "desk", "--no-wait"]);
+  expect(stdout()).toBe("chat_example  ask  waiting  Synthetic\nMark the replies and start the fix: " + url + "\n");
+});
+
+const chatLimit = "Three chats are already working. Wait for one to finish, or stop one.";
+test.each([["fix", "Wrong greeting", "--agent", "desk"], ["ask", "Question"]])(
+  "the built %s command shows the known chat limit and hides arbitrary conflicts", async (...args) => {
+    let message = chatLimit;
+    const { url, requests } = await service(path => path === deskLookup.path ? { body: { fixes: [] } }
+      : { status: 409, body: { error: { code: "too_many_running", message } } });
+    await saveParityLogin(url);
+    const cli = contextCli(url);
+    await expect(cli(...args)).rejects.toMatchObject({
+      code: 1, stdout: "", stderr: "Error: LittleDB API returned HTTP 409 (too_many_running). " + chatLimit + "\n",
+    });
+    message += " Private details.";
+    await expect(cli(...args)).rejects.toMatchObject({ code: 1, stdout: "", stderr: "Error: LittleDB API returned HTTP 409.\n" });
+    expect(requests.filter(r => r.method === "POST").map(r => r.path)).toEqual(["/v1/assistant/sessions", "/v1/assistant/sessions"]);
+  }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS,
+);
+
+test("ordinary Ask keeps its generic waiting prompt", async () => {
+  await saveParityLogin(personalOrigin);
+  const stdout = output();
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
+    ...syntheticChat, session: { ...syntheticSession, status: "waiting", waiting: 1 },
+  }));
+  await main(["ask", "Question"]);
+  expect(stdout()).toBe("chat_example\nA response is needed in the LittleDB app.\n");
+});
+
+test("built fix status, list and check use the project key and retain all JSON fields", async () => {
+  const page = { fixes: [syntheticFix, { ...syntheticFix, agent: null, change: null, state: "working" }] };
+  const { url, requests } = await service((path, _body, _method, headers) => {
+    expect(headers.authorization).toBe("Bearer ldb_project_fixture");
+    expect(headers["x-littledb-project"]).toBeUndefined();
+    if (path.endsWith("/check")) return { body: { ok: true } };
+    return { body: path.startsWith("/v1/fixes/") ? { fix: syntheticFix } : page };
+  });
+  const cli = contextCli(url, { LITTLEDB_API_KEY: "ldb_project_fixture", LITTLEDB_PROJECT: "ambient" });
+  await expect(cli("fix", "status", "42", "--project", "other")).rejects.toMatchObject({
+    code: 1, stderr: expect.stringContaining("A project API key selects its own project"),
+  });
+  const status = (await cli("fix", "status", "42")).stdout;
+  expect(status.trim().split("\n")).toEqual([
+    "#42 Missing greeting", "skipped  rule", "done  issue  #42 Missing greeting",
+    "done  eval  Agrees with both marks.", "done  review  Proposed a change.", "done  test  Passed its tests.",
+    "prp_sample  Say hello", expect.stringContaining("littledb proposals approve prp_sample"),
+  ]);
+  const list = (await cli("fix", "list", "--agent", "desk")).stdout;
+  expect(list.trim().split("\n")).toEqual([expect.stringMatching(/#42.*Missing greeting.*desk.*needs_you/), expect.stringMatching(/#42.*working/)]);
+  expect((await cli("fix", "check", "iss_sample")).stdout).toMatch(/eval/i);
+  expect(JSON.parse((await cli("fix", "status", "iss_sample", "--json")).stdout)).toEqual({ fix: syntheticFix });
+  expect(JSON.parse((await cli("fix", "list", "--json")).stdout)).toEqual(page);
+  expect(JSON.parse((await cli("fix", "check", "42", "--json")).stdout)).toEqual({ ok: true });
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/fixes/42" }, { method: "GET", path: "/v1/fixes?subject=harness%3Adesk" },
+    { method: "POST", path: "/v1/fixes/iss_sample/check" }, { method: "GET", path: "/v1/fixes/iss_sample" },
+    { method: "GET", path: "/v1/fixes" }, { method: "POST", path: "/v1/fixes/42/check" },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("built fix review posts once per request with the selected project or a project key", async () => {
+  const result = { ok: true, extra: "retained" };
+  const { url, requests } = await service((path, _body, _method, headers) => {
+    if (path === "/v1/fixes/42/review") {
+      expect(headers.authorization).toBe("Bearer ldb_project_fixture");
+      expect(headers["x-littledb-project"]).toBeUndefined();
+    } else fixtureProject(headers, "selected");
+    return { body: result };
+  });
+  await saveParityLogin(url);
+  const cli = contextCli(url, { LITTLEDB_API_KEY: "ldb_project_fixture", LITTLEDB_PROJECT: "ambient" });
+  await expect(cli("fix", "review", "42", "--project", "other")).rejects.toMatchObject({
+    code: 1, stderr: expect.stringContaining("A project API key selects its own project"),
+  });
+  expect((await cli("fix", "review", "42")).stdout).toBe("Started the review again. littledb fix status 42\n");
+  const selected = contextCli(url, {});
+  expect((await selected("fix", "review", "7", "--project", "selected")).stdout)
+    .toBe("Started the review again. littledb fix status 7 --project selected\n");
+  expect(JSON.parse((await selected("fix", "review", "iss_sample", "--project", "selected", "--json")).stdout)).toEqual(result);
+  expect(requests).toEqual([
+    { method: "POST", path: "/v1/fixes/42/review" },
+    { method: "POST", path: "/v1/fixes/7/review" },
+    { method: "POST", path: "/v1/fixes/iss_sample/review" },
+  ]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test.each([
+  [404, "not_found", "Nobody started a fix of issue #42 from Ask."],
+  [409, "conflict", "A fix of issue #42 is already running."],
+  [503, "unavailable", "No model key is configured. Set LITTLEDB_ANTHROPIC_API_KEY, LITTLEDB_DEEPSEEK_API_KEY, or LITTLEDB_OPENAI_API_KEY/LITTLEDB_OPENAI_BASE_URL. Or review with your own agent through the reviewer API."],
+  [403, "forbidden", 'This needs the "write" permission.'],
+] as const)("built fix review shows the public HTTP %i refusal once", async (status, code, message) => {
+  const { url, requests } = await service(() => ({
+    status, body: { error: { code, message, details: [{ message: "Private details." }] } },
+  }));
+  const cli = contextCli(url, { LITTLEDB_API_KEY: "ldb_read_fixture" });
+  await expect(cli("fix", "review", "iss_sample", "--json")).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: "Error: LittleDB " + status + ": " + message + "\n",
+  });
+  expect(requests).toEqual([{ method: "POST", path: "/v1/fixes/iss_sample/review" }]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("fix review redacts credentials and hides untrusted or malformed responses", async () => {
+  let response: { status: number; body: unknown };
+  const { requests } = await service(() => response);
+  const message = "Unavailable for ldbm_synthetic_test at https://user:password@fixture.invalid.";
+  response = { status: 503, body: { error: { code: "unavailable", message } } };
+  await expect(main(["fix", "review", "42"])).rejects.toMatchObject({
+    message: "LittleDB 503: Unavailable for [redacted] at https://***@fixture.invalid.",
+  });
+  const privateText = "Private details.";
+  const cases = [
+    { error: { code: "internal", message: privateText } },
+    { error: { code: "not_found", message: privateText } },
+    { error: { code: "conflict", message: [privateText] } },
+    { error: { code: "conflict", message: "Issue #42 is clo\u0000sed." } },
+    Buffer.from(JSON.stringify({ error: { code: "conflict", message: privateText } })),
+    Buffer.from("<html>" + privateText),
+    { error: { code: "conflict", message: "Issue #42 is closed.\n" + privateText } },
+    { error: { message: privateText } },
+    { error: privateText },
+    { details: privateText },
+    null,
+  ];
+  for (const body of cases) {
+    response = { status: 409, body };
+    await expect(main(["fix", "review", "42", "--json"])).rejects.toMatchObject({
+      message: "LittleDB API returned HTTP 409.",
+    });
+  }
+  response = { status: 200, body: { ok: false } };
+  await expect(main(["fix", "review", "42"])).rejects.toThrow("LittleDB returned an unexpected response.");
+  expect(requests).toHaveLength(cases.length + 2);
+});
+
+test("fix status describes each outcome for the selected project even without a change", async () => {
+  const stdout = output();
+  let state = "working";
+  await service((_path, _body, _method, headers) => {
+    expect(headers["x-littledb-project"]).toBe("selected");
+    return { body: { fix: { ...syntheticFix, change: null, state } } };
+  });
+  for (const [value, next] of [["working", /still working/i], ["live", /live/i], ["ended", /ended/i]] as const) {
+    state = value;
+    await main(["fix", "status", "42", "--project", "selected"]);
+    expect(stdout().trim().split("\n").at(-1)).toMatch(next);
+  }
+});
+
+test("fix status explains a missing fix and check reports an active check without retrying", async () => {
+  const { requests } = await service(path => ({ status: path.endsWith("/check") ? 409 : 404, body: { error: { message: "Private details" } } }));
+  await expect(main(["fix", "status", "42"])).rejects.toThrow("Nobody started a fix for this issue.");
+  await expect(main(["fix", "check", "42"])).rejects.toThrow(/409.*eval/i);
+  expect(requests).toHaveLength(2);
+});
+
+test("fix refuses missing, malformed or foreign links on creation and after following", async () => {
+  await saveParityLogin(personalOrigin);
+  const stdout = output();
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const args = ["fix", "Wrong greeting", "--agent", "desk"];
+  for (const url of [undefined, "bad", "https://other.invalid/ask", personalOrigin + "@other.invalid", "https://user@personal.fixture.invalid/ask"]) {
+    fetch.mockResolvedValueOnce(Response.json({ fixes: [] }))
+      .mockResolvedValueOnce(Response.json({ ...syntheticChat, session: { ...syntheticSession, url } }));
+    await expect(main([...args, "--no-wait"])).rejects.toThrow(/signed-in LittleDB origin/);
+  }
+  fetch.mockResolvedValueOnce(Response.json({ fixes: [] }))
+    .mockResolvedValueOnce(Response.json({ ...syntheticChat, session: { ...syntheticSession, status: "running", url: personalOrigin + "/ask" } }))
+    .mockResolvedValueOnce(Response.json({ rev: 3, status: "idle", stopRequested: false, staleAt: null, live: null }))
+    .mockResolvedValueOnce(Response.json({ ...syntheticChat, session: { ...syntheticSession, url: "https://other.invalid" } }));
+  await expect(main([...args, "--json"])).rejects.toThrow(/signed-in LittleDB origin/);
+  expect(stdout()).toBe("");
+});
+
+test("fix help and invalid requests never submit a message, a verdict or an approval", async () => {
+  const stdout = output();
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  await main(["fix", "--help"]);
+  for (const command of ["fix status", "fix list", "fix check", "fix review <issue> [--project <slug>] [--json]", "--agent", "--no-wait", "--json"]) expect(stdout()).toContain(command);
+  for (const args of [["bad"], ["  ", "--agent", "desk"], ["bad", "--agent", "../x"], ["list", "--no-wait"],
+    ["review"], ["review", "../42"], ["review", "42", "--no-wait"], ["review", "42", "--agent", "desk"],
+    ["check", "../42"], ["status"], ["start", "chat_example"], ["mark", "chat_example"], ["approve", "prp_sample"],
+    ["bad", "--agent", "desk", "--start"]]) await expect(main(["fix", ...args])).rejects.toThrow(/littledb fix/);
+  vi.stubEnv("LITTLEDB_API_KEY", "ldb_project_fixture");
+  await expect(main(["fix", "bad", "--agent", "desk"])).rejects.toThrow(/login/);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 test("personal commands select the saved origin, use the right scope and return only response fields", async () => {
   await saveParityLogin(personalOrigin);
   vi.stubEnv("LITTLEDB_MANAGEMENT_KEY", "ldbm_ambient_ignored");
@@ -3399,7 +3693,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.44 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.45 status support",
   );
 });
 

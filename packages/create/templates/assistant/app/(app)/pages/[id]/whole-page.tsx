@@ -2,8 +2,10 @@
 
 import { MessageCircleIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { useRef } from "react";
 import { Abilities } from "@/components/abilities";
 import { PageHeader } from "@/components/app-shell";
+import { DialogArea } from "@/components/dialog-area";
 import { FullScreenBar, FullScreenButton, useFullScreen } from "@/components/full-screen";
 import { LivePage } from "@/components/live-page";
 import { EarlierVersion, PageMenu, Share } from "@/components/page-actions";
@@ -17,6 +19,7 @@ import { cn } from "@/lib/utils";
 
 export function WholePage({ page }: { page: Page }) {
   const router = useRouter();
+  const area = useRef<HTMLDivElement>(null);
   const [full, setFull] = useFullScreen();
   const { title, url, owner, versions, updatedAt } = page;
   const onVersion = (version: number) => {
@@ -27,7 +30,7 @@ export function WholePage({ page }: { page: Page }) {
   const [label, say] = owner.me ? [`Ask ${name} to change it`, `Change my page "${title}": `] : ["Make my own version", `Make me my own version of the page "${title}": `];
   const scene = isScene(page.source);
   const fills = useFills(page.source);
-  return <div className={cn("flex min-h-0 flex-1 flex-col bg-background", full && "full-screen")}>
+  return <DialogArea value={area}><div ref={area} className={cn("dialog-area relative flex min-h-0 flex-1 flex-col bg-background", full && "full-screen")}>
     {full ? <FullScreenBar title={title} onLeave={() => setFull(false)} /> : <PageHeader title={title} actions={<>
       <PageMenu page={page} onVersion={onVersion} onDeleted={() => { router.replace("/pages"); router.refresh(); }} />
       {fills && <FullScreenButton full={false} onChange={setFull} className="max-md:hidden" />}
@@ -42,5 +45,5 @@ export function WholePage({ page }: { page: Page }) {
         {!scene && <p className="mt-8 text-sm text-muted-foreground" suppressHydrationWarning>{owner.me ? "Yours" : `By ${owner.name}`}, changed {inSentence(dayWords(updatedAt))}</p>}
       </div>
     </div>
-  </div>;
+  </div></DialogArea>;
 }

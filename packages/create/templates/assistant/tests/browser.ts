@@ -16,11 +16,11 @@ const { own } = await import("../lib/places.ts");
 const { standInModel } = await import("../world/stand-in.ts");
 
 /** Starts it the way `dev.ts` does, and gives back what stops it. */
-export async function startLocalAssistant() {
+export async function startLocalAssistant(model = standInModel()) {
   const server = await startAgentServer({
     agentDir: agentFolder, agentName: "assistant", dataDir: assistantFolder, port: 0, token: "a token for tests only", log: () => {},
     loadHarness: async () => await localAssistant({
-      dataDir: assistantFolder, model: standInModel(), answers: answersHere, onTaught: noteTaught, askPage: pageAnswer, onAnswer: saveTriggerAnswer,
+      dataDir: assistantFolder, model, answers: answersHere, onTaught: noteTaught, askPage: pageAnswer, onAnswer: saveTriggerAnswer,
     }) as never,
   });
   Object.assign(process.env, { LOCAL_AGENT_URL: server.url, LOCAL_AGENT_TOKEN: "a token for tests only" });
@@ -33,7 +33,8 @@ const network = globalThis.fetch;
 mock.method(globalThis, "fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
   const url = new URL(input instanceof Request ? input.url : input, site);
   if (url.origin !== site) return network(input, init);
-  return call(init.method ?? "GET", url.pathname + url.search, { cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined, signal: init.signal });
+  const sent = init.body instanceof Blob ? { file: init.body, headers: { "content-type": new Headers(init.headers).get("content-type")! } } : { body: init.body ? JSON.parse(String(init.body)) : undefined };
+  return call(init.method ?? "GET", url.pathname + url.search, { cookie: signedIn.getStore(), ...sent, signal: init.signal });
 });
 Object.assign(globalThis, { document: { visibilityState: "visible" } });
 

@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { createUIMessageStreamResponse, parseJsonEventStream, readUIMessageStream, uiMessageChunkSchema, type UIMessage, type UIMessageChunk } from "ai";
 import { z } from "zod";
-import { isTask, taskPrompt } from "../agents/assistant/helper-chat.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import { assistantOf } from "./assistants.ts";
 import { chatId, talkWith } from "./chats.ts";
 import { read } from "./guard.ts";
 import { connection } from "./littledb.ts";
 import { LiveAnswer } from "./live-answer.ts";
+import { fileLimits, giveFile, readUpTo, refusal, takeFile } from "./local-files.ts";
 import { answerTool, listChats, loadChat, nameChat, saveMessage } from "./local.ts";
 import type { Person } from "./people.ts";
 import { Refused } from "./refused.ts";
@@ -20,9 +20,9 @@ type User = Person | { id: string };
  * The assistant on this computer, at the addresses LittleDB has for a deployed one. So the page talks to
  * both in one way, with `littleAgent`. It answers only what this app's pages ask for.
  */
-export async function localAgent(request: Request, person: User, [part, id, action]: string[]): Promise<Response> {
+export async function localAgent(request: Request, person: User, [part, id, action, file]: string[]): Promise<Response> {
   if (connection()) throw new Refused(404, "The assistant runs in LittleDB.");
-  const call = `${request.method} /${part}${id === undefined ? "" : "/id"}${action === undefined ? "" : `/${action}`}`;
+  const call = `${request.method} /${part}${id === undefined ? "" : "/id"}${action === undefined ? "" : `/${action}`}${file === undefined ? "" : "/file"}`;
   if (part === "triggers") return forward(request, person, id, action);
   if (call === "POST /chat") return talk(request, person);
   if (call === "GET /chats") return Response.json({ chats: listChats(person.id), cursor: null });
@@ -32,6 +32,9 @@ export async function localAgent(request: Request, person: User, [part, id, acti
     nameChat(session, (await read(request, z.object({ title: z.string().trim().min(1).max(200) }))).title);
     return new Response(null, { status: 204 });
   }
+  if (call === "GET /chats/id/files") return fileLimits();
+  if (call === "POST /chats/id/files") return takeFile(request, session);
+  if (call === "GET /chats/id/files/file") return giveFile(session, file!);
   if (call === "POST /chats/id/tool-results") {
     const { toolCallId, output, error } = await read(request, z.object({ toolCallId: z.string(), output: z.unknown(), error: z.string().optional() }));
     // Only the person's own page has seen this id, and it cannot be guessed.
@@ -73,7 +76,10 @@ async function forward(request: Request, person: User, id?: string, action?: str
 
 const newMessage = z.object({
   chatId,
-  message: z.object({ id: z.string().max(100), role: z.literal("user"), parts: z.array(z.object({ type: z.literal("text"), text: z.string() })).min(1) }),
+  message: z.object({ id: z.string().max(100), role: z.literal("user"), parts: z.array(z.union([
+    z.object({ type: z.literal("text"), text: z.string() }),
+    z.object({ type: z.literal("file"), url: z.string().regex(/^littledb-file:[0-9a-f]{64}$/u), mediaType: z.string(), filename: z.string().optional() }),
+  ])).min(1) }),
 });
 
 type Running = { answer: LiveAnswer; saved: Promise<void>; stopped?: boolean };
@@ -90,6 +96,8 @@ async function talk(request: Request, person: User) {
   if (begun && Date.parse(begun) < since.getTime()) {
     throw new Refused(409, "Start a new chat because this chat's attached memory could not be verified.");
   }
+  const refused = refusal(session, message);
+  if (refused) return refused;
   // One turn at a time, so the answer before this one is saved in front of it.
   while (live.has(session)) await live.get(session)!.saved;
   const answer = new LiveAnswer(message.id);
@@ -103,9 +111,7 @@ async function talk(request: Request, person: User) {
   };
   try {
     saveMessage(session, message);
-    const text = message.parts.map(({ text }) => text).join("\n");
-    const prompt = isTask(message) ? taskPrompt(text) : text;
-    const upstream = await ask(`/sessions/${session}/messages`, { method: "POST", headers: { accept: "text/event-stream" }, body: JSON.stringify({ prompt }) });
+    const upstream = await ask(`/sessions/${session}/messages`, { method: "POST", headers: { accept: "text/event-stream" }, body: JSON.stringify({ messages: readUpTo(session, message.id) }) });
     if (running.stopped && !upstream.ok) {
       // It was stopped before its first word.
       over();

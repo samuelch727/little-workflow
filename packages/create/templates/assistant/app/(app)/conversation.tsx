@@ -1,7 +1,7 @@
 "use client";
 
 import { useChat, type Chat } from "@ai-sdk/react";
-import type { UIMessage } from "ai";
+import type { FileUIPart, UIMessage } from "ai";
 import { BookmarkIcon, EyeIcon, InfoIcon, LockIcon, SearchIcon, TrendingUpIcon, UsersIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -18,12 +18,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { chatsWith, cutOff, isClosed, presenceOf, whoIs, whoseChat } from "@/lib/assistant";
 import { assistant as ownName } from "@/lib/brand";
 import { entriesOf, textOf } from "@/lib/entries";
+import { filesOf, whyNot } from "@/lib/files";
 import { assistantPage, chatPage } from "@/lib/places";
+import { useAddedFiles } from "./add-files";
 import { Again } from "./again";
 import { Beside } from "./beside";
 import { Composer } from "./composer";
 import { useDraft } from "./draft";
 import { News } from "./entry";
+import { DropFiles } from "./files";
 import { Messages } from "./messages";
 
 /** The person's conversation with an assistant. It stays on the screen when another one takes its place, until they go on there. */
@@ -53,7 +56,7 @@ export function Conversation({ id }: { id: string }) {
   if (!who) return <Gone />;
   const { name, shared } = who;
   return <Whose who={who} className="flex min-h-0 flex-1">
-    <div className="flex min-w-0 flex-1 flex-col">
+    <div className="dialog-area relative flex min-w-0 flex-1 flex-col">
       <PageHeader title={name} note={!shared ? "Your own assistant" : shared.people.length > 1 ? `Shared by ${shared.people.length}` : "Only you so far"} mark={presenceOf(state, who.id)} actions={shared && <AboutButton />} />
       {off ? <NotConnected />
         : opened ? <Talk chat={opened.chat} away={opened.away} />
@@ -97,10 +100,11 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   // A question that ran out of time says so itself, and offers to ask again.
   const expired = last?.kind === "ask" && last.answer === "none";
 
-  function send(text: string) {
-    if (!text.trim() || busy) return false;
+  function send(text: string, files: FileUIPart[] = []) {
+    const words = text.trim();
+    if (!words && !files.length || busy) return false;
     clearError();
-    void sendMessage({ text: text.trim() });
+    void sendMessage({ parts: [...files, ...words ? [{ type: "text" as const, text: words }] : []] });
     return true;
   }
 
@@ -111,7 +115,7 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   }
 
   // LittleDB took no message here. The words go to the conversation that took its place, so nothing is lost.
-  const unsent = closed && messages.at(-1)?.role === "user" && status === "error" ? textOf(messages.at(-1)!) : undefined;
+  const refused = closed && messages.at(-1)?.role === "user" && status === "error" ? messages.at(-1) : undefined;
 
   const empty = messages.length === 0 && !busy && !error;
   return <>
@@ -123,24 +127,37 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
     <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-2.5 px-4 pb-4">
       <div data-guide="foot" className="empty:hidden" />
       {!closed && !busy && !empty && !expired && (error
-        ? <Again onAgain={() => void regenerate()} serious>{name} couldn't answer. Your message is still here.</Again>
+        ? <Again onAgain={() => void regenerate()} serious>{whyNot(error, name) ?? `${name} couldn't answer. Your message is still here.`}</Again>
         : cutOff(messages) && !asking && <Again onAgain={() => void regenerate()}>The answer was cut off.</Again>)}
-      <Foot closed={closed} unsent={unsent} busy={busy} onSend={send} onStop={halt} onLeave={() => { if (unsent) setMessages(messages.slice(0, -1)); }} />
+      <Foot chat={id} closed={closed} unsent={refused} busy={busy} onSend={send} onStop={halt} onLeave={() => { if (refused) setMessages(messages.slice(0, -1)); }} />
     </div>
   </>;
 }
 
-type FootProps = { closed: boolean; unsent?: string; busy: boolean; onSend: (text: string) => boolean; onStop: () => void; onLeave: () => void };
+type FootProps = { chat: string; closed: boolean; unsent?: UIMessage; busy: boolean; onSend: (text: string, files: FileUIPart[]) => boolean; onStop: () => void; onLeave: () => void };
 
 /** The message box, or why there is none. What the person types is kept here, so typing does not draw the conversation again. */
-function Foot({ closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
+function Foot({ chat, closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
   const { place } = useAssistant();
   const { name, shared } = useWho();
   const writers = useWriters(shared?.writers);
   const [draft, setDraft] = useDraft();
-  if (closed) return <Closed say={unsent ?? draft} onLeave={onLeave} />;
+  const added = useAddedFiles(chat);
+  const [waits, setWaits] = useState(false);
+  if (closed) return <Closed say={unsent ? textOf(unsent) : draft} files={!!(unsent ? filesOf(unsent) : added.files).length} onLeave={onLeave} />;
+
+  async function submit() {
+    if (added.files.length) setWaits(true);
+    const files = await added.all();
+    setWaits(false);
+    if (!files || !onSend(draft, files)) return;
+    setDraft("");
+    added.clear();
+  }
+
   return <>
-    <Composer id={messageBox} to={name} value={draft} onChange={setDraft} busy={busy} onSend={() => { if (onSend(draft)) setDraft(""); }} onStop={onStop} />
+    <DropFiles onAdd={added.add} />
+    <Composer id={messageBox} to={name} value={draft} onChange={setDraft} added={added} waits={waits} busy={busy} onSend={() => void submit()} onStop={onStop} />
     {shared && <p className="text-center text-xs text-balance text-muted-foreground"><LockIcon className="mr-1 inline size-3 align-[-1.5px]" />Only you see this conversation. {
       shared.may.update ? `${shared.people.length > 2 ? `All ${shared.people.length} of you` : "You all"} share its memory.` : `${writers} can update its memory.`}</p>}
     {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">The assistant runs on this computer, with sample data.</p>}
@@ -150,10 +167,10 @@ function Foot({ closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
 const messageBox = "message";
 
 /** Stands where the message box was, in an earlier conversation. */
-function Closed({ say, onLeave }: { say?: string; onLeave: () => void }) {
+function Closed({ say, files, onLeave }: { say: string; files: boolean; onLeave: () => void }) {
   const goOn = useGoOn();
   return <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-muted/50 py-2.5 pr-2.5 pl-4 text-sm">
-    <p className="text-muted-foreground">This is an earlier conversation. You can only read it.</p>
+    <p className="text-muted-foreground">This is an earlier conversation. You can only read it.{files && " Add your files again in the new one."}</p>
     <Button size="sm" onClick={() => { onLeave(); void goOn(say); }}>Go on in the new one</Button>
   </div>;
 }

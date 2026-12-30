@@ -4,7 +4,12 @@ import { commandHint } from "./messages.js";
 import { cliFetch as fetch } from "./network.js";
 
 export class ApiError extends CliError {
-  constructor(readonly status: number, message: string, readonly apiCode?: string) { super(message); }
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly apiCode?: string,
+    readonly hasServerMessage = false,
+  ) { super(message); }
 }
 
 export function configuredFetch(

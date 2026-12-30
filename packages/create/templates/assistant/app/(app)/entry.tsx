@@ -23,6 +23,7 @@ import { logAction, send, useWork } from "@/lib/send";
 import { traceOf } from "@/lib/trace";
 import { cn } from "@/lib/utils";
 import { workflowPage } from "@/lib/workflows";
+import { SentFiles } from "./files";
 import { Interface, PageCard } from "./interface";
 import { Rate } from "./rate";
 import { ThoughtLabel, ThoughtText } from "./thought";
@@ -38,7 +39,7 @@ export function Did({ entries, before, mark }: { entries: Entry[]; before: Set<s
   const { place } = useAssistant();
   const [open, setOpen] = useState(false);
   const thought = entries.find(entry => entry.kind === "thought");
-  const label = "flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 text-[13px] arrive";
+  const label = "flex min-h-7 max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-[13px] leading-5 arrive";
   return <div><div className="flex flex-wrap gap-1.5">
     {entries.map(entry => {
       if (entry.kind === "thought") return <ThoughtLabel key={entry.id} thought={entry} open={open} onOpen={setOpen} mark={mark} className={cn("arrive", before.has(entry.id) && "animate-none!")} />;
@@ -46,7 +47,7 @@ export function Did({ entries, before, mark }: { entries: Entry[]; before: Set<s
       const Icon = did[what];
       const content = <>
         <span className="swap *:size-3.5"><LoaderIcon data-off={!now || undefined} className="animate-spin text-assistant" /><Icon data-off={now || undefined} /></span>
-        <span className="truncate">{text}</span>
+        <span title={text} className="line-clamp-2 wrap-anywhere">{text}</span>
       </>;
       const still = before.has(id) && "animate-none!";
       const quiet = "bg-muted/50 text-muted-foreground inset-ring inset-ring-border";
@@ -76,7 +77,10 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
     case "away": return <Marker variant="separator" className="text-foreground">
       <MarkerContent className="flex items-center gap-2 font-medium"><span className="size-2 rounded-full bg-signal" />While you were away</MarkerContent>
     </Marker>;
-    case "you": return <Message align="end"><MessageContent><Bubble align="end" variant="muted"><BubbleContent className="rounded-2xl rounded-br-md px-3.5 text-base whitespace-pre-wrap md:text-[15px]">{entry.text}</BubbleContent></Bubble></MessageContent></Message>;
+    case "you": return <Message align="end"><MessageContent>
+      {entry.files && <SentFiles chat={chat} files={entry.files} />}
+      {entry.text && <Bubble align="end" variant="muted"><BubbleContent className="rounded-2xl rounded-br-md px-3.5 text-base whitespace-pre-wrap md:text-[15px]">{entry.text}</BubbleContent></Bubble>}
+    </MessageContent></Message>;
     case "task": return <Message><MessageContent>
       <MessageHeader className="gap-2 px-0 font-normal"><AssistantMark stone={stone} className="size-4!" />{name} asked</MessageHeader>
       <p className="rounded-xl bg-assistant-soft/60 px-3.5 py-2.5 text-[15px] whitespace-pre-wrap">{entry.text}</p>

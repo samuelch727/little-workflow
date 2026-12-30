@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { apiUrl, requestApi } from "./api.js";
+import { apiUrl, requestApi, SubjectNotFoundError } from "./api.js";
 import { CliError, safeMessage, savedApiConnection, savedOrgApiConnection } from "./auth.js";
 import { commandHint } from "./messages.js";
 
@@ -231,11 +231,18 @@ const rating = z.object({ seq: z.number(), thumbs: thumbs.nullable() });
 const thumbLine = (r: z.infer<typeof rating>) => `Reply ${r.seq}  ${r.thumbs ?? "cleared"}`;
 const sessionLine = (s: z.infer<typeof session>) => `${s.id}  ${s.mode}  ${s.status}  ${s.title}`;
 const sessions = "/v1/assistant/sessions";
-type Conversation = z.infer<typeof conversation>;
+type Conversation = z.infer<typeof conversation> & { waiting?: unknown };
 
 // The stream is a sequence of whole frames. Its seq orders frames within a step,
 // whereas a finished reply's seq identifies the message for ratings.
-async function follow(connection: Connection, initial: Conversation, json: boolean) {
+async function follow(
+  connection: Connection, initial: Conversation, json: boolean,
+  {
+    refresh = (path: string) => request(connection, conversation, "GET", path),
+    printJson = (view: Conversation) => line(JSON.stringify(view, null, 2)),
+    finish = (view: Conversation) => { if (view.session.status === "waiting") line("A response is needed in the LittleDB app."); },
+  } = {},
+) {
   const path = sessions + "/" + initial.session.id;
   if (!json) line(initial.session.id);
   let current = initial;
@@ -254,7 +261,7 @@ async function follow(connection: Connection, initial: Conversation, json: boole
     if (frame.rev >= rev) {
       rev = frame.rev;
       if (frame.status !== "running" || (frame.staleAt && Date.parse(frame.staleAt) <= Date.now())) {
-        current = await request(connection, conversation, "GET", path);
+        current = await refresh(path);
         if (current.session.status !== "running") break;
         rev = current.session.rev;
       } else if (frame.live) {
@@ -273,7 +280,7 @@ async function follow(connection: Connection, initial: Conversation, json: boole
     }
     await sleep(600);
   }
-  if (json) line(JSON.stringify(current, null, 2));
+  if (json) printJson(current);
   else {
     const answer = current.items.at(-1);
     const previous = initial.items.at(-1);
@@ -284,14 +291,68 @@ async function follow(connection: Connection, initial: Conversation, json: boole
       show(blocks.map(item => item.text).join("\n"));
     }
     if (printed) line("");
-    if (current.session.status === "waiting") line("A response is needed in the LittleDB app.");
-    else if (fresh && answer?.seq !== undefined) line(`Reply ${answer.seq}`);
+    if (current.session.status !== "waiting" && fresh && answer?.seq !== undefined) line(`Reply ${answer.seq}`);
   }
   if (current.session.status === "failed") {
     // LittleDB chooses which reasons a terminal may read, so the CLI shows them as they come.
     const reason = current.session.error?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim();
     throw new CliError(reason ? `The Ask turn failed: ${reason}` : "The Ask turn failed. Check the conversation in LittleDB.");
   }
+  if (!json) finish(current);
+}
+
+// A fix returns the whole conversation in JSON, including new fields such as waiting cards.
+// Validate the same view as Ask without stripping fields from the server's answer.
+const fixConversation = z.custom<Conversation & { session: { url?: unknown } }>(
+  value => conversation.safeParse(value).success,
+);
+
+function fixPrompt({ session, waiting }: Conversation) {
+  if (session.status !== "waiting") return "Continue here";
+  return Array.isArray(waiting) && waiting.some(card => card?.tool === "start_fix")
+    ? "Mark the replies and start the fix" : "Answer it here";
+}
+
+function fixLink(origin: string, url: unknown) {
+  const target = typeof url === "string" && URL.canParse(url) ? new URL(url) : undefined;
+  if (!target || target.origin !== origin || target.username || target.password ||
+      target.href !== url || !target.href.startsWith(origin + "/")) {
+    throw new CliError("Could not verify the fix link against your signed-in LittleDB origin.");
+  }
+  return target.href;
+}
+
+export async function askForFix(
+  text: string, agent: string, project: string | undefined, noWait: boolean, json: boolean,
+  writeJson: (value: unknown) => void,
+) {
+  const connection = await savedApiConnection(project);
+  const subject = `harness:${agent}`;
+  try {
+    await request(connection, z.object({ fixes: z.array(z.unknown()) }), "GET", "/v1/fixes" + query({ subject }));
+  } catch (error) {
+    if (error instanceof SubjectNotFoundError) throw new CliError(`No agent "${agent}" in this project.`);
+    throw error;
+  }
+  const message = { text, context: { page: "subject", subject, says: "This agent does something wrong." } };
+  const initial = await request(connection, fixConversation, "POST", sessions, { message });
+  let link = fixLink(connection.url, initial.session.url);
+  // The generic message scrubber can interpret an @ in a validated path as user info.
+  const next = (prompt: string) => { process.stdout.write(`${prompt}: ${link}\n`); };
+  if (noWait) {
+    if (json) return writeJson(initial);
+    line(sessionLine(initial.session));
+    return next(initial.session.status === "waiting" ? fixPrompt(initial) : "LittleDB is reading the chats. Go on here");
+  }
+  await follow(connection, initial, json, {
+    refresh: async path => {
+      const view = await request(connection, fixConversation, "GET", path);
+      link = fixLink(connection.url, view.session.url);
+      return view;
+    },
+    printJson: writeJson,
+    finish: view => next(fixPrompt(view)),
+  });
 }
 
 async function ask({ args, json, flags, requireArgs, invalid }: Args) {

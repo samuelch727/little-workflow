@@ -5,6 +5,41 @@ description: Add evals and datasets from files, review proposals, choose the liv
 
 Use these commands to check a change, decide on it, and put it live. Sign in first with [`littledb login`](/docs/littledb/cli#sign-in).
 
+## Ask for a fix
+
+Describe what the agent gets wrong and what you expect. Use the agent's slug.
+
+```bash
+npx @little-stack/littledb@alpha fix "Support promises refunds on final sale items. It should explain our policy." --agent support --project shop
+```
+
+This sends your words to Ask with your saved terminal sign-in. It selects the
+project from `--project`, `LITTLEDB_PROJECT`, or your saved project, in that order.
+The CLI checks that the agent exists before starting a chat. It follows the
+reply and prints a link. Use `--no-wait` to get the link while LittleDB reads
+the chats. If Ask has a question, open the link to answer it. When Ask shows a
+fix card, mark the replies and choose **Start the fix** in the browser.
+
+Use the issue number or ID to follow the fix.
+
+```bash
+npx @little-stack/littledb@alpha fix status 42 --project shop
+npx @little-stack/littledb@alpha fix list --agent support --project shop
+npx @little-stack/littledb@alpha fix check 42 --project shop
+npx @little-stack/littledb@alpha fix review 42 --project shop
+```
+
+`status` shows the steps, any proposed change and what happens next. Approval
+stays in the browser. `list` shows the latest 20 fixes. Omit `--agent` for the
+whole project. If an eval check stopped or you edited the eval, `check` tries
+it again on the same marks. If a review broke off, was stopped or found nothing,
+`review` starts the review again. The issue, rule and eval stay the same.
+
+These four commands also work with `LITTLEDB_URL` and a project key in
+`LITTLEDB_API_KEY`. Leave out `--project` because the key selects its project.
+Use `read` for status and list, and `write` for check and review. All five
+commands accept `--json` for the full response.
+
 ## Checks from files
 
 Keep checks next to their agent or workflow. The CLI reads `evals/<slug>.json` as

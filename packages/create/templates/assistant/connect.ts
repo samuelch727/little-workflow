@@ -2,8 +2,6 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
-import { createInterface } from "node:readline/promises";
-import { Writable } from "node:stream";
 import { littleAgent } from "@little-stack/littledb/agents/client";
 import { signUserToken } from "@little-stack/littledb/agents/server";
 import { company } from "./lib/brand.ts";
@@ -60,41 +58,30 @@ async function step<T>(name: string, work: () => Promise<T>) {
   }
 }
 
-async function ask(question: string, hidden = false) {
-  let quiet = false;
-  const output = new Writable({ write(chunk, _encoding, next) { if (!quiet) process.stdout.write(chunk); next(); } });
-  const lines = createInterface({ input: process.stdin, output, terminal: true });
-  try {
-    const answer = lines.question(question);
-    quiet = hidden;
-    return (await answer).trim();
-  } finally {
-    lines.close();
-    if (hidden) console.log("");
-  }
-}
-
 /** The project is called like this folder, so two copies of the app don't share one. */
 const project = process.env.LITTLEDB_PROJECT ?? (basename(process.cwd()).toLowerCase().replace(/[^a-z\d]+/gu, "-").replace(/^-+|-+$/gu, "") || "team-assistant");
 const here = ["--project", project];
+const name = `${company} assistant`;
+const own = `http://127.0.0.1:${port}`;
 
+/**
+ * One approval in the browser signs this terminal in, makes the project, and gives this app its key. The Memory page and
+ * the thumbs need that key, and it opens everyone's notes, so a person has to allow it. LittleDB then shows a guide.
+ */
 async function signIn() {
-  const who = await littledb(["whoami"]).catch(() => "");
-  if (!who) {
-    console.log("Sign in to LittleDB. An owner or admin of the organization approves it in the browser.\nNo LittleDB account? Press Ctrl+C and run npm run dev, which needs none.");
-    await show(["login"]);
-  }
-  const [address = "", place = ""] = (who || await littledb(["whoami"])).split("\n");
-  return { address: new URL(address).origin, organization: place.split(" / ")[0], already: Boolean(who) };
+  const signedIn = () => littledb(["whoami"]).then(text => text.split("\n")[1]);
+  // Without a person at this terminal, for example in a script, an earlier sign-in is enough.
+  const already = setting("LITTLEDB_API_KEY") || !process.stdin.isTTY ? await signedIn().catch(() => undefined) : undefined;
+  if (already) return already;
+  console.log("Sign in to LittleDB. An owner or admin of the organization approves it in the browser.\nNo LittleDB account? Press Ctrl+C and run npm run dev, which needs none.");
+  const guide = ["--guide", "pebble", "--name", name, "--app", own, "--save-to", settingsFile, ...here];
+  await show(["login", ...setting("LITTLEDB_API_KEY") ? here : guide]);
+  return signedIn();
 }
 
-async function ownProject({ organization, already }: Awaited<ReturnType<typeof signIn>>) {
+async function ownProject() {
   const { projects } = JSON.parse(await littledb(["projects", "list", "--json"])) as { projects: { slug: string }[] };
-  if (projects.some(({ slug }) => slug === project)) return;
-  if (already && process.stdin.isTTY) {
-    await ask(`This terminal is signed in to ${organization}. Press Enter to make the project ${project} there. For another\norganization, press Ctrl+C, run npx littledb login, and start again. `);
-  }
-  await step(`Make the project ${project}`, () => littledb(["projects", "create", `${company} assistant`, "--slug", project]));
+  if (!projects.some(({ slug }) => slug === project)) await step(`Make the project ${project}`, () => littledb(["projects", "create", name, "--slug", project]));
 }
 
 /** Deploys the assistant as it is in this folder. LittleDB connects only to the MCP servers it sees now, so it has to know the app's address. */
@@ -182,33 +169,24 @@ function setting(name: string) {
 
 export const connected = () => Boolean(setting("NEXT_PUBLIC_AGENT_URL"));
 
-/** The Memory page and the thumbs need a key that only a person can make, because it opens everyone's notes. */
-async function key(address: string) {
-  if (setting("LITTLEDB_API_KEY") || !process.stdin.isTTY) return;
-  console.log(`
-One more thing, for the Memory page and the thumbs under an answer. Open ${address}, choose the project
-${project}, then Settings, API keys. Make a key with Memory and Feedback ticked and paste it here.
-It stays hidden, and only this app's server uses it. Press Enter to do it later with npm run connect.`);
-  const pasted = await ask("Key: ", true);
-  if (pasted) save({ LITTLEDB_URL: address, LITTLEDB_API_KEY: pasted });
-}
+/** LittleDB tests a fix on questions with known answers. A person confirms the answers there first. */
+const checks = () => step("Bring 35 questions with known answers", () => littledb(["checks", "apply", "agents/assistant", "--no-approval", ...here]))
+  .catch((error: Error) => console.log(`  Without them LittleDB can't test a fix. Run npm run connect to try again. ${error.message}`));
 
 export async function connect() {
-  const account = await signIn();
-  console.log(`LittleDB: ${account.organization} / ${project}`);
-  await ownProject(account);
+  console.log(`LittleDB: ${await signIn()} / ${project}`);
+  await ownProject();
   await deployed();
   await memory();
   await step("Let this app talk to it", async () => {
     const { allowedOrigins } = JSON.parse(await littledb(["settings", "show", agent, ...here])) as { allowedOrigins: string[] };
-    const own = `http://127.0.0.1:${port}`;
     if (!allowedOrigins.includes(own)) await littledb(["origins", agent, [...allowedOrigins, own].join(","), ...here]);
     save({
       NEXT_PUBLIC_AGENT_URL: await littledb(["url", agent, ...here]),
       LITTLEDB_USER_SECRET: await littledb(["user-secret", agent, ...here]),
     });
   });
-  await key(account.address);
+  await checks();
 }
 
 async function deploy() {

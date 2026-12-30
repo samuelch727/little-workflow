@@ -8,6 +8,7 @@ description: Show a chart, a table or something to try in the chat, and keep it 
 - Read the data with `useQuery`, from the sources `orders`, `stock`, `people` and `calendar`. Never copy what a tool told you into the interface. Read this way, the numbers are right each time somebody opens it, for the person who looks.
 - The sample data stops on the day in `today`. If you don't know that day yet, call stock_levels first. Write dates from it into the queries, and never use the clock.
 - Count the way the sales-numbers skill says. Compute every figure from the answer of the source, in a script.
+- The person watches it grow while you write, and a script shows nothing. So write several short scripts, each right above the part that needs it. The first has only the state and the queries, so that the control is there after a few lines. Never compute everything in one script at the top.
 - Give show_ui a short `title`, such as "Weekly sales". The app shows it, so the interface has no heading of its own, and no line that says what the person just asked.
 - While a source loads, show one `Skeleton` as high as what comes. When it fails, say so in one line.
 
@@ -26,23 +27,6 @@ This one shows bikes sold by week:
 <script>
 const [unit, setUnit] = useState("Bikes")
 const { data, error } = useQuery("orders", { kind: "sale", from: "2026-11-02" })
-const orders = data?.orders ?? []
-const amount = (order) => unit === "Bikes" ? order.quantity : order.totalEur
-const sum = (list) => list.reduce((total, order) => total + amount(order), 0)
-const words = (number) => (unit === "Euros" ? "€" : "") + Math.round(number).toLocaleString("en-GB")
-const monday = (date) => {
-  const day = new Date(date)
-  day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7)
-  return day.toISOString().slice(0, 10)
-}
-const models = [...new Set(orders.map((order) => order.model))].sort()
-const weeks = [...new Set(orders.map((order) => monday(order.date)))].sort().map((start) => {
-  const those = orders.filter((order) => monday(order.date) === start)
-  const week = { week: new Date(start).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }), total: sum(those) }
-  for (const model of models) week[model] = sum(those.filter((order) => order.model === model))
-  return week
-})
-const change = weeks.length > 1 ? weeks.at(-1).total - weeks.at(-2).total : 0
 </script>
 
 <ToggleGroup options={["Bikes", "Euros"]} value={unit} onChange={setUnit} />
@@ -50,10 +34,33 @@ const change = weeks.length > 1 ? weeks.at(-1).total - weeks.at(-2).total : 0
 {error && "The sales could not be loaded."}
 {!data && !error && <Skeleton height={360} />}
 
+<script>
+const orders = data?.orders ?? []
+const sum = (list) => list.reduce((total, order) => total + (unit === "Bikes" ? order.quantity : order.totalEur), 0)
+const words = (number) => (unit === "Euros" ? "€" : "") + Math.round(number).toLocaleString("en-GB")
+const monday = (date) => {
+  const day = new Date(date)
+  day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7)
+  return day.toISOString().slice(0, 10)
+}
+const starts = [...new Set(orders.map((order) => monday(order.date)))].sort()
+const inWeek = (start) => orders.filter((order) => monday(order.date) === start)
+const change = sum(inWeek(starts.at(-1))) - sum(inWeek(starts.at(-2)))
+</script>
+
 {data && <Grid columns={2}>
-  <Stat label="This week" value={words(weeks.at(-1).total)} change={(change < 0 ? "−" : "+") + words(Math.abs(change)) + " on last week"} trend={change < 0 ? "down" : "up"} tone={change < 0 ? "danger" : "success"} />
+  <Stat label="This week" value={words(sum(inWeek(starts.at(-1))))} change={(change < 0 ? "−" : "+") + words(Math.abs(change)) + " on last week"} trend={change < 0 ? "down" : "up"} tone={change < 0 ? "danger" : "success"} />
   <Stat label="Since 2 November" value={words(sum(orders))} />
 </Grid>}
+
+<script>
+const models = [...new Set(orders.map((order) => order.model))].sort()
+const weeks = starts.map((start) => {
+  const week = { week: new Date(start).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }) }
+  for (const model of models) week[model] = sum(inWeek(start).filter((order) => order.model === model))
+  return week
+})
+</script>
 
 {data && <BarChart label="Sales by week" data={weeks} category="week" series={models} stacked prefix={unit === "Euros" ? "€" : ""} />}
 ```

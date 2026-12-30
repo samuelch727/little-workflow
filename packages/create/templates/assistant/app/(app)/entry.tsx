@@ -20,6 +20,7 @@ import { timeWords, whenWords } from "@/lib/dates";
 import type { Entry } from "@/lib/entries";
 import type { Note } from "@/lib/notes";
 import { logAction, send, useWork } from "@/lib/send";
+import { traceOf } from "@/lib/trace";
 import { cn } from "@/lib/utils";
 import { workflowPage } from "@/lib/workflows";
 import { Interface, PageCard } from "./interface";
@@ -90,7 +91,7 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
           {from.at && <time dateTime={from.at} className="shrink-0">{timeWords(from.at)}</time>}
         </MessageHeader>}
         <Markdown writing={writing}>{text}</Markdown>
-        {place.feedback && message.parts.findLast(part => part.type === "text")?.text === text && <Rate message={message.id} chat={chat} newest={newest} />}
+        {place.feedback && message.parts.findLast(part => part.type === "text")?.text === text && <Rate message={message.id} trace={traceOf(message)} chat={chat} newest={newest} />}
       </MessageContent></Message>;
     }
     case "news": return <News notes={entry.notes} />;

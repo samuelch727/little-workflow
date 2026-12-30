@@ -13,6 +13,7 @@ import { applyChecks, checkDataUsage, checksProjectKey, checksUsage, runChecks }
 import { hasCheckFiles, readCheckFiles } from "./checks-files.js";
 import { agentSettingsUsage, runAgentSettings } from "./agent-settings.js";
 import { budgetsUsage, runBudgets } from "./budgets.js";
+import { runSpend, spendUsage } from "./spend.js";
 import { codeEditingUsage, runCodeEditing } from "./code-editing.js";
 import { memoryUsage, runMemory } from "./memory.js";
 import { confirmMemoryRoles, connectionMemoryRoles, readRoleList } from "./memory-access.js";
@@ -76,6 +77,7 @@ import { littleAgent, LittleAgentError, type AgentUploadFile } from "../agents/c
 import { chatCredential } from "./chat-credential.js";
 import { readChatFile } from "./chat-files.js";
 import { projectFileUsage, runProjectFiles } from "./project-files.js";
+import { openEnvFile } from "./project-keys.js";
 import { datasetFilesUsage, runAttachmentFiles, traceFilesUsage } from "./attachment-files.js";
 import { MAX_SOURCE_FILE_BYTES, readSourceFiles } from "../agents/source.js";
 import { captureAgentSource, fileHash, writeAgentFolder } from "./agent-folder.js";
@@ -126,7 +128,7 @@ const connectionRolesUsage = "settings set <agent> --memory-roles <a,b> [--branc
 const paramsRefreshUrlUsage = "settings set <agent> --params-refresh-url <url> [--branch <b>]\n  settings set <agent> --clear-params-refresh-url [--branch <b>]";
 const turnCallbackUrlUsage = "settings set <agent> --turn-callback-url <url> [--branch <b>]\n  settings set <agent> --clear-turn-callback-url [--branch <b>]";
 const testParamsUsage = "settings set <agent> --test-params <json>\n  settings set <agent> --clear-test-params";
-const testUserUsage = `test-user <agent> [--branch <b>] [--keys <json>] [--roles <a,b>] [--name <name>] [--params <json>]`;
+const testUserUsage = `test-user <agent> [--branch <b>] [--groups <json>] [--roles <a,b>] [--name <name>] [--params <json>]`;
 const chatUsage = "chat <agent|url> [--branch <b>] [--file <path> ...] [--params <json> (named agent only)]";
 
 const help = () => `littledb: the command line for LittleDB
@@ -143,6 +145,7 @@ Start here
 Sign-in, organization and projects
   --version
   login [--url <LittleDB>] [--project <slug>] [--key <management-key>]
+  login --guide pebble --project <slug> --name <project name> --app <address> --save-to <path>
   logout | whoami
   ${administrationUsage.join("\n  ")}
 
@@ -211,6 +214,7 @@ Models and spending
   ${modelLimitsUsage}
   ${modelLimitUsage}
   ${modelUpkeepUsage.join("\n  ")}
+  ${spendUsage.join("\n  ")}
   ${budgetsUsage.join("\n  ")}
 
 Memory and skills
@@ -641,7 +645,7 @@ function branchName(raw: string): string {
 
 const compatible = (line: string) =>
   line.replace(
-    /\blittledb(?= (?:deploy|pull|workflows|shapes|build|agents|budgets|traces|datasets|status|versions|history|promote|rollback|production|branch|url|secrets|settings|users|test-user|origins|models|context|outcomes|chat|schedules|triggers|credits|webhooks|email|retention|limits|user-secret|help|login))/g,
+    /\blittledb(?= (?:deploy|pull|workflows|shapes|build|agents|spend|budgets|traces|datasets|status|versions|history|promote|rollback|production|branch|url|secrets|settings|users|test-user|origins|models|context|outcomes|chat|schedules|triggers|credits|webhooks|email|retention|limits|user-secret|help|login))/g,
     () => commandHint("").trimEnd(),
   );
 const out = (line = ""): void => {
@@ -977,6 +981,10 @@ async function runMain(
     // The signing secret of a new webhook is shown once, so nothing here is masked.
     return runAlerts(argv.slice(1), request, line => { process.stdout.write(`${line}\n`); });
   }
+  if (argv[0] === "spend") {
+    // A bill needs its names and numbers as they are.
+    return runSpend(argv, scopedLittleDbApi(), line => { process.stdout.write(`${line}\n`); });
+  }
   if (argv[0] === "budgets") {
     return runBudgets(argv, scopedLittleDbApi(), out);
   }
@@ -1142,7 +1150,7 @@ async function runMain(
       return out(help());
 
     case "login":
-      return login(flags, out);
+      return login(flags, out, { openEnvFile });
     case "logout":
       return logout(out);
     case "whoami":
@@ -2031,11 +2039,11 @@ async function runMain(
       const usage = testUserUsage;
       const agent = need(args[0], usage);
       if (args.length !== 1) throw new CliError(`Usage: littledb ${usage}`);
-      const branch = connectionBranch(flags, "test-user", ["keys", "name", "roles", "params"]);
+      const branch = connectionBranch(flags, "test-user", ["groups", "name", "roles", "params"]);
       const params = readTestParams(flags.params);
       if ((flags.roles !== undefined || params !== undefined) && !NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
       const roles = flags.roles === undefined ? undefined : readRoleList(flags.roles);
-      const keys = flags.keys === undefined ? undefined : readMemoryKeyFlag(flags.keys, "keys");
+      const keys = flags.groups === undefined ? undefined : readMemoryKeyFlag(flags.groups, "groups");
       if (argv.some((arg, index) => arg === "--name" && (argv[index + 1] ?? "--").startsWith("--")))
         throw new CliError("--name needs a display name.");
       const path = `/agents/${encodeURIComponent(agent)}`;

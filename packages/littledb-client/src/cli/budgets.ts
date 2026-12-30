@@ -1,9 +1,11 @@
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { CliError, type Flags } from "./auth.js";
+import { dollars as price } from "./format.js";
 
 export const budgetsUsage = [
   "budgets [--project <slug>] [--json]",
+  "budgets --by-day [--from <day>] [--to <day>] [--project <slug>] [--json]",
   "budgets [--tests <usd|none>] [--reviews <usd|none>] [--automatic on|paused] [--project <slug>]",
 ];
 
@@ -23,6 +25,12 @@ const limits = z.looseObject({ ownSpendPerActiveUser: amount.optional(), ownSpen
 const saved = z.looseObject({
   settings: z.looseObject({ limits: limits.nullish() }), defaults: z.looseObject({ limits: limits.nullish() }).optional(),
 });
+
+const days = z.object({ days: z.array(z.object({
+  date: z.iso.date(), totalUsd: z.number(), calls: z.number(), inputTokens: z.number(), outputTokens: z.number(),
+  reviews: z.number(), reviewGate: z.number(), judges: z.number(), themes: z.number(), guardrails: z.number(), assistant: z.number(),
+})) });
+const date = z.iso.date().refine(value => value < "9999-12-31").optional();
 
 const usage = `Usage: littledb ${budgetsUsage.join("\n   or: littledb ")}`;
 const money = (usd: number) => `$${usd > 0 && usd < 0.01 ? Number(usd.toPrecision(2)) : usd.toFixed(2)}`;
@@ -53,19 +61,29 @@ export async function runBudgets(argv: string[], request: Request, out: Write): 
     parsed = parseArgs({ args: argv, allowPositionals: true, tokens: true, options: {
       url: { type: "string" }, "littledb-url": { type: "string" }, key: { type: "string" }, project: { type: "string" }, verbose: { type: "boolean" },
       help: { type: "boolean" }, json: { type: "boolean" }, tests: { type: "string" }, reviews: { type: "string" }, automatic: { type: "string" },
+      "by-day": { type: "boolean" }, from: { type: "string" }, to: { type: "string" },
     } });
   } catch { throw new CliError(usage); }
   const { positionals, tokens, values } = parsed;
   if (values.help) return out(usage);
   const options = tokens.flatMap(token => token.kind === "option" ? [token] : []);
   if (positionals.length !== 1 || new Set(options.map(option => option.name)).size !== options.length || options.some(option => option.value?.trim() === "")) throw new CliError(usage);
-  const { tests, reviews, automatic, json, verbose: _verbose, help: _help, ...flags } = values;
+  const { tests, reviews, automatic, "by-day": byDay, from, to, json, verbose: _verbose, help: _help, ...flags } = values;
   if (automatic !== undefined && automatic !== "on" && automatic !== "paused") throw new CliError("Use --automatic on or --automatic paused.");
   const patch = {
     ...(tests === undefined ? {} : { testsMonthUsd: dollars("tests", tests) }),
     ...(reviews === undefined ? {} : { ownSpendMonthUsd: dollars("reviews", reviews) }),
     ...(automatic === undefined ? {} : { automatic }),
   };
+  if (byDay || from !== undefined || to !== undefined) {
+    if (!byDay || Object.keys(patch).length || !date.safeParse(from).success || !date.safeParse(to).success || (from && to && from > to)) throw new CliError(usage);
+    const params = new URLSearchParams({ byDay: "true", ...(from && { from }), ...(to && { to }) });
+    const reply = days.safeParse(await request(flags, "GET", `/usage/spend?${params}`));
+    if (!reply.success) throw new CliError("LittleDB returned spend that this version of the CLI can't read.");
+    if (json) return out(JSON.stringify(reply.data, null, 2));
+    for (const day of reply.data.days) out(`${day.date}\t${price(day.totalUsd)}\t${day.calls} calls`);
+    return;
+  }
   const read = async () => {
     const reply = budgets.safeParse(await request(flags, "GET", "/usage/budget"));
     if (!reply.success) throw new CliError("LittleDB returned budgets that this version of the CLI can't read.");

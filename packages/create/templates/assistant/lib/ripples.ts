@@ -10,6 +10,18 @@ export const outline = (angle: number) => 1 + 0.054 * Math.cos(angle * 2 + 0.6) 
 /** How far every ring moves out in one breath. */
 const travel = 12;
 
+/** One breath in milliseconds, in for 3 s and out for 4 s. The stone leads, and each ring follows a moment later. */
+const pace = { whole: 7000, in: 3080, later: 130 };
+
+/** How far the breath is in at a time, from 0 to 1. The stone is ring -1. */
+function breathAt(ring: number, time: number) {
+  const now = (time - ring * pace.later + pace.whole) % pace.whole;
+  return (1 - Math.cos(Math.PI * (now < pace.in ? now / pace.in : (pace.whole - now) / (pace.whole - pace.in)))) / 2;
+}
+
+/** How large the stone is when the breath is in. */
+const stoneOpen = 1.14;
+
 export const rings = Array.from({ length: 17 }, (_, ring) => {
   const radius = 74 + ring * 25;
   const count = Math.round((2 * Math.PI * radius) / 25);
@@ -28,3 +40,11 @@ export const rings = Array.from({ length: 17 }, (_, ring) => {
     }),
   };
 });
+
+/** How large and how bright a ring is at a time. */
+export function ringAt(ring: number, time: number) {
+  const { open, dim, lit } = rings[ring]!;
+  const breath = breathAt(ring, time);
+  return { scale: 1 + (open - 1) * breath, light: dim + (lit - dim) * breath };
+}
+export const stoneAt = (time: number) => 1 + (stoneOpen - 1) * breathAt(-1, time);

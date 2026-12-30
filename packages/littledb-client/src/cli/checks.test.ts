@@ -402,15 +402,16 @@ test("an empty dry run exits cleanly without login, key or requests", async () =
   expect(packets).toEqual([]);
 });
 
-test("allows a saved terminal dry run and refuses apply without a project key before requests", async () => {
+test("a saved terminal sign-in applies checks and can leave the answers for a person", async () => {
   vi.stubEnv("LITTLEDB_API_KEY", undefined);
   await login();
   await fixture("cases/samples.jsonl", rows(1));
-  await expect(apply()).rejects.toThrow(/LITTLEDB_API_KEY.*read and write/);
-  expect(packets).toEqual([]);
   await apply(["--dry-run"]);
   expect(results()[0]).toMatchObject({ status: "skipped", reason: "dry run: would create" });
   expect(writes()).toEqual([]);
+  await apply(["--no-approval"]);
+  expect(writes().length).toBeGreaterThan(0);
+  expect(packets.some(p => p.url.pathname.includes("approvals"))).toBe(false);
   expect(packets.every(p => p.headers.get("authorization") === `Bearer ${terminalKey}`)).toBe(true);
 });
 

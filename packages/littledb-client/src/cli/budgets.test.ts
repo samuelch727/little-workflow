@@ -63,7 +63,19 @@ test("reads a server without a budget for tests, and doesn't try to set one ther
   expect(written()).toEqual([]);
 });
 
-test.each([["extra"], ["--tests"], ["--tests", "-1"], ["--reviews", "x"], ["--automatic", "off"], ["--tests", "1", "--json"], ["--tests", "1", "--tests", "2"], ["--other"]])(
+test("shows LittleDB's own spend by day", async () => {
+  const days = [{ date: "2025-01-01", totalUsd: 0.31, calls: 4, inputTokens: 900, outputTokens: 80, reviews: 0.3, reviewGate: 0, judges: 0.01, themes: 0, guardrails: 0, assistant: 0 }];
+  fetch.mockImplementation(async () => Response.json({ days }));
+  await run("--by-day", "--from", "2025-01-01", "--to", "2026-02-06");
+  expect(output()).toBe("2025-01-01\t$0.31\t4 calls\n");
+  vi.mocked(process.stdout.write).mockClear();
+  await run("--by-day", "--json");
+  expect(JSON.parse(output())).toEqual({ days });
+  expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+    "https://littledb.test/v1/usage/spend?byDay=true&from=2025-01-01&to=2026-02-06", "https://littledb.test/v1/usage/spend?byDay=true"]);
+});
+
+test.each([["--from", "2026-01-01"], ["--by-day", "--to", "2026-02-30"], ["--by-day", "--from", "2026-02-10", "--to", "2026-02-01"], ["--by-day", "--tests", "1"], ["extra"], ["--tests"], ["--tests", "-1"], ["--reviews", "x"], ["--automatic", "off"], ["--tests", "1", "--json"], ["--tests", "1", "--tests", "2"], ["--other"]])(
   "refuses %j before a request", async (...args) => {
     await expect(run(...args)).rejects.toThrow();
     expect(fetch).not.toHaveBeenCalled();

@@ -31,6 +31,8 @@ export type PracticeOptions = {
   concurrency?: number;
   /** Keep the default directory git-ignored in the template. */
   stateDir?: string;
+  /** Hears after each session how many are finished, with those of an earlier try. */
+  onProgress?: (finished: number, sessions: number) => void;
 };
 
 export type PracticeReport = {
@@ -121,7 +123,7 @@ async function sendReports(
 }
 
 /** Play scripted sessions. Failed checks are reported as results. Execution and reporting errors throw. */
-export async function runPractice({ db, scenarios, send, runId, concurrency = 1, stateDir = ".littledb-practice" }: PracticeOptions): Promise<PracticeReport> {
+export async function runPractice({ db, scenarios, send, runId, concurrency = 1, stateDir = ".littledb-practice", onProgress }: PracticeOptions): Promise<PracticeReport> {
   const start = Date.now();
   const id = runId ?? new Date(start).toISOString();
   if (typeof id !== "string" || id.trim() === "" || id.length > 200) throw new Error("Invalid practice run id.");
@@ -133,6 +135,7 @@ export async function runPractice({ db, scenarios, send, runId, concurrency = 1,
   const entries: ({ result: Completion; skipped: boolean } | undefined)[] = [];
   let cursor = 0;
   let failure: Error | undefined;
+  let finished = 0;
   async function worker(): Promise<void> {
     while (failure === undefined) {
       const index = cursor++;
@@ -144,6 +147,7 @@ export async function runPractice({ db, scenarios, send, runId, concurrency = 1,
         const previous = await readCompletion(file);
         if (previous !== undefined) {
           entries[index] = { result: previous, skipped: true };
+          onProgress?.(++finished, script.length);
           continue;
         }
         stage = "play the scenario";
@@ -156,6 +160,7 @@ export async function runPractice({ db, scenarios, send, runId, concurrency = 1,
         stage = "save the completion record";
         await recordCompletion(directory, file, done);
         entries[index] = { result: done, skipped: false };
+        onProgress?.(++finished, script.length);
       } catch (error) {
         const detail = error instanceof Error && "status" in error && error.status === 429
           ? " The service returned HTTP 429 without a usable retry time." : "";

@@ -117,6 +117,39 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.41] - 2026-12-30
+
+### LittleDB client
+
+- **Added:** `db.spend()` and `littledb spend` add up what your hosted agents cost, by any
+  combination of the groups that you sign, and by user, agent, model and purpose. Each
+  combination has a fixed `key`, such as `org=acme&user=ada`. The command prints a
+  table, CSV or JSON.
+- **Breaking:** `signUserToken`, `shareWorkflow` and Python's `sign_user_token` take `groups`
+  instead of `keys`, and refuse `keys`. The names `user`, `model` and `purpose` are taken now, as `person`, `agent` and
+  `scope` already were. `littledb test-user` takes `--groups` instead of `--keys`.
+- **Breaking:** `littledb budgets --by-day` shows LittleDB's own cost for each day. It was
+  `littledb spend --by-day`.
+- **Added:** `littledb login --guide pebble --project <slug> --name <project name> --app <local address> --save-to <file>`
+  signs in for a template: one approval makes the project, begins the template's guide and saves the app's key. It needs
+  a LittleDB that knows guides.
+- **Added:** `littledb checks apply --no-approval` leaves the expected answers for a person to confirm in LittleDB.
+- **Changed:** `littledb checks apply` works with the terminal's own sign-in, without `LITTLEDB_API_KEY`.
+- **Added:** `runPractice({ onProgress })` hears after each session how many are finished.
+
+### Little Stack Create
+
+- **Added:** the first `npm start` of the Team assistant (`--template assistant`) begins a guide of 12 steps. It takes
+  you through LittleDB and the app in turns, from the first question to the first fix that you decide about. It needs
+  one approval in the browser, which also makes the project and the app's key. `npm start` brings the 35 questions with
+  known answers too. Skip the guide at any time, and go on from the menu under your name.
+- **Added:** `agents/assistant/policy.md` in the Team assistant holds the company's own rules, such as what counts as a
+  sale. LittleDB's reviewer goes by them when it writes a fix. The assistant doesn't get the file.
+- **Fixed:** the sign-in page of the Team assistant (`--template assistant`) was slow on a computer without a strong
+  graphics card. Its moving picture used a whole processor core. It looks the same and now takes about a sixth of that,
+  typing no longer waits for it, and the page is a tenth of its size. The sequence after the sign-in is smooth too.
+- **Changed:** the Team assistant writes a view in short parts, so people see its first part while it writes the rest.
+
 ## [0.2.0-alpha.40] - 2026-12-30
 
 ### Little Stack Create

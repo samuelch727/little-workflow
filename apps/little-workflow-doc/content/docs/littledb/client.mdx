@@ -99,6 +99,12 @@ neither throws. `db.stats()` counts what was sent, dropped or still waits.
 | `db.memory.attached()` | Loads the memory layers of one turn | [Managed memory](/docs/littledb/memory#define-layers-in-littledb) |
 | `db.memory.handler()`, `db.memory.forgetUser()` | Lets a person see and delete their memory, and forgets a deleted account | [Managed memory](/docs/littledb/memory#a-persons-memory-stays-private) |
 
+### Bill your customers
+
+| Method | What it does | Guide |
+| --- | --- | --- |
+| `db.spend({ by })` | Adds up what your agents cost, by customer, team, person or any combination | [Spend by group](/docs/littledb/managed-agents/spend) |
+
 `db.request()` calls any other endpoint of the [HTTP API](/docs/littledb/api).
 
 ## Resolve: which version to run

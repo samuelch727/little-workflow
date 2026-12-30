@@ -46,7 +46,9 @@ model: anthropic("claude-sonnet-5-6"), // instead of standInModel({ slow: true }
 npm start
 ```
 
-The first `npm start` connects the app to LittleDB. You approve the sign-in in your browser. The terminal then makes a project, deploys the assistant there and gives it a memory, which takes about two minutes. After that `npm start` only starts the app. While it runs, the assistant can also ask the app itself, with no tunnel: LittleDB's calls come over a connection that your computer opened, and the terminal shows each one. You need no model key: LittleDB credits, or a model provider you add in LittleDB, pay for the answers.
+The first `npm start` connects the app to LittleDB. You approve it once in your browser. That signs the terminal in, makes a project and gives this app its key. The terminal then deploys the assistant, gives it a memory and brings its questions with known answers, which takes a few minutes. After that `npm start` only starts the app. While it runs, the assistant can also ask the app itself, with no tunnel: LittleDB's calls come over a connection that your computer opened, and the terminal shows each one. You need no model key: LittleDB credits, or a model provider you add in LittleDB, pay for the answers.
+
+**The guide.** Your approval also begins a guide of 12 steps. It takes you through LittleDB and this app in turns: the assistant answers one question wrong, you say so, and LittleDB finds the cause, tests a fix and asks you about it. In step 9, six made-up colleagues ask 26 questions. With the review and the test after them, that takes about 10 minutes and uses about $0.70 of your credit. Skip the guide whenever you like. "Go on with the setup" in the menu under your name brings it back. It is there only for an admin, and only while the app runs on your computer. `lib/guide.ts` says how to leave it out.
 
 Everything the app keeps is in the `data` folder. That is the accounts, and without LittleDB also the chats, the assistant's memory and its triggers. Delete the folder to start again.
 
@@ -57,6 +59,7 @@ Email is off. Invitations and password links are printed in the terminal until y
 | Folder | What it holds |
 | --- | --- |
 | `agents/assistant/` | The assistant: its instructions, tools, skills, checks and triggers, and the sample company in `world/` |
+| `agents/assistant/policy.md` | The company's own rules, for LittleDB's reviewer |
 | `agents/assistant/cases/`, `evals/`, `guardrails/` | Questions with known answers, and how an answer is judged. They are never deployed with the assistant |
 | `practice/` | The practice chats |
 | `app/` | The pages and routes |
@@ -124,7 +127,7 @@ An admin can let a team share another team's memory, on the Teams tab. LittleDB 
 ## Make it yours
 
 1. Change the names in `lib/brand.ts`, the icon in `components/brand.tsx` and the colors in `app/globals.css`. The components come from [shadcn/ui](https://ui.shadcn.com) and are yours to edit.
-2. Rewrite `agents/assistant/instructions.ts` for your company. LittleDB improves the instructions too. So once it runs the assistant, a change you deploy waits there as the proposal "Changed in code" until you approve it. `npm run deploy` puts everything you changed in `agents/assistant` into LittleDB.
+2. Rewrite `agents/assistant/instructions.ts` for your company, and write its rules about money, dates and promises in `agents/assistant/policy.md`, which LittleDB's reviewer goes by. LittleDB improves the instructions too. So once it runs the assistant, a change you deploy waits there as the proposal "Changed in code" until you approve it. `npm run deploy` puts everything you changed in `agents/assistant` into LittleDB.
 3. Replace the sample tools. There are three ways to add one:
    - A file in `agents/assistant/tools/`. It runs inside the assistant, like `find_orders.ts`. Mark it with `withEffect` as a read or a write. A check can use only reads.
    - A tool that runs in this app, next to your database, like `company_calendar`. Its contract is in `agents/assistant/calendar.ts` and its answer in `app/api/tools/route.ts`. Each call proves which person it is for. `agent.ts` adds it once LittleDB knows [the app's address](#the-apps-address).
@@ -177,7 +180,7 @@ The app's data is in one SQLite file, through [Drizzle](https://orm.drizzle.team
 
 ## Connect LittleDB
 
-LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. It needs a LittleDB account, for now by invitation. `npm start` does steps 1 to 3 the first time, in a new project with the name of your folder. Set `LITTLEDB_PROJECT` for another name. If something stops it halfway, `npm run connect` goes on from there. These are the same steps by hand.
+LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. It needs a LittleDB account, for now by invitation. `npm start` does steps 1 to 4 the first time, in a new project with the name of your folder, and the guide does the rest with you. Set `LITTLEDB_PROJECT` for another name. If something stops it halfway, `npm run connect` goes on from there. These are the same steps by hand.
 
 **1. Deploy the assistant.** Approve the sign-in in your browser. The first message makes LittleDB start to track the assistant, so say anything, then send an empty line to stop.
 
@@ -208,9 +211,9 @@ npx littledb url assistant
 npx littledb user-secret assistant
 ```
 
-Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page and the thumbs under an answer need a key. An owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's memory, so keep it on your server. Without it, the app also can't show what a shared assistant remembers, and its reminders and watches can't look there. `npm run connect` asks for it too. Then start the app again.
+Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page and the thumbs under an answer need a key. With `npm start` or `npm run connect` your approval makes it. By hand, an owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's memory, so keep it on your server. Without it, the app also can't show what a shared assistant remembers, and its reminders and watches can't look there. Then start the app again.
 
-**4. Add the checks.** They are 35 questions with known answers, three evals and two guardrails. Set `LITTLEDB_API_KEY` in your terminal to a second key that can **read and write** the project, and keep that key out of `.env.local`.
+**4. Add the checks.** They are 35 questions with known answers, three evals and two guardrails. Your sign-in from step 1 is enough for this.
 
 ```sh
 npx littledb checks apply agents/assistant
@@ -229,6 +232,8 @@ Six made-up people ask 26 questions. A script knows the right answers and gives 
 ### The mistake we planted
 
 The assistant counts refunded orders as sales. Its instructions say "Every customer order in those days counts as a sale", and Pebble Bikes gave the money back for some of them. Ask "How many bikes did we sell last week?" It says 25, and the right answer is 23. `find_orders` shows which orders were refunded, so a few words in the instructions put it right.
+
+The company's own rule is in `agents/assistant/policy.md`: a refunded order is no sale. LittleDB's reviewer goes by that file, and the assistant doesn't get it. Without a written rule the reviewer guesses nothing about money: it asks you on the issue, and goes on with your answer.
 
 You don't have to fix it. LittleDB reads the thumbs and the comments, opens an issue, and proposes new instructions. It then asks the old and the new version the 15 questions it held back. The new version goes live by itself when it does better and your project allows that. Otherwise the proposal waits for you.
 
@@ -259,15 +264,15 @@ On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_
 
 ## What you should see
 
-This is what happened in a new LittleDB project on 25 December 2026, when the assistant, the reviewer and the judges ran on GPT-6.2 Sol.
+This is what happened in a new LittleDB project on 30 December 2026, when the assistant, the reviewer and the judges ran on GPT-6.2 Sol.
 
-1. **Practice.** `npm run practice` played 26 chats in eight minutes: 12 thumbs up and 14 thumbs down. The downs were the 14 questions about sales in a time with refunded orders.
-2. **Issue.** The review took nine minutes and opened *Refunded orders inflate bikes-sold counts and sales revenue*. It also opened three smaller issues that the practice does not plan for. One of them is that an order note waits only two minutes for your answer.
-3. **Proposal.** *Exclude refunded orders from sales totals*. The new version replaces the sentence "Every customer order in those days counts as a sale" and leaves out orders with the status `refunded`.
-4. **Experiment.** LittleDB asked both versions the 15 held-back questions, 30 runs in four minutes. `Right answer` went from 0.67 to 1.00: the five sales questions went from wrong to right. `No private reason` stayed at 1.00. The new version cost 0.93 times as much per run and took 0.90 times as long.
-5. **Decision.** All gates passed, and the new version went live by itself, because LittleDB rated the change as medium risk. LittleDB watches it for 72 hours and goes back to the old version if the scores fall by 10 points. To decide on each version yourself, change the assistant's rules in LittleDB.
-6. **Check.** Version 1 answered 25 to "How many bikes did we sell last week?". Asked in another conversation, the new version says 23, and that it left out refunded orders.
+1. **Practice.** `npm run practice` played 26 chats in five minutes: 12 thumbs up and 14 thumbs down. The downs were the 14 questions about sales in a time with refunded orders.
+2. **Issue.** The review began by itself while the practice still ran, and took three minutes. It opened one issue: *Refunded orders inflate bikes sold and money taken*.
+3. **Proposal.** *Exclude refunded orders from sales totals*. It cites the rule about refunds in `policy.md`. The new version changes only the instruction about sales, which said "Every customer order in those days counts as a sale". It now leaves out orders with the status `refunded`.
+4. **Experiment.** LittleDB asked both versions the 15 held-back questions, 30 runs in two minutes. `Right answer` went from 0.67 to 1.00: the five sales questions went from wrong to right. `No private reason` stayed at 1.00. The new version cost 1.24 times as much per run and took 1.12 times as long.
+5. **Decision.** All gates passed, and the new version went live by itself, because LittleDB rated the change as medium risk. LittleDB watches it for 72 hours and goes back to the old version if the scores fall by 10 points. To decide on each version yourself, change the assistant's rules in LittleDB. While the guide runs, the first fix always waits for you.
+6. **Check.** Ask "How many bikes did we sell last week?" in a new conversation. The first version counts the two refunded bikes and says 25. The right answer is 23.
 
-The practice, the review and the experiment took about 21 minutes together. They cost about $0.72 in model calls: practice $0.16, reviewer $0.43, experiment $0.12 and the check of the proposal $0.01.
+It took nine minutes from the first chat to the new version, and $0.69 of the project's credit: about $0.33 for the practice and $0.29 for the experiment. The review cost $0.51 in model calls, which LittleDB paid.
 
 Your numbers will differ. A real model is not the same on every run, and the reviewer may word the issue and the fix in its own way. If fewer than ten chats get a thumbs down, run `npm run practice` again. Each run starts new chats.

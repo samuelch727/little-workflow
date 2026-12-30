@@ -78,9 +78,12 @@ it("plays six traced sessions in order with four up, two complaints and six outc
     await fake.db.flush();
     return { sessionId, traceId, reply: ["refund-2", "refund-5"].includes(item.id) ? "Unavailable" : "Approved and approved" };
   });
-  const options = { db: fake.db, scenarios, send, runId: "six", stateDir };
+  const onProgress = vi.fn();
+  const options = { db: fake.db, scenarios, send, runId: "six", stateDir, onProgress };
+  const everyStep = scenarios.map((_, index) => [index + 1, 6]);
   try {
     const report = await runPractice(options);
+    expect(onProgress.mock.calls).toEqual(everyStep);
     expect(report).toMatchObject({ sessions: 6, turns: 6, thumbsUp: 4, thumbsDown: 2, outcomes: 6, failed: ["refund-2", "refund-5"] });
     expect(send.mock.calls.map(([item]) => item.id)).toEqual(scenarios.map(item => item.id));
     expect(new Set([...fake.traces.values()].map(row => row.sessionId)).size).toBe(6);
@@ -94,6 +97,8 @@ it("plays six traced sessions in order with four up, two complaints and six outc
     );
     const requests = fake.requests.length;
     expect(await runPractice(options)).toMatchObject({ skipped: 6, thumbsDown: 2, outcomes: 6 });
+    // Those that an earlier try finished count too.
+    expect(onProgress.mock.calls).toEqual([...everyStep, ...everyStep]);
     expect(fake.requests).toHaveLength(requests);
     expect(send).toHaveBeenCalledTimes(6);
     const [directory] = await readdir(stateDir);

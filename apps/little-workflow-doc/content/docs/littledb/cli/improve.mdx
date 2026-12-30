@@ -21,10 +21,10 @@ npx @little-stack/littledb@alpha checks apply agents/support --project support -
 npx @little-stack/littledb@alpha deploy agents/support --branch dev --checks
 ```
 
-Use `LITTLEDB_API_KEY` with project `read` and `write` for apply. The project key
-selects its project. A saved `littledb login` can run a dry run. The default scope
-is `harness:<folder name>` for agents and `workflow:<folder name>` for workflows.
-Pass `--subject` for a different registered subject.
+Apply uses your saved `littledb login`, or `LITTLEDB_API_KEY` with project `read` and
+`write`. A project key selects its project. The default scope is `harness:<folder name>`
+for agents and `workflow:<folder name>` for workflows. Pass `--subject` for a different
+registered subject.
 
 The command validates every file before making requests. It reports one result
 per file. Missing evals, datasets and cases are created. Matching checks report
@@ -35,7 +35,9 @@ partway through, rerun apply to compare the saved cases and add the missing ones
 Expected answers are imported unverified. With a saved terminal sign-in for
 the same project, the CLI shows how many approval requests it will submit, then
 uses the [browser approval flow](/docs/littledb/cli/approvals#request-browser-approval). Without a matching
-saved sign-in, it prints the commands for requesting attestation later.
+saved sign-in, it prints the commands for requesting attestation later. Pass
+`--no-approval` to send no request, and confirm the answers with **Review answers** on the
+dataset's page instead.
 
 Pass `--guardrails` to compare and compile rules. Compiling can use reviewer
 model credit. Drafts are printed for you to review and save in **Guardrails**
@@ -151,7 +153,7 @@ npx @little-stack/littledb@alpha questions dismiss 12
 ```bash
 npx @little-stack/littledb@alpha agents create desk --model "$MODEL_ID" --instructions @instructions.md
 npx @little-stack/littledb@alpha agents knowledge desk --expected-version "$VERSION_ID" --files @files.json
-npx @little-stack/littledb@alpha test-user desk --branch preview --memory-env qa --keys '{"team":"demo"}' --name "Tester"
+npx @little-stack/littledb@alpha test-user desk --branch preview --memory-env qa --groups '{"team":"demo"}' --name "Tester"
 ```
 
 These commands require project write permission. Creation publishes the initial version using an allowed model. Supply instructions as text, `@file` or `-` for stdin. Optionally supply `--allowed-origins` as a JSON array of origins. If the new agent allows anonymous users from any origin, the CLI warns on stderr.

@@ -1,4 +1,4 @@
-import { outline, rings, side, stoneRadius } from "./ripples.ts";
+import { outline, ringAt, rings, side, stoneAt, stoneRadius } from "./ripples.ts";
 
 /**
  * What a person sees after they sign in. The picture beside the form fills the screen, its dots fall into the stone,
@@ -23,15 +23,16 @@ const smooth = (x: number) => x < .5 ? 4 * x ** 3 : 1 - (2 - 2 * x) ** 3 / 2;
 const windUp = (x: number) => x * x * (2.1 * x - 1.1);
 
 /** Resolves when the whole screen has the app's background. Someone who asked for less motion does not wait. */
-export function gather(svg: SVGSVGElement, takes = usual): Promise<void> {
+export function gather(picture: HTMLCanvasElement, takes = usual): Promise<void> {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches || document.hidden) return Promise.resolve();
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
   if (!context) return Promise.resolve();
-  const draw = scene(svg, context);
+  const draw = scene(picture, context);
   document.body.append(canvas);
+  picture.hidden = true;
   // The Back button can bring this page back as it was left.
-  addEventListener("pagehide", () => canvas.remove(), { once: true });
+  addEventListener("pagehide", () => { canvas.remove(); picture.hidden = false; }, { once: true });
   return new Promise(resolve => {
     let start: number | undefined;
     const frame = (now: number) => {
@@ -44,7 +45,7 @@ export function gather(svg: SVGSVGElement, takes = usual): Promise<void> {
 }
 
 /** Draws the picture at a time, which only goes forward. False when it is over. */
-function scene(svg: SVGSVGElement, context: CanvasRenderingContext2D) {
+function scene(picture: HTMLCanvasElement, context: CanvasRenderingContext2D) {
   const { canvas } = context;
   const [width, height, sharp] = [innerWidth, innerHeight, Math.min(devicePixelRatio, 2)];
   canvas.width = width * sharp;
@@ -52,25 +53,22 @@ function scene(svg: SVGSVGElement, context: CanvasRenderingContext2D) {
   Object.assign(canvas.style, { position: "fixed", inset: "0", zIndex: "100", width: "100%", height: "100%" });
 
   // It starts exactly as the picture stands, in the middle of a breath.
-  const box = svg.getBoundingClientRect();
-  const now = [...svg.children].map(child => {
-    const { transform, opacity } = getComputedStyle(child);
-    return { scale: transform === "none" ? 1 : new DOMMatrix(transform).a, light: Number(opacity) };
-  });
+  const box = picture.getBoundingClientRect();
+  const now = performance.now();
   const corner = Math.hypot(width, height) / 2;
   const unit = { from: Math.max(box.width, box.height) / side, to: 0 };
   unit.to = Math.max(unit.from, corner / (rings.at(-1)!.dots[0]!.radius));
   const paper = colorOf(getComputedStyle(document.body).backgroundColor);
 
   const dots = rings.flatMap(({ size, open, lit, dots }, ring) => dots.map(({ angle, radius }) => ({
-    angle, radius, size, open, lit, was: now[ring + 1]!, in: false,
+    angle, radius, size, open, lit, was: ringAt(ring, now), in: false,
     start: fall.start + ring * fall.each + Math.random() * fall.spread,
     takes: fall.takes + ring * fall.farther,
     turn: .22 + Math.random() * .2,
   })));
 
   // The stone is as large as everything in it. Its edge is a ring of springs, so it gives way where a dot lands.
-  let mass = (stoneRadius * now[0]!.scale) ** 2;
+  let mass = (stoneRadius * stoneAt(now)) ** 2;
   let radius = Math.sqrt(mass);
   const edge = Array.from({ length: 96 }, () => ({ out: 0, speed: 0 }));
   const near = (angle: number) => ((Math.round(angle / (2 * Math.PI) * edge.length) % edge.length) + edge.length) % edge.length;

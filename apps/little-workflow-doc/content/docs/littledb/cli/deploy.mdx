@@ -155,7 +155,7 @@ npx @little-stack/littledb@alpha secrets list --all-agents
 npx @little-stack/littledb@alpha secrets rm SUPPORT_TOKEN --all-agents
 npx @little-stack/littledb@alpha settings show support --branch dev
 npx @little-stack/littledb@alpha settings set support --branch dev --memory-keys '{"project":"demo"}'
-npx @little-stack/littledb@alpha test-user support --branch dev --keys '{"team":"demo"}' --name 'Demo Tester'
+npx @little-stack/littledb@alpha test-user support --branch dev --groups '{"team":"demo"}' --name 'Demo Tester'
 ```
 
 | Syntax | What you get |
@@ -170,7 +170,7 @@ npx @little-stack/littledb@alpha test-user support --branch dev --keys '{"team":
 | `settings show <agent> [--branch <branch>]` | Prints connection `memoryKeys` and `memoryRoles`, the agent's attachment settings, and `users`, `allowedOrigins` and `limits` when available. For memory roles, `null` means no override and `[]` fixes zero roles. |
 | `settings set <agent> --memory-keys '<json>' [--branch <branch>]` | Sets the map of fixed memory keys for the production connection or selected branch. |
 | `settings set <agent> --users signed --allowed-origins '["https://app.example"]' --limits '{"maxSteps":20}'` | Updates the supplied access fields through the production settings route. Requires project `write` permission. A terminal sign-in needs the owner or admin role. |
-| `test-user <agent> [--branch <branch>] [--keys '<json>'] [--name <name>]` | Prints a tester token as JSON for the production connection or selected branch, with optional keys and display name. |
+| `test-user <agent> [--branch <branch>] [--groups '<json>'] [--name <name>]` | Prints a tester token as JSON for the production connection or selected branch, with optional groups and display name. |
 
 `settings set` replaces the whole map (`'{}'` clears it), a connection’s value wins over the same key on a signed token, and `test-user` prints a ten-minute token that is a chat credential. These three commands are in the CLI from `0.2.0-alpha.7`. [Fix a key on a connection URL](/docs/littledb/memory#fix-a-key-on-a-connection-url) has when to use them.
 

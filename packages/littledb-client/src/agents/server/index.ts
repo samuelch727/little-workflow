@@ -3,11 +3,14 @@ import { parseMemoryRoles } from "../../memory-roles.js";
 const encoder = new TextEncoder();
 const connectionPattern = /^[A-Za-z0-9_-]{1,100}$/;
 const identifierPattern = /^[A-Za-z0-9_-]{8,100}$/;
-const memoryKeyPattern = /^[a-z][a-z0-9_-]{0,31}$/u;
-const reservedMemoryKeys = new Set(["person", "agent", "scope"]);
+const groupPattern = /^[a-z][a-z0-9_-]{0,31}$/u;
+/** Memory and spend already use these names for something of their own. */
+const takenGroups = ["user", "person", "agent", "scope", "model", "purpose"];
 // Matches the managed service's lut4 verifier. HMAC-SHA384 takes 64 base64url characters.
 const maxTokenLength = 24_000;
 const invalidClaims = "Invalid lut4 token claims.";
+const invalidGroups = `groups takes up to 20 names with a text value each, such as { org: "acme" }. A name has up to 32 lowercase letters, digits, "_" or "-". A value has up to 200 characters, without "/". These names are taken: ${takenGroups.join(", ")}.`;
+const keysAreGroups = "Pass groups instead of keys.";
 const paramsTooLarge = "The signed user token would exceed the token size limit. Pass fewer or smaller params.";
 const sealedInfo = "littledb/user-token/lut4/sealed/v1";
 const paramsRefreshInfo = "littledb/user-token/params-refresh/v1";
@@ -57,15 +60,15 @@ function connectionRoute(connectionUrl: string | URL, path: string): URL {
 export type ShareWorkflowOptions = {
   /** The signed-in user, whose own workflow it is. */
   readonly user: string;
-  /** The user's keys, as in their chat token. */
-  readonly keys?: Readonly<Record<string, string>> | undefined;
+  /** The user's groups, as in their chat token. */
+  readonly groups?: Readonly<Record<string, string>> | undefined;
   /** The name that people see beside the workflow. */
   readonly name?: string | undefined;
   /** The workflow's name, as `agent.workflows.list()` gives it. */
   readonly workflow: string;
   /**
-   * Who may use it: everyone who uses the agent, the people who have these keys, or nobody else (`null`).
-   * A user can share only with keys that they have themselves.
+   * Who may use it: everyone who uses the agent, the people in these groups, or nobody else (`null`).
+   * A user can share only with groups that they are in themselves.
    */
   readonly people: "everyone" | Readonly<Record<string, string>> | null;
   /** Other agents of the project that may offer it to those people. */
@@ -80,12 +83,14 @@ export type ShareWorkflowOptions = {
 export async function shareWorkflow(
   connectionUrl: string | URL,
   secret: string,
-  { user, keys, name, workflow, people, agents = [] }: ShareWorkflowOptions,
+  share: ShareWorkflowOptions,
   options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
 ): Promise<Response> {
+  const { user, groups, name, workflow, people, agents = [] } = share;
+  if ((share as { keys?: unknown }).keys !== undefined) throw new Error(keysAreGroups);
   const url = connectionRoute(connectionUrl, `/workflows/${encodeURIComponent(workflow)}/share`);
   const connection = /\/c\/([^/]+)\/workflows\/[^/]+\/share$/.exec(url.pathname)?.[1] ?? "";
-  const token = await signUserToken(secret, { user, connection, use: "share", keys, name, expiresInSeconds: 60 });
+  const token = await signUserToken(secret, { user, connection, use: "share", groups, name, expiresInSeconds: 60 });
   return (options.fetch ?? fetch)(url, { method: "POST", redirect: "error", body: JSON.stringify({ people, agents }),
     headers: { "content-type": "application/json", "x-little-user": token },
     ...(options.signal === undefined ? {} : { signal: options.signal }) });
@@ -99,8 +104,11 @@ export type SignUserTokenOptions = {
   /** What the token is good for: `chat` (the default), deleting the user's data, or sharing their workflows. */
   use?: "chat" | "delete" | "share";
   op?: string;
-  /** Layer keys from the application's authenticated backend. */
-  keys?: Readonly<Record<string, string>> | undefined;
+  /**
+   * What this person belongs to, from your backend, such as `{ org: "acme", plan: "pro" }`. The names are yours.
+   * `db.spend({ by: ["org", "user"] })` adds up what each combination cost, and a memory layer can keep one copy per group.
+   */
+  groups?: Readonly<Record<string, string>> | undefined;
   /** Memory roles verified by your backend. Token holders can read these names. */
   roles?: readonly string[] | undefined;
   /**
@@ -263,14 +271,14 @@ async function verifySignedRequest(
   return { payload: payload as Record<string, unknown>, signingSecret };
 }
 
-function checkedMemoryKeys(value: SignUserTokenOptions["keys"]): SignUserTokenOptions["keys"] {
+function checkedGroups(value: SignUserTokenOptions["groups"]): SignUserTokenOptions["groups"] {
   if (value === undefined) return undefined;
-  if (value === null || Object.prototype.toString.call(value) !== "[object Object]") throw new Error(invalidClaims);
+  if (value === null || Object.prototype.toString.call(value) !== "[object Object]") throw new Error(invalidGroups);
   const entries = Object.entries(value);
   if (entries.length > 20 || entries.some(([key, text]) =>
-    !memoryKeyPattern.test(key) || reservedMemoryKeys.has(key) ||
+    !groupPattern.test(key) || takenGroups.includes(key) ||
     typeof text !== "string" || text.length < 1 || text.length > 200 || /[\/\p{Cc}]/u.test(text)
-  )) throw new Error(invalidClaims);
+  )) throw new Error(invalidGroups);
   return Object.fromEntries(entries);
 }
 
@@ -394,6 +402,8 @@ export async function signUserToken(
   if (options === null || typeof options !== "object" || Array.isArray(options)) {
     throw new Error(invalidClaims);
   }
+  // Without this check, old code would sign people into no group, and they would share one memory.
+  if ((options as { keys?: unknown }).keys !== undefined) throw new Error(keysAreGroups);
   const { user, connection, expiresInSeconds = 300, jti, use = "chat", op, name, params } = options;
   const roles = parseMemoryRoles(options);
   if (
@@ -424,7 +434,7 @@ export async function signUserToken(
     jti,
     use: use === "chat" ? undefined : use,
     op,
-    keys: checkedMemoryKeys(options.keys),
+    keys: checkedGroups(options.groups),
     name,
     roles,
   };

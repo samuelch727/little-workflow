@@ -121,6 +121,7 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
     </div> : <Messages id={id} messages={messages} entries={entries} busy={busy} closed={closed} away={away}
       onSend={text => { if (closed) void goOn(text); else send(text); }} />}
     <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-2.5 px-4 pb-4">
+      <div data-guide="foot" className="empty:hidden" />
       {!closed && !busy && !empty && !expired && (error
         ? <Again onAgain={() => void regenerate()} serious>{name} couldn't answer. Your message is still here.</Again>
         : cutOff(messages) && !asking && <Again onAgain={() => void regenerate()}>The answer was cut off.</Again>)}

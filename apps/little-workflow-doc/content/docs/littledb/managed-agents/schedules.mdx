@@ -99,7 +99,8 @@ WEBHOOK_SECRET: set
 Callback hosts: none
 ```
 
-Send JSON with `id`, `user`, and `text`; `chatId`, `context`, and `replyTo` are optional.
+Send JSON with `id`, `user`, and `text`; `chatId`, `context`, `groups`, and `replyTo` are optional.
+`groups`, such as `{ "org": "acme" }`, says [whose spend it is](/docs/littledb/managed-agents/spend).
 
 | Header | Value |
 | --- | --- |

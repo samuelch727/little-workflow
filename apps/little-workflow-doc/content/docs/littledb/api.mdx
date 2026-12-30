@@ -224,6 +224,26 @@ curl --fail-with-body --silent --show-error \
 
 You’ll see the agent’s versions and branches when managed agents are configured. See [Connect a website](/docs/littledb/managed-agents/website) to send a chat message using the agent’s connection URL.
 
+### Spend
+
+`GET /v1/spend` (`read`) adds up what your managed agents cost, by any combination of
+[the groups that you sign](/docs/littledb/managed-agents/spend).
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $LITTLEDB_API_KEY" \
+  "$LITTLEDB_URL/v1/spend?by=org,user&from=2026-12-01&to=2026-12-31"
+```
+
+| Parameter | |
+| --- | --- |
+| `by` | Names joined by commas. `user`, `agent`, `model` and `purpose` always exist. |
+| `where` | `where=org:acme`. Send it again for another name or value. `where=org:` keeps the calls without that group. |
+| `key` | A row's `key`, URL-encoded as one value. |
+| `per` | `day` or `month`, in UTC. |
+| `from`, `to` | Days in UTC with `to` included, or times with their zone. |
+| `limit`, `cursor` | 100 rows, up to 1,000. Send `nextCursor` as `cursor` until it is `null`. |
+
 ## 9. Organization memory CLI parity
 
 These endpoints use the signed-in organization selected with `x-littledb-org`.

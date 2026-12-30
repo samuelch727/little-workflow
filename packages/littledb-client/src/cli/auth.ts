@@ -335,6 +335,23 @@ export function openBrowser(url: string) {
   } catch {}
 }
 
+type EnvFile = { save: (key: string) => Promise<void>; close: () => Promise<void> };
+
+/**
+ * A template that brings a guide says so when its terminal signs in. One approval then makes the project,
+ * starts the guide, and makes the key that the template's app needs, which goes into its env file.
+ */
+function guideStart(flags: Flags) {
+  const { guide, app, name, project, "save-to": envFile } = flags;
+  if (guide === undefined) {
+    if (app !== undefined || envFile !== undefined) throw new CliError("Use --app and --save-to with --guide.");
+    return undefined;
+  }
+  if (!app || !name || !project || !envFile || flags.key)
+    throw new CliError("--guide needs --project <slug>, --name <project name>, --app <address on this computer> and --save-to <path>.");
+  return { envFile, body: { name: guide, app: origin(app), projectName: name } };
+}
+
 export async function login(
   flags: Flags,
   out: (s: string) => void,
@@ -342,8 +359,10 @@ export async function login(
     sleep?: (ms: number) => Promise<void>;
     openBrowser?: (url: string) => void;
     device?: string;
+    openEnvFile?: (path: string, url: string) => Promise<EnvFile>;
   } = {},
 ) {
+  const setup = guideStart(flags);
   const s = await savedLogin();
   const address = flags.url || process.env.LITTLEDB_URL || s?.url;
   // A key says nothing about which LittleDB it belongs to, so it never goes to the default.
@@ -398,9 +417,18 @@ export async function login(
     pollSecret: string;
     verifyUrl: string;
     interval: number;
+    guide?: string;
   };
+  // Before the approval, so a key is never made that has nowhere to go.
+  const envFile = async () => {
+    if (!setup) return undefined;
+    if (!options.openEnvFile) throw new CliError("This sign-in can't write an env file.");
+    return await options.openEnvFile(setup.envFile, url);
+  };
+  await (await envFile())?.close();
+  const guide = setup && JSON.stringify(setup.body);
   let pending = await read<Pending>(pendingFile());
-  if (!pending || pending.url !== url || pending.project !== flags.project) {
+  if (!pending || pending.url !== url || pending.project !== flags.project || pending.guide !== guide) {
     const pollSecret = randomBytes(32).toString("base64url");
     const r = await fetch(url + "/api/cli/logins", {
       method: "POST",
@@ -415,6 +443,7 @@ export async function login(
             .trim()
             .slice(0, 80) || "Terminal",
         ...(flags.project ? { project: flags.project } : {}),
+        ...(setup ? { guide: setup.body } : {}),
         pollSecretHash: createHash("sha256").update(pollSecret).digest("hex"),
       }),
     });
@@ -430,6 +459,7 @@ export async function login(
     pending = {
       url,
       ...(flags.project ? { project: flags.project } : {}),
+      ...(guide ? { guide } : {}),
       pollSecret,
       ...start,
     };
@@ -492,6 +522,16 @@ export async function login(
         scopes: ["read", "deploy"],
       });
       await rm(pendingFile(), { force: true });
+      if (setup) {
+        const file = await envFile();
+        try {
+          if (typeof data.appKey !== "string" || !/^ldb_[A-Za-z0-9_-]{20,}$/.test(data.appKey))
+            throw new CliError("LittleDB signed you in, but it sent no key for the app.");
+          await file!.save(data.appKey);
+        } finally {
+          await file?.close();
+        }
+      }
       out(`Signed in to ${data.organization.name} / ${data.project.name}.`);
       return;
     }

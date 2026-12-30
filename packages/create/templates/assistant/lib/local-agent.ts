@@ -42,9 +42,9 @@ export async function localAgent(request: Request, person: User, [part, id, acti
     return Response.json({ delivered: true });
   }
   if (call === "POST /chats/id/stop") {
-    const { messageId } = await read(request, z.object({ messageId: z.string().optional() }));
-    // Without the message, it is about an answer that this page reads and did not ask for. Here that one goes on.
-    if (messageId && live.get(session)?.answer.message === messageId) await stop(session);
+    const { messageId, now } = await read(request, z.object({ messageId: z.string().optional(), now: z.boolean().optional() }));
+    // Without both, a page only stopped reading an answer that it did not ask for. Here that one goes on.
+    if (messageId ? live.get(session)?.answer.message === messageId : now) await stop(session);
     return new Response(null, { status: 204 });
   }
   if (call === "GET /chats/id/stream") {

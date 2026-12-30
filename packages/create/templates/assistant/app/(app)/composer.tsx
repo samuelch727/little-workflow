@@ -12,13 +12,12 @@ type Props = {
   /** Who reads the message. */
   to: string;
   value: string;
+  /** An answer is coming. The button stops it, until there is something to send. */
   busy?: boolean;
   /** The files that go along. Without it, the box takes none. */
   added?: ReturnType<typeof useAddedFiles>;
   /** The message waits for its files. */
   waits?: boolean;
-  /** The person can also write while an answer is coming. The button stops the answer until there are words to send. */
-  interrupts?: boolean;
   onChange: (value: string) => void;
   onSend: () => void;
   onStop?: () => void;
@@ -31,10 +30,10 @@ type Props = {
 /** Puts the cursor in a message box. */
 export const toMessage = (id: string) => document.getElementById(id)?.focus();
 
-export function Composer({ id, to, value, added, waits = false, busy = false, interrupts, onChange, onSend, onStop, box, children }: Props) {
-  const stops = busy && !(interrupts && value.trim());
-  const empty = !value.trim() && !added?.files.length;
+export function Composer({ id, to, value, added, waits = false, busy = false, onChange, onSend, onStop, box, children }: Props) {
+  const empty = !value.trim() && !added?.files.some(({ problem }) => !problem);
   const refused = added?.files.some(({ problem }) => problem);
+  const stops = busy && empty;
   return <form onSubmit={event => { event.preventDefault(); if (stops) onStop?.(); else onSend(); }}
     className="cursor-text rounded-2xl bg-card shadow-raised transition-shadow duration-150 focus-within:shadow-[0_0_0_1px_var(--ring),0_0_0_4px_color-mix(in_srgb,var(--ring)_14%,transparent)]"
     onClick={event => { if (event.target === event.currentTarget) toMessage(id); }}>

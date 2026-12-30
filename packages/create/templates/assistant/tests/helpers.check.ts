@@ -159,6 +159,18 @@ test("an answer that a person stops stays stopped while LittleDB still ends it",
   await page.as(() => page.assistant.halt("main"));
 });
 
+test("the helpers end with the assistant, also those that no page has opened", async () => {
+  holdSales();
+  const page = await open(ada);
+  const said = page.as(() => page.chat("main").sendMessage({ text: ready }));
+  const sales = await until(() => page.helpers().slice(-4).filter(({ now }) => now).find(({ name }) => name === "Sales"));
+  const streams = async () => (await call("GET", `/api/agent/chats/${sales.chat}/stream`, { cookie: ada })).status === 200;
+  await until(streams);
+  await page.as(() => page.assistant.halt("main"));
+  await said;
+  await until(async () => !await streams());
+});
+
 test("a helper has no helpers, and nobody else can read what it wrote", async () => {
   const { id: person } = (await people(ada)).find(({ name }) => name === "Ada Spoke")!;
   const agent = (path: string, user: string) => call("GET", `/api/agent${path}`, { headers: { "x-little-user": user } });

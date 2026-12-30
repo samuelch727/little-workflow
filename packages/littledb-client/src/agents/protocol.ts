@@ -587,6 +587,11 @@ export type ChatRequestBody = {
 export type StopBody = {
   /** The user message whose reply stops. Left out, it is the reply that runs. */
   readonly messageId?: string | undefined;
+  /**
+   * The reply ends at once, for everyone who reads it. Without it, the reply ends ten seconds after
+   * its last reader has left, because a page's framework can also end its request without a Stop.
+   */
+  readonly now?: boolean | undefined;
 };
 
 /** `POST <connection>/chats/<chatId>/tool-results`: what the browser's tool returned. */

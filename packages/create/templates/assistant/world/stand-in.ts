@@ -72,6 +72,7 @@ const finish = (step: Step) => typeof step === "string" ? { unified: "stop" as c
 
 /** What it thinks before it calls a tool. */
 const thoughts: Record<string, string> = {
+  write_todos: "This takes a few steps, one after the other. I'll write them down first, so they see where I am.",
   find_orders: "They want numbers, so I shouldn't answer from memory. The orders have them: every sale has its day, its bike and its price. "
     + "First I need the right days. A week starts on Monday here, and today is the last day I have data for.\n\nThen I add up the bikes and the euros myself, bike by bike. I'll watch for refunds, because they are in the same list.",
   stock_levels: "This is about the warehouse. What is there changes every day, so I'll look at it now and not trust what I saw before.",
@@ -266,6 +267,19 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 0) return { tool: "show_ui", input: { title, source: game ? bikeGame : customerMap } };
     if (step === 1 && page) return { tool: "save_page", input: { uiId: result.uiId, title } };
     return game ? "Collect the parcels and mind the cones. It gets faster with each one." : "Press a city to see how many bikes went there.";
+  }],
+  // A longer job, so it shows a to-do list and brings that up to date with each step.
+  [/\bpage\b.*\bwhat to order\b/iu, ({ step, result }) => {
+    const title = "What to order", done = step / 2;
+    const job: [todo: string, call: Call][] = [
+      ["Add up what sold in the last four weeks", { tool: "find_orders", input: { kind: "sale", from: "2026-11-27", through: "2026-12-24" } }],
+      ["See what is left in the warehouse", { tool: "stock_levels", input: {} }],
+      ["Work out what to order, for as many weeks as you like", { tool: "show_ui", input: { title, source: orderPlan } }],
+      ["Save it as a page", { tool: "save_page", input: { uiId: result?.uiId, title } }],
+    ];
+    const todos = { tool: "write_todos", input: { todos: job.map(([text], index) => ({ text, status: index < done ? "completed" : index === done ? "in_progress" : "pending" })) } };
+    if (done < job.length) return [todos, job[done]![1]];
+    return done === job.length ? todos : "Move the slider to cover more weeks. The order comes from what sold in the last four.";
   }],
   [/\b(page|chart|show me)\b.*\b(?:(sales|sell|sold)|stock|order)\b/iu, ({ match: [, how, sales], step, result, system }) => {
     const title = sales ? "Weekly sales" : "What to order";

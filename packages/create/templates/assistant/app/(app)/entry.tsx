@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Marker, MarkerContent } from "@/components/ui/marker";
-import { Message, MessageContent, MessageHeader } from "@/components/ui/message";
+import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { timeWords, whenWords } from "@/lib/dates";
 import type { Entry } from "@/lib/entries";
 import type { Note } from "@/lib/notes";
@@ -71,7 +71,7 @@ type RowProps = {
 
 /** One thing in the conversation. */
 export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
-  const { state, place } = useAssistant();
+  const { assistant, state, place } = useAssistant();
   const { name, stone } = useWho();
   switch (entry.kind) {
     case "away": return <Marker variant="separator" className="text-foreground">
@@ -80,6 +80,7 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
     case "you": return <Message align="end"><MessageContent>
       {entry.files && <SentFiles chat={chat} files={entry.files} />}
       {entry.text && <Bubble align="end" variant="muted"><BubbleContent className="rounded-2xl rounded-br-md px-3.5 text-base whitespace-pre-wrap md:text-[15px]">{entry.text}</BubbleContent></Bubble>}
+      {entry.waits && <MessageFooter className="arrive gap-1 px-0 font-normal"><ClockIcon className="size-3.5" />Up next<Button size="xs" variant="ghost" onClick={() => assistant.hurry(chat)}>Send now</Button></MessageFooter>}
     </MessageContent></Message>;
     case "task": return <Message><MessageContent>
       <MessageHeader className="gap-2 px-0 font-normal"><AssistantMark stone={stone} className="size-4!" />{name} asked</MessageHeader>
@@ -137,8 +138,8 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
       const { call, order, note } = entry;
       return <Ask entry={entry} onDecide={async allow => state.questions[call]?.answer(allow ? await send("POST", "/api/order-notes", { order, note }) : { saved: false })} onAsk={onAsk} />;
     }
-    // Several of these share a row, in `Did` and in `Helpers`.
-    case "did": case "thought": case "helper": return null;
+    // Several of these share a row, in `Did` and in `Helpers`. A list has a component of its own.
+    case "did": case "thought": case "helper": case "todos": return null;
   }
 }
 

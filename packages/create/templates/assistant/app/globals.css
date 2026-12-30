@@ -230,6 +230,10 @@ body:has([role="separator"][data-pulled]) iframe { pointer-events: none; }
 .swap > * { grid-area: 1 / 1; transition: opacity .15s var(--ease-out), filter .15s var(--ease-out), scale .15s var(--ease-out), visibility 0s; }
 .swap > [data-off] { visibility: hidden; opacity: 0; filter: blur(2px); scale: .9; transition-delay: 0s, 0s, 0s, .15s; }
 
+/* A todo. When it is done, a line goes through it from the first word to the last. */
+.strike { background: linear-gradient(currentColor, currentColor) 0 55% / 0 1px no-repeat; transition: background-size .35s var(--ease-out), color .35s var(--ease-out); }
+.strike[data-done] { background-size: 100% 1px; color: var(--muted-foreground); }
+
 /* The assistant's Markdown, drawn by Streamdown. It reads as one message, so nothing in it is large. */
 .markdown { display: flex; flex-direction: column; gap: .75rem; }
 .markdown > * { margin-block: 0; }

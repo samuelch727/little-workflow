@@ -110,7 +110,7 @@ The adapter wires the definition's inline `tools` into every run, the same way `
 { status: "failed" | "cancelled", runId: string, causeCode: string, message: string, outputSummary?: string }
 ```
 
-`outputSummary` renders the workflow's output deterministically: a string is used as-is, and anything else becomes `JSON.stringify(output)`. It is the whole output. Past the harness's limit for a tool result (`toolResultSpooling`, 16 KB by default) the result goes to a file that the model can read, as with any other tool. Only the summary of a durable run is capped, at 4,096 characters. The typed `output` stays in the run record. For a run that failed at a step, `outputSummary` names the failing step path and the runtime cause code. `causeCode` values include `input_validation`, `timeout`, `cancelled`, `workflow_failed`, and `max_queued_workflow_runs`.
+`outputSummary` renders the workflow's output deterministically: a string is used as-is, and anything else becomes `JSON.stringify(output)`. It is the whole output. Past the harness's limit for a tool result (`toolResultSpooling`, 64 KiB by default) the result goes to a file that the model can read, as with any other tool. Only the summary of a durable run is capped, at 4,096 characters. The typed `output` stays in the run record. For a run that failed at a step, `outputSummary` names the failing step path and the runtime cause code. `causeCode` values include `input_validation`, `timeout`, `cancelled`, `workflow_failed`, and `max_queued_workflow_runs`.
 
 ## Bounding Fan-Out: `workflowBudgets`
 

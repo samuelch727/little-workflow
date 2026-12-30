@@ -63,6 +63,7 @@ export {
   type ResolvedHarnessMcpGateway,
   type ResolveHarnessMcpGatewayOptions,
 } from "./mcp.js";
+export { readTriggerMcpTool, triggerMcpServers, type TriggerMcpRead, type TriggerMcpReadOptions } from "./triggers/mcp-read.js";
 export {
   mountedResultPath,
   resultIdPattern,

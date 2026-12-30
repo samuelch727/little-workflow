@@ -32,6 +32,8 @@ Open http://127.0.0.1:3000 and make the first account. It is the admin. On the P
 - Show me our sales as a chart
 - Make me a page that shows what to order
 - Get me ready for Monday's meeting
+- Write an offer for Mori Cycles as a Word document
+- Make slides for the Monday meeting
 - Make a workflow for our Monday briefing
 - Run my Monday briefing
 
@@ -58,7 +60,7 @@ The first `npm start` connects the app to LittleDB. You approve it once in your 
 **The guide.** Your approval also begins a guide of 12 steps. It takes you through LittleDB and this app in turns: the assistant answers one question wrong, you say so, and LittleDB finds the cause, tests a fix and asks you about it. In step 9, six made-up colleagues ask 26 questions. With the review and the test after them, that takes about 10 minutes and uses about $0.70 of your credit. Skip the guide whenever you like. "Go on with the setup" in the menu under your name brings it back. It is there only for an admin, and only while the app runs on your computer. `lib/guide.ts` says how to leave it out.
 <!-- /sample -->
 
-Everything the app keeps is in the `data` folder. That is the accounts, and without LittleDB also the chats, the assistant's memory and its triggers. Delete the folder to start again.
+Everything the app keeps is in the `data` folder. That is the accounts, the documents, and without LittleDB also the chats, the assistant's memory and its triggers. Delete the folder to start again.
 
 Email is off. Invitations and password links are printed in the terminal until you set `MAIL_URL`, the address of a service of yours that sends email. Each one goes there as a POST with `to`, `subject` and `text`, and `MAIL_KEY` as the bearer token. Or call your mail provider in `lib/mail.ts`.
 
@@ -90,11 +92,15 @@ The button at the top right shows what the assistant remembers, who can use it a
 
 **One conversation.** A person has one conversation with each assistant, and it goes on for good, as with a colleague. There is no new chat to start and nothing to clear. When it gets long, LittleDB sums up the earlier part for the model. The person still sees all of it. A blue dot also means that the assistant wrote something the person has not read, for example after a reminder.
 
-**Files.** People give the assistant any kind of file with the paper clip, by dropping them on the page or by pasting a picture. On a phone the paper clip also offers the camera. The page sends each file as soon as it is added, and shows it in the conversation again. Only the person who sent a file can open it. LittleDB keeps the files with the conversation and says how large they can be, and `lib/files.ts` names the kinds. The assistant sees pictures and PDFs and reads text with the message. It opens anything else, such as a zip, in its shell. LittleDB also reads Word files, spreadsheets and slides with the message, where it has its document converter switched on. A group chat takes no files yet, and neither does a helper.
+**Files.** People give the assistant any kind of file with the paper clip, by dropping them on the page or by pasting a picture. On a phone the paper clip also offers the camera. The page sends each file as soon as it is added, and shows it in the conversation again. Only the person who sent a file can open it. LittleDB keeps the files with the conversation and says how large they can be, and `lib/files.ts` names the kinds. A Word, Excel or PowerPoint file becomes a [document](#documents) at once, which the assistant reads and changes in this app. The assistant sees pictures and PDFs and reads text with the message. It opens anything else, such as a zip, in its shell. A PDF and a picture open beside the conversation with a click, and are a document from then on. A group chat takes no files yet, and neither does a helper.
 
-Without LittleDB, the assistant opens every Word file, spreadsheet and slide deck and any text over 100 KB in its shell. A picture can have 5 MB, a PDF 20 MB and any other file 80 MB. The files that the assistant reads at a time can have 20 MB together, and those that it opens in its shell 80 MB. The oldest ones make room for new ones. The app keeps them in its own database.
+Without LittleDB, the assistant opens any text over 100 KB in its shell too. A picture can have 5 MB, a PDF 20 MB and any other file 80 MB. The files that the assistant reads at a time can have 20 MB together, and those that it opens in its shell 80 MB. The oldest ones make room for new ones. The app keeps them in its own database.
 
 **The web.** The assistant searches the public web and reads pages there. The chat shows the words it searched for, because they leave the company, and the answer links to its pages. [Parallel](https://parallel.ai) does the search. It gets those words and the addresses that the assistant opens, and nothing about who asks. That needs no account, and Parallel limits how much is free. For more, make a key there and set `PARALLEL_API_KEY` in `.env.local` and with `npx littledb secrets set assistant PARALLEL_API_KEY`. The assistant opens only addresses that stand in the conversation, so a web page can't make it carry something out in an address of its own. For the same reason a picture from the web is a link in the chat. To use another service, change `agents/assistant/web.ts`. To do without the web, delete `search_web.ts` and `read_web_page.ts` in `agents/assistant/tools/`.
+
+**Documents.** Word, Excel, PowerPoint, PDF and Markdown files open in the app, on a page of their own or beside the conversation, and people change them right there. What they open and save is the real file, so it goes to and from Microsoft Office as it is. At first only the person who added a document can open it. They share it with people, their team or everyone, to read or to change.
+
+Several people can work in one document at a time, and each sees what the others do as it happens. The assistant is one of them: ask it to write an offer, make slides from last week's sales, fill in a form, or change the document that is open beside the conversation. What it writes arrives a paragraph, a table or a slide at a time, so nobody is interrupted by single letters. A document keeps its earlier versions, with who made them, and any of them can come back. More under [Documents](#documents).
 
 **Group chats.** The plus sign next to "Group chats" makes a chat for several people, with shared assistants in it. People write to each other there and can reply to one message. An assistant answers only when somebody tags it, as in "@Finance how did May go?". It reads what they wrote since it was last asked, and everyone sees the answer while it is written.
 
@@ -163,7 +169,7 @@ npm run own -- "Your company"
 It takes the made-up company out: its orders, stock, staff and calendar, the tools and tests that need them, the practice chats and the guide. What stays is an app with your company's name. The assistant can already remember, search the web, read files, watch things and make pages, and it knows who uses the app. `npm run dev` then needs a model of your own in `model.ts`.
 <!-- /sample -->
 
-1. The assistant's name and your company's are in `lib/brand.ts`, the icon is in `lib/company.ts`, and the colors are in `app/globals.css`. One build can also serve several companies, each on a server of its own: `COMPANY` in the environment goes before the name in the file. The components come from [shadcn/ui](https://ui.shadcn.com) and are yours to edit.
+1. The assistant's name and your company's are in `lib/brand.ts`, the icon is in `lib/company.ts`, and the colors are in `app/globals.css`. The components come from [shadcn/ui](https://ui.shadcn.com) and are yours to edit.
 2. Say in `agents/assistant/company.ts` what the assistant can find out and what it can change. The rest of what it is told is in `agents/assistant/instructions.ts`. Write the company's rules about money, dates and promises in `agents/assistant/policy.md`, which LittleDB's reviewer goes by. LittleDB improves the instructions too. So once it runs the assistant, a change you deploy waits there as the proposal "Changed in code" until you approve it. `npm run deploy` puts everything you changed in `agents/assistant` into LittleDB.
 3. Give it tools for your own systems. There are three ways:
    - A file in `agents/assistant/tools/`. It runs inside the assistant. Mark it with `withEffect` as a read or a write. A check can use only reads.
@@ -194,6 +200,26 @@ The assistant writes each view as a small program of components, with little-ui.
 **Maps.** `Map` loads its streets from [OpenFreeMap](https://openfreemap.org), which needs no key. So that service sees the address of whoever looks at a map, and which part of the world it shows, and nothing of your data. For streets from somewhere else, give `mapComponent` in `lib/interfaces.ts` a `style` for MapLibre. A route is a straight line until you give it `routes`, the address of a route service. To leave maps out, take `mapSpec` and `mapComponent` out of the same two files.
 
 A view only reads. For something that changes data, let the assistant ask first.
+
+### Documents
+
+| | People can | The assistant can |
+| --- | --- | --- |
+| Word | Write with styles, lists, tables, pictures, links, headers and footers, and print | The same, and charts |
+| Excel | Fill in cells and formulas, formats, sort, filter, charts, pictures, sheets | The same |
+| PowerPoint | Write, move and add shapes, tables, charts and pictures, order slides, notes, present | The same |
+| PDF | Fill in forms, highlight, draw, write, add notes, sign, turn, order and remove pages | The same except draw and sign, and put several files together |
+| Markdown | Write as on a page, with headings, lists, tables, checkboxes, pictures and code | The same |
+
+A signature is a picture of one on the page. It is not a digital certificate. The words that are already in a PDF can't be changed: ask the assistant to write the page anew as a Word document.
+
+**Where the files are.** They are in `files` in the data folder, beside the database, so copy both when you make a backup. For more room, or for a server without a disk of its own, put them into storage that speaks S3, such as Cloudflare R2, Amazon S3 or a MinIO of your own. Set `FILES_S3` to the address with the bucket, and `FILES_S3_KEY` and `FILES_S3_SECRET`. The bucket can stay private, because every file goes through the app, which knows who may open it. The app doesn't move files that are in the folder already: copy them into the bucket under their names, without the folders of two letters. One document can have 50 MB (`lib/document-kinds.ts`).
+
+**Everyone at once.** The server holds the newest state of an open document and puts the changes of every page in order (`lib/live/`). It saves the file a moment after the last change. This needs the app to run as one process, like the group chats.
+
+**What it is made of.** `lib/office/` reads and changes the files, on the server and in the page. The editors come from [docx-editor](https://docx-editor.dev) and [pptx-editor](https://pptx-editor.dev) (Apache 2.0), and [react-xlsx](https://github.com/extend-hq/react-xlsx), [EmbedPDF](https://www.embedpdf.com) and [Tiptap](https://tiptap.dev) (MIT). They work in the browser, and no file goes to another service. With their fonts they are most of what `npm install` brings, more than a gigabyte in all. A page loads an editor only when somebody opens that kind of document. The three editors for Office files are pinned to one version, because the app also uses parts of them that a small release can change.
+
+The assistant's tools are in `agents/assistant/documents.ts`, and how it should write is in `agents/assistant/skills/documents/SKILL.md`. Put your company's own way there: the paper, the tone, which letter to begin from. It can also begin from a document of yours, as in "make this month's letter from the last one".
 
 ### Your own servers
 
@@ -313,7 +339,7 @@ The app can email people what the assistant wrote to them after a reminder or a 
 npx littledb settings set assistant --turn-callback-url <APP_URL>/api/assistant-acted
 ```
 
-On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`, and keep that folder between releases. When several apps share one assistant, none of them should hold the secret that signs for all: set `LITTLEDB_SIGN_URL` to a service of yours that checks the app's own signature and signs again for LittleDB. The app also asks it with `GET` for something to say above the message box, such as that the team is out of credit: `{ "notice": { "text": "…", "link": { "text": "Top up", "url": "https://…" } } }`, or `{ "notice": null }`. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.
+On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`, and keep that folder between releases. [Documents](#documents) can be in storage of their own. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.
 
 <!-- sample -->
 ## What you should see

@@ -15,6 +15,7 @@ import type {
   JsonObject,
 } from "../types.js";
 import { callerMessages } from "./step-tools.js";
+import { READ_TOOL_RESULT } from "./tool-result-reader.js";
 import { errorFromReplayEnvelope, unspooledToolResult, wrapToolsWithHarnessContext } from "./tools.js";
 
 const RUNTIME_TOOL_NO_ARGS = { type: "harness.runtime_tool.no_args" } as const;
@@ -209,7 +210,7 @@ function isValidRuntimeToolPath(path: string): boolean {
 }
 
 function isExposedRuntimeTool(name: string, harnessTool: unknown): boolean {
-  return name !== "bash" && isValidRuntimeToolPath(name) && hasExecuteFunction(harnessTool);
+  return name !== "bash" && name !== READ_TOOL_RESULT && isValidRuntimeToolPath(name) && hasExecuteFunction(harnessTool);
 }
 
 function hasExecuteFunction(value: unknown): value is { execute: (...args: unknown[]) => unknown } {

@@ -353,27 +353,45 @@ false }`.
 
 ## Automatic Oversized Result Spooling
 
-Little Harness also protects the model context automatically. If a tool returns
-more than `toolResultSpooling.maxInlineBytes` bytes, the wrapper writes the full
-result to `/session/.tool-results/<toolName>/<toolCallId>.*` and returns a
-compact object with:
+Little Harness keeps up to 64 KiB inline. It counts UTF-8 bytes of text or compact
+JSON. Larger results go to `/session/.tool-results/<toolName>/<toolCallId>.*`.
+JSON files use indentation. The file reference includes `path`, `bytes`, `sha256`,
+`mediaType`, `toolName`, `toolCallId`, `truncated`, `summary` and a message.
+The summary describes the saved text and sketches the structure of JSON.
 
-- `type: "harness.tool_result_file"`
-- `path`
-- `bytes`
-- `mediaType`
-- `summary`
-- `preview`
-- `message`
+The model sees `start` and `end`, each up to 2,000 characters. Both come from
+the same view as `read_tool_result`. It puts short JSON records on one line
+and splits long arrays and objects by item or field. This also works for text
+containing JSON. Long strings keep their line breaks.
 
-`summary` includes text counts (`characters`, `lines`). When the spooled value
-is JSON or JSON-like text, it also includes a bounded `structure` sketch for
-objects, arrays, and primitive fields. That lets the model decide whether to
-read the artifact, query it with `jq`, or process it with a script without
-loading every row into context.
+For example, the model can call the reader with the returned path.
 
-The next model step can use `bash` or another tool to read the returned `path`.
-This works for app tools and the built-in `bash` tool.
+```json
+{
+  "path": "/session/.tool-results/queryCustomers/call_1.json",
+  "find": ["overdue", "pending"],
+  "leaveOut": "resolved"
+}
+```
+
+- Use `find` for matches with 200 characters before and 300 after. Overlapping windows join.
+- Use `leaveOut` to skip lines containing any listed word. Add `find` to keep only lines matching at least one search word. Both accept a string or a list and ignore case.
+- Omit both filters to read the text in order.
+
+Each page gives `characters`, matching `places` for a search, and `parts` with
+`at` and `text`. Pages contain up to 12,000 characters of text. Pass `next`
+as `from` with the same filters to continue. Positions count Unicode code points
+from zero. Reader responses stay inline.
+
+The reader is a built-in read tool. It works without bash and uses the normal
+tool budget and gate. It stays available through `activeTools` filters when the
+turn has another tool. It opens only files under `outputDir`, in this session's
+`/session` or `/artifacts`. A tool with its own `toModelOutput` decides what the
+model sees: its long results are saved under `.app-only/` in `outputDir`, and the
+reader doesn't open them.
+
+A sub-agent with tools has the reader too. To hand it a long result, put the
+path in its prompt.
 
 ```ts
 const harness = createHarness({
@@ -381,15 +399,15 @@ const harness = createHarness({
   model,
   tools: { queryCustomers },
   toolResultSpooling: {
-    maxInlineBytes: 32_000,
-    previewBytes: 512,
+    maxInlineBytes: 64 * 1024,
+    previewBytes: 2000, // Characters at each end.
     outputDir: "/session/.tool-results",
   },
 });
 ```
 
-Pass `toolResultSpooling: false` to `createHarness()`, `generateHarness()`, or
-`streamHarness()` when an app wants to manage all large tool outputs manually.
+Set `toolResultSpooling: false` on `createHarness()`, `generateHarness()` or
+`streamHarness()` to disable spooling and remove the reader.
 
 ## Tool Design Rules
 

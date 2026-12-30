@@ -43,6 +43,7 @@ import { createEventId, createTurnId, useTurnId } from "../ids.js";
 import type { ResolvedHarnessMcpGateway } from "../mcp.js";
 import { mcpConnectThisStep, mcpToolMetadata } from "../mcp-tool-metadata.js";
 import { buildModelMessages, type BuildModelMessagesOptions } from "../runtime/messages.js";
+import { activeWithReader, prepareWithReader, withToolResultReader } from "../runtime/tool-result-reader.js";
 import { wrapToolsWithHarnessContext } from "../runtime/tools.js";
 import { resolveTraceOptions } from "../trace/options.js";
 import { sanitizeTraceValue } from "../trace/redaction.js";
@@ -655,7 +656,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         checkMemoryTool: prepared.checkMemoryTool,
       });
       const tools = wrapToolsWithHarnessContext(
-        toolsForModel(turnTools, runtime, config.runtime, shellTasks),
+        withToolResultReader(toolsForModel(turnTools, runtime, config.runtime, shellTasks), toolContext),
         toolContext,
         modelToolPositions,
         records,
@@ -665,12 +666,13 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
         agentTurn.invocation,
         recorder,
       );
+      const activeTools = activeWithReader(options.activeTools, tools);
       const toolCalls = turnToolCalls(toolContext);
       if (saved !== undefined && recorder !== undefined) toolCalls.restore(recorder.rerunCalls);
 
       const prepareAuthorStep = reasoning.capturePrepareStep(options.prepareStep);
       const prepareStep = runtimeAwarePrepareStep(
-        agentTurn.trackPrepare(prepareAuthorStep),
+        prepareWithReader(agentTurn.trackPrepare(prepareAuthorStep), tools),
         built.system,
         runtime,
         options.activeTools,
@@ -741,7 +743,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
             tools,
             files: prepared!.files,
             traceOptions,
-            settings: modelRequestSettings(closingStep ? { ...options, toolChoice: "none" } : options),
+            settings: modelRequestSettings({ ...options, activeTools, ...(closingStep ? { toolChoice: "none" } : {}) }),
           }),
         );
         return replayedSimpleModelOutput<TOutput>(replay, outputSpec);
@@ -815,7 +817,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           interrupted: attempt => emitTurnEvent(interruptedModelEvent(attempt)),
         }) ?? reasoning.prepareStep(turnPrepareStep),
         toolChoice: options.toolChoice,
-        activeTools: options.activeTools,
+        activeTools,
         providerOptions: options.providerOptions,
         headers: options.headers,
         maxRetries: options.maxRetries,
@@ -828,7 +830,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
           const eventSystemValue = eventSystem(event, system);
           const eventMessagesValue = eventMessages(event, built.messages);
           const eventToolsValue = eventTools(event, tools);
-          const settings = modelRequestSettings(options, event);
+          const settings = modelRequestSettings({ ...options, activeTools }, event);
           const recorded = recorder?.modelEventIds(stepNumber);
           if (recorded !== undefined && recorder?.playsBack(stepNumber)) {
             modelSteps.set(stepNumber, { stepNumber: stepNumber + 1, ...recorded, model, startedAt: Date.now() });

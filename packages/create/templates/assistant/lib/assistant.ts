@@ -2,7 +2,7 @@ import { Chat } from "@ai-sdk/react";
 import { littleAgent, LittleAgentError, type AgentTrigger, type ChatSummary, type LittleAgent } from "@little-stack/littledb/agents/client";
 import { addInterfaces, withInterfaces } from "@little-ui/ai-sdk/client";
 import { uiPages, type SavedPage } from "@little-ui/react/chat";
-import { generateId, getToolName, isToolUIPart, type FileUIPart, type UIMessage } from "ai";
+import { generateId, getToolName, isToolUIPart, type FileUIPart, type UIMessage, type UIMessageChunk } from "ai";
 import { asksFirst } from "../agents/assistant/company.ts";
 import { helperChat, isHelper } from "../agents/assistant/helper-chat.ts";
 import { catalog } from "../agents/assistant/interfaces.ts";
@@ -12,11 +12,16 @@ import type { Presence } from "../components/assistant-mark.tsx";
 import type { SharedAssistant } from "./assistants.ts";
 import { assistant as ownName } from "./brand.ts";
 import type { Mine } from "./chats.ts";
+import { both, documentIn } from "./document-links.ts";
+import type { Document } from "./documents.ts";
 import { everyChat, everyWatch } from "./every.ts";
+import { filesOf } from "./files.ts";
 import type { Note } from "./notes.ts";
 import { own } from "./places.ts";
 import { send } from "./send.ts";
+import { upload } from "./upload.ts";
 import { isWorkflowChat } from "./workflows.ts";
+import { Writing } from "./writing.ts";
 
 /** Where the assistant answers. `deployed` is LittleDB, `local` is this computer, and `none` means it is not set up yet. */
 export type Place = { kind: "deployed" | "local" | "none"; url: string; feedback: boolean };
@@ -50,8 +55,10 @@ export type State = Mine & {
   held: Record<string, Held>;
   /** Tool calls that wait for the person on this page, and the conversation each one is in. */
   questions: Record<string, { chat: string; answer: (answer: object) => void }>;
-  /** The page that was saved or opened last in this tab, and the conversation where that was. */
-  shown?: { chat: string; address: string };
+  /** The page that was saved or opened last in this tab, or the document that the assistant worked on, and the conversation where that was. */
+  shown?: { chat: string; kind: "page" | "document"; id: string };
+  /** The documents that the assistant writes now, by its tool calls. */
+  drafts: Record<string, string>;
 };
 
 /** LittleDB waits 120 seconds for an answer. The page stops a little earlier, so a late Allow never writes something the assistant doesn't hear about. */
@@ -83,7 +90,7 @@ export class Assistant {
 
   constructor(place: Place, mine: Mine) {
     this.#place = place;
-    this.#state = { ...mine, chats: [], helpers: [], watches: [], opened: {}, news: {}, working: [], held: {}, questions: {} };
+    this.#state = { ...mine, chats: [], helpers: [], watches: [], opened: {}, news: {}, working: [], held: {}, questions: {}, drafts: {} };
   }
 
   /** The assistant of a conversation. Made on the first call, because the server draws the page too and has nobody to call. */
@@ -190,10 +197,14 @@ export class Assistant {
     const news = (summary?.turns ?? 0) - (this.#state.seen[id] ?? 0);
     const answers = messages.filter(({ role }) => role === "assistant");
     const away = news > 0 ? answers.at(-news)?.id ?? answers[0]?.id : undefined;
+    const writing = new Writing((call, { id: document }) => {
+      this.#set({ drafts: { ...this.#state.drafts, [call]: document } });
+      this.#show(id, "document", document);
+    });
     // `tools` save and open pages, and need nobody. The ones that ask first wait for the person.
     const waits = (_input: unknown, { toolCallId, signal }: { toolCallId: string; signal?: AbortSignal }) => this.#ask(id, toolCallId, signal);
     const transport = withInterfaces(tools => this.#agentOf(id).transport({
-      tools: { ...tools, ...functionsOfPages, ...Object.fromEntries(asksFirst.map(tool => [tool, waits])) },
+      tools: { ...tools, ...functionsOfPages, ...this.#documentsFrom(id, writing), ...Object.fromEntries(asksFirst.map(tool => [tool, waits])) },
     }), { catalog, messages, pages: this.pagesFrom(id) });
     let turns = 0;
     // The person can send a message while the page still asks whether an earlier answer goes on.
@@ -212,7 +223,7 @@ export class Assistant {
           await looking;
           // So a new role or team counts from the next message.
           this.#tokens.delete(whoseChat(id));
-          return transport.sendMessages(options);
+          return writing.watch(await transport.sendMessages(options));
         },
         reconnectToStream: async options => {
           // The person asked for nothing here, so a call that fails is not theirs to see.
@@ -220,13 +231,15 @@ export class Assistant {
           const stream = await answer;
           if (stream) begins();
           else if (!sending) this.#works(id, false);
-          return stream;
+          return stream && writing.watch(stream);
         },
       },
       onFinish: ({ isAbort, isError }) => {
         // An answer that the page only reads can have begun after it loaded the conversation, so it loads that again.
         if (sending) this.#finished.add(id);
         sending = false;
+        const left = writing.leave();
+        if (left.length) this.#set({ drafts: Object.fromEntries(Object.entries(this.#state.drafts).filter(([call]) => !left.includes(call))) });
         this.#talked.add(whoseChat(id));
         this.#works(id, this.#leaving.has(id));
         // The new count comes with the list, and the person can be gone before that.
@@ -294,7 +307,7 @@ export class Assistant {
     for (const { chat, answer } of Object.values(this.#state.questions)) if (chat === id) answer({ saved: false });
     const before = this.#state.held[id];
     this.#hold(id, before
-      ? { ...before, text: [before.text, text].filter(Boolean).join("\n\n"), files: [...before.files, ...files] }
+      ? { ...before, text: both(before.text, text), files: [...before.files, ...files] }
       : { id: generateId(), text, files });
     if (this.#telling.has(id)) return;
     this.#telling.add(id);
@@ -387,10 +400,46 @@ export class Assistant {
   /** The pages, for the assistant and for the button under an interface. What is saved or opened in a conversation shows beside it. */
   pagesFrom(chat: string): typeof pages {
     const show = <Page extends SavedPage | undefined>(page: Page) => {
-      if (page) this.#set({ shown: { chat, address: pageAddress(page.id, page.version) } });
+      if (page) this.#show(chat, "page", pageAddress(page.id, page.version));
       return page;
     };
     return { ...pages, get: async id => show(await pages.get(id)), save: async draft => show(await pages.save(draft)) };
+  }
+
+  /** It opens beside the conversation. */
+  #show = (chat: string, kind: "page" | "document", id: string) => this.#set({ shown: { chat, kind, id } });
+
+  /** What the assistant does with documents. The app does it as the person who is signed in, so it reaches only what they may open. */
+  #documentsFrom(chat: string, writing: Writing) {
+    type Called = { toolCallId: string };
+    const about = ({ id, name, version }: Document) => ({ document: id, name, version, link: `/documents/${id}` });
+    const done = ({ document, ...more }: { document: Document }) => { this.#show(chat, "document", document.id); return { ...about(document), ...more }; };
+    const route = (document: string) => `/api/documents/${documentIn(`/documents/${document}`) ?? documentIn(document) ?? encodeURIComponent(document)}/changes`;
+    return {
+      find_documents: async ({ words = "" }: { words?: string }) => {
+        const found = await send<Document[]>("GET", `/api/documents?${new URLSearchParams({ search: words })}`);
+        return { documents: found.slice(0, 40).map(({ id, name, updatedAt, by, owner, mayChange }) => ({ document: id, name, changed: updatedAt, by, ...!owner.me && { owner: owner.name, mayChange } })), ...found.length > 40 && { more: found.length - 40 } };
+      },
+      read_document: ({ document, ...part }: { document: string }) => send<object>("GET", `${route(document)}?${new URLSearchParams(Object.entries(part).map(([key, value]) => [key, String(value)]))}`),
+      make_document: async (draft: object, { toolCallId }: Called) => {
+        try { return done(await writing.finish(toolCallId, draft)); } finally {
+          const { [toolCallId]: _, ...drafts } = this.#state.drafts;
+          this.#set({ drafts });
+        }
+      },
+      change_document: async ({ document, changes }: { document: string; changes: object[] }) => done(await send<{ document: Document }>("POST", route(document), { changes })),
+      keep_file: async ({ name }: { name: string }) => {
+        const file = this.#state.opened[chat]!.chat.messages.flatMap(filesOf).findLast(({ filename }) => filename === name);
+        if (!file) throw new Error(`There is no file "${name}" in this conversation.`);
+        return done({ document: await this.keepFile(chat, file) });
+      },
+    };
+  }
+
+  /** Makes a document of a file in the conversation. The same file is the same document each time. */
+  async keepFile(chat: string, file: FileUIPart) {
+    const data = await (await fetch(await this.addressOf(chat, file))).blob();
+    return upload(new File([data], file.filename ?? "File", { type: file.mediaType }), `file:${file.url}`);
   }
 
   /** The person looks at this conversation now, or at none. */

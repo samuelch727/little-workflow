@@ -194,23 +194,24 @@ configuration and the per-turn resolver, see [Connect MCP servers](/docs/harness
 
 `false | { maxInlineBytes?: number; previewBytes?: number; outputDir?: string }`
 
-Controls automatic file spooling for oversized tool return values. It applies
-to app tools and the built-in `bash` tool.
+The defaults apply to app tools and built-in tools.
 
 ```ts
 toolResultSpooling: {
-  maxInlineBytes: 32_000,
-  previewBytes: 512,
+  maxInlineBytes: 64 * 1024,
+  previewBytes: 2000,
   outputDir: "/session/.tool-results",
 }
 ```
 
-When omitted, oversized tool results are spooled after 16 KB. The model receives
-a compact JSON object with the artifact `path`, byte count, media type,
-line/character counts, a bounded JSON structure sketch when available, preview,
-and a message telling it to read the file for the full result.
+The limit is 64 KiB of UTF-8 text or compact JSON. Larger results go to a
+file. The model receives its path, size, hash, summary, `start` and `end`.
+`previewBytes` counts characters at each end of the reading view.
 
-Set `toolResultSpooling: false` to disable this behavior.
+The reserved tool `read_tool_result` reads or searches that view without bash.
+It stays available through `activeTools` filters on turns with another tool.
+Use `false` to disable both spooling and the reader.
+See [tool results](/docs/harness/v0.1.0-alpha/build-agents/tools#automatic-oversized-result-spooling).
 
 ### `promptCaching`
 

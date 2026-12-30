@@ -5,6 +5,7 @@ import { z } from "zod";
 import { inApp } from "./app-address.ts";
 import { appTools } from "./app-tools.ts";
 import { appServer, sources } from "./company.ts";
+import { documentTools } from "./documents.ts";
 import { functionTools } from "./functions.ts";
 import { groupGate } from "./group.ts";
 import { isHelper } from "./helper-chat.ts";
@@ -43,6 +44,8 @@ if (process.env.APP_URL && appServer) servers.push({
   description: appServer,
   transport: { type: "http", url: inApp("/api/mcp") },
   auth: { param: { bearer: "appToken" } },
+  // Its marks say which tools only read, so a check of a trigger can call those.
+  tools: { trustToolAnnotations: true },
 });
 
 // A server that needs your company's own account. LittleDB keeps the key as a secret of the agent,
@@ -52,6 +55,8 @@ if (process.env.APP_URL && appServer) servers.push({
 //   description: "The company's issues in Linear",
 //   transport: { type: "http", url: "https://mcp.linear.app/mcp" },
 //   auth: { agent: { bearer: "LINEAR_TOKEN" } },
+//   // Only a tool that you mark as a read can be called by a check, so that a trigger can watch it.
+//   tools: { effects: { list_issues: "read" } },
 // });
 
 /** LittleDB says who is talking: `u:` and their id. */
@@ -66,6 +71,8 @@ export default createHarness<{}, Context>({
   // Charts, tables and things to try, drawn in the chat by little-ui. The person's browser saves and opens pages, as that person.
   tools: {
     ...generativeUI({ catalog, sources: addresses.length ? liveSources : sources }).tools({ pages: "client" }),
+    // Word, Excel, PowerPoint, PDF and Markdown. The browser hands these to the app too.
+    ...documentTools,
     // Pages that read the addresses in `network.ts` by themselves.
     ...addresses.length > 0 && functionTools,
     // Their code runs in your app, so the assistant has them only once LittleDB knows the app's address.

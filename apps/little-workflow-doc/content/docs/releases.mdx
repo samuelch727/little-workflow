@@ -21,9 +21,16 @@ The SDKs require Node.js 22+ and AI SDK 7.
 
 ## Alpha.48 changes and migrations
 
-Alpha.48 has one breaking change, in the Team assistant template. The packages
-need no migration from alpha.47.
+Alpha.48 has two breaking changes: long tool results in Little Harness, and the
+Team assistant template.
 
+- **Breaking, Little Harness:** a tool result goes to a file from 64 KB on, not
+  16 KB, measured on text or compact JSON. The `harness.tool_result_file` record
+  that the model sees has `start` and `end`, 2,000 characters each, in place of
+  `preview`; `toolResultSpooling.previewBytes` sets both. Code that reads
+  `preview` reads `start` and `end` instead. Every agent with tools gets the
+  built-in tool `read_tool_result`, which searches and reads the rest, so an
+  app tool can't use that name any more.
 - **Breaking, Little Stack Create:** in the Team assistant,
   `agents/assistant/calendar.ts` is now `app-tools.ts` with the contracts in
   `contracts.ts`, `world/company` is now `company`, and the table `order_note`
@@ -34,16 +41,31 @@ need no migration from alpha.47.
   which keeps the old notes. Deploy the assistant and the app together.
 - **Little Stack Create:** `npm run own -- "Your company"` makes the Team
   assistant your company's own: it replaces the made-up bike shop and leaves no
-  trace of it. `COMPANY` names the company without a change to the code,
-  `LITTLEDB_SIGN_URL` lets a service of yours sign people in to LittleDB, and
-  `MAIL_URL` turns on email.
+  trace of it. `MAIL_URL` turns on email: a service of yours gets each
+  invitation, password link and reminder.
 - **Little Stack Create:** people can give the Team assistant any kind of file,
   up to 100 MB on LittleDB. It opens the ones that no model reads, such as a
   zip, in its shell.
+- **Little Stack Create:** the Team assistant opens Word, Excel, PowerPoint,
+  PDF, Markdown and picture files as documents. People change them in the app
+  together, share them, go back to earlier versions, and fill in and sign PDFs.
+  The assistant reads, makes and changes the same files with new tools. The
+  files are kept in the data folder or in storage that speaks S3 (`FILES_S3`).
+  This adds a table to the database and about a gigabyte of editors to
+  `node_modules`.
 - **Little Harness:** a chat takes any kind of file; a file that no model reads
   is kept in `/session/user-input/` and the model is told its path. The
   built-in shell has `unzip`, and a sandbox of your own gets it from
   `unzipCommand()`. The server takes messages of up to 150 MB.
+- **Little Harness:** a trigger's check can call MCP tools that only read:
+  those marked with `tools.effects`, or marked by a server with
+  `tools.trustToolAnnotations: true`. On LittleDB this needs the next version
+  of managed agents. `set_trigger` explains `fire`: a check that looks for
+  something new needs `every`, or the model wakes only for the first of two
+  checks in a row with news. The Team assistant's checks use this for the
+  app's own MCP tools that only read.
+- **Little Harness:** the local host no longer follows a link in `/session` or
+  `/artifacts` out of the session's folders.
 - **LittleDB client:** `littledb agents` commands and the chat transport send
   any kind of file, up to 100 MB each, and `littledb credits` shows what a
   project's stored files take and cost this month, on a LittleDB that charges

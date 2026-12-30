@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { littleDBFromEnv } from "@little-stack/littledb";
 import { littleAgent, type LittleAgent } from "@little-stack/littledb/agents/client";
 import { shareWorkflow as share, signUserToken, type SignUserTokenOptions } from "@little-stack/littledb/agents/server";
-import { z } from "zod";
 import type { HelperAccess } from "../agents/assistant/helpers.ts";
 import type { SharedRole } from "../agents/assistant/shared.ts";
 import { signAppToken } from "./app-token.ts";
@@ -54,40 +53,9 @@ export async function helperAccess(person: Person, talk: Talk = {}): Promise<Hel
   return agent ? { url: agent.url, token: await sign(person, talk) } : undefined;
 }
 
-/** Every token for LittleDB is made here. */
-async function signed(who: Omit<SignUserTokenOptions, "connection">) {
+function signed(who: Omit<SignUserTokenOptions, "connection">) {
   const { id, secret } = connection()!;
-  return passedOn(await signUserToken(secret, { ...who, connection: id }));
-}
-
-/**
- * When several apps share one assistant, none of them should hold the secret that signs for all. Then `LITTLEDB_SIGN_URL`
- * is a service of yours. It knows this app by a secret of its own, and signs for LittleDB what this app may say.
- */
-async function passedOn(token: string) {
-  const { LITTLEDB_SIGN_URL: url } = process.env;
-  if (!url) return token;
-  const response = await fetch(url, { method: "POST", headers: { "x-little-user": token } });
-  if (!response.ok) throw new Error(`LITTLEDB_SIGN_URL answered ${response.status}.`);
-  return response.text();
-}
-
-const said = z.object({
-  notice: z.object({ text: z.string(), link: z.object({ text: z.string(), url: z.url({ protocol: /^(?:https?|mailto)$/u }) }).optional() }).nullable(),
-});
-export type Notice = NonNullable<z.infer<typeof said>["notice"]>;
-
-/**
- * What that service wants a person to read above the message box, such as that the team is out of credit. It gets their
- * role in this app, because an admin can do something about it. Without an answer in time there is no notice.
- */
-export async function noticeFor({ id: user, role }: Person): Promise<Notice | null> {
-  const { LITTLEDB_SIGN_URL: url } = process.env;
-  const agent = connection();
-  if (!url || !agent) return null;
-  const token = await signUserToken(agent.secret, { user, roles: [role], connection: agent.id, expiresInSeconds: 60 });
-  return fetch(url, { headers: { "x-little-user": token }, signal: AbortSignal.timeout(3_000) })
-    .then(async response => said.parse(await response.json()).notice).catch(() => null);
+  return signUserToken(secret, { ...who, connection: id });
 }
 
 function sign(person: Person, { timeZone, assistant }: Talk, helpers?: HelperAccess) {
@@ -153,11 +121,7 @@ export async function shareWorkflow(person: Person, name: string, sharing: Shari
   const who = whoIs(person);
   // LittleDB keeps teams apart. "Everyone" is every team of the company, so it says so.
   const to = { me: { people: null }, team: { people: who.groups }, all: { people: "everyone" as const, across: ["team"] } }[sharing];
-  const response = await share(agent.url, agent.secret, { ...who, ...to, workflow: name, agents }, { fetch: async (url, init) => {
-    const headers = new Headers(init?.headers);
-    headers.set("x-little-user", await passedOn(headers.get("x-little-user")!));
-    return fetch(url, { ...init, headers });
-  } });
+  const response = await share(agent.url, agent.secret, { ...who, ...to, workflow: name, agents });
   if (response.ok) return;
   if (response.status === 409) throw new Refused(409, (await response.json() as { error: string }).error);
   if (response.status === 404) throw new Refused(404, "This workflow is not here any more.");

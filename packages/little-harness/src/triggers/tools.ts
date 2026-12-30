@@ -9,7 +9,7 @@ export const TRIGGER_TOOL_NAMES = ["set_trigger", "test_trigger", "list_triggers
 
 const checkHelp =
   "Python checks use `def check(ctx)`. The context includes `ctx.args`, `ctx.event` (`None` if absent), `ctx.now` (ISO time), `ctx.log` for logging and previous state in `ctx.state` (initially `None`). " +
-  "Each read-only tool in `ctx.tools` accepts its documented named arguments and returns a result. " +
+  "Each read-only tool in `ctx.tools` accepts its documented named arguments and returns a result. MCP tools that only read are there too, under the names you call them by. " +
   "Return `True`, `False` or a dict with `fire` and optional `data` and `state`, for example `{\"fire\": False, \"state\": {\"count\": 1}}`. " +
   "A cases file is optional. Save it beside the script (check.ts or check.py → check.cases.json) as a JSON array of {name, args?, state?, event?, tools, expect} with unique names. " +
   "The `tools` array has one {tool, input?, output} per tool call, in call order. `expect` is {fire, data?, state?}. " +

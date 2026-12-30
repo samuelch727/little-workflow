@@ -436,8 +436,11 @@ export type HarnessRuntimeToolReplay = {
 export type HarnessToolResultSpoolingOptions =
   | false
   | {
+      /** UTF-8 bytes of text or compact JSON. Defaults to 64 KiB. */
       maxInlineBytes?: number;
+      /** Characters at each end of the reading view. Defaults to 2,000. */
       previewBytes?: number;
+      /** Session file directory for saved results. Defaults to /session/.tool-results. */
       outputDir?: string;
     };
 

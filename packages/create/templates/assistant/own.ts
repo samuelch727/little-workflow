@@ -11,7 +11,7 @@ const gone = [
   ...["find_orders", "stock_levels", "staff_directory", "add_order_note"].map(tool => `agents/assistant/tools/${tool}.ts`),
   "agents/assistant/evals/no-private-reason.json", "agents/assistant/evals/right-answer.json",
   // These play the stand-in model, which knows only the sample.
-  ...readdirSync("tests").filter(file => !["app.ts", "accounts.check.ts", "workflows.check.ts"].includes(file)).map(file => `tests/${file}`),
+  ...readdirSync("tests").filter(file => !["app.ts", "accounts.check.ts", "office.check.ts", "workflows.check.ts"].includes(file)).map(file => `tests/${file}`),
 ];
 
 /** Changes a file, and fails when what it looks for isn't there. */

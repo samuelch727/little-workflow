@@ -13,7 +13,7 @@ First choose the kind.
 
 ## Write the check
 
-1. Pick the tool that shows what the person cares about, and call it once to see its answer. A check can call only tools that read.
+1. Pick the tool that shows what the person cares about, and call it once to see its answer. A check can call only tools that read, also those of an MCP server. What such a tool returns is text in `content`: `JSON.parse(answer.content[0].text)`.
 2. Write `/persistent/checks/<name>.ts`. Checks anywhere else are refused. This one is for a tool called stock_levels:
 
    ```ts
@@ -27,6 +27,8 @@ First choose the kind.
 
    export default check;
    ```
+
+   To hear of something new, return what you have seen as `state`. The next check gets it as `state`, and the first one gets `null`: then return `fire: false`.
 
    Return in `data` what you will want to tell the person. A check has no network and no files.
 
@@ -52,9 +54,10 @@ Call `set_trigger` with:
 - `id`: a short name, such as `low-stock`.
 - `when`: `{ "kind": "every", "every": "1h" }` unless the person said how often. Look as seldom as the person can live with. A time of day is in the person's time zone: give a `cron` that zone as its `timezone`, and write an `at` with its offset, such as `2026-12-25T09:00:00+01:00`.
 - `script` and `args` of the check.
+- `fire`: `"every"` when the check looks for something new, such as a new order. Leave it out for a state, such as low stock: the person then hears once, when it begins.
 - `description`: what is watched, in the person's words. They see it on the Watching page.
 - `then.prompt`: what to tell the person when it fires, and what the answer needs to know. The moment has come then, so begin with "Tell the person" and leave the time out. Write what it needs to know as plain facts. That turn can't open Team memory, so it would doubt a fact that says "as recorded in Team memory".
 
-It fires when the answer changes from no to yes, not on every check. If it is already true now, tell the person now.
+If it is already true now, tell the person now.
 
 Then say in one sentence what you will check and how often. Don't mention scripts or cases.

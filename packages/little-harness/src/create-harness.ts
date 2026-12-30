@@ -10,6 +10,7 @@ import { splitMemoryOptions } from "./memory/turn-memory.js";
 import { canonicalizePersistentHarnessDir, resolveHarnessMemory } from "./memory/memory.js";
 import { MEMORY_FILE_TOOL_NAMES } from "./memory/file-tools.js";
 import { SEARCH_FILES_TOOL_NAME } from "./memory/search.js";
+import { READ_TOOL_RESULT } from "./runtime/tool-result-reader.js";
 import { LOAD_SKILL_TOOL_NAME } from "./skills/load-skill-tool.js";
 import { agentDefinitions, modelBindings } from "./sub-agents/definitions.js";
 import { resolveTraceOptions } from "./trace/options.js";
@@ -30,6 +31,7 @@ import type { CreateHarnessOptions, Harness, HarnessWorkflowBudgets, PersistentD
 const HARNESS_TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const RESERVED_USER_TOOL_NAMES = new Set([
   "bash",
+  READ_TOOL_RESULT,
   "__proto__",
   "constructor",
   "prototype",

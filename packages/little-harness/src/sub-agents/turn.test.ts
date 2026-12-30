@@ -179,7 +179,7 @@ it.each(["generate", "stream"] as const)("runs a named agent through %s with onl
   } });
   let calls = 0;
   const model = new MockLanguageModelV3({ provider: "synthetic", modelId: "worker", doGenerate: async request => {
-    expect(request.tools?.map(entry => entry.name)).toEqual(["note"]);
+    expect(request.tools?.map(entry => entry.name)).toEqual(["note", "read_tool_result"]);
     return calls++ === 0 ? toolCall("note", {}) : reply(JSON.stringify({ label: "Blue" }));
   } });
   const lookup = defineAgent("lookup", {
@@ -225,7 +225,7 @@ it.each(["generate", "stream"] as const)("runs a named agent through %s with onl
     metadata: {
       kind: "run", agent: "lookup", modelId: "worker", modelFrom: "role", modelRole: "fast",
       modelSelectedBy: "agent", phase: "lookup", effort: "low", effortFrom: "agent",
-      toolsGranted: ["note"], toolsUsed: ["note"], callSite: { call: "c2", door: "developer" }, repairAttempts: 0,
+      toolsGranted: ["note", "read_tool_result"], toolsUsed: ["note"], callSite: { call: "c2", door: "developer" }, repairAttempts: 0,
     },
   });
   expect(events.find(event => event.type === "harness.session.completed")?.metadata).toMatchObject({
@@ -825,4 +825,62 @@ it("revalidates the child grant when a queued tool acquires its slot", async () 
   expect(effects).toHaveBeenCalledTimes(1);
   expect(model.doGenerateCalls).toHaveLength(1);
   expect(observations).toMatchObject([{ status: "error", reason: "not_allowed", detail: "authority_lost" }]);
+});
+
+it("counts the child's reads like its other tool calls", async () => {
+  const body = "a".repeat(36_000) + "CHILD_MIDDLE" + "z".repeat(36_000);
+  const read = tool({ inputSchema: z.object({}), execute: async () => body });
+  let attempt = 0, path: string | undefined;
+  const prompts: string[] = [];
+  const model = new MockLanguageModelV3({ modelId: "worker", doGenerate: async ({ prompt }) => {
+    const history = JSON.stringify(prompt);
+    prompts.push(history);
+    switch (attempt++) {
+      case 0: return toolCall("read", {});
+      case 1:
+        path = history.match(/\/session\/\.tool-results\/read\/agent_tool_[a-f0-9]+\.txt/u)?.[0];
+        return toolCall("read_tool_result", { path, find: "child_middle" });
+      default: return reply("Done");
+    }
+  } });
+  const results: AgentRunResult[] = [];
+  const pipeline = tool({ inputSchema: z.object({}), execute: async (_input, options) => {
+    results.push(await harnessToolContext(options).agents!.run({
+      agent: { instructions: "Read", model: "fast", tools: ["read"] }, prompt: "Read",
+    }));
+    return "Complete";
+  } });
+  const harness = createHarness({ host: virtualHost(), model: parent(), models: { fast: model }, tools: { pipeline, read }, runtime: { bash: false } });
+  await generateHarness({ harness, prompt: "Inspect child outputs" });
+  expect(path).toBeDefined();
+  expect(prompts[1]).not.toContain("CHILD_MIDDLE");
+  expect(prompts[2]).toContain("CHILD_MIDDLE");
+  expect(results).toMatchObject([{ status: "ok", usage: { toolCalls: 2, modelCalls: 3 } }]);
+});
+
+it("lets a child read a result its parent points to, but not one the app keeps from the model", async () => {
+  const body = "a".repeat(36_000) + "PARENT_MIDDLE" + "b".repeat(36_000);
+  const read = tool({ inputSchema: z.object({}), execute: async () => body });
+  const hidden = tool({ inputSchema: z.object({}), execute: async () => body, toModelOutput: () => ({ type: "text", value: "Hidden" }) });
+  const requests = [toolCall("read", {}), toolCall("hidden", {}), toolCall("pipeline", {})];
+  const prompts: string[] = [];
+  const worker = new MockLanguageModelV3({ modelId: "worker", doGenerate: async ({ prompt }) => {
+    prompts.push(JSON.stringify(prompt));
+    const path = `/session/.tool-results/${prompts.length < 3 ? "read/call_read" : ".app-only/hidden/call_hidden"}.txt`;
+    return prompts.length % 2 ? toolCall("read_tool_result", { path, find: "parent_middle" }) : reply("Done");
+  } });
+  const pipeline = tool({ inputSchema: z.object({}), execute: async (_input, options) => {
+    for (const prompt of ["Read the long result.", "Read the hidden one."]) {
+      await harnessToolContext(options).agents!.run({ agent: { instructions: "Read", tools: ["other"], model: "fast" }, prompt });
+    }
+    return "Complete";
+  } });
+  await generateHarness({
+    harness: createHarness({ host: virtualHost(), model: scriptedParent(() => requests.shift() ?? reply("Done.")), models: { fast: worker },
+      tools: { read, hidden, pipeline, other: read }, runtime: { bash: false } }),
+    prompt: "Hand over the result.",
+  });
+  expect(prompts[1]).toContain("PARENT_MIDDLE");
+  expect(prompts[3]).toContain("this session");
+  expect(prompts[3]).not.toContain("PARENT_MIDDLE");
 });

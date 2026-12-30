@@ -182,7 +182,7 @@ export function createLocalTriggerRuntime(input: {
     return readTriggerTools(unavailable ? {} : harness.config.tools, {
       session, files: session.files, artifacts: session.artifacts, abortSignal: signal,
       ...(beforeInvocation ? { beforeInvocation } : {}),
-    }, unavailable);
+    }, { unavailable, mcp: harness.config.mcp });
   }
 
   function storeFor(session: HarnessSession, signal: AbortSignal): HarnessTriggerStore {

@@ -47,6 +47,7 @@ import type { ShellTaskScope } from "../runtime/shell-tasks.js";
 import { assembleTurnTools, disposePreparedTurn, disposeTurnRuntime, prepareTurnTriggers, turnToolOrigins } from "./turn-tools.js";
 import { createTurnToolGate } from "../tool-gate.js";
 import { harnessToolExecutionEnd, harnessToolExecutionStart } from "./tool-execution-events.js";
+import { activeWithReader, prepareWithReader, withToolResultReader } from "../runtime/tool-result-reader.js";
 import { wrapToolsWithHarnessContext } from "../runtime/tools.js";
 import { resolveTraceOptions } from "../trace/options.js";
 import { sanitizeTraceValue } from "../trace/redaction.js";
@@ -310,9 +311,15 @@ export async function runGenerateHarness<
   return withSavedTurn(turnOptions, saved => executeGenerateHarness(turnOptions, { saved }));
 }
 
+/** The checker has a fixed bash-only tool set. Keep spooling large bash results. */
+export function generateProgressCheck(options: GenerateHarnessOptions) {
+  return executeGenerateHarness(options, undefined, "check");
+}
+
 function executeGenerateHarness<TOutput, TInput, TExtraBody>(
   turnOptions: GenerateHarnessOptions<TInput, TExtraBody, TOutput>,
   resume: TurnResume | undefined,
+  mode?: "check",
 ): Promise<HarnessTurnResult<TOutput>>;
 function executeGenerateHarness<TInput, TExtraBody>(
   turnOptions: PrepareContextOptions<TInput, TExtraBody>,
@@ -322,9 +329,9 @@ function executeGenerateHarness<TInput, TExtraBody>(
 async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
   turnOptions: GenerateHarnessOptions<TInput, TExtraBody, TOutput>,
   resume: TurnResume | undefined,
-  mode?: "context" | { lockedTurnId: string },
+  mode?: "check" | "context" | { lockedTurnId: string },
 ): Promise<HarnessTurnResult<TOutput> | BuiltContext | ContextPreparationResult> {
-  const contextOnly = mode !== undefined;
+  const contextOnly = mode !== undefined && mode !== "check";
   const saved = resume !== undefined && "saved" in resume ? resume.saved : undefined;
   const parkedId = resume === undefined ? undefined
     : "saved" in resume ? resume.saved.start.continuationId : resume.continuationId;
@@ -751,8 +758,9 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         emitTool: event => records.record(() => emitTurnEvent(event)),
         checkMemoryTool: prepared.checkMemoryTool,
       });
+      const available = toolsForModel(turnTools, runtime, config.runtime, shellTasks);
       const tools = wrapToolsWithHarnessContext(
-        toolsForModel(turnTools, runtime, config.runtime, shellTasks),
+        mode === "check" ? available : withToolResultReader(available, toolContext),
         toolContext,
         modelToolPositions,
         records,
@@ -762,12 +770,13 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
         agentTurn.invocation,
         recorder,
       );
+      const activeTools = activeWithReader(options.activeTools, tools);
       const toolCalls = turnToolCalls(toolContext);
       if (saved !== undefined && recorder !== undefined) toolCalls.restore(recorder.rerunCalls);
 
       const prepareAuthorStep = reasoning.capturePrepareStep(options.prepareStep);
       const prepareStep = runtimeAwarePrepareStep(
-        agentTurn.trackPrepare(prepareAuthorStep),
+        prepareWithReader(agentTurn.trackPrepare(prepareAuthorStep), tools),
         built.system,
         runtime,
         options.activeTools,
@@ -850,7 +859,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
             tools,
             files: prepared!.files,
             traceOptions,
-            settings: modelRequestSettings(closingStep ? { ...options, toolChoice: "none" } : options),
+            settings: modelRequestSettings({ ...options, activeTools, ...(closingStep ? { toolChoice: "none" } : {}) }),
           }),
         );
         return replayedSimpleModelOutput<TOutput>(replay, outputSpec);
@@ -911,7 +920,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
             interrupted: attempt => emitTurnEvent(interruptedModelEvent(attempt)),
           }) ?? reasoning.prepareStep(turnPrepareStep),
           toolChoice: options.toolChoice,
-          activeTools: options.activeTools,
+          activeTools,
           providerOptions: options.providerOptions,
           headers: options.headers,
           maxRetries: options.maxRetries,
@@ -924,7 +933,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           const eventSystemValue = eventSystem(event, system);
           const eventMessagesValue = eventMessages(event, built.messages);
           const eventToolsValue = eventTools(event, tools);
-          const settings = modelRequestSettings(options, event);
+          const settings = modelRequestSettings({ ...options, activeTools }, event);
           const recorded = recorder?.modelEventIds(stepNumber);
           if (recorded !== undefined && recorder?.playsBack(stepNumber)) {
             modelSteps.set(stepNumber, { stepNumber: stepNumber + 1, ...recorded, model, startedAt: Date.now() });

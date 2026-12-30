@@ -43,6 +43,7 @@ describe("createRuntimeToolBridge", () => {
             inputSchema: z.object({}),
             execute: async () => ({ ok: true }),
           }),
+          read_tool_result: tool({ inputSchema: z.object({}), execute: async () => "not exposed" }),
           bash: tool({
             description: "Shell is not exposed through the bridge.",
             inputSchema: z.object({ command: z.string() }),
@@ -692,7 +693,7 @@ describe("createRuntimeToolBridge", () => {
 
   it("gives a script the whole of a long result, also when the call is replayed", async () => {
     await withTempDir(async (dir) => {
-      const page = { url: "https://example.com", text: "x".repeat(20_000) };
+      const page = { url: "https://example.com", text: "x".repeat(80_000) };
       const tools = {
         fetch_page: tool({ description: "Fetch.", inputSchema: z.object({}), execute: async () => page }),
         read_text: tool({ description: "Read.", inputSchema: z.object({}), execute: async () => page.text }),

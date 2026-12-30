@@ -20,6 +20,9 @@ export function useBeside() {
   return kind && id ? { kind, id } : undefined;
 }
 
+/** Whether this page has a place beside a conversation. */
+export const besideHere = () => document.querySelector("[data-beside]") !== null;
+
 /** Opens something beside the conversation. `quietly` is for what the person did not click, so Back does not stop there. */
 export function showBeside(kind: string, id: string, { quietly = false } = {}) {
   change(`${kind}:${id}`, quietly);

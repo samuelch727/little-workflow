@@ -59,6 +59,8 @@ export default check;
 
 A developer definition can also supply an inline function as `check`. Its relative imports are pinned with the definition. Local checks run in QuickJS with JSON inputs and outputs and no access to Node, the network, or the host filesystem. Mark only side-effect-free tools with `withEffect(tool, "read")`. If the actual call is a write or has an unknown effect, the check fails.
 
+A check can also call [MCP tools](/docs/harness/v0.1.0-alpha/build-agents/mcp-servers) that only read, by the name the model uses, such as `github_list_pull_requests`. Say which ones only read with [`tools.effects`](/docs/harness/v0.1.0-alpha/build-agents/mcp-servers#mark-individual-tool-effects), or set `tools.trustToolAnnotations: true` for a server whose own marks you trust. The result has the server's form, usually text in `content`. On LittleDB the call uses the same sign-in as a turn: the agent's secret, or the person's own parameter from your [refresh route](/docs/littledb/managed-agents/users#refresh-parameters-during-a-turn). A self-hosted harness needs an `mcp.auth` resolver that works without `extraBody`, because no one has the page open.
+
 The cases file is optional. Save it as `checks/stock.cases.json` beside the script. Use a JSON array of `{name, args?, state?, event?, tools, expect}` with unique names. The `tools` array has one `{tool, input?, output}` per tool call, in call order. The `expect` object is `{fire, data?, state?}`. Cases use only the recordings in the file. They can assert a subset of the returned data or effective state.
 
 ```json
@@ -71,6 +73,48 @@ The cases file is optional. Save it as `checks/stock.cases.json` beside the scri
     "expect": { "fire": true, "data": { "count": 3 }, "state": { "checked": true } }
   }
 ]
+```
+
+### Example: watch for new pull requests
+
+This agent reads pull requests through GitHub's MCP server. On LittleDB, set `GITHUB_TOKEN` as a secret of the agent.
+
+```ts
+mcp: {
+  servers: [{
+    id: "github",
+    description: "Pull requests on GitHub",
+    transport: { type: "http", url: "https://api.githubcopilot.com/mcp/" },
+    auth: { agent: { bearer: "GITHUB_TOKEN" } },
+    tools: { include: ["list_pull_requests"], effects: { list_pull_requests: "read" } },
+  }],
+  gateway: { aliases: {} },
+},
+```
+
+The check keeps the highest number it has seen in `state`, so the model wakes only when there is a new one. With a check, `fire: "edge"` wakes the model when the answer goes from no to yes. For something new each time, use `fire: "every"`: otherwise news in two checks in a row wakes it only for the first.
+
+```ts
+// triggers/new-pulls.ts
+import { defineTrigger, every } from "@little-stack/harness";
+
+type Pull = { number: number; title: string };
+
+export default defineTrigger({
+  when: every("5m"),
+  fire: "every",
+  check: async ({ tools, state }) => {
+    const answer = await tools.github_list_pull_requests({
+      owner: "acme", repo: "shop", state: "open", sort: "created", direction: "desc", perPage: 10,
+    }) as { content: { text: string }[] };
+    const pulls = (JSON.parse(answer.content[0].text) as Pull[]).map(({ number, title }) => ({ number, title }));
+    const latest = Math.max(0, ...pulls.map(({ number }) => number));
+    if (typeof state !== "number") return { fire: false, state: latest };
+    const fresh = pulls.filter(({ number }) => number > state);
+    return { fire: fresh.length > 0, data: fresh, state: Math.max(state, latest) };
+  },
+  then: { prompt: "Say in a sentence each what these new pull requests are about." },
+});
 ```
 
 `little-harness triggers <name>` lists local triggers. Run `little-harness triggers test <name> <id or script>` to test a developer check. Use `--session <id>` to test a script in that session's persistent checkout or the pinned cases of a trigger it set. The command exits with an error when a case fails. `little-harness dev` and `start` run timed triggers in the built-in local host.

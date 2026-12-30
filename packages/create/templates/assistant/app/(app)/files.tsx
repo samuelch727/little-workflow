@@ -4,7 +4,12 @@ import type { FileUIPart } from "ai";
 import { FileIcon, FileSpreadsheetIcon, FileTextIcon, ImageIcon, LoaderIcon, PaperclipIcon, PresentationIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAssistant, useWho } from "@/components/assistant";
+import { DocumentIcon } from "@/components/document-actions";
+import { showBeside, useBeside } from "@/components/side-panel";
 import { Button } from "@/components/ui/button";
+import { documentKind, kinds, notHere, titleOf } from "@/lib/document-kinds";
+import type { Named } from "@/lib/document-links";
+import type { Document } from "@/lib/documents";
 import { isPicture, kindOf } from "@/lib/files";
 import { cn } from "@/lib/utils";
 import type { AddedFile } from "./add-files";
@@ -13,11 +18,11 @@ const icons: Record<string, typeof FileIcon> = { Picture: ImageIcon, Spreadsheet
 
 /** A file as a small card: what it is called, and under that what kind it is. */
 function Card({ file, note, problem, busy }: { file: { mediaType: string; filename?: string }; note?: string; problem?: boolean; busy?: boolean }) {
-  const kind = kindOf(file);
+  const opens = documentKind(file.filename ?? ""), kind = opens ? kinds[opens].label : kindOf(file);
   const Icon = icons[kind] ?? FileTextIcon;
   return <>
     <span className={cn("swap size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground *:size-4.5", problem && "bg-destructive/10 text-destructive")}>
-      <Icon data-off={busy || undefined} /><LoaderIcon data-off={!busy || undefined} className="animate-spin" />
+      {opens && !problem ? <DocumentIcon kind={opens} data-off={busy || undefined} /> : <Icon data-off={busy || undefined} />}<LoaderIcon data-off={!busy || undefined} className="animate-spin" />
     </span>
     <span className="grid min-w-0 text-left text-[13px] leading-snug">
       <span className="truncate font-medium">{file.filename ?? kind}</span>
@@ -30,8 +35,8 @@ function Card({ file, note, problem, busy }: { file: { mediaType: string; filena
 export function AddedFiles({ files, onRemove }: { files: AddedFile[]; onRemove: (id: number) => void }) {
   if (!files.length) return null;
   return <ul aria-label="Files to send" className="flex cursor-default flex-wrap gap-2 px-3 pt-3">
-    {files.map(({ id, address, part, problem, ...file }) => {
-      const busy = !part && !problem;
+    {files.map(({ id, address, part, document, problem, ...file }) => {
+      const busy = !part && !document && !problem;
       return <li key={id} className="arrive relative max-w-full">
         {isPicture(file) && !problem
           ? <span className="swap size-14 place-items-center overflow-hidden rounded-xl bg-muted inset-ring inset-ring-border">
@@ -113,23 +118,48 @@ function Picture({ chat, file, alone }: { chat: string; file: FileUIPart; alone:
 const frame = "flex min-h-14 max-w-72 items-center gap-2.5 rounded-xl py-2 pr-3.5 pl-2.5 inset-ring inset-ring-border";
 const Frame = ({ children }: { children: ReactNode }) => <span className={frame}>{children}</span>;
 
-/** A click saves it on the person's computer. */
+/** A click opens it beside the conversation, as a document that is kept from then on. What can't be opened here is saved on the person's computer. */
 function Sent({ chat, file }: { chat: string; file: FileUIPart }) {
   const { assistant } = useAssistant();
   const [busy, setBusy] = useState(false);
   const [gone, setGone] = useState(false);
-  async function save() {
+  const opens = !notHere(file.filename ?? "");
+  async function open() {
     setBusy(true);
     try {
+      if (opens) return showBeside("document", (await assistant.keepFile(chat, file)).id);
       const link = Object.assign(document.createElement("a"), { href: await assistant.addressOf(chat, file), download: file.filename ?? "" });
       link.click();
       setGone(false);
     } catch {
       setGone(true);
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   }
-  return <button type="button" aria-label={`Save ${file.filename ?? "the file"}`} disabled={busy} onClick={() => void save()} className={cn(frame, "outline-none transition-colors duration-100 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50")}>
+  return <button type="button" aria-label={`${opens ? "Open" : "Save"} ${file.filename ?? "the file"}`} disabled={busy} onClick={() => void open()} className={cn(frame, "outline-none transition-colors duration-100 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50")}>
     <Card file={file} busy={busy} note={gone ? "It could not be loaded." : undefined} />
   </button>;
+}
+
+/** The documents that went along with a message. */
+export function SentDocuments({ documents }: { documents: Named[] }) {
+  const beside = useBeside();
+  return <ul aria-label="Documents" className="flex max-w-full flex-wrap justify-end gap-2">
+    {documents.map(({ id, name }) => {
+      const kind = documentKind(name), open = beside?.kind === "document" && beside.id.startsWith(id);
+      return <li key={id} className="max-w-full"><button type="button" aria-pressed={open} aria-label={`Open ${titleOf(name)}`} onClick={() => showBeside("document", id)} className={cn(frame, "bg-card outline-none transition-colors duration-100 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50", open && "inset-ring-assistant")}>
+        <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted">{kind ? <DocumentIcon kind={kind} /> : <FileIcon className="size-4.5" />}</span>
+        <span className="grid min-w-0 text-left text-[13px] leading-snug"><span className="truncate font-medium">{titleOf(name)}</span><span className="text-muted-foreground">{kind ? kinds[kind].label : "Document"}</span></span>
+      </button></li>;
+    })}
+  </ul>;
+}
+
+/** The document beside the conversation goes along with the next message, so that the person can say "it". */
+export function AboutDocument({ document: { kind, title }, onRemove }: { document: Pick<Document, "kind" | "title">; onRemove: () => void }) {
+  return <p className="flex cursor-default px-3 pt-3"><span className="arrive flex h-8 max-w-full items-center gap-2 rounded-lg bg-muted/60 pr-1 pl-2 text-[13px] inset-ring inset-ring-border">
+    <DocumentIcon kind={kind} className="size-4" /><span className="truncate font-medium">{title}</span>
+    <Button type="button" variant="ghost" size="icon-xs" aria-label={`Write without ${title}`} className="relative size-6 text-muted-foreground after:absolute after:-inset-1.5" onClick={onRemove}><XIcon /></Button>
+  </span></p>;
 }

@@ -163,6 +163,24 @@ describe.each(modes)("%s progress check", mode => {
     });
   });
 
+  it("keeps long bash output bounded without advertising a reader to the checker", async () => {
+    const checker = scripted("checker", (_request, step) => step === 1
+      ? call(step, "bash", JSON.stringify({ command: "cat /persistent/run/task.md" }))
+      : verdict("continue"));
+    const worker = scripted("worker", async (_request, step) => {
+      if (step === 1) return call(step);
+      await vi.waitFor(() => expect(fixture.checks).toHaveLength(1), { timeout: 4500 });
+      return response("done");
+    });
+    const fixture = createWorker(worker, { progressCheck: { firstAtStep: 1, agent: { model: checker.model } } });
+    const prompt = "a".repeat(36_000) + "HIDDEN_MIDDLE" + "z".repeat(36_000);
+    await run(mode, { harness: fixture.harness, prompt });
+    expect(checker.requests.map(request => request.tools?.map(tool => tool.name))).toEqual([["bash"], ["bash"]]);
+    const result = JSON.stringify(checker.requests[1]?.prompt.filter(message => message.role === "tool"));
+    expect(result).toContain("harness.tool_result_file");
+    expect(result).not.toMatch(/HIDDEN_MIDDLE|read_tool_result/u);
+  });
+
   it("keeps the checker contract with custom instructions and reads a fenced decision", async () => {
     const custom = "A batch with a live heartbeat should finish.";
     const checker = scripted("checker", request => {

@@ -51,9 +51,9 @@ it("preserves read, write and unknown through actual turn and workflow step wrap
   await generateHarness({ harness, type: "job", input: {} });
   const wrapped = modelTools();
   expect(wrapped.reader!.execute).not.toBe(tools.reader.execute);
-  expect(effects(wrapped)).toEqual({ reader: "read", writer: "write", unmarked: "unknown" });
+  expect(effects(wrapped)).toEqual({ reader: "read", writer: "write", unmarked: "unknown", read_tool_result: "read" });
   const stepTools = withStepToolContext(tools, { sessionId: "fixture", onceDir: "/unused" });
-  expect(effects(stepTools)).toEqual(effects(wrapped));
+  expect(effects(stepTools)).toEqual({ reader: "read", writer: "write", unmarked: "unknown" });
   expect(tools.reader).not.toBe(unmarked);
   expect(toolEffect(wrapped, "constructor")).toBe("unknown");
   expect(toolEffect(wrapped, "absent")).toBe("unknown");
@@ -143,7 +143,7 @@ it("lists every built-in effect in an assembled turn and the in-turn shell task 
     ask_person: "write", await_tasks: "write", cancel_agent_group: "write", checkpoint: "write", connect_fixture: "write", define_workflow: "write",
     edit: "write", fixture_workflow: "write", get_task: "read", get_workflow: "read", get_workflow_run: "read",
     get_workflow_task: "read", join_agent_group: "write", list_tasks: "read", list_workflows: "read",
-    mcp_call_tool: "unknown", mcp_list_tools: "read", read: "read",
+    mcp_call_tool: "unknown", mcp_list_tools: "read", read: "read", read_tool_result: "read",
     run_ad_hoc_plan: "write", run_fixture: "write", search_authored_plans: "read", search_files: "read",
     set_task_wakeup: "write", spawn_agent: "write", start_agent_group: "write", task_result: "read",
     watch_agent_group: "write", write: "write",

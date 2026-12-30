@@ -83,13 +83,14 @@ parsed as JSON.
 
 ```ts
 {
-  preview: "42 incidents returned. Top fields: id, severity, summary...",
+  start: '[{"id":1,"severity":"high"}, ...',
+  end: '... {"id":42,"severity":"low"}]',
   path: "/session/.tool-results/search_incidents/toolu_01ab....json",
   bytes: 910238
 }
 ```
 
-The model can inspect the artifact with shell commands or scripts:
+The model can search the result with `read_tool_result`. With bash it can also run shell commands or scripts.
 
 ```bash
 jq '.incidents[] | select(.severity == "high")' \

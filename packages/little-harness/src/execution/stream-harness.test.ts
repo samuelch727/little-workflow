@@ -1379,7 +1379,7 @@ describe("streamHarness", () => {
 
       expect(await result.text).toBe("stream prepare step no bridge hint");
       await result.finished;
-      expect(seenToolNames).toEqual(["add"]);
+      expect(seenToolNames).toEqual(["add", "read_tool_result"]);
       expect(seenPrompt).not.toContain("js-exec");
       expect(seenPrompt).not.toContain("tools.add");
     });
@@ -1432,7 +1432,7 @@ describe("streamHarness", () => {
 
       expect(await result.text).toBe("stream undefined prepare step no bridge hint");
       await result.finished;
-      expect(seenToolNames).toEqual(["add"]);
+      expect(seenToolNames).toEqual(["add", "read_tool_result"]);
       expect(seenPrompt).toContain("Keep this stream base system.");
       expect(seenPrompt).not.toContain("js-exec");
       expect(seenPrompt).not.toContain("tools.add");
@@ -1921,7 +1921,7 @@ describe("streamHarness", () => {
         durability.events
           .filter((event) => event.type === "harness.model.called")
           .map((event) => (event.payload as { request?: { settings?: { activeTools?: string[] } } }).request?.settings?.activeTools),
-      ).toEqual([["lookup"], ["bash"]]);
+      ).toEqual([["lookup", "read_tool_result"], ["bash", "read_tool_result"]]);
     });
   });
 
@@ -1969,7 +1969,7 @@ describe("streamHarness", () => {
       expect(
         (firstModelCall?.payload as { request?: { settings?: { activeTools?: string[] } } } | undefined)
           ?.request?.settings?.activeTools,
-      ).toEqual([]);
+      ).toEqual(["read_tool_result"]);
     });
   });
 
@@ -2061,7 +2061,7 @@ describe("streamHarness", () => {
       const preparedActiveTools = durability.events
         .filter((event) => event.type === "harness.model.called")
         .map((event) => (event.payload as { request?: { settings?: { activeTools?: string[] } } }).request?.settings?.activeTools);
-      expect(preparedActiveTools).toEqual([["lookup"], ["bash"]]);
+      expect(preparedActiveTools).toEqual([["lookup", "read_tool_result"], ["bash", "read_tool_result"]]);
     });
   });
 

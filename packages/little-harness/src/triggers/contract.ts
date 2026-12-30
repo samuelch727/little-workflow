@@ -58,7 +58,7 @@ export type TriggerToolError = Error & {
 };
 
 export type TriggerCheckContext<Args extends Json = Json> = {
-  /** Invocation-bound read tools. Refused and failed calls throw `TriggerToolError`. */
+  /** Invocation-bound read tools, those of MCP servers included. Refused and failed calls throw `TriggerToolError`. */
   tools: Readonly<Record<string, (input?: Json) => Promise<Json>>>;
   args: Args;
   event?: TriggerEvent;

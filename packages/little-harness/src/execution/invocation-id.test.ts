@@ -141,7 +141,7 @@ for (const api of ["generate", "stream"] as const) {
       await withTempDir(async dir => {
         const log = inMemorySessionLog();
         const contract = remoteTool({ name: "inspect", description: "inspect", inputSchema: z.object({ i: z.number() }) });
-        const output = "REMOTE_RESULT_SENTINEL".repeat(2000);
+        const output = "REMOTE_RESULT_SENTINEL".repeat(4000);
         const handler = serveRemoteTools({ authenticate: () => ({ id: "alice" }), tools: [remoteToolHandler(contract, () => output)] });
         const harness = createHarness({ host: localHost({ dataDir: dir }), runtime: { bash: false }, model: model(), sessionLog: log,
           tools: remoteTools([contract], { endpoint: { fetch: handler }, scope: "s" }) as ToolSet,

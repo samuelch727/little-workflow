@@ -350,11 +350,12 @@ Per-call Persistent Dir failure callback.
 
 `false | { maxInlineBytes?: number; previewBytes?: number; outputDir?: string }`
 
-Per-call override for automatic oversized tool-result spooling. When omitted,
-the setting from `createHarness()` is used. If neither is configured, Little
-Harness spools tool results larger than 16 KB into `/session/.tool-results`.
-The compact result includes `summary` metadata with text counts and, for JSON
-content, a bounded structure sketch.
+Overrides `createHarness()` for this turn. By default, text or compact JSON
+over 64 KiB in UTF-8 goes to `/session/.tool-results`. The model gets the path,
+a summary and the first and last 2,000 characters as `start` and `end`.
+`previewBytes` sets the character count at each end. The model can use
+`read_tool_result` with the path to search or page through the result.
+Set `false` to disable spooling and the reader.
 
 ### `trace`
 

@@ -50,11 +50,11 @@ export const groupRules = ({ name, people }: GroupRole, own: string) => [
   "Each message brings what they wrote since you were last asked, and then who asks you now and what. Answer that. What the others wrote helps you understand it, and is no request to you.",
   "You can't see what anybody wrote to you alone, and you never say or guess it.",
   "There is no Personal memory here, so save nothing in it.",
-  "You can't watch something, set a reminder or make a workflow here, and you can't keep a page. Say that a person can ask their own assistant for that. Under everything you show with show_ui there is a button to keep it.",
+  "You can't watch something, set a reminder or make a workflow here, and you can't keep a page or open a document. Say that a person can ask their own assistant for that. Under everything you show with show_ui there is a button to keep it.",
 ];
 
 /** Nobody would see what these do for a group, so they are for a conversation with one person. */
-export const notInGroups = ["set_trigger", "test_trigger", "remove_trigger", "define_workflow", "write_function", "read_function"];
+export const notInGroups = ["set_trigger", "test_trigger", "remove_trigger", "define_workflow", "write_function", "read_function", "find_documents", "read_document", "make_document", "change_document", "keep_file"];
 
 export const groupGate: ToolGate = ({ name }) => notInGroups.includes(name)
   ? { action: "stub", result: { error: "This doesn't work in a group chat. A person can ask their own assistant for it." }, reason: "group chat" }

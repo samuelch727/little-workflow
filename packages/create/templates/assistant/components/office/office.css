@@ -1,0 +1,24 @@
+/* The Word and the slides editor in the colors of the app. Inside, both use some of the app's own names for other things. */
+.office-frame { --app-background: var(--background); --app-foreground: var(--foreground); --app-muted: var(--muted); --app-quiet: var(--muted-foreground); --app-border: var(--border); --app-ring: var(--ring); --app-popover: var(--popover); }
+.office-editor.docx-editor, .office-editor .docx-editor, .office-editor.pptx-editor {
+  --doc-surface: var(--app-background); --doc-popover-bg: var(--app-popover); --doc-card: var(--app-background); --doc-bg: color-mix(in srgb, var(--app-muted) 60%, var(--app-background)); --doc-bg-hover: var(--app-muted); --doc-bg-input: transparent;
+  --doc-text: var(--app-foreground); --doc-text-muted: var(--app-quiet); --doc-border: var(--app-border); --doc-border-light: var(--app-border); --doc-border-input: var(--app-border);
+  --doc-primary: var(--app-ring); --doc-toggle-active-bg: var(--app-muted); --doc-toggle-active-fg: var(--app-foreground);
+}
+.office-editor .docx-toolbar { margin: 0; padding: 0.25rem 0.5rem; min-height: 2.75rem; background: none; border-radius: 0; font-family: var(--font-sans); }
+.office-editor .docx-menubar { font-family: var(--font-sans); }
+
+/* The slides editor lets everything float in boxes. Here the tools stand in one row under the header, and the panes along the edges. */
+.office-editor.pptx-default { background: var(--doc-bg); font-family: var(--font-sans); }
+.office-editor .pptx-default__dock { justify-content: flex-start; align-items: center; min-height: 2.75rem; padding: 0 0.5rem; background: var(--doc-surface); border-bottom: 1px solid var(--doc-border); }
+.office-editor .pptx-default__dock .pptx-toolbar { flex: 1; width: auto; min-width: 0; background: none; border-radius: 0; box-shadow: none; }
+.office-editor .pptx-default__workspace { padding: 0; }
+.office-editor .pptx-rail { border-radius: 0; box-shadow: none; border-inline-end: 1px solid var(--doc-border); }
+.office-editor .pptx-notes { margin: 0; border-radius: 0; box-shadow: none; border-top: 1px solid var(--doc-border); }
+.office-editor .pptx-zoom { box-shadow: none; border: 1px solid var(--doc-border); }
+/* In a narrow place the slides go below the big one. */
+.office-narrow .pptx-default__workspace { flex-direction: column-reverse; }
+.office-narrow .pptx-rail { border-inline-end: 0; border-top: 1px solid var(--doc-border); }
+.office-narrow .pptx-menubar { display: none; }
+.office-narrow .pptx-view-switch { display: none; }
+.office-narrow .pptx-statusbar { bottom: 7rem; }

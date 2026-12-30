@@ -23,7 +23,8 @@ import { logAction, send, useWork } from "@/lib/send";
 import { traceOf } from "@/lib/trace";
 import { cn } from "@/lib/utils";
 import { workflowPage } from "@/lib/workflows";
-import { SentFiles } from "./files";
+import { DocumentCard } from "./document-panel";
+import { SentDocuments, SentFiles } from "./files";
 import { Interface, PageCard } from "./interface";
 import { Rate } from "./rate";
 import { ThoughtLabel, ThoughtText } from "./thought";
@@ -79,6 +80,7 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
     </Marker>;
     case "you": return <Message align="end"><MessageContent>
       {entry.files && <SentFiles chat={chat} files={entry.files} />}
+      {entry.documents && <SentDocuments documents={entry.documents} />}
       {entry.text && <Bubble align="end" variant="muted"><BubbleContent className="rounded-2xl rounded-br-md px-3.5 text-base whitespace-pre-wrap md:text-[15px]">{entry.text}</BubbleContent></Bubble>}
       {entry.waits && <MessageFooter className="arrive gap-1 px-0 font-normal"><ClockIcon className="size-3.5" />Up next<Button size="xs" variant="ghost" onClick={() => assistant.hurry(chat)}>Send now</Button></MessageFooter>}
     </MessageContent></Message>;
@@ -115,6 +117,7 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
     }
     case "view": return <Interface entry={entry} ui={ui} chat={chat} />;
     case "page": return <PageCard entry={entry} />;
+    case "document": return <DocumentCard entry={entry} />;
     case "function": return <Collapsible>
       <CollapsibleTrigger className="group/row flex h-7 max-w-full items-center gap-1.5 rounded-md bg-muted/50 px-2 text-[13px] text-muted-foreground inset-ring inset-ring-border outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50">
         <CodeIcon className="size-3.5 shrink-0" /><span className="truncate">Wrote the function “{entry.title}”</span><ChevronDownIcon className="size-3.5 shrink-0 transition-transform duration-150 group-data-panel-open/row:rotate-180" />

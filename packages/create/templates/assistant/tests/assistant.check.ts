@@ -60,8 +60,8 @@ test("the tools answer from the sample company, and each one says whether it rea
 
   const effects = Object.fromEntries(Object.keys(tools).map(name => [name, toolEffect(tools, name)]));
   assert.deepEqual(effects, {
-    add_order_note: "write", ask_helper: "write", company_calendar: "read", edit_ui: "read", find_orders: "read", open_page: "read",
-    read_web_page: "read", save_page: "write", search_web: "read", show_ui: "read", staff_directory: "read", stock_levels: "read",
+    add_order_note: "write", ask_helper: "write", change_document: "write", company_calendar: "read", edit_ui: "read", find_documents: "read", find_orders: "read",
+    keep_file: "write", make_document: "write", open_page: "read", read_document: "read", read_web_page: "read", save_page: "write", search_web: "read", show_ui: "read", staff_directory: "read", stock_levels: "read",
     write_todos: "read",
   });
 });
@@ -140,7 +140,7 @@ test("a trigger writes in its chat while no page is open, and has no tool that n
   const startedBy = (loadChat("ada.main").at(-2)!.metadata as { littledb: { startedBy: { kind: string; id: string; at: string } } }).littledb.startedBy;
   assert.equal(startedBy.kind, "trigger");
   assert.match(startedBy.id, /^reminder-\d+\.main$/u, "the name it has in the list of watches");
-  assert.deepEqual(["add_order_note", "save_page", "open_page"].filter(name => offered().includes(name)), []);
+  assert.deepEqual(["add_order_note", "save_page", "open_page", "make_document", "read_document"].filter(name => offered().includes(name)), []);
   assert.deepEqual(loadChat("ada.topic-spring"), []);
 });
 
@@ -158,7 +158,7 @@ test("nothing is left of a person who was removed, and their triggers stop", asy
 test("the folder builds for LittleDB, without the parts that only run here", async () => {
   const { manifest, bundle } = await bundleAgent(agentFolder);
   assert.equal(manifest.managed, true);
-  const names = ["add_order_note", "ask_helper", "edit_ui", "find_orders", "open_page", "read_web_page", "save_page", "search_web", "show_ui", "staff_directory", "stock_levels", "write_todos"];
+  const names = ["add_order_note", "ask_helper", "change_document", "edit_ui", "find_documents", "find_orders", "keep_file", "make_document", "open_page", "read_document", "read_web_page", "save_page", "search_web", "show_ui", "staff_directory", "stock_levels", "write_todos"];
   assert.deepEqual(manifest.tools.map(({ name }) => name).sort(), names, "LittleDB can't reach the calendar in an app without an address");
   assert.match(bundle, /PB-3107/u);
   assert.doesNotMatch(bundle, /I'm a stand-in|localHost\(/u);

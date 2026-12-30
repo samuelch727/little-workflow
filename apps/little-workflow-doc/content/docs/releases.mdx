@@ -1,23 +1,44 @@
 ---
 title: Releases
-description: Package versions, release notes and migrations for alpha.44.
+description: Package versions, release notes and migrations for alpha.45.
 ---
 
-The `0.2.0-alpha.44` release covers Little Harness, Little Workflow, the LittleDB
+The `0.2.0-alpha.45` release covers Little Harness, Little Workflow, the LittleDB
 client and Little Stack Create. These packages use the npm `alpha` tag. The
 LittleDB client needs a LittleDB account. The LittleDB server is not open source.
 Little Compute remains unpublished.
 
 | Product | Package | Status | Command |
 | --- | --- | --- | --- |
-| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.44` on `alpha` | `little-harness` |
-| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.44` on `alpha` | `little` |
-| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.44` on `alpha` | `littledb` |
-| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.44` on `alpha` | `npm create @little-stack@alpha` |
+| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.45` on `alpha` | `little-harness` |
+| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.45` on `alpha` | `little` |
+| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.45` on `alpha` | `littledb` |
+| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.45` on `alpha` | `npm create @little-stack@alpha` |
 | Managed workspaces | Part of the LittleDB service | LittleDB account required | No standalone npm package |
 | [Little Compute](/docs/compute) | `@little-stack/compute` | Unpublished | No public install path |
 
 The SDKs require Node.js 22+ and AI SDK 7.
+
+## Alpha.45 changes and migrations
+
+Alpha.45 has no breaking changes and needs no migration from alpha.44.
+
+- **LittleDB client:** `littledb fix "<what's wrong>" --agent <slug>` asks Ask
+  LittleDB for a fix and prints the link where you mark replies and start it.
+  `littledb fix list`, `status`, `check` and `review` follow it from the
+  terminal.
+- **Little Stack Create:** people can give the Team assistant files: pictures,
+  PDFs, tables and text, and Word files, spreadsheets and slides where LittleDB
+  converts them. They pick, drop or paste them, and a phone offers its camera.
+  An app made from an earlier template needs the new migration, which
+  `npm run dev` and `npm start` apply.
+- **Little Stack Create:** with a model of your own and without LittleDB, the
+  Team assistant reads the whole conversation, not only the last message.
+- **Little Stack Create:** a dialog in a page of the Team assistant covers only
+  the page, and the conversation beside it stays as it is.
+
+The [alpha.45 changelog](https://github.com/samuelch727/little-workflow/blob/main/CHANGELOG.md#020-alpha45---2026-12-30)
+lists the changes.
 
 ## Alpha.44 changes and migrations
 
@@ -877,4 +898,4 @@ the client; installing the client does not install the LittleDB server.
 ## The `v0.1.0-alpha` URL segment
 
 The Harness and Workflow documentation keeps this historical URL segment so
-existing links work. The npm package version is `0.2.0-alpha.44`.
+existing links work. The npm package version is `0.2.0-alpha.45`.

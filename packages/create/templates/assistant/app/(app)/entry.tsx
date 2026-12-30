@@ -23,6 +23,7 @@ import { logAction, send, useWork } from "@/lib/send";
 import { traceOf } from "@/lib/trace";
 import { cn } from "@/lib/utils";
 import { workflowPage } from "@/lib/workflows";
+import { SentFiles } from "./files";
 import { Interface, PageCard } from "./interface";
 import { Rate } from "./rate";
 import { ThoughtLabel, ThoughtText } from "./thought";
@@ -76,7 +77,10 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
     case "away": return <Marker variant="separator" className="text-foreground">
       <MarkerContent className="flex items-center gap-2 font-medium"><span className="size-2 rounded-full bg-signal" />While you were away</MarkerContent>
     </Marker>;
-    case "you": return <Message align="end"><MessageContent><Bubble align="end" variant="muted"><BubbleContent className="rounded-2xl rounded-br-md px-3.5 text-base whitespace-pre-wrap md:text-[15px]">{entry.text}</BubbleContent></Bubble></MessageContent></Message>;
+    case "you": return <Message align="end"><MessageContent>
+      {entry.files && <SentFiles chat={chat} files={entry.files} />}
+      {entry.text && <Bubble align="end" variant="muted"><BubbleContent className="rounded-2xl rounded-br-md px-3.5 text-base whitespace-pre-wrap md:text-[15px]">{entry.text}</BubbleContent></Bubble>}
+    </MessageContent></Message>;
     case "task": return <Message><MessageContent>
       <MessageHeader className="gap-2 px-0 font-normal"><AssistantMark stone={stone} className="size-4!" />{name} asked</MessageHeader>
       <p className="rounded-xl bg-assistant-soft/60 px-3.5 py-2.5 text-[15px] whitespace-pre-wrap">{entry.text}</p>

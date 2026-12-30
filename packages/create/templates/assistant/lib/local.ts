@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { UIMessage } from "ai";
 import { asc, desc, eq, max, min, sql } from "drizzle-orm";
 import { dataFolder, db } from "./db.ts";
-import { localAnswer, localMessage, localName } from "./schema.ts";
+import { filesOf } from "./files.ts";
+import { localAnswer, localFile, localMessage, localName } from "./schema.ts";
 
 // What the app keeps itself while the assistant runs on this computer. LittleDB does this for a deployed assistant.
 // A conversation is called `<person>.<chat>`, such as `ada.main`.
@@ -41,9 +42,12 @@ export function loadChat(session: string): UIMessage[] {
   });
 }
 
+/** Everything that was written in a conversation, the oldest first. */
+export const messagesIn = (session: string) => messagesOf(session).all().map(({ message }) => message);
+
 const chatOf = (session: string) => session.slice(session.indexOf(".") + 1);
 const messagesOf = (session: string) => db().select().from(localMessage).where(eq(localMessage.session, session)).orderBy(asc(localMessage.at), sql`rowid`);
-const ofPerson = (person: string, { session }: typeof localMessage | typeof localName = localMessage, start = "") => sql`substr(${session}, 1, ${person.length + 1 + start.length}) = ${`${person}.${start}`}`;
+const ofPerson = (person: string, { session }: typeof localMessage | typeof localName | typeof localFile = localMessage, start = "") => sql`substr(${session}, 1, ${person.length + 1 + start.length}) = ${`${person}.${start}`}`;
 
 /** A person's conversations, the newest first. A turn is counted when it has an answer. */
 export function listChats(person: string) {
@@ -52,9 +56,10 @@ export function listChats(person: string) {
   const chats = db().select({ session, begun: min(at), changed: max(at), turns }).from(localMessage).where(ofPerson(person)).groupBy(session).orderBy(desc(min(at))).all();
   const names = new Map(db().select().from(localName).where(ofPerson(person, localName)).all().map(({ session, name }) => [session, name]));
   return chats.map(({ session, begun, changed, turns }) => {
-    const [first] = messagesOf(session).limit(1).get()!.message.parts;
+    const { message } = messagesOf(session).limit(1).get()!;
+    const text = message.parts.find(part => part.type === "text")?.text ?? filesOf(message)[0]?.filename ?? "";
     return {
-      id: chatOf(session), title: names.get(session) ?? (first?.type === "text" ? first.text.slice(0, 80) : ""), turns,
+      id: chatOf(session), title: names.get(session) ?? text.slice(0, 80), turns,
       createdAt: begun!.toISOString(), updatedAt: changed!.toISOString(),
     };
   });
@@ -85,6 +90,7 @@ export async function pageAnswer(toolCallId: string, signal?: AbortSignal): Prom
 export function forgetHere(person: string, start?: string) {
   db().delete(localMessage).where(ofPerson(person, localMessage, start)).run();
   db().delete(localName).where(ofPerson(person, localName, start)).run();
+  db().delete(localFile).where(ofPerson(person, localFile, start)).run();
   if (start === undefined) rmSync(join(assistantFolder, `person-${person}`), { recursive: true, force: true });
   const sessions = join(assistantFolder, "sessions");
   for (const session of listFolder(sessions)) {

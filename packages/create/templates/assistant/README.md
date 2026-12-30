@@ -77,6 +77,10 @@ The button at the top right shows what the assistant remembers, who can use it a
 
 **One conversation.** A person has one conversation with each assistant, and it goes on for good, as with a colleague. There is no new chat to start and nothing to clear. When it gets long, LittleDB sums up the earlier part for the model. The person still sees all of it. A blue dot also means that the assistant wrote something the person has not read, for example after a reminder.
 
+**Files.** People give the assistant pictures, PDFs, documents, tables and text with the paper clip, by dropping them on the page or by pasting a picture. On a phone the paper clip also offers the camera. The page sends each file as soon as it is added, and shows it in the conversation again. Only the person who sent a file can open it. LittleDB keeps the files with the conversation and says how large they can be, and `lib/files.ts` lists the kinds. LittleDB reads Word files, spreadsheets and slides only where it has its document converter switched on. Elsewhere the assistant asks for a PDF or a CSV file. A group chat takes no files yet, and neither does a helper.
+
+Without LittleDB, a file can have 5 MB, and all files that the assistant reads at a time 7 MB. The oldest ones make room for new ones. The app keeps them in its own database.
+
 **Group chats.** The plus sign next to "Group chats" makes a chat for several people, with shared assistants in it. People write to each other there and can reply to one message. An assistant answers only when somebody tags it, as in "@Finance how did May go?". It reads what they wrote since it was last asked, and everyone sees the answer while it is written.
 
 In a group, an assistant knows the chat and its own memory, and nobody's own memory or private conversation. It works for the person who asked: only they can allow a change, and it saves something in its memory only if they can update that. People who don't have the assistant can still ask it there. It can't set a reminder, watch something or make a workflow for a group, and sends people to their own assistant for that.

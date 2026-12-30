@@ -97,6 +97,12 @@ async function jsonBody(data: string): Promise<string> {
 const browserOnly = "Do this in LittleDB in your browser. A terminal sign-in can't.";
 const appKeysOnly = "A terminal makes keys for apps, with ingest, resolve and feedback only. Make other keys in the browser.";
 
+const missingSubject = [
+  { status: 404, code: "not_found", message: "Harness or workflow not found" },
+  { status: 404, code: "not_found", message: "Harness or workflow not found." },
+];
+export class SubjectNotFoundError extends CliError {}
+
 // Match public REST errors by status, code, and exact message. The server
 // may also return these codes with messages that contain request values.
 const publicErrors: readonly { status: number; code: string; message: string; copy?: string }[] = [
@@ -118,6 +124,8 @@ const publicErrors: readonly { status: number; code: string; message: string; co
     copy: "This needs a project admin, or an organization key with manage scope. An admin can also do it in LittleDB in the browser.",
   },
   { status: 400, code: "bad_request", message: "Say who may read and write this shared layer with access." },
+  ...missingSubject,
+  { status: 409, code: "too_many_running", message: "Three chats are already working. Wait for one to finish, or stop one." },
   { status: 409, code: "conflict", message: "Respond to pending actions in the app first." },
   { status: 403, code: "forbidden", message: "Only admins can open this layer." },
   {
@@ -238,6 +246,7 @@ export async function requestApi(
       throw new CliError(`${status}. Redirects are disabled.`);
     }
     const diagnostic = await publicDiagnostic(response, showTidyConflict);
+    if (missingSubject.some(entry => entry === diagnostic)) throw new SubjectNotFoundError(`${status}.`);
     const message = diagnostic ? `${status} (${diagnostic.code}). ${diagnostic.copy ?? diagnostic.message}` : `${status}.`;
     let hint = "";
     if (response.status === 403 && usingSavedLogin) {

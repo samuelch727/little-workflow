@@ -30,17 +30,17 @@ function routeOf(path: string): [file: string, params: object] {
   return [`api/${name}`, {}];
 }
 
-type Call = { cookie?: string; body?: unknown; origin?: string; signal?: AbortSignal | null; headers?: Record<string, string> };
+type Call = { cookie?: string; body?: unknown; file?: Blob; origin?: string; signal?: AbortSignal | null; headers?: Record<string, string> };
 
-/** Calls a route. `body` is sent as JSON, from the app's own page. */
-export async function call(method: string, path: string, { cookie, body, origin = site, signal, headers }: Call = {}) {
+/** Calls a route. `body` is sent as JSON, and a `file` as it is, from the app's own page. */
+export async function call(method: string, path: string, { cookie, body, file: upload, origin = site, signal, headers }: Call = {}) {
   const url = new URL(path, site);
   const [file, params] = routeOf(url.pathname);
   const route = await import(pathToFileURL(join(root, "app", file, "route.ts")).href) as Record<string, Handler>;
   return route[method]!(new Request(url, {
     method, signal,
     headers: { host: url.host, origin, "content-type": "application/json", ...cookie && { cookie }, ...headers },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: upload ?? (body === undefined ? undefined : JSON.stringify(body)),
   }), { params: Promise.resolve(params) });
 }
 

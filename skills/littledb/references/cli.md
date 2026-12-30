@@ -483,6 +483,15 @@ Use the saved browser-approved terminal login at its original origin. These comm
 - `littledb ask [<session-id>] "<message>"` submits and follows an Ask turn. Select a project with `--project <slug>`. Use `--no-wait` to return early. `ask stream <session-id>` polls again and `ask stop <session-id>` requests a stop. Use `ask list`, `create`, `show`, `update`, `seen` and `remove` for session management. A failed turn exits with status 1 and prints the reason when LittleDB gives one (`session.error` in `--json`).
 - Read reply sequences with `ask show <session-id>`. Use `ask ratings <session-id>` before `ask rate <session-id> <seq> up|down`. Repeating a thumb clears it. Only rate a reply at the person's request. Leave pending tool decisions to the person in the app.
 
+## Ask for a fix
+
+- `littledb fix "<what's wrong>" --agent <slug> [--project <slug>] [--no-wait]` uses the saved terminal sign-in. It sends the person's words to Ask and follows the reply. With `--no-wait`, it prints the session and link immediately. Give the link to the person to answer questions. When Ask shows a fix card, only they can mark replies and start the fix in the browser.
+- `littledb fix status <issue>` shows steps and the next action. Leave approval to the person. `littledb fix list [--agent <slug>]` shows recent fixes. Both need project `read` access.
+- `littledb fix check <issue>` retries the eval on the existing marks with project `write` access. Use it only when asked to retry.
+- `littledb fix review <issue> [--project <slug>] [--json]` starts the review again after it broke off, was stopped or found nothing. It needs project `write` access. Run it only when the person asks.
+
+Use an issue number or ID. Status, list, check and review accept `--project <slug>` with a terminal sign-in or management key. A project key in `LITTLEDB_API_KEY` selects its own project, so omit `--project`. All five commands accept `--json`.
+
 ## Checks from files
 
 Use `littledb checks apply <folder>` with a saved terminal sign-in, or with a

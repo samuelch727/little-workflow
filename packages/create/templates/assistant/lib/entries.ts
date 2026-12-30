@@ -1,9 +1,10 @@
 import type { AgentTrigger } from "@little-stack/littledb/agents/client";
-import { getToolName, isToolUIPart, type UIMessage } from "ai";
+import { getToolName, isToolUIPart, type FileUIPart, type UIMessage } from "ai";
 import { helperChat, isTask, taskMessage } from "../agents/assistant/helper-chat.ts";
 import { isWoken, wokenBy } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import { startedBy } from "./assistant.ts";
+import { filesOf } from "./files.ts";
 import type { Note } from "./notes.ts";
 import { workflowTitle } from "./workflows.ts";
 
@@ -12,7 +13,7 @@ export type Entry = { id: string } & (
   | { kind: "away" }
   /** What others taught a shared assistant while the person was not here. */
   | { kind: "news"; notes: Note[] }
-  | { kind: "you"; text: string }
+  | { kind: "you"; text: string; files?: FileUIPart[] }
   /** `from` is the watch, or the page, that made the assistant write. The title of a watch is known when it was set in this conversation. */
   | { kind: "assistant"; text: string; writing: boolean; message: UIMessage; from?: From }
   /** An interface the assistant drew, in the place where it began to. `ui` is its name in this message. */
@@ -91,7 +92,8 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
       const started = startedBy(message), woken = isWoken(message) && wokenBy(textOf(message));
       from = started ? { ...started, title: titles.get(started.id) ?? titles.get(started.id.replace(/\.[^.]*$/u, "")) }
         : woken ? { ...woken, id: woken.page, page: true } : undefined;
-      if (!from) entries.push({ id: message.id, kind: isTask(message) ? "task" : "you", text: request = textOf(message) });
+      const files = filesOf(message);
+      if (!from) entries.push({ id: message.id, kind: isTask(message) ? "task" : "you", text: request = textOf(message), ...files.length && { files } });
       tell(message.id);
       continue;
     }

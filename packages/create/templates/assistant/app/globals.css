@@ -198,6 +198,21 @@
 .full-screen { position: fixed; inset: 0; z-index: 50; width: auto; max-width: none; border: 0; border-radius: 0; animation: fade .2s var(--ease-out); }
 [data-slot="message-scroller-viewport"]:has(.full-screen) { contain: none; mask: none; }
 
+/* A dialog covers the part of the window it is opened in, such as a page, and not what is beside that. One that the
+   assistant draws is in the top layer of the browser, so an anchor tells it where that part is. A browser without
+   anchors shows it over the whole window. */
+.dialog-area :is([data-slot="dialog-overlay"], [data-slot="dialog-content"], [data-slot="alert-dialog-overlay"], [data-slot="alert-dialog-content"]) { position: absolute; }
+.dialog-area :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) { width: calc(100% - 2rem); }
+@supports (anchor-scope: all) {
+  .dialog-area, .full-screen { anchor-name: --dialog-area; anchor-scope: --dialog-area; }
+  :is(.dialog-area, .full-screen) :is(.lui-backdrop, .lui-dialog) { position-anchor: --dialog-area; inset: anchor(inside); }
+  :is(.dialog-area, .full-screen) .lui-backdrop { width: auto; height: auto; }
+  :is(.dialog-area, .full-screen) .lui-dialog { max-width: calc(anchor-size(width) - 2rem); }
+  :is(.dialog-area, .full-screen) .lui-dialog-bottom { top: auto; max-width: anchor-size(width); }
+  /* One at a side would come in over what is beside the area, and on a phone make the window wider, and with that the area. */
+  :is(.dialog-area, .full-screen) .lui-dialog-side[data-starting-style] { translate: none; }
+}
+
 /* While the person pulls the edge of a panel, a game under the pointer would take the movements. */
 body:has([role="separator"][data-pulled]) iframe { pointer-events: none; }
 

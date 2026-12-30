@@ -128,6 +128,10 @@ function answer(prompt: Message[]): Step {
   const woken = /^Nobody wrote this\.[\s\S]*\n(\{[\s\S]*\n\})\n/u.exec(request);
   if (woken) return `${JSON.parse(woken[1]!).waiting} requests are waiting, and it has been more than a minute. Start another copy of the model, or send some of the work somewhere else.`;
 
+  // The name of a file stands in front of what is in it. See `readUpTo` in `lib/local-files.ts`.
+  const files = [...said.matchAll(/\bFile ("(?:[^"\\]|\\.)*"):/gu)].map(([, name]) => JSON.parse(name!));
+  if (files.length) return `I got ${files.join(" and ")}. A language model would read ${files.length > 1 ? "them" : "it"} now. I'm a stand-in with a small script, so I can't.`;
+
   for (const [pattern, reply] of script) {
     const match = pattern.exec(request);
     if (match) return reply({ match, step: results.length, result, results: values, system, said });

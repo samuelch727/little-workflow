@@ -25,7 +25,10 @@ function routeOf(path: string): [file: string, params: object] {
   if (name === "auth") return ["api/auth/[...all]", {}];
   if (name === "agent") return ["api/agent/[...path]", { path: rest }];
   if (name === "groups" && rest[0] === "live") return ["api/groups/live", {}];
-  if (["people", "pages", "assistants", "groups", "functions"].includes(name!) && rest.length) return [`api/${name}/[id]`, { id: rest[0] }];
+  if (name === "documents" && rest[0] === "new") return ["api/documents/new", {}];
+  if (name === "documents" && rest[2]) return ["api/documents/[id]/pictures/[picture]", { id: rest[0], picture: rest[2] }];
+  if (name === "documents" && rest[1]) return [`api/documents/[id]/${rest[1]}`, { id: rest[0] }];
+  if (["people", "pages", "documents", "assistants", "groups", "functions"].includes(name!) && rest.length) return [`api/${name}/[id]`, { id: rest[0] }];
   if (name === "workflows") return ["api/workflows/[name]", { name: rest[0] }];
   return [`api/${name}`, {}];
 }

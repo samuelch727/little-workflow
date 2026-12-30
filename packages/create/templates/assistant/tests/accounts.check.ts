@@ -63,13 +63,13 @@ test("a wrong password and an unknown email get the same answer", async () => {
 });
 
 test("a service that sends email gets each one, and an invitation says whether it went out", async t => {
-  const env = { MAIL_URL: "https://desk.example/mail", MAIL_KEY: "a key for tests only" };
+  const env = { MAIL_URL: "https://mail.example/send", MAIL_KEY: "a key for tests only" };
   Object.assign(process.env, env);
   t.after(() => { for (const name of Object.keys(env)) delete process.env[name]; });
   const sent: { to: string; subject: string; text: string }[] = [];
   let status = 200;
   t.mock.method(globalThis, "fetch", async (url: string, { method, headers, body }: RequestInit) => {
-    assert.deepEqual([url, method, new Headers(headers).get("authorization")], ["https://desk.example/mail", "POST", "Bearer a key for tests only"]);
+    assert.deepEqual([url, method, new Headers(headers).get("authorization")], ["https://mail.example/send", "POST", "Bearer a key for tests only"]);
     sent.push(JSON.parse(String(body)));
     return new Response(null, { status });
   });
@@ -251,48 +251,6 @@ test("the token names the person, their team and their memory role, whatever the
   assert(since > 0 && since <= Date.now());
   assert.deepEqual(open("Sales"), { chat, since });
   assert.notEqual(open("Office").chat, chat);
-});
-
-test("a service that signs for several apps gives the token, for all that this app signs", async t => {
-  const ivy = await member("Ivy");
-  connect(t, { LITTLEDB_SIGN_URL: "https://desk.example/sign" });
-  const { shareWorkflow, userToken } = await import("../lib/littledb.ts");
-  const { activePerson } = await import("../lib/people.ts");
-  const seen: { url: string; sent: string }[] = [];
-  let status = 200;
-  t.mock.method(globalThis, "fetch", async (url: string | URL, init: RequestInit) => {
-    seen.push({ url: String(url), sent: new Headers(init.headers).get("x-little-user")! });
-    return String(url) === "https://desk.example/sign" ? new Response("signed by the desk", { status }) : Response.json({ shared: null });
-  });
-  const person = activePerson(ivy.id)!;
-  assert.equal(await userToken(person), "signed by the desk");
-  assert(seen.every(({ url, sent }) => url === "https://desk.example/sign" && sent.startsWith("lut4.")));
-  await shareWorkflow(person, "briefing", "team", []);
-  assert.deepEqual(seen.at(-1), { url: "https://agents.example/c/lc_test/workflows/briefing/share", sent: "signed by the desk" });
-  status = 401;
-  await assert.rejects(userToken(person), /LITTLEDB_SIGN_URL answered 401/u);
-});
-
-test("that service can say something above the message box", async t => {
-  const lena = await member("Lena");
-  const { activePerson } = await import("../lib/people.ts");
-  const { noticeFor } = await import("../lib/littledb.ts");
-  const person = activePerson(lena.id)!;
-  connect(t);
-  assert.equal(await noticeFor(person), null);
-  connect(t, { LITTLEDB_SIGN_URL: "https://desk.example/sign" });
-  let answer: () => Response = () => Response.json({ notice: { text: "Your team is out of credit.", link: { text: "Top up", url: "https://pay.example/fern" } } });
-  t.mock.method(globalThis, "fetch", async (_url: string, { method = "GET", headers }: RequestInit) => {
-    assert.equal(method, "GET");
-    assert.match(new Headers(headers).get("x-little-user")!, /^lut4\./u);
-    return answer();
-  });
-  assert.deepEqual(await noticeFor(person), { text: "Your team is out of credit.", link: { text: "Top up", url: "https://pay.example/fern" } });
-  // Without a good answer the person sees none.
-  for (const other of [() => Response.json({ notice: null }), () => new Response("Not here", { status: 404 }), () => Response.json({ notice: { text: "Hi", link: { text: "Go", url: "javascript:alert(1)" } } }), () => { throw new TypeError("fetch failed"); }]) {
-    answer = other;
-    assert.equal(await noticeFor(person), null);
-  }
 });
 
 test("a person stays in the list until LittleDB has deleted everything about them", async t => {

@@ -165,6 +165,8 @@ export async function removePerson(id: string, headers: Headers) {
   await api.banUser({ headers, body: { userId: id, banReason: removing } });
   if (!await leaveAlone(person) || !await forget(id)) return false;
   forgetFunctions(id);
+  // Loaded only here, because it brings everything that reads Office files.
+  await (await import("./documents.ts")).forgetDocumentsOf(id);
   await api.removeUser({ headers, body: { userId: id } });
   return true;
 }

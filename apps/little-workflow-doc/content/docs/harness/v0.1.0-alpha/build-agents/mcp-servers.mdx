@@ -33,7 +33,7 @@ tools: { effects: { search_docs: "read", create_ticket: "write" } }
 A mark takes precedence over the server's annotations and applies to gateway
 calls and aliases, including renamed tools. Unmarked tools follow the server's
 existing annotation policy. Names absent from the server's tool list are ignored.
-The gateway's connect tool has a `write` effect.
+The gateway's connect tool has a `write` effect. Tools that count as reads can also be called by [a trigger's check](/docs/harness/v0.1.0-alpha/build-agents/triggers#write-and-test-a-check).
 
 ## Choose a sign-in mode
 

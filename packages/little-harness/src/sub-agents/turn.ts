@@ -5,6 +5,7 @@ import { sha256Digest } from "../events/durability.js";
 import { inheritTurnToolBudget } from "../execution/tool-budget.js";
 import type { HarnessTurnLimits } from "../execution/turn-limits.js";
 import { json, type Digest, type Json } from "../json-value.js";
+import { withToolResultReader } from "../runtime/tool-result-reader.js";
 import { wrapToolsWithHarnessContext } from "../runtime/tools.js";
 import { captureTraceContent } from "../trace/content.js";
 import type { ResolvedHarnessTraceOptions } from "../trace/types.js";
@@ -17,7 +18,7 @@ import {
 import { journalKey, specHash } from "./hashes.js";
 import type { AgentJournal, AgentTerminalEvent } from "./journal.js";
 import { AgentBoundaryError, availableAgentBudget, budgetStopped, childModel, type SharedAgentBudget } from "./meter.js";
-import { inProcessAgentRunner } from "./runner.js";
+import { IN_PROCESS_RUNNER_ID, inProcessAgentRunner } from "./runner.js";
 import { createChildToolDispatch, type AgentToolEvent } from "./tool-dispatch.js";
 
 const hash = (value: unknown) => sha256Digest(json(value)) as Digest;
@@ -111,9 +112,8 @@ export function createAgentTurn<T>(options: AgentTurnOptions<T>) {
         (active === undefined || active.has(name)) && (grant?.tools === undefined || grant.tools.has(name)) &&
         tool.execute !== undefined && tool.type !== "provider" &&
         (tool.needsApproval === undefined || tool.needsApproval === false) && !isAgentTool(tool)));
-      const runner = inProcessAgentRunner(allowed);
       const binding = {
-        scopeBinding: hash([options.sessionId, input.name, runner.identity]),
+        scopeBinding: hash([options.sessionId, input.name, IN_PROCESS_RUNNER_ID]),
         parentExecutionId: pin?.originRunId ?? options.runId,
         invocationId: invocationId ?? "",
       };
@@ -212,7 +212,11 @@ export function createAgentTurn<T>(options: AgentTurnOptions<T>) {
             return refusal;
           }
 
-          const { run: execution, model } = resolved;
+          const { run, model } = resolved;
+          // Added after the requested tools are checked: a child reads long results like its parent.
+          const granted = withToolResultReader(Object.fromEntries(run.tools.map(name => [name, allowed[name]!])), childContext);
+          const runner = inProcessAgentRunner(granted);
+          const execution = { ...run, tools: Object.keys(granted) };
           const key = journalKey(execution, binding);
           execution.runId = `agent_${key.journalKey.slice(7)}`;
           const entry = await journal.reserve(invocationKey, key.positionKey, position.call, key.requestHash);
@@ -239,7 +243,7 @@ export function createAgentTurn<T>(options: AgentTurnOptions<T>) {
           const getTools = () => {
             if (childTools !== undefined) return childTools;
             const guarded = Object.fromEntries(execution.tools.map(name => {
-              const selected = allowed[name]!;
+              const selected = granted[name]!;
               const execute = async (args: unknown, request: ToolExecutionOptions<unknown>) => {
                 // The gate may have queued us behind another tool. Recheck the live grant
                 // after acquiring the slot, immediately before handing control to the tool.

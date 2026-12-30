@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after, afterEach, before } from "node:test";
 import type { FileUIPart } from "ai";
+import { documentsIn, withDocuments } from "../lib/document-links.ts";
 import { call, cookieOf } from "./app.ts";
 import { open, startLocalAssistant, until, words } from "./browser.ts";
 
@@ -86,6 +87,22 @@ test("what the assistant does it finishes first, and then it reads the words tha
   await told;
   assert.deepEqual(screen().map(entry => "text" in entry && entry.kind !== "assistant" ? entry.text : entry.kind).slice(0, 2), ["How did we sell this week?", "Looked through the orders"]);
   assert.deepEqual(screen().slice(-3).map(({ kind }) => kind), ["you", "did", "assistant"]);
+});
+
+test("documents wait with the words, each of them once", async () => {
+  const offer = { id: "0b9f7a3e-5d1c-4c1e-9a57-2f0f6f1f2a11", name: "Offer.docx" }, prices = { id: "7f3c2b1a-8e4d-4b6f-8a90-1c2d3e4f5a66", name: "Prices.xlsx" };
+  holdAt("tool-input-delta");
+  const { page, id, said, screen, tell } = await begun("How did we sell this week?");
+  await until(() => screen().some(({ kind }) => kind === "did"));
+  const told = Promise.all([tell(withDocuments([offer], "Make it shorter")), tell(withDocuments([offer, prices], "With the new prices"))]);
+  const waiting = screen().at(-1);
+  assert(waiting?.kind === "you" && waiting.waits);
+  assert.deepEqual([waiting.text, waiting.documents], ["Make it shorter\n\nWith the new prices", [offer, prices]]);
+  assert.deepEqual(documentsIn(page.state.held[id]!.text).documents, [offer, prices]);
+  page.assistant.hurry(id);
+  await until(() => !page.state.held[id]);
+  goOn();
+  await Promise.all([said, told]);
 });
 
 test("Send now does not wait, and Stop gives the words and the files back", async () => {

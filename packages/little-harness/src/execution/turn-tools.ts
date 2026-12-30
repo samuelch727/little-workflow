@@ -4,6 +4,7 @@ import { join, posix } from "node:path";
 import { HarnessInputError } from "../errors.js";
 import { resolveHarnessMcpGateway, type ResolvedHarnessMcpGateway, type ResolveHarnessMcpGatewayOptions } from "../mcp.js";
 import { resolveSkillsWithWarnings } from "../skills/skill.js";
+import { READ_TOOL_RESULT } from "../runtime/tool-result-reader.js";
 import { createLoadSkillTool } from "../skills/load-skill-tool.js";
 import { withMemorySkill } from "../memory/skill.js";
 import { createMemoryFileTools } from "../memory/file-tools.js";
@@ -60,7 +61,7 @@ import {
   resolveAgentManifest,
 } from "../workspace/resolve-agent-manifest.js";
 
-export const RUNTIME_RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set(["bash"]);
+export const RUNTIME_RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set(["bash", READ_TOOL_RESULT]);
 
 export type AssembleTurnToolsOptions<TExtraBody = unknown> = {
   config: ResolvedHarnessConfig<ToolSet, TExtraBody>;
@@ -411,6 +412,7 @@ export function turnToolOrigins(assembled: AssembledTurnTools, configured: ToolS
     else origins.set(name, "agent");
   }
   origins.set("bash", "builtin");
+  origins.set(READ_TOOL_RESULT, "builtin");
   return origins;
 }
 

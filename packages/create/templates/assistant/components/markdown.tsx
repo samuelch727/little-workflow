@@ -1,7 +1,10 @@
 "use client";
 
+import NextLink from "next/link";
 import { useEffect, useState } from "react";
 import { defaultComponents, Streamdown, type Components } from "streamdown";
+import { besideHere, showBeside } from "@/components/side-panel";
+import { documentIn } from "@/lib/document-links";
 import { cn } from "@/lib/utils";
 
 /** How a new word comes in. Words that arrive together follow each other. */
@@ -12,7 +15,15 @@ const wordIn = { animation: "blurIn", duration: 350, easing: "ease", stagger: 40
  * web page made the assistant write into the address. A link shows the whole address before it opens.
  */
 const Link = defaultComponents.a!;
-const components: Components = { img: ({ src, alt }) => typeof src === "string" ? <Link href={src}>{alt || "Picture"}</Link> : null };
+const components: Components = {
+  img: ({ src, alt }) => typeof src === "string" ? <Link href={src}>{alt || "Picture"}</Link> : null,
+  // A document of this app opens beside the conversation.
+  a: ({ node, ...props }) => {
+    const document = props.href?.startsWith("/") ? documentIn(props.href) : undefined;
+    return document ? <NextLink href={props.href!} className="font-medium text-primary underline" onClick={event => { if (besideHere() && !event.metaKey && !event.ctrlKey) { event.preventDefault(); showBeside("document", document); } }}>{props.children}</NextLink>
+      : <Link node={node} {...props} />;
+  },
+};
 
 /** The assistant's words. It writes Markdown, and globals.css says how that looks. While it is `writing`, each new word goes from soft to sharp. */
 export function Markdown({ writing = false, className, children }: { writing?: boolean; className?: string; children: string }) {

@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { attachTraceContentStore, createTraceContentStore } from "../trace/storage.js";
 import { sha256Hex } from "../ids.js";
@@ -16,6 +16,7 @@ import type {
   WriteFileOptions,
 } from "../types.js";
 import { fileSize } from "./diff.js";
+import { HarnessPathError } from "../errors.js";
 import { resolveHarnessPath, toHarnessPath, type ManagedRoot, type ResolvedHarnessPath } from "./path-policy.js";
 
 export type LocalFileWriterOptions = {
@@ -119,7 +120,7 @@ async function readFileAt(
   _options: ReadFileOptions = {},
 ): Promise<FileData> {
   const resolved = resolveHarnessPath(paths, targetPath, "read");
-  const content = await readFile(resolved.realPath);
+  const content = await readFile(await insideManagedRoots(paths, resolved));
 
   return {
     path: resolved.harnessPath,
@@ -127,6 +128,17 @@ async function readFileAt(
     text: () => new TextDecoder().decode(content),
     json: <T>() => JSON.parse(new TextDecoder().decode(content)) as T,
   };
+}
+
+/** The agent's shell writes `/session` and `/artifacts`, so a link there could lead to a file of the server. */
+async function insideManagedRoots(paths: LocalSessionPaths, resolved: ResolvedHarnessPath): Promise<string> {
+  if (resolved.root !== "session" && resolved.root !== "artifacts") return resolved.realPath;
+  const target = await realpath(resolved.realPath);
+  for (const dir of [paths.sessionDir, paths.artifactsDir, paths.persistentCheckoutDir, paths.agentsDir]) {
+    const root = await realpath(dir).catch(() => undefined);
+    if (root !== undefined && target.startsWith(root + path.sep)) return target;
+  }
+  throw new HarnessPathError("Harness path leads outside the managed roots", { path: resolved.harnessPath });
 }
 
 async function listFilesAt(

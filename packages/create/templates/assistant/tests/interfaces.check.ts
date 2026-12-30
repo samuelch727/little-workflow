@@ -71,7 +71,7 @@ test("a chart stands in the conversation, also when it is opened again, and the 
   const source = (laptop.chat.messages.at(-1)!.parts.find(({ type }) => type === "tool-show_ui") as unknown as { input: { source: string } }).input.source;
   const saved = await laptop.as(() => laptop.assistant.pagesFrom("topic-chart").save({ title: "Our sales", source }));
   assert.deepEqual([saved.title, saved.version, saved.url], ["Our sales", 1, `/pages/${saved.id}`]);
-  assert.deepEqual(laptop.assistant.read().shown, { chat: "topic-chart", address: `${saved.id}@1` }, "it opens beside the conversation");
+  assert.deepEqual(laptop.assistant.read().shown, { chat: "topic-chart", kind: "page", id: `${saved.id}@1` }, "it opens beside the conversation");
 });
 
 test("the assistant makes a page, and changes it from another conversation without losing the first version", async () => {

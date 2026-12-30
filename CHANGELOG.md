@@ -121,11 +121,20 @@ Little Compute remains unpublished, with its first release candidate under Unrel
 
 ### Little Harness
 
+- **Added:** `read_tool_result`, a built-in tool that searches and reads a tool result that was too long to show
+  whole. Every agent with tools has it, also without bash and in sub-agents. An app tool can't use this name.
+- **Breaking:** a tool result goes to a file from 64 KB on, not 16 KB, measured on text or compact JSON. The model
+  sees `start` and `end`, 2,000 characters each, in place of `preview`; `toolResultSpooling.previewBytes` sets both.
+- **Fixed:** the local host no longer follows a link in `/session` or `/artifacts` out of the session's folders.
 - **Added:** a chat takes any kind of file. A file that no model reads, such as a zip, is kept in `/session/user-input/`,
   and the model is told its path, so the agent opens it in its shell.
 - **Added:** `unzip` in the built-in shell (`justBashSandbox()`): `-l`, `-p`, `-o`, `-n`, `-j`, `-q`, `-d` and `-x`. A
   sandbox of your own gets the same command from `unzipCommand()`.
 - **Changed:** the server takes messages of up to 150 MB instead of 10 MB, so that a large file fits.
+- **Added:** a trigger's check can call MCP tools that only read: those marked with `tools.effects`, or marked by a
+  server with `tools.trustToolAnnotations: true`. On LittleDB this needs the next version of managed agents.
+- **Fixed:** `set_trigger` explains `fire`. With `edge`, the default, a check that looks for something new woke the
+  model only for the first of two checks in a row with news. Such a check needs `every`.
 
 ### LittleDB client
 
@@ -136,14 +145,18 @@ Little Compute remains unpublished, with its first release candidate under Unrel
 
 ### Little Stack Create
 
+- **Added:** the Team assistant (`--template assistant`) opens Word, Excel, PowerPoint, PDF, Markdown and picture files
+  as documents. People change them in the app, several at the same time, share them and go back to earlier versions. PDFs
+  can be filled in, marked and signed with a picture of a signature. The assistant reads, makes and changes the same files
+  with the new tools `find_documents`, `read_document`, `make_document`, `change_document` and `keep_file`. What it writes
+  arrives a paragraph, a table or a slide at a time. The files are in the data folder, or in storage that speaks S3
+  (`FILES_S3`). This adds a table to the database and the editors to the dependencies, about a gigabyte in `node_modules`.
 - **Added:** `npm run own -- "Your company"` makes the Team assistant (`--template assistant`) your company's own. It
   replaces the made-up bike shop with the smallest version of the same files and leaves no trace of it. After that, what
   the assistant knows of your systems is in `agents/assistant/company.ts`, the words on the pages in `lib/company.ts` and
-  the data in `lib/company-data.ts`. The environment variable `COMPANY` names the company without a change to the code,
-  so one build can serve several. With `LITTLEDB_SIGN_URL`, a service of yours signs people in to LittleDB for them.
-- **Added:** when `LITTLEDB_SIGN_URL` signs for the Team assistant, the app also asks it for a notice to show above
-  the message box, such as that the team is out of credit. Tool calls now prove their person with SHA-384, so deploy
-  the assistant and the app together.
+  the data in `lib/company-data.ts`.
+- **Changed:** in the Team assistant, tool calls now prove their person with SHA-384, so deploy the assistant and the
+  app together.
 - **Added:** `MAIL_URL` turns on email in the Team assistant: a service of yours gets each invitation, password link and
   reminder as a POST. The invitation's dialog says whether its email went out, and still has the link.
 - **Breaking:** in the Team assistant, `agents/assistant/calendar.ts` is now `app-tools.ts` with the contracts in
@@ -151,6 +164,8 @@ Little Compute remains unpublished, with its first release candidate under Unrel
   change that a person allows. `POST /api/allow` replaces `/api/order-notes`. A migration keeps the old notes.
 - **Changed:** people can give the Team assistant (`--template assistant`) any kind of file, up to 100 MB on LittleDB.
   It opens the ones that no model reads, such as a zip, in its shell.
+- **Changed:** the Team assistant's checks can call the app's own MCP tools that only read. Its instructions say how to
+  watch for something new, so that two checks in a row with news both reach the person.
 
 ## [0.2.0-alpha.47] - 2026-12-30
 

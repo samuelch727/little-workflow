@@ -4,6 +4,7 @@ import { catalog } from "../agents/assistant/interfaces.ts";
 import type { LiveEvent } from "./group-live.ts";
 import type { GroupMessage, MessagePage } from "./group-messages.ts";
 import type { Group, GroupForm } from "./groups.ts";
+import { line, thisPage } from "./line.ts";
 import { send } from "./send.ts";
 
 /** An answer, as a message of the AI SDK and with what the assistant drew. `before` has the ones whose drawings it changes. */
@@ -65,7 +66,7 @@ export class Groups {
   async follow(signal: AbortSignal) {
     for (let wait = 500; !signal.aborted; wait = Math.min(wait * 2, 30_000)) {
       try {
-        const response = await fetch("/api/groups/live", { signal });
+        const response = await fetch(`/api/groups/live?page=${thisPage}`, { signal });
         if (response.status === 401) return;
         if (!response.ok || !response.body) throw new Error(`The app answered ${response.status}.`);
         for await (const event of eventsOf(response.body)) {
@@ -73,14 +74,16 @@ export class Groups {
           this.#hear(event);
         }
       } catch {
-        if (signal.aborted) return;
-        this.#set({ connected: false });
+        if (!signal.aborted) this.#set({ connected: false });
       }
+      line.lost();
+      if (signal.aborted) return;
       await new Promise(resolve => setTimeout(resolve, wait));
     }
   }
 
   #hear(event: LiveEvent) {
+    if (event.kind === "document") return line.hear(event);
     if (event.kind === "message") return this.#put(event.group, event.message);
     const seen = new Map(this.#state.groups.map(({ id, seen }) => [id, seen]));
     const still = new Set(event.groups.map(({ id }) => id));
@@ -94,6 +97,7 @@ export class Groups {
     // What was written while nobody listened.
     if (again) this.#came = true;
     if (again) for (const id of Object.keys(this.#state.opened)) void this.#load(id).catch(() => {});
+    line.open();
   }
   /** Nobody listened for a while, because the person looked at another tab. */
   #gone = false;

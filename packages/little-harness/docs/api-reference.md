@@ -948,10 +948,40 @@ createHarness({
 
 The bridge is also unavailable when `runtime.javascript === false`, when `runtime.bash === false`, or when a per-call `activeTools` / `prepareStep` setting hides `bash` from the provider.
 
-Oversized tool results are automatically spooled to `/session/.tool-results`
-unless disabled with `toolResultSpooling: false`. The compact response includes
-the artifact path, byte count, media type, preview, line/character counts, and a
-bounded JSON structure sketch when the stored content can be parsed as JSON.
+Little Harness keeps up to 64 KiB inline. It counts UTF-8 bytes of text or compact
+JSON. Larger results go to `/session/.tool-results/<toolName>/<toolCallId>.*`.
+JSON files use indentation. The file reference includes `path`, `bytes`, `sha256`,
+`mediaType`, `toolName`, `toolCallId`, `truncated`, `summary` and a message.
+The summary describes the saved text and sketches the structure of JSON.
+
+The model sees `start` and `end`, each up to 2,000 characters. Both come from
+the same view as `read_tool_result`. It puts short JSON records on one line
+and splits long arrays and objects by item or field. This also works for text
+containing JSON. Long strings keep their line breaks.
+
+`read_tool_result({ path, find?, leaveOut?, from? })` is reserved.
+
+- Use `find` for matches with 200 characters before and 300 after. Overlapping windows join.
+- Use `leaveOut` to skip lines containing any listed word. Add `find` to keep only lines matching at least one search word. Both accept a string or a list and ignore case.
+- Omit both filters to read the text in order.
+
+Each page gives `characters`, matching `places` for a search, and `parts` with
+`at` and `text`. Pages contain up to 12,000 characters of text. Pass `next`
+as `from` with the same filters to continue. Positions count Unicode code points
+from zero. Reader responses stay inline.
+
+The reader is a built-in read tool. It works without bash and uses the normal
+tool budget and gate. It stays available through `activeTools` filters when the
+turn has another tool. It opens only files under `outputDir`, in this session's
+`/session` or `/artifacts`. A tool with its own `toModelOutput` decides what the
+model sees: its long results are saved under `.app-only/` in `outputDir`, and the
+reader doesn't open them.
+
+A sub-agent with tools has the reader too. To hand it a long result, put the
+path in its prompt.
+
+Use `toolResultSpooling.previewBytes` to set the character count at each end.
+Set `toolResultSpooling: false` to disable spooling and the reader.
 
 Stable virtual paths:
 

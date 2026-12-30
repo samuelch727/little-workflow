@@ -42,11 +42,11 @@ async function offered(host: HarnessHost, options: Partial<CreateHarnessOptions>
 it.each(["local", "virtual"] as const)("offers bash and its task controls by default on %s, including empty workflows", async kind => {
   await withTempDir(async dir => {
     const host = kind === "local" ? localHost({ dataDir: dir }) : virtualHost();
-    expect((await offered(host)).names).toEqual(["bash", "custom", ...shellTasks].sort());
-    expect((await offered(host, { workflows: [] })).names).toEqual(["bash", "custom", ...shellTasks].sort());
+    expect((await offered(host)).names).toEqual(["bash", "custom", "read_tool_result", ...shellTasks].sort());
+    expect((await offered(host, { workflows: [] })).names).toEqual(["bash", "custom", "read_tool_result", ...shellTasks].sort());
     const before = await offered(host, { taskTools: true, workflowTools: true });
     const after = await offered(host);
-    expect(before.names).toEqual(["bash", "custom", ...tasks, ...workflows].sort());
+    expect(before.names).toEqual(["bash", "custom", "read_tool_result", ...tasks, ...workflows].sort());
     expect(after.bytes).toBeLessThan(before.bytes);
     console.info(`${kind} serialized model definitions: before=${before.bytes}, after=${after.bytes}`);
   });
@@ -63,7 +63,7 @@ it.each([
   ["disabled tasks with workflow", { taskTools: false, workflows: [workflow] }, ["sample", ...workflows]],
 ] as const)("offers the exact %s group to the model", async (_label, options, expected) => {
   await withTempDir(async dir => {
-    expect((await offered(localHost({ dataDir: dir }), options as Partial<CreateHarnessOptions>)).names).toEqual(["bash", "custom", ...expected].sort());
+    expect((await offered(localHost({ dataDir: dir }), options as Partial<CreateHarnessOptions>)).names).toEqual(["bash", "custom", "read_tool_result", ...expected].sort());
   });
 });
 
@@ -71,7 +71,7 @@ it("dynamic workflows add their own tools beside the default shell tools", async
   const result = await offered(virtualHost(), { dynamicWorkflows: { enabled: true, factory: {
     compile: () => { throw new Error("not called"); }, define: () => { throw new Error("not called"); },
   } } });
-  expect(result.names).toEqual(["bash", "custom", "define_workflow", "run_ad_hoc_plan", "search_authored_plans", ...shellTasks].sort());
+  expect(result.names).toEqual(["bash", "custom", "read_tool_result", "define_workflow", "run_ad_hoc_plan", "search_authored_plans", ...shellTasks].sort());
 });
 
 it("rejects contradictory task configuration and retains reserved names", async () => {
@@ -97,9 +97,9 @@ it("host-reserved tool tasks do not change defaults, but explicit task tools can
       input: {}, inputHash: "sha256:input", sessionDataDir: dir, originTurnId: "host-turn", parentTurnId: "host-turn",
       reservationScopeId: "host-scope", reservationOrder: 0, scopeSize: 1, capabilitySnapshot: { implementationHash: "sha256:tool" },
     });
-    expect((await offered(host)).names).toEqual(["bash", "custom", ...shellTasks].sort());
+    expect((await offered(host)).names).toEqual(["bash", "custom", "read_tool_result", ...shellTasks].sort());
     const explicit = await offered(host, { taskTools: true }, launch.task.taskId);
-    expect(explicit.names).toEqual(["bash", "custom", ...tasks].sort());
+    expect(explicit.names).toEqual(["bash", "custom", "read_tool_result", ...tasks].sort());
     expect(explicit.prompts[1]).toContain("host-reserved task");
     expect(explicit.prompts[1]).toContain(launch.task.taskId);
   });
@@ -114,10 +114,10 @@ it("agentGroups alone offers group and task tools without workflow tools", async
     joinPolicies: [{ handle: "all", policy: { kind: "all_success" } }], defaultJoinPolicyHandle: "all",
     reductionPolicies: [{ handle: "bounded", maxMemberSummaryBytes: 128, maxGroupSummaryBytes: 256, maxResultRefs: 4 }], defaultReductionPolicyHandle: "bounded",
   } });
-  expect(result.names).toEqual(["bash", "custom", ...tasks, "start_agent_group", "spawn_agent", "watch_agent_group", "join_agent_group", "cancel_agent_group"].sort());
+  expect(result.names).toEqual(["bash", "custom", "read_tool_result", ...tasks, "start_agent_group", "spawn_agent", "watch_agent_group", "join_agent_group", "cancel_agent_group"].sort());
 });
 
 it("uses durable services carried only by the prepared turn for explicit task tools", async () => {
   const { durable: _durable, ...host } = virtualHost();
-  expect((await offered(host, { taskTools: true })).names).toEqual(["bash", "custom", ...tasks].sort());
+  expect((await offered(host, { taskTools: true })).names).toEqual(["bash", "custom", "read_tool_result", ...tasks].sort());
 });

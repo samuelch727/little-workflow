@@ -65,6 +65,11 @@ export function registerMcpGateEffect(tool: ToolSet[string], resolve: (input: un
   mcpGateEffects.set(tool, resolve);
 }
 
+/** What a guarded turn counts this call as. A server's own mark counts only where the developer trusts it. */
+export function mcpGateEffect(tool: ToolSet[string], input: unknown): ToolEffect | undefined {
+  return mcpGateEffects.get(tool)?.(input);
+}
+
 export type TurnToolGate = ReturnType<typeof createTurnToolGate>;
 
 export function createTurnToolGate(gate: ToolGate, origins: ReadonlyMap<string, ToolGateOrigin>) {

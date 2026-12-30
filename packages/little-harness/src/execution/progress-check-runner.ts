@@ -5,7 +5,7 @@ import type { AgentUsage } from "../sub-agents/contract.js";
 import { AgentBoundaryError, budgetStopped, childModel, type SharedAgentBudget } from "../sub-agents/meter.js";
 import { virtualHost } from "../virtual-host/virtual-host.js";
 import { DEFAULT_JUDGMENT } from "./progress-check-options.js";
-import { generateHarness } from "./generate-harness.js";
+import { generateProgressCheck } from "./generate-harness.js";
 import type { HarnessTurnLimits, TurnLimiter } from "./turn-limits.js";
 
 const CHECKER_CONTRACT = `You check on another agent before its task has finished. Decide whether it should go on.
@@ -98,7 +98,7 @@ export async function runProgressCheck(input: {
   let finishReason: unknown;
   let result;
   try {
-    result = await generateHarness({
+    result = await generateProgressCheck({
       harness, prompt: `The agent has taken ${input.step} steps. Check on it.`, abortSignal: input.signal, activeTools: tools, maxRetries: 0,
       onEvent: event => {
         if (event.type === "harness.tool_call.started") input.usage.toolCalls++;

@@ -75,7 +75,11 @@ export function normalizeTriggerThen(input: unknown): Extract<TriggerThen, { kin
 }
 
 export const triggerPreferences = {
-  fire: z.enum(["edge", "every"]).optional(),
+  fire: z.enum(["edge", "every"]).optional().describe(
+    "When a check on a clock wakes you. `edge`, the default: when its answer goes from no to yes, such as stock that falls below 5. " +
+    "`every`: each time it says yes. Use `every` when the check keeps what it has seen in `state` and looks for something new, " +
+    "such as a new order. With `edge`, news in two checks in a row wakes you only for the first.",
+  ),
   once: z.boolean().optional(),
   description: z.string().optional(),
 };

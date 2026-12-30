@@ -72,7 +72,7 @@ describe("memory in a turn", () => {
       const durableOutput = event(durable, "harness.tool_call.succeeded");
       if (spool) {
         expect(traceOutput).toMatchObject({ metadata: { spooled: { path: expect.stringContaining("/search_files/") } } });
-        expect(durableOutput).toMatchObject({ payload: { result: { type: "harness.tool_result_file", preview: expect.stringContaining(body) } } });
+        expect(durableOutput).toMatchObject({ payload: { result: { type: "harness.tool_result_file", start: expect.stringContaining(body) } } });
       } else {
         expect(JSON.stringify(traceOutput)).toContain(body);
         expect(durableOutput).toMatchObject({ payload: { result: { matches: [{ lines: [body] }], more: 0 } } });

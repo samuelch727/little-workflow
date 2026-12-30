@@ -2,7 +2,6 @@ import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { assistantsOf, notesOfAssistant, type SharedAssistant } from "./assistants.ts";
 import { db } from "./db.ts";
-import type { Notice } from "./littledb.ts";
 import { notesOf, type Person } from "./people.ts";
 import { plannedPages, type Planned } from "./pages.ts";
 import { newChat, own } from "./places.ts";
@@ -24,8 +23,6 @@ export type Mine = {
   wakes: Wake[];
   /** Their own pages that do something by themselves. */
   planned: Planned[];
-  /** From whoever runs this app for them. The page asks for it with the rest of the news. */
-  notice?: Notice | null;
 };
 
 export function mine(person: Person, learned?: Map<string, number>): Mine {

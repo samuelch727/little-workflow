@@ -261,6 +261,46 @@ export const pageWake = sqliteTable("page_wake", {
   wokeAt: moment("woke_at"),
 }, table => [primaryKey({ columns: [table.person, table.page] })]);
 
+/** A file that people and the assistant work on: Word, Excel, PowerPoint, PDF or a picture. What is in it is in its versions. See `documents.ts`. */
+export const document = sqliteTable("document", {
+  id: text("id").primaryKey(),
+  owner: text("owner").notNull().references(() => user.id, { onDelete: "cascade" }),
+  /** With its ending, which says what it is. */
+  name: text("name").notNull(),
+  sharing: text("sharing").$type<Sharing>().notNull(),
+  /** Whoever can open it can also change it. */
+  open: integer("open", { mode: "boolean" }).notNull().default(false),
+  /** What it says, to find it by. */
+  words: text("words").notNull().default(""),
+  /** How many pieces of it are there, while the assistant still writes it. */
+  written: integer("written"),
+  createdAt: moment("created_at").notNull(),
+}, table => [index("document_owner").on(table.owner)]);
+
+/** The versions of a document that are kept. The newest one is the document. Their numbers go up with each save, and have gaps. */
+export const documentVersion = sqliteTable("document_version", {
+  document: text("document").notNull().references(() => document.id, { onDelete: "cascade" }),
+  version: integer("version").notNull(),
+  /** What `file-store.ts` calls the file, and how many bytes it has. */
+  file: text("file").notNull(),
+  size: integer("size").notNull(),
+  /** Who saved it. `assistant` when the assistant did it for them. */
+  person: text("person").references(() => user.id, { onDelete: "set null" }),
+  assistant: integer("assistant", { mode: "boolean" }).notNull(),
+  /** When this person began to work on it. What they save soon after takes the place of what they saved before. */
+  begun: moment("begun").notNull(),
+  at: moment("at").notNull(),
+}, table => [primaryKey({ columns: [table.document, table.version] })]);
+
+/** The pictures in a markdown document, which only names them. In the other kinds they are in the file itself. */
+export const documentPicture = sqliteTable("document_picture", {
+  id: text("id").primaryKey(),
+  document: text("document").notNull().references(() => document.id, { onDelete: "cascade" }),
+  file: text("file").notNull(),
+  mediaType: text("media_type").notNull(),
+  createdAt: moment("created_at").notNull(),
+}, table => [index("document_picture_document").on(table.document)]);
+
 /** The assistant's turns that a person got an email about, so nobody gets the same one twice. */
 export const mailedTurn = sqliteTable("mailed_turn", { id: text("id").primaryKey() });
 

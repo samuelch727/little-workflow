@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { MockLanguageModelV3 } from "ai/test";
 import { notInGroups, questionIn } from "../agents/assistant/group.ts";
 import { addresses } from "../agents/assistant/network.ts";
+import { budget, offer, plan, meeting as slidesForMeeting } from "./documents.ts";
 import { bikeGame, byCity, customerMap, historyPage, orderPlan, weeklySales } from "./drawings.ts";
 
 /**
@@ -80,6 +81,9 @@ const thoughts: Record<string, string> = {
   company_calendar: "The calendar has this. It belongs to the company, so I only read it.",
   ask_helper: "This has parts that don't need each other: the sales, the stock, the calendar and who is away. One helper for each can work at the same time. I'll wait for all of them and then put it together.",
   show_ui: "A picture says this better than a table. The weeks go from left to right, and the numbers have to stay readable on a phone.",
+  make_document: "They want something to keep and to send, so it should be a real document and no text in the chat. I know what belongs in it, so I'll write it part by part.",
+  read_document: "I should see what is in it now before I say anything about it.",
+  change_document: "I know where that is. I'll change only this, and leave the rest as it is.",
   save_page: "They want to keep this, so I'll save it as a page.",
   open_page: "I have to see the page as it is now before I change anything in it.",
   edit_ui: "Only one part has to change. The rest stays as it is.",
@@ -133,8 +137,13 @@ function answer(prompt: Message[]): Step {
   const files = [...said.matchAll(/\bfile ("(?:[^"\\]|\\.)*")(?: \([^)]*\))?:/giu)].map(([, name]) => JSON.parse(name!));
   if (files.length) return `I got ${files.join(" and ")}. A language model would read ${files.length > 1 ? "them" : "it"} now. I'm a stand-in with a small script, so I can't.`;
 
+  // Without a document in the words, they are about the one that the assistant worked on last.
+  const known = /^(?:replace|change) "/iu.test(request)
+    ? prompt.slice(0, asked).filter(({ role }) => role === "tool").flatMap(parts).findLast(({ output }) => (output?.value as any)?.document)?.output?.value as any : undefined;
+  const about = known ? `(/documents/${known.document})${request}` : request;
+
   for (const [pattern, reply] of script) {
-    const match = pattern.exec(request);
+    const match = pattern.exec(about);
     if (match) return reply({ match, step: results.length, result, results: values, system, said });
   }
   return "I can't answer that. I'm a stand-in with a small script, not a language model. Try one of these:\n\n"
@@ -213,6 +222,20 @@ const writeNote = (folder: "team" | "personal", fact: string) =>
   `cat > ${noteFile(folder, fact)} <<'MEMORY'\n---\ndescription: ${JSON.stringify(fact)}\n---\n\n${fact}\nMEMORY`;
 
 const script: [RegExp, (turn: Turn) => Step][] = [
+  [/\/documents\/([\da-f-]{36})\)([\s\S]*)/u, ({ match: [, document, words], step, result }) => {
+    const [, old, next] = /\b(?:replace|change) "(.+?)" (?:with|to) "(.+?)"/iu.exec(words!) ?? [];
+    if (step === 0) return { tool: "read_document", input: { document } };
+    if (!result?.text && !result?.version) return `I can't open it. ${result?.error ?? ""}`.trim();
+    if (old && step === 1) return { tool: "change_document", input: { document, changes: [cellOf(result.text, old, next!) ?? { replace: old, with: next }] } };
+    return old ? `It says "${next}" now.` : `I read ${result.name}. Tell me what to change, as in: replace "Lyon" with "Paris".`;
+  }],
+  [/\b(?:make|write|draft|prepare)\b.*?\b(?:(word|offer|letter)|(excel|workbook|budget)|(slides|powerpoint|presentation)|(markdown|plan|notes))\b/iu, ({ match: [, word, sheet, slides], step, result }) => {
+    if (step === 0) return { tool: "make_document", input: word ? offer : sheet ? budget : slides ? slidesForMeeting : plan };
+    if (!result?.document) return `That didn't work. ${result?.error ?? ""}`.trim();
+    return word ? "It offers twelve City 2 for €9,360, with delivery on 20 January. Check the price and the dates before you send it."
+      : sheet ? "It has three months with four kinds of costs, and adds them up by itself. The numbers are examples, so put in yours."
+        : slides ? "It has four slides: the title, what sells, what to decide, and who does what." : "It has the goals, who does what, and what is still open.";
+  }],
   [/\bwhat did (?:we|they) (?:write|say|agree)\b/iu, ({ said }) => {
     const lines = [...said.matchAll(/^- (.+?), [^"]*: (".*")$/gmu)].map(([, who, text]) => `- ${who}: ${JSON.parse(text!)}`);
     return lines.length ? `Since you last asked me:\n\n${lines.join("\n")}` : "Nothing since you last asked me.";
@@ -364,6 +387,12 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     return result?.events ? (result.events as { date: string; title: string }[]).map(({ date, title }) => `- ${date}: ${title}`).join("\n") : "I can't reach the calendar right now.";
   }],
 ];
+
+/** In a workbook the assistant changes a cell. It reads the rows as `4 | Rent | 1200`. */
+function cellOf(text: string, old: string, next: string) {
+  const [, sheet] = /^## (.+), [A-Z]+\d+/mu.exec(text) ?? [], row = text.split("\n").find(line => /^\d+ \|/u.test(line) && line.split(" | ").includes(old))?.split(" | ");
+  return sheet && row && { sheet, set: { [`${String.fromCharCode(64 + row.indexOf(old))}${row[0]}`]: next } };
+}
 
 /** What a real model would copy from the skill, and fit to the servers it knows. */
 function modelServers() {

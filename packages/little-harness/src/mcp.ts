@@ -26,7 +26,7 @@ import { registerMcpGateEffect } from "./tool-gate.js";
 import type { HarnessToolExecutionContext, SkillInput } from "./types.js";
 
 const DEFAULT_LIST_TOOL_NAME = "mcp_list_tools";
-const DEFAULT_CALL_TOOL_NAME = "mcp_call_tool";
+export const DEFAULT_CALL_TOOL_NAME = "mcp_call_tool";
 const SAFE_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const SERVER_ID = /^[A-Za-z0-9_-]+$/;
 const RESERVED_TOOL_NAMES = new Set(["bash", "__proto__", "constructor", "prototype"]);

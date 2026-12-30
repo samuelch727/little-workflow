@@ -36,7 +36,7 @@ export async function localAgent(request: Request, person: User, [part, id, acti
   if (call === "POST /chats/id/files") return takeFile(request, session);
   if (call === "GET /chats/id/files/file") return giveFile(session, file!);
   if (call === "POST /chats/id/tool-results") {
-    const { toolCallId, output, error } = await read(request, z.object({ toolCallId: z.string(), output: z.unknown(), error: z.string().optional() }));
+    const { toolCallId, output, error } = await read(request, z.object({ toolCallId: z.string(), output: z.unknown().optional(), error: z.string().optional() }));
     // Only the person's own page has seen this id, and it cannot be guessed.
     answerTool(toolCallId, error === undefined ? output : { error });
     return Response.json({ delivered: true });

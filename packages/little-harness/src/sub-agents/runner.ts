@@ -8,11 +8,13 @@ type InProcessAgentRunnerIO = Omit<AgentRunnerIO, "callTool"> & {
   callTool(name: string, args: ReturnType<typeof json>, sourceCallId: string): ReturnType<AgentRunnerIO["callTool"]>;
 };
 
+export const IN_PROCESS_RUNNER_ID = "lh.in-process-sub-agent.v1";
+
 export function inProcessAgentRunner(granted: ToolSet): Omit<AgentRunner, "run"> & {
   run(run: ResolvedAgentRun, io: InProcessAgentRunnerIO): ReturnType<AgentRunner["run"]>;
 } {
   return {
-    identity: "lh.in-process-sub-agent.v1",
+    identity: IN_PROCESS_RUNNER_ID,
     async run(run: ResolvedAgentRun, io: InProcessAgentRunnerIO) {
       await io.assertCurrent();
       const parse = validateOutput(run.output);

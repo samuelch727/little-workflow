@@ -5,6 +5,8 @@ import { isWoken, wokenBy } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import { isDoing, startedBy, type Held } from "./assistant.ts";
 import { asks, tools } from "./company.ts";
+import { documentKind, titleOf, type DocumentKind } from "./document-kinds.ts";
+import { documentIn, documentsIn, type Named } from "./document-links.ts";
 import { filesOf } from "./files.ts";
 import type { Note } from "./notes.ts";
 import { workflowTitle } from "./workflows.ts";
@@ -15,13 +17,15 @@ export type Entry = { id: string } & (
   /** What others taught a shared assistant while the person was not here. */
   | { kind: "news"; notes: Note[] }
   /** `waits` until the assistant is through with what it does now. */
-  | { kind: "you"; text: string; files?: FileUIPart[]; waits?: boolean }
+  | { kind: "you"; text: string; files?: FileUIPart[]; documents?: Named[]; waits?: boolean }
   /** `from` is the watch, or the page, that made the assistant write. The title of a watch is known when it was set in this conversation. */
   | { kind: "assistant"; text: string; writing: boolean; message: UIMessage; from?: From }
   /** An interface the assistant drew, in the place where it began to. `ui` is its name in this message. */
   | { kind: "view"; ui: string; title: string; part: UIMessage["parts"][number]; message: UIMessage; writing: boolean }
   /** An interface that was kept as a page, or a page that the assistant opened. */
   | { kind: "page"; page: string; title: string; version: number }
+  /** A document that the assistant made or changed. While it is still `writing` a new one, `State.drafts` has its id under `call`. */
+  | { kind: "document"; call: string; document?: string; name: string; is?: DocumentKind; did: "made" | "changed" | "kept"; writing?: boolean }
   /** One part of the work, in a conversation of its own. `task` is the assistant's message there. `answer` is missing until it has one. */
   | { kind: "helper"; chat: string; task: string; name: string; answer?: string; now?: boolean }
   /** What the assistant asked a helper to do. It stands in the helper's conversation. */
@@ -57,6 +61,10 @@ const words: Record<string, [doing: string, done: string]> = {
   open_page: ["Looking through your pages", "Looked through your pages"],
   write_function: ["Writing a function", "Wrote a function"],
   read_function: ["Reading the function", "Read the function"],
+  find_documents: ["Looking through your documents", "Looked through your documents"],
+  read_document: ["Reading a document", "Read"],
+  change_document: ["Changing a document", ""],
+  keep_file: ["Opening the file", ""],
   run_ad_hoc_plan: ["Working through a plan", "Worked through a plan"],
 };
 
@@ -98,8 +106,9 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
       const started = startedBy(message), woken = isWoken(message) && wokenBy(textOf(message));
       from = started ? { ...started, title: titles.get(started.id) ?? titles.get(started.id.replace(/\.[^.]*$/u, "")) }
         : woken ? { ...woken, id: woken.page, page: true } : undefined;
-      const files = filesOf(message);
-      if (!from) entries.push({ id: message.id, kind: isTask(message) ? "task" : "you", text: request = textOf(message), ...files.length && { files } });
+      const files = filesOf(message), { documents, words } = documentsIn(textOf(message));
+      request = words;
+      if (!from) entries.push(isTask(message) ? { id: message.id, kind: "task", text: words } : { id: message.id, kind: "you", text: words, ...files.length && { files }, ...documents.length && { documents } });
       tell(message.id);
       continue;
     }
@@ -137,11 +146,13 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
       const entry = toolEntry(tool, message.id, chat, asked(part.toolCallId), now);
       if (!entry) return;
       if (entry.kind === "watch") titles.set(entry.watch, entry.title);
-      // The same thing twice in a row is one line. A workflow that the assistant changes after its first run keeps its one card.
+      // The same thing twice in a row is one line. A workflow that the assistant changes after its first run keeps its one card, and so does a document.
       const before = entries.findLastIndex((each, at) => entry.kind === "workflow"
         ? each.kind === "workflow" && each.title === entry.title && each.id.startsWith(message.id)
+        : entry.kind === "document" ? !entry.writing && each.kind === "document" && each.document === entry.document && each.id.startsWith(message.id)
         : entry.kind === "function" ? each.kind === "function" && each.title === entry.title && each.id.startsWith(message.id)
         : entry.kind === "did" && each.kind === "did" && at === entries.length - 1 && (each.text === entry.text || words[tool.name]?.includes(each.text)));
+      if (entry.kind === "document" && before >= 0) entry.did = (entries[before] as typeof entry).did;
       if (before >= 0) entries[before] = { ...entry, id: entries[before]!.id };
       else entries.push({ id, ...entry });
     });
@@ -149,7 +160,10 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
     tell(message.id);
   }
   if (working && isThinking(entries, messages)) think().now = thinkingIn(messages.at(-1));
-  if (held) entries.push({ id: held.id, kind: "you", text: held.text, ...held.files.length && { files: held.files }, waits: isDoing(messages) });
+  if (held) {
+    const { documents, words } = documentsIn(held.text);
+    entries.push({ id: held.id, kind: "you", text: words, ...held.files.length && { files: held.files }, ...documents.length && { documents }, waits: isDoing(messages) });
+  }
   return entries;
 }
 
@@ -203,7 +217,7 @@ function thinkingIn(message?: UIMessage) {
 /** True while the assistant works and nothing else on the page shows it: no word of its answer comes in, no line says what it does. */
 function isThinking(entries: Entry[], messages: UIMessage[]) {
   const last = entries.at(-1);
-  if (last?.kind === "view" && last.writing) return false;
+  if ((last?.kind === "view" || last?.kind === "document") && last.writing) return false;
   if (entries.some(entry => entry.kind === "helper" && entry.now)) return false;
   if (last?.kind === "did" && last.now || last?.kind === "ask" && last.answer !== "allowed" && last.answer !== "declined") return false;
   return messages.at(-1)?.role !== "assistant" || messages.at(-1)!.parts.at(-1)?.type !== "text";
@@ -239,6 +253,9 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
     if (state === "input-streaming" || !called || state === "output-available" && !output.helper) return;
     return { kind: "helper", chat: helperChat(chat, call, helper), task: taskMessage(call), name: called, ...done && { answer: output.answer }, ...now && !state.startsWith("output") && { now } };
   }
+  if (name === "make_document" && !done) return now && input.name && state.startsWith("input") ? { kind: "document", call, name: input.name, is: madeFrom.find(([key]) => key in input)?.[1], did: "made", writing: true } : undefined;
+  if (documentCalls[name] && done) return { kind: "document", call, document: output.document, name: titleOf(output.name), is: documentKind(output.name), did: documentCalls[name] };
+  if (name === "read_document" && done) return { kind: "did", what: "read", text: `Read ${titleOf(output.name)}` };
   if (name === "write_function" && done) return { kind: "function", title: input.title, code: input.code };
   if (name === "define_workflow") {
     if (!done) return now ? { kind: "did", what: "ran", text: "Making a workflow", now } : undefined;
@@ -258,6 +275,18 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
   if (team.length || other.length) return { kind: "did", what: "remembered", text: `Remembered: ${[...team, ...other].join(" ")}` };
   if (isForgetting(input)) return { kind: "did", what: "changed", text: "Forgot a memory" };
   return words[name] && { kind: "did", what: "read", text: words[name][1] + aboutWeb(name, input, state) };
+}
+
+const madeFrom: [key: string, kind: DocumentKind][] = [["word", "word"], ["markdown", "markdown"], ["sheets", "sheet"], ["slides", "slides"], ["pdf", "pdf"]];
+const documentCalls: Record<string, "made" | "changed" | "kept"> = { make_document: "made", change_document: "changed", keep_file: "kept" };
+
+/** The document that was last spoken of, so that the assistant knows which one "it" is. */
+export function lastDocument(messages: UIMessage[]): string | undefined {
+  for (const { role, parts } of messages.toReversed()) {
+    if (role === "user") { const [first] = documentsIn(textOf({ parts } as UIMessage)).documents; if (first) return first.id; }
+    const calls = parts.filter(isToolUIPart).map(toolOf).filter(({ name, output }) => (documentCalls[name] || name === "read_document") && output.document);
+    if (calls.length) return documentIn(`/documents/${calls.at(-1)!.output.document}`);
+  }
 }
 
 /** What it searched for left the company, so the person sees it word for word. Of a page they see whose it is. */

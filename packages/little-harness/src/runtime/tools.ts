@@ -2,6 +2,8 @@ import { combineToolSignals, executeWithToolBudget, refusedByToolBudget } from "
 import type { ToolOutcome } from "../execution/turn-journal.js";
 import type { ModelMessage, ToolSet } from "ai";
 import { ASK_FOR_CALL, type CallAwareAsk } from "../human-input/tool.js";
+import { APP_ONLY_DIR, eligiblePath, outputDirectory, READ_TOOL_RESULT } from "./tool-result-reader.js";
+import { readingView } from "./tool-result-view.js";
 import { sha256Hex } from "../ids.js";
 import type { AgentToolInvocation } from "../sub-agents/turn.js";
 import type { Agents } from "../sub-agents/contract.js";
@@ -30,9 +32,8 @@ export type ToolCallRecorder = {
   toolEnded(stepId: string, toolCallId: string, outcome: ToolOutcome, wrote: boolean): Promise<void>;
 };
 
-const DEFAULT_MAX_INLINE_BYTES = 16 * 1024;
-const DEFAULT_PREVIEW_BYTES = 512;
-const DEFAULT_OUTPUT_DIR = "/session/.tool-results";
+const DEFAULT_MAX_INLINE_BYTES = 64 * 1024;
+const DEFAULT_PREVIEW_CHARS = 2000;
 
 export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
   tools: TTools,
@@ -207,7 +208,8 @@ export function wrapToolsWithHarnessContext<TTools extends ToolSet, TExtraBody>(
                 await beforeDisclosure?.(name, true);
                 // The bytes leave here, before the spool, the journal, the trace and the stream.
                 if (isToolContent(result)) return asContent(toolCallId, await storeToolContent(result, toolCallId, toolFileView));
-                return spoolToolResultIfNeeded(name, result, executeOptions, ctx);
+                if (name === READ_TOOL_RESULT) return result;
+                return spoolToolResultIfNeeded(name, result, executeOptions, ctx, tools, toModelOutput !== undefined);
               };
               if (recordedStep === undefined) return call();
               let output: unknown;
@@ -246,19 +248,23 @@ async function spoolToolResultIfNeeded<TExtraBody>(
   result: unknown,
   executeOptions: Record<string, unknown>,
   ctx: HarnessToolExecutionContext<TExtraBody>,
+  tools: ToolSet,
+  appOnly: boolean,
 ): Promise<unknown> {
   const policy = resolveSpoolingPolicy(ctx.toolResultSpooling);
   if (!policy) {
     return result;
   }
 
-  const serialized = serializeToolResult(result);
-  if (!serialized || serialized.bytes <= policy.maxInlineBytes) {
+  const serialized = serializeToolResult(result, policy.maxInlineBytes);
+  if (!serialized) {
     return result;
   }
 
   const toolCallId = typeof executeOptions.toolCallId === "string" ? executeOptions.toolCallId : undefined;
-  const path = `${policy.outputDir}/${safePathSegment(toolName)}/${safePathSegment(
+  // Decided when it is saved, so that it still holds once a later version changes or drops the tool.
+  const dir = appOnly ? `${policy.outputDir}/${APP_ONLY_DIR}` : policy.outputDir;
+  const path = `${dir}/${safePathSegment(toolName)}/${safePathSegment(
     toolCallId ?? fallbackResultId(toolName, serialized.text),
   )}.${serialized.extension}`;
   const ref = await ctx.files.writeText(path, serialized.text, {
@@ -270,7 +276,8 @@ async function spoolToolResultIfNeeded<TExtraBody>(
     },
   });
 
-  const standIn = spooledResult(toolName, toolCallId, ref, serialized, policy);
+  const standIn = spooledResult(toolName, toolCallId, ref, serialized, policy, Object.hasOwn(tools, "bash"),
+    Object.hasOwn(tools, READ_TOOL_RESULT) && eligiblePath(ref.path, policy.outputDir));
   spooledOriginals.set(standIn, result);
   return standIn;
 }
@@ -310,10 +317,11 @@ function resolveSpoolingPolicy(
     return undefined;
   }
 
+  const preview = options?.previewBytes ?? DEFAULT_PREVIEW_CHARS;
   return {
     maxInlineBytes: options?.maxInlineBytes ?? DEFAULT_MAX_INLINE_BYTES,
-    previewBytes: options?.previewBytes ?? DEFAULT_PREVIEW_BYTES,
-    outputDir: trimTrailingSlashes(options?.outputDir ?? DEFAULT_OUTPUT_DIR),
+    previewBytes: Number.isFinite(preview) ? Math.max(0, Math.floor(preview)) : DEFAULT_PREVIEW_CHARS,
+    outputDir: outputDirectory(options),
   };
 }
 
@@ -325,12 +333,13 @@ type SerializedToolResult = {
   summary: ToolResultContentSummary;
 };
 
-function serializeToolResult(result: unknown): SerializedToolResult | undefined {
+function serializeToolResult(result: unknown, limit: number): SerializedToolResult | undefined {
   if (result === undefined) {
     return undefined;
   }
 
   if (typeof result === "string") {
+    if (new TextEncoder().encode(result).byteLength <= limit) return undefined;
     return serializedText(result, "text/plain", "txt", parseJsonText(result));
   }
 
@@ -339,8 +348,12 @@ function serializeToolResult(result: unknown): SerializedToolResult | undefined 
   }
 
   try {
+    // Keep the saved serialization byte-for-byte, including any custom toJSON.
     const text = JSON.stringify(result, null, 2);
-    return text === undefined ? undefined : serializedText(text, "application/json", "json", parseJsonText(text));
+    if (text === undefined) return undefined;
+    const value = JSON.parse(text);
+    if (new TextEncoder().encode(JSON.stringify(value)).byteLength <= limit) return undefined;
+    return serializedText(text, "application/json", "json", { ok: true, value });
   } catch {
     return undefined;
   }
@@ -367,7 +380,10 @@ function spooledResult(
   ref: FileRef,
   serialized: SerializedToolResult,
   policy: ResolvedSpoolingPolicy,
+  bash: boolean,
+  readable: boolean,
 ): JsonObject {
+  const view = [...readingView(serialized.text)];
   const out: JsonObject = {
     type: "harness.tool_result_file",
     toolName,
@@ -376,10 +392,11 @@ function spooledResult(
     mediaType: serialized.mediaType,
     truncated: true,
     summary: serialized.summary,
-    preview: serialized.text.slice(0, policy.previewBytes),
-    message: `Tool result exceeded ${policy.maxInlineBytes} bytes and was written to ${ref.path}; ${describeSummary(
-      serialized.summary,
-    )}; read that file for the full result.`,
+    start: view.slice(0, policy.previewBytes).join(""),
+    end: view.slice(Math.max(0, view.length - policy.previewBytes)).join(""),
+    message: `This result is long (${view.length} characters). You see only its start and its end.` +
+      (readable ? " Use read_tool_result with this path to search it, to leave out routine lines, or to read the rest before you rely on it." : "") +
+      (bash ? " The full result is also a file that bash can read." : readable ? "" : " The full result is in the file at this path."),
   };
 
   if (toolCallId !== undefined) {
@@ -399,11 +416,6 @@ function safePathSegment(value: string): string {
 
 function fallbackResultId(toolName: string, text: string): string {
   return `result_${sha256Hex(`${toolName}:${Date.now()}:${text}`).slice(0, 12)}`;
-}
-
-function trimTrailingSlashes(value: string): string {
-  const trimmed = value.replace(/\/+$/g, "");
-  return trimmed.length > 0 ? trimmed : DEFAULT_OUTPUT_DIR;
 }
 
 type ToolResultContentSummary = {
@@ -608,37 +620,4 @@ function mergeArrayStructures(shapes: Array<Extract<JsonStructure, { type: "arra
 
 function structuresAreEqual(left: JsonStructure, right: JsonStructure): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function describeSummary(summary: ToolResultContentSummary): string {
-  const size = `${summary.lines} ${summary.lines === 1 ? "line" : "lines"}, ${summary.characters} ${
-    summary.characters === 1 ? "character" : "characters"
-  }`;
-  if (summary.format === "json" && summary.structure) {
-    return `summary: JSON ${describeJsonStructureForMessage(summary.structure)} (${size})`;
-  }
-  return `summary: text (${size})`;
-}
-
-function describeJsonStructureForMessage(structure: JsonStructure): string {
-  const text = describeJsonStructureForMessageUnbounded(structure);
-  return text.length > 300 ? `${text.slice(0, 297)}...` : text;
-}
-
-function describeJsonStructureForMessageUnbounded(structure: JsonStructure): string {
-  if (structure.type === "array") {
-    const element = structure.element ? ` of ${describeJsonStructureForMessageUnbounded(structure.element)}` : "";
-    return `array[${structure.length}]${element}`;
-  }
-  if (structure.type === "object") {
-    const keys = structure.keys?.map(
-      (key) => `${key.name}${key.optional ? "?" : ""}: ${describeJsonStructureForMessageUnbounded(key.value)}`,
-    );
-    const suffix = structure.truncatedKeys ? `, ...${structure.truncatedKeys} more` : "";
-    return `object{${[...(keys ?? []), suffix].filter(Boolean).join(", ")}}`;
-  }
-  if (structure.type === "union") {
-    return structure.variants.map(describeJsonStructureForMessageUnbounded).join(" | ");
-  }
-  return structure.type;
 }

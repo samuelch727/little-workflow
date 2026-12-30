@@ -12,23 +12,24 @@ import { AssistantMark } from "@/components/assistant-mark";
 import { firstName } from "@/components/person";
 import { closeBeside, showBeside, useBeside } from "@/components/side-panel";
 import { useWriters } from "@/components/writers";
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { chatsWith, cutOff, isClosed, presenceOf, whoIs, whoseChat, type Held } from "@/lib/assistant";
 import { assistant as ownName } from "@/lib/brand";
 import { sample, starters } from "@/lib/company";
-import { entriesOf, textOf } from "@/lib/entries";
+import { documentsIn, withDocuments } from "@/lib/document-links";
+import { entriesOf, lastDocument, textOf } from "@/lib/entries";
 import { filesOf, whyNot } from "@/lib/files";
 import { assistantPage, chatPage } from "@/lib/places";
 import { useAddedFiles } from "./add-files";
 import { Again } from "./again";
 import { Beside } from "./beside";
 import { Composer } from "./composer";
+import { useAbout, useDocument } from "./document-panel";
 import { useDraft } from "./draft";
 import { News } from "./entry";
-import { DropFiles } from "./files";
+import { AboutDocument, DropFiles } from "./files";
 import { Messages } from "./messages";
 
 /** The person's conversation with an assistant. It stays on the screen when another one takes its place, until they go on there. */
@@ -58,7 +59,7 @@ export function Conversation({ id }: { id: string }) {
   if (!who) return <Gone />;
   const { name, shared } = who;
   return <Whose who={who} className="flex min-h-0 flex-1">
-    <div className="dialog-area relative flex min-w-0 flex-1 flex-col">
+    <div data-beside className="dialog-area relative flex min-w-0 flex-1 flex-col">
       <PageHeader title={name} note={!shared ? "Your own assistant" : shared.people.length > 1 ? `Shared by ${shared.people.length}` : "Only you so far"} mark={presenceOf(state, who.id)} actions={shared && <AboutButton />} />
       {off ? <NotConnected />
         : opened ? <Talk chat={opened.chat} away={opened.away} />
@@ -96,7 +97,8 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   const { id } = chat;
   const closed = isClosed(state, id);
   const busy = state.working.includes(id);
-  const entries = entriesOf(messages, { chat: id, away, news: state.news[who], asked: call => call in state.questions, working: busy, held: state.held[id] });
+  const held = state.held[id];
+  const entries = entriesOf(messages, { chat: id, away, news: state.news[who], asked: call => call in state.questions, working: busy, held });
   const last = entries.at(-1);
   const asking = last?.kind === "ask" && last.answer === "waiting";
   // A question that ran out of time says so itself, and offers to ask again.
@@ -119,30 +121,24 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
       {!closed && !busy && !empty && !expired && (error
         ? <Again onAgain={() => void regenerate()} serious>{whyNot(error, name) ?? `${name} couldn't answer. Your message is still here.`}</Again>
         : cutOff(messages) && !asking && <Again onAgain={() => void regenerate()}>The answer was cut off.</Again>)}
-      {!closed && state.notice && <Notice {...state.notice} />}
-      <Foot chat={id} closed={closed} unsent={refused} busy={busy} onSend={send} onStop={() => assistant.stop(id)} onLeave={() => { if (refused) setMessages(messages.slice(0, -1)); }} />
+      <Foot chat={id} known={(held && documentsIn(held.text).documents.at(-1)?.id) ?? lastDocument(messages)} closed={closed} unsent={refused} busy={busy} onSend={send} onStop={() => assistant.stop(id)} onLeave={() => { if (refused) setMessages(messages.slice(0, -1)); }} />
     </div>
   </>;
 }
 
-/** From whoever runs this app for the team. See `noticeFor` in `lib/littledb.ts`. */
-function Notice({ text, link }: { text: string; link?: { text: string; url: string } }) {
-  return <Alert role="status" className="min-h-12 items-center">
-    <AlertDescription>{text}</AlertDescription>
-    {link && <AlertAction className="top-1/2 -translate-y-1/2"><Button size="sm" variant="outline" nativeButton={false} render={<a href={link.url} target="_blank" rel="noreferrer" />}>{link.text}</Button></AlertAction>}
-  </Alert>;
-}
-
-type FootProps = { chat: string; closed: boolean; unsent?: UIMessage; busy: boolean; onSend: (text: string, files: FileUIPart[]) => void; onStop: () => Held | undefined; onLeave: () => void };
+type FootProps = { chat: string; /** The document they spoke of last. */ known?: string; closed: boolean; unsent?: UIMessage; busy: boolean; onSend: (text: string, files: FileUIPart[]) => void; onStop: () => Held | undefined; onLeave: () => void };
 
 /** The message box, or why there is none. What the person types is kept here, so typing does not draw the conversation again. */
-function Foot({ chat, closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
-  const { place } = useAssistant();
+function Foot({ chat, known, closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
+  const { place, state: { drafts } } = useAssistant();
   const { name, shared } = useWho();
   const writers = useWriters(shared?.writers);
   const [draft, setDraft] = useDraft();
   const added = useAddedFiles(chat);
   const [waits, setWaits] = useState(false);
+  const { about, leave, sent } = useAbout();
+  // The assistant knows what it writes itself.
+  const { document } = useDocument(about === known || Object.values(drafts).includes(about!) ? undefined : about);
   if (closed) return <Closed say={unsent ? textOf(unsent) : draft} files={!!(unsent ? filesOf(unsent) : added.files).length} onLeave={onLeave} />;
 
   async function submit() {
@@ -150,7 +146,8 @@ function Foot({ chat, closed, unsent, busy, onSend, onStop, onLeave }: FootProps
     const files = await added.all();
     setWaits(false);
     if (!files) return;
-    onSend(draft, files);
+    onSend(withDocuments([...document ? [document] : [], ...files.documents], draft.trim()), files.parts);
+    sent();
     setDraft("");
     added.clear();
   }
@@ -159,13 +156,15 @@ function Foot({ chat, closed, unsent, busy, onSend, onStop, onLeave }: FootProps
   function stop() {
     const held = onStop();
     if (!held) return;
-    setDraft(held.text);
-    void added.putBack(held.files);
+    const { documents, words } = documentsIn(held.text);
+    setDraft(words);
+    // The one beside the conversation is above the words again by itself.
+    void added.putBack(held.files, documents.filter(({ id }) => id !== about));
   }
 
   return <>
     <DropFiles onAdd={added.add} />
-    <Composer id={messageBox} to={name} value={draft} onChange={setDraft} added={added} waits={waits} busy={busy} onSend={() => void submit()} onStop={stop} />
+    <Composer id={messageBox} to={name} value={draft} onChange={setDraft} added={added} waits={waits} busy={busy} onSend={() => void submit()} onStop={stop}>{document && <AboutDocument document={document} onRemove={leave} />}</Composer>
     {shared && <p className="text-center text-xs text-balance text-muted-foreground"><LockIcon className="mr-1 inline size-3 align-[-1.5px]" />Only you see this conversation. {
       shared.may.update ? `${shared.people.length > 2 ? `All ${shared.people.length} of you` : "You all"} share its memory.` : `${writers} can update its memory.`}</p>}
     {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">The assistant runs on this computer{sample && ", with sample data"}.</p>}

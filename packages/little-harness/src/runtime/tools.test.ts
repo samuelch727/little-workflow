@@ -140,9 +140,10 @@ describe("wrapToolsWithHarnessContext", () => {
           lines: 3,
         },
         truncated: true,
-        preview: "start\nxxxxxx",
+        start: "start\nxxxxxx", end: longResult.slice(-12),
       });
-      expect(result.message).toContain("read");
+      expect(result.message).not.toContain("read_tool_result");
+      expect(result).not.toHaveProperty("preview");
       expect((await session.files.read(result.path)).text()).toBe(longResult);
     });
   });

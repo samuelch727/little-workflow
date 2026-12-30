@@ -6,10 +6,12 @@ import { z } from "zod";
 import type { Json } from "../json-value.js";
 import { toolEffect } from "../tool-effects.js";
 import type { HarnessToolExecutionContext } from "../types.js";
+import type { HarnessMcpConfig } from "../mcp.js";
 import { paramsRefreshUnavailable } from "../connectors/tool-context.js";
 import { findTriggerCaseCall, matchesTriggerCaseResult } from "./cases.js";
 import type { TriggerCase, TriggerCheckContext, TriggerRunError, TriggerRunRecord } from "./contract.js";
 import type { CheckWorkerInput, CheckWorkerMessage } from "./check-worker.js";
+import { readTriggerMcpTool } from "./mcp-read.js";
 import type { TriggerProgram, TriggerSource } from "./source.js";
 
 /** How long one check may run. */
@@ -18,7 +20,7 @@ export const CHECK_LIMIT_MS = 10 * 60_000;
 type CheckContext = Omit<TriggerCheckContext, "tools" | "log">;
 type CheckCall = (name: string, input: Json, signal: AbortSignal) => Promise<Json>;
 const resultShape = z.union([z.boolean(), z.strictObject({ fire: z.boolean(), data: z.json().optional(), state: z.json().optional(), note: z.string().optional() })]);
-const refused = (name: string) => new CheckToolFailure("tool_refused", `Trigger check refused tool '${name}'. Use an authorized read tool and mark only side-effect-free tools with withEffect(tool, "read").`);
+const refused = (name: string) => new CheckToolFailure("tool_refused", `Trigger check refused tool '${name}'. A check may only read. Mark a tool that changes nothing with withEffect(tool, "read"), and an MCP tool with \`tools.effects\` on its server.`);
 
 class CheckToolFailure extends Error {
   constructor(readonly reason: "tool_refused" | "tool_failed", message: string) { super(message); }
@@ -27,20 +29,32 @@ class CheckToolFailure extends Error {
 export function readTriggerTools(
   tools: ToolSet,
   context: Omit<HarnessToolExecutionContext, "refreshParams" | "refreshedToolContext">,
-  unavailable?: string,
+  { unavailable, mcp }: { unavailable?: string | undefined; mcp?: HarnessMcpConfig | undefined } = {},
 ): CheckCall {
   return async (name, input, signal) => {
     if (unavailable) throw new CheckToolFailure("tool_refused", `Trigger check cannot use tool '${name}'. ${unavailable}`);
+    const beforeCall = async () => {
+      await context.beforeInvocation?.();
+      signal.throwIfAborted();
+      context.abortSignal?.throwIfAborted();
+    };
     const tool = Object.hasOwn(tools, name) ? tools[name] : undefined;
-    if (!tool?.execute || tool.type === "provider" || toolEffect(tools, name, input) !== "read") throw refused(name);
+    if (tool === undefined) {
+      const read = await readTriggerMcpTool(mcp, name, input, {
+        turn: { session: context.session.id, turnId: randomUUID(), extraBody: {}, signal }, beforeCall,
+      });
+      if (read.status === "refused") throw refused(name);
+      if (read.status === "failed") throw new CheckToolFailure("tool_failed", read.message ?? `Tool '${name}' rejected the check input.`);
+      await beforeCall();
+      return read.value;
+    }
+    if (!tool.execute || tool.type === "provider" || toolEffect(tools, name, input) !== "read") throw refused(name);
     const schema = asSchema(tool.inputSchema);
     // Local checks cannot call through an unvalidated tool boundary.
     if (!schema.validate) throw new CheckToolFailure("tool_failed", `Tool '${name}' needs a valid input schema with a validator.`);
     const parsed = await schema.validate(input);
     if (!parsed.success) throw new CheckToolFailure("tool_failed", `Tool '${name}' rejected the check input.`);
-    await context.beforeInvocation?.();
-    signal.throwIfAborted();
-    context.abortSignal?.throwIfAborted();
+    await beforeCall();
     if (toolEffect(tools, name, parsed.value) !== "read") throw refused(name);
     const toolOptions = {
       ...context, refreshParams: paramsRefreshUnavailable, abortSignal: signal, messages: [], context: {}, toolCallId: randomUUID(),

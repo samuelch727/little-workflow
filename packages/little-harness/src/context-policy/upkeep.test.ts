@@ -184,6 +184,9 @@ describe("context upkeep", () => {
       await withTempDir(async dataDir => {
         let memo = "Stable fixture memory.";
         const f = await fixture(dataDir, {
+          // Leave room for the reader definition. A fresh blocking summary would
+          // use the same fixture text and conceal whether the old one was reused.
+          policy: { ...policy, compressAt: 5_000 },
           memory: { forTurn: () => [{ harnessDir: "/persistent/fixture", backend: { load: () => ({ "notes.md": memo }) } }] },
           tools: { lookup: tool({ description: "First fixture tool", inputSchema: z.object({}), execute: async () => "unused" }) },
         });
@@ -200,6 +203,7 @@ describe("context upkeep", () => {
         for await (const _part of turn.toUIMessageStream()) { /* drain */ }
         expect(await turn.finished).toMatchObject({ status: "completed" });
         const sent = JSON.stringify(f.model.doStreamCalls[0]?.prompt);
+        expect(f.attempts.some(attempt => attempt.trigger === "blocking")).toBe(false);
         expect(sent.includes("Earlier fixture facts")).toBe(!changed);
         expect(sent.includes("Earlier item.")).toBe(changed);
         await Promise.all(f.works);
@@ -626,7 +630,7 @@ describe("context upkeep", () => {
 
   it.each([false, true])("measures a spooled result and checkpoint projection (checkpoint=%s)", async useCheckpoint => {
     await withTempDir(async dataDir => {
-      const blob = `Preview ${"x".repeat(100_000)} END OF SYNTHETIC FILE`;
+      const blob = `Preview ${"x".repeat(50_000)} MIDDLE OF SYNTHETIC FILE ${"y".repeat(50_000)} END OF SYNTHETIC FILE`;
       const measured = { ...reply, usage: { ...usage, inputTokens: { ...usage.inputTokens, total: 8461 } } };
       const f = await fixture(dataDir, {
         window: 16_000,
@@ -649,8 +653,9 @@ describe("context upkeep", () => {
         .find(part => part.type === "tool-result");
       expect(toolOutput?.output).toMatchObject({ type: "json", value: {
         type: "harness.tool_result_file", path: "/session/.tool-results/big_report/report.txt", bytes: blob.length,
+        start: blob.slice(0, 2000), end: blob.slice(-2000),
       } });
-      expect(JSON.stringify(sent)).not.toContain("END OF SYNTHETIC FILE");
+      expect(JSON.stringify(sent)).not.toContain("MIDDLE OF SYNTHETIC FILE");
       expect((await f.session.files.read("/session/.tool-results/big_report/report.txt")).text()).toBe(blob);
       expect(await f.store.lastInputUsage?.(sessionId)).toMatchObject({ inputTokens: 8461 });
       if (toolOutput?.output.type !== "json") throw new Error("Expected a spooled tool result.");

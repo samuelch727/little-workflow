@@ -39,9 +39,10 @@ beforeAll(async () => {
   await writeFile(join(directory, "extensions.cnf"), `subjectAltName=DNS:${hostname}\nbasicConstraints=CA:FALSE\n`);
   openssl(["x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-out", "server.crt", "-days", "2", "-extfile", "extensions.cnf"]);
   service = createHttpsServer({ key: await readFile(join(directory, "server.key")), cert: await readFile(join(directory, "server.crt")) }, async (req, res) => {
-    let body = "";
-    for await (const chunk of req) body += chunk;
-    requests.push({ method: req.method!, path: req.url!, body });
+    // Count a request when its headers arrive: a client that gives up while the body is read was still sent it.
+    const request = { method: req.method!, path: req.url!, body: "" };
+    requests.push(request);
+    for await (const chunk of req) request.body += chunk;
     res.setHeader("content-type", "application/json");
     if (req.headers.authorization !== `Bearer ${apiKey}`) { res.writeHead(401); res.end('{"error":{"code":"unauthorized","message":"Bad key"}}'); return; }
     // Deliberately stream the resolve proof, so the transport must consume the complete body.
@@ -76,7 +77,7 @@ beforeAll(async () => {
 import { createLittleDB } from ${JSON.stringify(entry)};
 const mode = process.env.TEST_MODE;
 const controller = new AbortController();
-// Warm up native fetch/TLS separately from the 35ms body deadline.
+// Warm up native fetch/TLS separately from the 300ms body deadline.
 if (mode) await (await fetch(${JSON.stringify(origin + "/warmup")}, { headers: { authorization: ${JSON.stringify(`Bearer ${apiKey}`)} } })).text();
 const db = createLittleDB({ url: ${JSON.stringify(origin)}, apiKey: ${JSON.stringify(apiKey)}, timeoutMs: 1500,
   ...(mode === "abort" ? { fetch: async (input, init) => {
@@ -87,7 +88,7 @@ const db = createLittleDB({ url: ${JSON.stringify(origin)}, apiKey: ${JSON.strin
   } } : {}),
 });
 try {
-  const result = await db.check({ timeoutMs: mode === "timeout" ? 35 : 1500, signal: controller.signal });
+  const result = await db.check({ timeoutMs: mode === "timeout" ? 300 : 1500, signal: controller.signal });
   db.ingest({ traces: [{ id: "synthetic-trace", startTime: "2026-11-01T00:00:00Z" }] });
   await db.flush();
   console.log(JSON.stringify({ result, stats: db.stats() }));
@@ -185,12 +186,13 @@ test("other CONNECT statuses remain distinct from authentication", async () => {
   finally { proxyStatus = 200; }
 });
 test.each(["timeout", "abort"])("real response-body %s rejects without retrying or adding data", async (mode) => {
-  streamDelay = 100;
+  // The body ends well after the deadline, which leaves a busy machine time to send and count the request.
+  streamDelay = 3000;
   requests = [];
   try {
     const { result } = await run({ TEST_MODE: mode });
     expect(result).toMatchObject({ code: mode === "timeout" ? "timeout" : "network", status: 0 });
-    if (mode === "timeout") expect(result.message).toContain("after 35 ms");
+    if (mode === "timeout") expect(result.message).toContain("after 300 ms");
     expect(requests.filter((r) => r.path === "/v1/ingest")).toHaveLength(1);
     expect(requests.filter((r) => r.path === "/v1/resolve/batch")).toHaveLength(1);
     expect(requests.some((r) => r.body.includes("synthetic-trace"))).toBe(false);

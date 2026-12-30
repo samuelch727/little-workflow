@@ -87,13 +87,13 @@ function Talk({ chat, from }: { chat: Chat<UIMessage>; from: Chat<UIMessage> }) 
   const title = helperName(asking, id) ?? "Helper";
   const busy = state.working.includes(id);
   const closed = isClosed(state, id);
-  const entries = entriesOf(messages, { chat: id, asked: call => call in state.questions, working: busy });
+  const entries = entriesOf(messages, { chat: id, asked: call => call in state.questions, working: busy, held: state.held[id] });
   const tell = (text: string) => { if (!closed && text.trim()) void assistant.tell(id, text.trim()).catch(() => {}); };
   const note = busy ? "Working" : error ? "It couldn't answer" : cutOff(messages) ? "Stopped" : `Its answer is with ${name}`;
   return <SidePanel title={title} note={note} footer={!closed && <div className="grid gap-2.5">
     {error && !busy && <Again onAgain={() => void regenerate()} serious>{title} couldn't answer. Your message is still here.</Again>}
-    <Composer id="helper-message" to={title} value={draft} busy={busy} interrupts
-      onChange={setDraft} onSend={() => { tell(draft); setDraft(""); }} onStop={() => void assistant.halt(id).catch(() => {})} />
+    <Composer id="helper-message" to={title} value={draft} busy={busy}
+      onChange={setDraft} onSend={() => { tell(draft); setDraft(""); }} onStop={() => setDraft(assistant.stop(id)?.text ?? "")} />
   </div>}>
     <div className="flex h-full flex-col"><Messages id={id} messages={messages} entries={entries} busy={busy} closed={closed} onSend={tell} /></div>
   </SidePanel>;

@@ -52,7 +52,7 @@ export async function open(cookie: string, place: Place = { kind: "local", url: 
     /** Shows a conversation, and gives back what is on the screen, without what the model thought. */
     show: (id: string) => as(async () => { await assistant.open(id); assistant.look(id); return page.screen(id); }),
     screen: (id: string) => page.drawn(id).filter(({ kind }) => kind !== "thought"),
-    drawn: (id: string) => entriesOf(chat(id).chat.messages, { chat: id, away: chat(id).away, news: assistant.read().news[whoseChat(id)], asked: question => question in assistant.read().questions, working: assistant.read().working.includes(id) }),
+    drawn: (id: string) => entriesOf(chat(id).chat.messages, { chat: id, away: chat(id).away, news: assistant.read().news[whoseChat(id)], asked: question => question in assistant.read().questions, working: assistant.read().working.includes(id), held: assistant.read().held[id] }),
     say: (id: string, text: string) => as(async () => {
       await assistant.open(id);
       assistant.look(id);

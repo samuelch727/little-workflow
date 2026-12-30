@@ -46,6 +46,12 @@ export function useAddedFiles(chat: string) {
       const parts = await Promise.all([...sending.current.values()].map(({ done }) => done));
       return parts.includes(undefined) ? undefined : parts as FileUIPart[];
     },
+    /** Takes the files of a message that did not go after all. */
+    async putBack(parts: FileUIPart[]) {
+      const back = await Promise.all(parts.map(async part => ({ id: next.current++, filename: part.filename ?? "", mediaType: part.mediaType, address: await assistant.addressOf(chat, part), part })));
+      for (const { id, part } of back) sending.current.set(id, { stop: new AbortController(), done: Promise.resolve(part) });
+      setFiles(files => [...back, ...files]);
+    },
     clear() {
       sending.current.clear();
       setFiles([]);

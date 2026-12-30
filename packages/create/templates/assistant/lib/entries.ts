@@ -3,7 +3,7 @@ import { getToolName, isToolUIPart, type FileUIPart, type UIMessage } from "ai";
 import { helperChat, isTask, taskMessage } from "../agents/assistant/helper-chat.ts";
 import { isWoken, wokenBy } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
-import { startedBy } from "./assistant.ts";
+import { isDoing, startedBy, type Held } from "./assistant.ts";
 import { filesOf } from "./files.ts";
 import type { Note } from "./notes.ts";
 import { workflowTitle } from "./workflows.ts";
@@ -13,7 +13,8 @@ export type Entry = { id: string } & (
   | { kind: "away" }
   /** What others taught a shared assistant while the person was not here. */
   | { kind: "news"; notes: Note[] }
-  | { kind: "you"; text: string; files?: FileUIPart[] }
+  /** `waits` until the assistant is through with what it does now. */
+  | { kind: "you"; text: string; files?: FileUIPart[]; waits?: boolean }
   /** `from` is the watch, or the page, that made the assistant write. The title of a watch is known when it was set in this conversation. */
   | { kind: "assistant"; text: string; writing: boolean; message: UIMessage; from?: From }
   /** An interface the assistant drew, in the place where it began to. `ui` is its name in this message. */
@@ -26,6 +27,8 @@ export type Entry = { id: string } & (
   | { kind: "task"; text: string }
   /** What it thought while it did the things beside it. `now` while it thinks: what it thinks at this moment, empty until the first word. */
   | { kind: "thought"; text: string; now?: string }
+  /** The to-do list of a longer job, as the assistant wrote it last. Nothing in it is `now` once the assistant stops. */
+  | { kind: "todos"; todos: Todo[] }
   /** `now` while it still does this. `workflow` is the name of the one that ran. */
   | { kind: "did"; what: "read" | "remembered" | "changed" | "ran"; text: string; now?: boolean; workflow?: string }
   /** What the assistant saved for everyone who shares it. `reply` is the message that did. */
@@ -40,6 +43,7 @@ export type Entry = { id: string } & (
   | { kind: "ask"; call: string; order: string; note: string; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
 );
 
+export type Todo = { text: string; state: "done" | "now" | "open" };
 type From = { id: string; at?: string; title?: string; page?: boolean };
 type Tool = { call: string; name: string; title?: string; state: string; input: Record<string, any>; output: Record<string, any> };
 
@@ -68,10 +72,12 @@ type Known = {
   asked: (toolCallId: string) => boolean;
   /** The assistant is answering, so what is unfinished in the last message goes on now. */
   working?: boolean;
+  /** What the person wrote meanwhile. */
+  held?: Held;
 };
 
 /** Turns the messages into what the page draws, the oldest first. */
-export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked, working = false }: Known) {
+export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked, working = false, held }: Known) {
   const entries: Entry[] = [];
   const tell = (after?: string) => { if (news && news.after === after) entries.push({ id: "news", kind: "news", notes: news.notes }); };
   tell();
@@ -121,6 +127,15 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
       const tool = toolOf(part);
       const page = [...kept.values()].find(({ call }) => call === tool.call);
       if (page) return void entries.push({ id, kind: "page", ...page.shown });
+      if (tool.name === "write_todos") {
+        // One list for each turn. It stays where it began, and changes there.
+        const list = `${turn}-todos`, at = entries.findIndex(({ id }) => id === list);
+        const todos = todosIn(tool, now);
+        if (at < 0 && todos.length) entries.push({ id: list, kind: "todos", todos });
+        // A new version counts once all of it is there, or the list would shrink and grow again.
+        else if (at >= 0 && tool.state !== "input-streaming") entries[at] = { id: list, kind: "todos", todos };
+        return;
+      }
       const entry = toolEntry(tool, message.id, chat, asked(part.toolCallId), now);
       if (!entry) return;
       if (entry.kind === "watch") titles.set(entry.watch, entry.title);
@@ -136,7 +151,15 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
     tell(message.id);
   }
   if (working && isThinking(entries, messages)) think().now = thinkingIn(messages.at(-1));
+  if (held) entries.push({ id: held.id, kind: "you", text: held.text, ...held.files.length && { files: held.files }, waits: isDoing(messages) });
   return entries;
+}
+
+/** The first list comes in word by word, so its last todo can lack something. */
+function todosIn({ input }: Tool, now: boolean): Todo[] {
+  const states = { completed: "done", in_progress: now ? "now" : "open" } as const;
+  const todos: { text?: string; status?: string }[] = Array.isArray(input.todos) ? input.todos : [];
+  return todos.flatMap(({ text, status }) => text ? { text, state: states[status as keyof typeof states] ?? "open" } : []);
 }
 
 /** The name of the interface that begins with this part. little-ui adds such parts to the assistant's messages. */

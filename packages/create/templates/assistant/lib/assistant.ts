@@ -2,8 +2,8 @@ import { Chat } from "@ai-sdk/react";
 import { littleAgent, LittleAgentError, type AgentTrigger, type ChatSummary, type LittleAgent } from "@little-stack/littledb/agents/client";
 import { addInterfaces, withInterfaces } from "@little-ui/ai-sdk/client";
 import { uiPages, type SavedPage } from "@little-ui/react/chat";
-import { isToolUIPart, type FileUIPart, type UIMessage } from "ai";
-import { isHelper } from "../agents/assistant/helper-chat.ts";
+import { generateId, getToolName, isToolUIPart, type FileUIPart, type UIMessage } from "ai";
+import { helperChat, isHelper } from "../agents/assistant/helper-chat.ts";
 import { catalog } from "../agents/assistant/interfaces.ts";
 import { isWoken } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
@@ -30,6 +30,9 @@ export type Opened = {
   closed?: boolean;
 };
 
+/** A message that is not sent yet. */
+export type Held = { id: string; text: string; files: FileUIPart[] };
+
 export type State = Mine & {
   chats: ChatSummary[];
   /** Conversations the assistant began with its helpers. The person opens them where the assistant asked, and they are never news. */
@@ -42,6 +45,8 @@ export type State = Mine & {
   news: Record<string, { notes: Note[]; after?: string }>;
   /** Conversations where the assistant is answering now. */
   working: string[];
+  /** What the person wrote while the assistant was in the middle of something, by conversation. It reads that next. */
+  held: Record<string, Held>;
   /** Tool calls that wait for the person on this page, and the conversation each one is in. */
   questions: Record<string, { chat: string; answer: (answer: object) => void }>;
   /** The page that was saved or opened last in this tab, and the conversation where that was. */
@@ -77,7 +82,7 @@ export class Assistant {
 
   constructor(place: Place, mine: Mine) {
     this.#place = place;
-    this.#state = { ...mine, chats: [], helpers: [], watches: [], opened: {}, news: {}, working: [], questions: {} };
+    this.#state = { ...mine, chats: [], helpers: [], watches: [], opened: {}, news: {}, working: [], held: {}, questions: {} };
   }
 
   /** The assistant of a conversation. Made on the first call, because the server draws the page too and has nobody to call. */
@@ -221,7 +226,7 @@ export class Assistant {
         if (sending) this.#finished.add(id);
         sending = false;
         this.#talked.add(whoseChat(id));
-        this.#works(id, this.#telling.has(id));
+        this.#works(id, this.#leaving.has(id));
         // The new count comes with the list, and the person can be gone before that.
         if (!isAbort && !isError) this.#markSeen(id, turns + 1);
         void this.refresh();
@@ -278,38 +283,79 @@ export class Assistant {
   /** The files that were shown in this tab. A file's name is the hash of what is in it, so it never changes. */
   #files = new Map<string, Promise<string>>();
 
-  /** Gives a helper the person's words. It leaves what it is doing and goes on from them. */
-  async tell(id: string, text: string) {
-    if (this.#state.working.includes(id)) {
-      // Until the words are sent, nothing here may go back to reading the answer that has to end.
-      this.#telling.add(id);
-      await this.halt(id).finally(() => this.#telling.delete(id));
-    }
-    await this.#state.opened[id]!.chat.sendMessage({ text });
-  }
-  /** Conversations that are between the person's words and the answer they stopped. */
-  #telling = new Set<string>();
-
   /**
-   * Stops an answer. The assistant reads its helpers' answers too, so one of those does not end when this page stops
-   * reading. LittleDB has to hear which answer the person means.
+   * Gives the assistant, or a helper, the person's words, also while it answers. What it thinks or writes ends there, and
+   * it goes on from the words. What it does, such as saving a page, it finishes first, so nothing of that is lost.
    */
+  async tell(id: string, text: string, files: FileUIPart[] = []) {
+    // The person says something else instead of Allow.
+    for (const { chat, answer } of Object.values(this.#state.questions)) if (chat === id) answer({ saved: false });
+    const before = this.#state.held[id];
+    this.#hold(id, before
+      ? { ...before, text: [before.text, text].filter(Boolean).join("\n\n"), files: [...before.files, ...files] }
+      : { id: generateId(), text, files });
+    if (this.#telling.has(id)) return;
+    this.#telling.add(id);
+    this.#hurried.delete(id);
+    const { chat } = this.#state.opened[id]!;
+    const works = () => this.#state.working.includes(id);
+    while (works() && isDoing(chat.messages) && this.#state.held[id] && !this.#hurried.has(id)) await new Promise(resolve => setTimeout(resolve, 50));
+    if (works() && this.#state.held[id]) {
+      // Until the words are sent, nothing here may go back to reading the answer that has to end.
+      this.#leaving.add(id);
+      await this.halt(id).catch(() => {});
+      this.#leaving.delete(id);
+      if (!this.#state.held[id]) this.#works(id, false);
+    }
+    this.#telling.delete(id);
+    const held = this.#state.held[id];
+    if (!held) return;
+    this.#works(id, true);
+    const answer = chat.sendMessage({ id: held.id, parts: [...held.files, ...held.text ? [{ type: "text" as const, text: held.text }] : []] });
+    this.#hold(id);
+    await answer;
+  }
+  /** Conversations where the person's words are on their way. More words go along with them. */
+  #telling = new Set<string>();
+  /** Conversations that are between the person's words and the answer they stopped. */
+  #leaving = new Set<string>();
+  /** Conversations where the person doesn't want to wait until the assistant is through with what it does now. */
+  #hurried = new Set<string>();
+
+  hurry(id: string) {
+    this.#hurried.add(id);
+  }
+
+  #hold(id: string, words?: Held) {
+    const { [id]: _, ...held } = this.#state.held;
+    this.#set({ held: words ? { ...held, [id]: words } : held });
+  }
+
+  /** The person pressed Stop. Gives back what the assistant has not read yet. */
+  stop(id: string) {
+    const held = this.#state.held[id];
+    this.#hold(id);
+    void this.halt(id).catch(() => {});
+    return held;
+  }
+
+  /** Stops an answer at once, and those of the helpers that it waits for. */
   async halt(id: string) {
     const { chat } = this.#state.opened[id]!;
     const asked = lastAsked(chat.messages);
     if (asked) this.#halted.set(id, asked.id);
-    await chat.stop();
-    if (!asked) return;
-    const { kind, url } = this.#place;
-    await fetch(`${url}/chats/${id}/stop`, {
-      method: "POST", body: JSON.stringify({ messageId: asked.id }),
-      headers: { "content-type": "application/json", "x-little-user": kind === "deployed" ? await this.#userToken(whoseChat(id)) : "local" },
-    });
+    const helpers = helpersAtWork(id, chat.messages).filter(each => this.#state.opened[each]);
+    await Promise.all([
+      chat.stop(),
+      // The page only stops reading. LittleDB has to hear that the answer ends, and which one.
+      asked && this.#agentOf(id).stopChat(id, asked.id),
+      ...helpers.map(each => this.halt(each)),
+    ]);
   }
 
   /**
-   * The message whose answer the person stopped, by conversation. LittleDB takes some seconds to end the answer. A page
-   * that read it again in that time would keep it going, so what the person sees stays as it was when they stopped it.
+   * The message whose answer the person stopped, by conversation. An older LittleDB takes some seconds to end the answer. A
+   * page that read it again in that time would keep it going, so what the person sees stays as it was when they stopped it.
    */
   #halted = new Map<string, string>();
 
@@ -423,6 +469,17 @@ export class Assistant {
 }
 
 const lastAsked = (messages: UIMessage[]) => messages.findLast(({ role }) => role === "user");
+
+/** The calls of tools that are not over yet. The assistant writes them, or they run. */
+const callsNow = (messages: UIMessage[]) => messages.at(-1)?.role === "assistant"
+  ? messages.at(-1)!.parts.filter(isToolUIPart).filter(({ state }) => state === "input-streaming" || state === "input-available") : [];
+
+/** The assistant is in the middle of something other than writing its answer. */
+export const isDoing = (messages: UIMessage[]) => callsNow(messages).length > 0;
+
+/** The conversations with the helpers that an answer waits for. */
+const helpersAtWork = (id: string, messages: UIMessage[]) => callsNow(messages).flatMap(call =>
+  getToolName(call) === "ask_helper" && call.state === "input-available" ? helperChat(id, call.toolCallId, (call.input as { helper?: string }).helper) : []);
 
 /** True when the person's last message has no answer, or one that stopped halfway. A finished answer ends with words. */
 export function cutOff(messages: UIMessage[]) {

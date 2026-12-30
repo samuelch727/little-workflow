@@ -380,8 +380,19 @@ describe("telling the service about Stop", () => {
     chat.stop();
     await sending;
     await vi.waitFor(() => expect(stops(calls)).toEqual([
-      { method: "POST", path: "/chats/chat%3Aone/stop", user: "token-2", keepalive: true, body: { messageId: chat.messages[0]!.id } },
+      { method: "POST", path: "/chats/chat%3Aone/stop", user: "token-2", keepalive: true, body: { messageId: chat.messages[0]!.id, now: true } },
     ]));
+  });
+
+  it("ends a reply at once for the user's own Stop, and says so when that didn't work", async () => {
+    const { agent, calls } = openReply();
+    await agent.stopChat("chat:one", "message-1");
+    await agent.stopChat("chat:one");
+    expect(calls).toMatchObject([
+      { method: "POST", path: "/chats/chat%3Aone/stop", keepalive: true, body: { messageId: "message-1", now: true } },
+      { path: "/chats/chat%3Aone/stop", body: { now: true } },
+    ]);
+    await expect(openReply(() => Response.json({ error: "Try again later." }, { status: 503 })).agent.stopChat("chat:one")).rejects.toMatchObject({ status: 503 });
   });
 
   it("does it for a transport, and names no message after a reconnect", async () => {

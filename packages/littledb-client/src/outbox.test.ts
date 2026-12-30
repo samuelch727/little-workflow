@@ -103,12 +103,14 @@ describe("what LittleDB did not take", () => {
   });
 
   it("goes before newer runs of the same process, so an older version never lands on a newer one", async () => {
-    answer = hang;
-    const db = client({ timeoutMs: 20 });
+    // No short time limits here: LittleDB is back for the second half, and a busy machine answers slowly.
+    answer = blockPage;
+    const db = client({ flushTimeoutMs: 10_000 });
     const score = { traceId: "one", name: "quality" };
     db.score({ ...score, value: 0 });
     await vi.waitFor(() => expect(waiting()).toHaveLength(1), { timeout: 15_000, interval: 20 });
     answer = up;
+    seen = [];
     db.score({ ...score, value: 1 });
     await db.shutdown();
     expect(seen.map(({ body }) => body.scores?.[0]?.value)).toEqual([0, 1]);

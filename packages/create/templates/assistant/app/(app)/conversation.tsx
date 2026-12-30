@@ -15,7 +15,7 @@ import { useWriters } from "@/components/writers";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import { chatsWith, cutOff, isClosed, presenceOf, whoIs, whoseChat } from "@/lib/assistant";
+import { chatsWith, cutOff, isClosed, presenceOf, whoIs, whoseChat, type Held } from "@/lib/assistant";
 import { assistant as ownName } from "@/lib/brand";
 import { entriesOf, textOf } from "@/lib/entries";
 import { filesOf, whyNot } from "@/lib/files";
@@ -90,29 +90,17 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   const { assistant, state } = useAssistant();
   const { id: who, name } = useWho();
   const goOn = useGoOn();
-  const { messages, sendMessage, regenerate, status, error, setMessages, clearError } = useChat({ chat });
+  const { messages, regenerate, status, error, setMessages } = useChat({ chat });
   const { id } = chat;
   const closed = isClosed(state, id);
   const busy = state.working.includes(id);
-  const entries = entriesOf(messages, { chat: id, away, news: state.news[who], asked: call => call in state.questions, working: busy });
+  const entries = entriesOf(messages, { chat: id, away, news: state.news[who], asked: call => call in state.questions, working: busy, held: state.held[id] });
   const last = entries.at(-1);
   const asking = last?.kind === "ask" && last.answer === "waiting";
   // A question that ran out of time says so itself, and offers to ask again.
   const expired = last?.kind === "ask" && last.answer === "none";
 
-  function send(text: string, files: FileUIPart[] = []) {
-    const words = text.trim();
-    if (!words && !files.length || busy) return false;
-    clearError();
-    void sendMessage({ parts: [...files, ...words ? [{ type: "text" as const, text: words }] : []] });
-    return true;
-  }
-
-  /** The helpers stop with the assistant. */
-  function halt() {
-    const helpers = entries.flatMap(entry => entry.kind === "helper" && entry.now && state.opened[entry.chat] ? entry.chat : []);
-    for (const each of [id, ...helpers]) void assistant.halt(each).catch(() => {});
-  }
+  const send = (text: string, files: FileUIPart[] = []) => { if (text.trim() || files.length) void assistant.tell(id, text.trim(), files); };
 
   // LittleDB took no message here. The words go to the conversation that took its place, so nothing is lost.
   const refused = closed && messages.at(-1)?.role === "user" && status === "error" ? messages.at(-1) : undefined;
@@ -121,7 +109,7 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   return <>
     {empty ? <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       {state.news[who] && <div className="mx-auto w-full max-w-3xl px-4 pt-6"><News notes={state.news[who].notes} /></div>}
-      {chatsWith(state, who).length ? <Restart /> : <Hello onSend={text => void send(text)} />}
+      {chatsWith(state, who).length ? <Restart /> : <Hello onSend={send} />}
     </div> : <Messages id={id} messages={messages} entries={entries} busy={busy} closed={closed} away={away}
       onSend={text => { if (closed) void goOn(text); else send(text); }} />}
     <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-2.5 px-4 pb-4">
@@ -129,12 +117,12 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
       {!closed && !busy && !empty && !expired && (error
         ? <Again onAgain={() => void regenerate()} serious>{whyNot(error, name) ?? `${name} couldn't answer. Your message is still here.`}</Again>
         : cutOff(messages) && !asking && <Again onAgain={() => void regenerate()}>The answer was cut off.</Again>)}
-      <Foot chat={id} closed={closed} unsent={refused} busy={busy} onSend={send} onStop={halt} onLeave={() => { if (refused) setMessages(messages.slice(0, -1)); }} />
+      <Foot chat={id} closed={closed} unsent={refused} busy={busy} onSend={send} onStop={() => assistant.stop(id)} onLeave={() => { if (refused) setMessages(messages.slice(0, -1)); }} />
     </div>
   </>;
 }
 
-type FootProps = { chat: string; closed: boolean; unsent?: UIMessage; busy: boolean; onSend: (text: string, files: FileUIPart[]) => boolean; onStop: () => void; onLeave: () => void };
+type FootProps = { chat: string; closed: boolean; unsent?: UIMessage; busy: boolean; onSend: (text: string, files: FileUIPart[]) => void; onStop: () => Held | undefined; onLeave: () => void };
 
 /** The message box, or why there is none. What the person types is kept here, so typing does not draw the conversation again. */
 function Foot({ chat, closed, unsent, busy, onSend, onStop, onLeave }: FootProps) {
@@ -150,14 +138,23 @@ function Foot({ chat, closed, unsent, busy, onSend, onStop, onLeave }: FootProps
     if (added.files.length) setWaits(true);
     const files = await added.all();
     setWaits(false);
-    if (!files || !onSend(draft, files)) return;
+    if (!files) return;
+    onSend(draft, files);
     setDraft("");
     added.clear();
   }
 
+  /** What the assistant has not read yet is the person's again. */
+  function stop() {
+    const held = onStop();
+    if (!held) return;
+    setDraft(held.text);
+    void added.putBack(held.files);
+  }
+
   return <>
     <DropFiles onAdd={added.add} />
-    <Composer id={messageBox} to={name} value={draft} onChange={setDraft} added={added} waits={waits} busy={busy} onSend={() => void submit()} onStop={onStop} />
+    <Composer id={messageBox} to={name} value={draft} onChange={setDraft} added={added} waits={waits} busy={busy} onSend={() => void submit()} onStop={stop} />
     {shared && <p className="text-center text-xs text-balance text-muted-foreground"><LockIcon className="mr-1 inline size-3 align-[-1.5px]" />Only you see this conversation. {
       shared.may.update ? `${shared.people.length > 2 ? `All ${shared.people.length} of you` : "You all"} share its memory.` : `${writers} can update its memory.`}</p>}
     {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">The assistant runs on this computer, with sample data.</p>}

@@ -13,6 +13,7 @@ import { interfaces } from "@/lib/interfaces";
 import { cn } from "@/lib/utils";
 import { Did, Row } from "./entry";
 import { Helpers } from "./helpers";
+import { Todos } from "./todos";
 
 /** How many entries are drawn at first, and how many more each time the person scrolls to the top. */
 const page = 60;
@@ -40,7 +41,7 @@ export function Messages({ id, messages, entries, busy, closed, away, onSend }: 
   const lastReply = entries.findLast(({ kind }) => kind === "assistant")?.id;
   const lastAsked = entries.findLastIndex(({ kind }) => kind === "you");
   // The one row the page moves to. A mark on older rows makes the scroller jump back to them.
-  const anchor = entries.findLast(({ kind }) => kind === "you" || kind === "away")?.id;
+  const anchor = entries.findLast(entry => entry.kind === "you" && !entry.waits || entry.kind === "away")?.id;
   // What the assistant drew. A button in it can write to the assistant for the person.
   const ui = useGenerativeChat({ messages, status: busy ? "streaming" : "ready", sendMessage: ({ text }) => onSend(text) }, interfaces);
   return <MessageScrollerProvider autoScroll defaultScrollPosition={away ? "last-anchor" : "end"}>
@@ -50,6 +51,7 @@ export function Messages({ id, messages, entries, busy, closed, away, onSend }: 
           {rowsOf(entries.slice(-shown)).map(([entry, ...more]) => <MessageScrollerItem key={entry.id} messageId={entry.id} scrollAnchor={entry.id === anchor} className="[content-visibility:visible]">
             {entry.kind === "did" || entry.kind === "thought" ? <Did entries={[entry, ...more]} before={before} mark={<AssistantMark stone={stone} presence="working" className="size-5!" />} />
               : entry.kind === "helper" ? <Helpers entries={[entry, ...more]} before={before} />
+              : entry.kind === "todos" ? <Todos entry={entry} still={before.has(entry.id)} />
                 // An answer brings its own words in, one after the other.
                 : <div className={cn(!before.has(entry.id) && !(entry.kind === "assistant" && busy) && "arrive")}>
                   <Row entry={entry} chat={id} ui={ui} newest={!busy && entry.id === lastReply} onAsk={closed || busy || entries.indexOf(entry) < lastAsked ? undefined : onSend} />

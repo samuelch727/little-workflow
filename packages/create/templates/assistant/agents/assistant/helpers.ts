@@ -29,10 +29,13 @@ export function helperTool(accessOf: (context: HarnessToolExecutionContext) => H
       const access = accessOf(context);
       if (!access) return { error: "You have no helpers in this conversation. Do this part yourself." };
       const chat = helperChat(context.session.id, options.toolCallId, helper);
+      const agent = littleAgent(access.url, { user: access.token });
+      const message: UIMessage = { id: taskMessage(options.toolCallId), role: "user", parts: [{ type: "text", text: task }] };
       try {
-        const message: UIMessage = { id: taskMessage(options.toolCallId), role: "user", parts: [{ type: "text", text: task }] };
-        return { helper: chat, ...await ask(littleAgent(access.url, { user: access.token }), chat, name, message, options.abortSignal) };
+        return { helper: chat, ...await ask(agent, chat, name, message, options.abortSignal) };
       } catch (error) {
+        // Whoever stopped the assistant doesn't want its helpers to go on.
+        if (options.abortSignal?.aborted) await agent.stopChat(chat, message.id).catch(() => {});
         options.abortSignal?.throwIfAborted();
         return { helper: chat, error: error instanceof Error ? error.message : String(error) };
       }

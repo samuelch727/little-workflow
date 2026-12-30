@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { Ask, Did, Taught } from "./entry";
 import { Interface } from "./interface";
 import { rowsOf } from "./messages";
+import { Todos } from "./todos";
 
 type Props = {
   group: Group;
@@ -153,6 +154,7 @@ function Answer({ group, message, about, last, live, question, first, onReply, o
         switch (entry.kind) {
           case "assistant": return <Markdown key={entry.id} writing={entry.writing}>{entry.text}</Markdown>;
           case "did": case "thought": return <Did key={entry.id} entries={[entry, ...more]} before={there} />;
+          case "todos": return <Todos key={entry.id} entry={entry} still={there.has(entry.id)} />;
           case "view": return <Interface key={entry.id} entry={entry} ui={ui} chat={chat} />;
           case "ask": return <Ask key={entry.id} entry={entry} who={nameOf(asker)} onDecide={asker?.id === me.id ? allow => store.decide(group.id, id, entry.call, allow) : undefined} />;
           case "taught": return <Taught key={entry.id} text={entry.text}>

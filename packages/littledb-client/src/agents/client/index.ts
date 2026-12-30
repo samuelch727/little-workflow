@@ -304,6 +304,14 @@ export type LittleAgent = {
   /** A chat's messages, to show it again (`useChat({ messages })`). Traced replies carry `metadata.littledb.traceId`. */
   history(chatId: string): Promise<UIMessage[]>;
   deleteChat(chatId: string): Promise<void>;
+  /**
+   * The user pressed Stop: the chat's reply ends at once, for every page that reads it. `messageId` is
+   * the user message whose reply it is. Left out, it is the reply that runs.
+   *
+   * With `useChat`, call it beside `stop()`. That alone only ends the page's reading: the agent works
+   * on for ten seconds, because `useChat` does the same when a page is only drawn again.
+   */
+  stopChat(chatId: string, messageId?: string): Promise<void>;
   /** What the agent watches for this user: list, pause, resume and remove. */
   readonly triggers: AgentTriggers;
   /** The workflows this user can run: list, open and remove. */
@@ -328,7 +336,7 @@ export type LittleChat = {
   send(message: string | { readonly text?: string; readonly files?: readonly AgentUploadFile[] }): Promise<void>;
   /** Loads the chat's earlier messages from the service. */
   load(): Promise<void>;
-  /** Ends the reply. A page that is only closed doesn't: its reply goes on, and `load` shows it later. */
+  /** Ends the reply at once. A page that is only closed doesn't: its reply goes on, and `load` shows it later. */
   stop(): void;
 };
 
@@ -554,6 +562,10 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     }));
   }
 
+  /** `keepalive`: the user can press Stop and leave at once. */
+  const stopRequest = (chatId: string, body: StopBody): [path: string, init: RequestInit] =>
+    [`/chats/${encodeURIComponent(chatId)}/stop`, { method: "POST", keepalive: true, body: JSON.stringify(body) }];
+
   /**
    * Tells the service when the page stops a reply. A page that is only closed doesn't abort its
    * signal, and its reply goes on. Returns what ends the listening.
@@ -561,9 +573,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
   function tellStop(chatId: string, signal: AbortSignal | undefined, owner: Session, body: StopBody): () => void {
     const stop = async () => {
       const { user } = await session().catch(() => owner);
-      // `keepalive`: the user can press Stop and leave at once.
-      const init: RequestInit = { method: "POST", keepalive: true, body: JSON.stringify(body) };
-      const response = await fetchResponse(`/chats/${encodeURIComponent(chatId)}/stop`, init, user, false);
+      const response = await fetchResponse(...stopRequest(chatId, body), user, false);
       await response.body?.cancel();
     };
     // A service without this route ends the reply by itself, because its last reader has left.
@@ -573,7 +583,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
   }
 
   /** Posts one turn and returns its chunks, running the page's tools as their calls arrive. */
-  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: Session): Promise<ReadableStream<UIMessageChunk>> => {
+  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: Session, stopsNow = false): Promise<ReadableStream<UIMessageChunk>> => {
     const tools = chatOptions.tools ?? {};
     const context = typeof chatOptions.context === "function" ? chatOptions.context() : chatOptions.context;
     const body: ChatRequestBody = {
@@ -589,7 +599,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     const init: RequestInit = { method: "POST", body: JSON.stringify(body), ...(signal === undefined ? {} : { signal }) };
     if (attachmentUser !== undefined) init.redirect = "error";
     const owner = attachmentUser ?? await session();
-    const ended = tellStop(chatId, signal, owner, { messageId: message.id });
+    const ended = tellStop(chatId, signal, owner, { messageId: message.id, ...(stopsNow ? { now: true } : {}) });
     const response = await requestForSession("/chat", init, owner, attachmentUser !== undefined, { chatId, source: "turn" });
     const runTool = async (chunk: UIMessageChunk) => {
       const toolName = String(chunk.toolName);
@@ -638,6 +648,9 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     history: async (chatId) => uiMessages(((await (await request(`/chats/${encodeURIComponent(chatId)}`)).json()) as { messages?: unknown }).messages),
     deleteChat: async (chatId) => {
       await request(`/chats/${encodeURIComponent(chatId)}`, { method: "DELETE" });
+    },
+    stopChat: async (chatId, messageId) => {
+      await request(...stopRequest(chatId, { messageId, now: true }));
     },
     triggers: {
       list: async ({ cursor } = {}) =>
@@ -783,7 +796,8 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
               messages = [...before, user];
               changed();
             }
-            const chunks = await turn(id, user, chatOptions, signal, attachmentUser);
+            // Only the user's `stop` ends this signal, and never a framework.
+            const chunks = await turn(id, user, chatOptions, signal, attachmentUser, true);
             const reader = chunks.getReader();
             for (;;) {
               const { done, value } = await reader.read();

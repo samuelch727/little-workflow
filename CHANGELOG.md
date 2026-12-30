@@ -117,6 +117,28 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.46] - 2026-12-30
+
+### LittleDB client
+
+- **Added:** `agent.stopChat(chatId, messageId?)` ends a chat's reply at once, for every page that reads it. Call it
+  beside `stop()` of `useChat`, which on its own lets the agent work on for ten seconds.
+- **Changed:** `stop()` of `agent.chat()` ends the reply at once.
+
+### Little Stack Create
+
+- **Added:** the Team assistant (`--template assistant`) shows a live to-do list for a longer job. It writes the steps
+  down with the new tool `write_todos` before it begins, and the page ticks them off in place while it works. An app that
+  exists already needs the new tool, `app/(app)/todos.tsx`, and the changes in `lib/entries.ts`, `app/(app)/messages.tsx`,
+  `app/(app)/group-line.tsx`, `app/globals.css` and `agents/assistant/instructions.ts`.
+- **Added:** the Team assistant (`--template assistant`) takes a message while it answers. What it thinks or writes ends
+  at once, and it goes on from the new words. A tool that runs, or helpers at work, finish first: the message waits as
+  "Up next" with a "Send now" button. The same works in a helper's conversation. Stop gives a waiting message, with its
+  files, back to the message box.
+- **Fixed:** Stop in the Team assistant stopped the page and not the model, which wrote on for ten seconds, and the text
+  was there after a reload. Helpers ran on as well. Stop now ends the answer and its helpers at once. This needs a
+  LittleDB from 30 December 2026 or later. An older one still takes up to ten seconds.
+
 ## [0.2.0-alpha.45] - 2026-12-30
 
 ### LittleDB client

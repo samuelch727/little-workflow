@@ -7,6 +7,6 @@ import { dynamicWorkflows, type DynamicWorkflowWorld } from "@little-stack/workf
  * A workflow runs without the page and the person, so it can't use what needs one of them.
  */
 export const workflows = (world?: DynamicWorkflowWorld) => dynamicWorkflows({
-  exclude: ["add_order_note", "ask_helper", "show_ui", "edit_ui", "save_page", "open_page"],
+  exclude: ["add_order_note", "ask_helper", "write_todos", "show_ui", "edit_ui", "save_page", "open_page"],
   ...world && { world },
 });

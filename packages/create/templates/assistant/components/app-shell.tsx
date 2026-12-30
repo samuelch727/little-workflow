@@ -1,6 +1,6 @@
 "use client";
 
-import { BookmarkIcon, ChevronsUpDownIcon, EyeIcon, LayoutGridIcon, LockIcon, LogOutIcon, MessagesSquareIcon, PlusIcon, SettingsIcon, UsersIcon, WorkflowIcon } from "lucide-react";
+import { BookmarkIcon, ChevronsUpDownIcon, EyeIcon, LayoutGridIcon, LockIcon, LogOutIcon, MessagesSquareIcon, PlusIcon, SettingsIcon, SignpostIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/sidebar";
 import { chatsWith, isNew, presenceOf, whoIs, whoseChat } from "@/lib/assistant";
 import { assistantPage, chatPage, groupPage, own } from "@/lib/places";
+import { putAway, tellGuide, useGuide } from "@/lib/guide-state";
 import { signOut } from "@/lib/send";
 
 /** The navigation around every page. The conversations with the assistants are the home, and everything else is a side room. */
@@ -55,6 +56,7 @@ function AppSidebar() {
   const assistants = useAssistants();
   const { store, state: { groups } } = useGroups();
   const [making, setMaking] = useState<"assistant" | "group">();
+  const { guide, away } = useGuide();
   const { setOpenMobile } = useSidebar();
   const close = () => setOpenMobile(false);
   const pages = [
@@ -116,6 +118,7 @@ function AppSidebar() {
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" className="w-(--anchor-width)">
             <DropdownMenuItem render={<Link href="/settings" onClick={close} />}><SettingsIcon />Settings</DropdownMenuItem>
+            {guide && (guide.ended || away !== null && away === guide.next) && <DropdownMenuItem onClick={() => { close(); putAway(null); if (guide.ended) void tellGuide({ ended: false }); }}><SignpostIcon />Go on with the setup</DropdownMenuItem>}
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => void signOut().catch(() => {})}><LogOutIcon />Sign out</DropdownMenuItem>
           </DropdownMenuContent>

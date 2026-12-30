@@ -239,10 +239,17 @@ For signed access, use `signUserToken` from `@little-stack/littledb/agents/serve
 on your authenticated backend. Pass the resulting token or an async token
 function as `user`. The signing secret stays on that backend.
 
-Optional `keys` signs up to 20 memory keys from the backend. A key name is 1–32
-characters, starts with a lowercase letter, and can contain lowercase letters,
-digits, hyphens and underscores. Values are 1–200 characters without slashes or
-control characters. `org` is allowed. `person`, `agent` and `scope` are reserved.
+Optional `groups` signs up to 20 things the person belongs to, such as
+`{ org: "acme", plan: "pro" }`. The names are the developer's own: 1–32
+characters, starting with a lowercase letter, then lowercase letters, digits,
+hyphens and underscores. Values are 1–200 characters without slashes or control
+characters. `user`, `person`, `agent`, `scope`, `model` and `purpose` are taken.
+A memory layer whose key has a group's name keeps one copy per value.
+`db.spend({ by: ["org", "user"], from, to })` adds up what every combination cost,
+for the developer's own billing. Each row has a fixed `key` for its combination,
+`org=acme&user=samuel`; `db.spend({ key })` reads that one again. It needs a key
+with `read`, and `littledb spend` does the same in a terminal. Take groups from
+the session, never from the browser.
 Optional `name` takes 1–200 characters and excludes control characters. Use a
 display name the person is known by. Never use a private name. The SDK signs the
 token without encrypting it, so anyone who holds it, including the browser, can

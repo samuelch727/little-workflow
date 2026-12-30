@@ -98,8 +98,8 @@ What a managed agent's run may use depends on who set it up.
 | A trigger that a signed-in person set in a chat | Reads that person's own notes, and shared layers as **Signed in, no role** or with the connection's fixed roles. It never saves. |
 | A schedule, webhook or trigger in the agent's code | Gets what **Anyone else** gets, or what the connection's fixed roles get. |
 
-A trigger keeps the person, not the keys and roles from their token. It gets
-no layer that needs one of those keys, such as a team's, unless the
+A trigger keeps the person, not the groups and roles from their token, for its memory. It gets
+no layer that needs one of those groups, such as a team's, unless the
 connection fixes the key. Each layer that a run opened is a step in its trace.
 
 ### Where roles come from
@@ -318,8 +318,9 @@ Hosts using a standalone tracer can pass the same `createMemoryLinks()` result t
 ### Managed website chats
 
 Attach layers to the managed agent in LittleDB. On your authenticated backend,
-sign the caller's authorized keys and roles with `signUserToken` from
-`@little-stack/littledb/agents/server`. The token's holder can read the keys,
+sign the caller's authorized groups and roles with `signUserToken` from
+`@little-stack/littledb/agents/server`. A layer that uses the key `project` keeps one copy for each
+value of the group `project`. The token's holder can read the groups,
 roles and optional `name`, so sign only values that person may see.
 
 ```ts
@@ -332,7 +333,7 @@ export async function GET(request: Request) {
   const token = await signUserToken(process.env.LITTLEDB_USER_SECRET!, {
     user: session.user.id, // Becomes the `person` key.
     connection: "lc_example_dev", // The last part of the agent's connection URL.
-    keys: { project: session.projectId },
+    groups: { project: session.projectId },
     roles: await rolesForUser(session.user.id),
     name: session.user.name,
   });

@@ -62,8 +62,8 @@ Mount it at `/api/agent-token`. Replace `currentSession` with your site's authen
 Derive the user from that session; do not accept a user ID supplied by the browser.
 A token works for the connection it names, so a development connection needs its own.
 The example token expires after five minutes. Fetch a fresh token when the client needs one.
-To give this person's chats their own memory, add `keys` and `name` to the same call.
-See [Managed website chats](/docs/littledb/memory#managed-website-chats).
+Add `groups`, such as `{ org: session.orgId }`, to see [what each customer costs](/docs/littledb/managed-agents/spend),
+and to give each one [a memory of its own](/docs/littledb/memory#managed-website-chats).
 Pass it to [the website client](/docs/littledb/managed-agents/website#3-sign-the-person-on-your-server) through its `user` option.
 
 Use `params` to pass tenant IDs, preferences, or other values from your backend to your tools.

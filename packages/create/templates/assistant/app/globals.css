@@ -194,6 +194,10 @@
 .beside { animation: beside .22s var(--ease-out) backwards; }
 @keyframes beside { from { opacity: 0; transform: translateX(16px); } }
 
+/* What a card of the setup guide is about. */
+[data-guided]:not(:focus-within) { outline: 2px solid var(--assistant); outline-offset: 3px; animation: guided 1.6s var(--ease-out) 2; }
+@keyframes guided { from { outline-color: transparent; outline-offset: 10px; } }
+
 /* Two things in one place, where one takes over from the other: buttons and their answer, or an icon and the next. */
 .swap { display: grid; }
 .swap > * { grid-area: 1 / 1; transition: opacity .15s var(--ease-out), filter .15s var(--ease-out), scale .15s var(--ease-out), visibility 0s; }
@@ -234,18 +238,13 @@
 .assistant-mark[data-presence="working"] .ring + .ring { animation-delay: .9s; }
 @keyframes ring { from { transform: scale(1); opacity: .6 } to { transform: scale(1.6); opacity: 0 } }
 
-/* The picture beside the sign-in form breathes, in for 3 s and out for 4 s. The stone leads, and each ring follows a moment later. */
-.ripples > * { transform-origin: 0 0; animation: breathe 7s cubic-bezier(.37, 0, .63, 1) infinite; animation-delay: calc(var(--ring) * .13s - 7s); }
-@keyframes breathe { 0%, 100% { transform: scale(1); opacity: var(--dim) } 44% { transform: scale(var(--open)); opacity: var(--lit) } }
-
 /* After the sign-in the screen has the app's background (`lib/gather.ts`), and the app fades in over it. A browser that can't do this shows the app at once. `app/layout.tsx` turns it on. */
 ::view-transition-old(root) { animation: none; }
 ::view-transition-new(root) { animation: fade .6s ease-out backwards; mix-blend-mode: normal; }
 
 @media (prefers-reduced-motion: reduce) {
-  .assistant-mark .ring, .ripples > *, ::view-transition-new(root) { animation: none !important; }
+  .assistant-mark .ring, ::view-transition-new(root) { animation: none !important; }
   .arrive, .enter, .beside { animation-name: fade; }
   .swap > [data-off] { filter: none; scale: none; }
-  .ripples g { opacity: calc(1 - var(--ring) * .055); }
 }
 @keyframes fade { from { opacity: 0; } }

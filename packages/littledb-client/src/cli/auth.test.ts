@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createServer, type Server } from "node:http";
 import {
   mkdtemp,
+  readdir,
   readFile,
   stat,
   rm,
@@ -11,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAdministration } from "./administration.js";
+import { openEnvFile } from "./project-keys.js";
 import {
   login,
   config,
@@ -117,6 +119,27 @@ test("browser login saves mode 0600 and never prints the delivered key", async (
   expect(lines.join("\n")).toContain("Organization / Project");
 });
 
+test("a template's guide asks for the project and the app's key in one sign-in, and saves the key in its env file", async () => {
+  const appKey = "ldb_fake_key_of_the_app_for_test", file = join(home, ".env.local");
+  const flags = { url, guide: "pebble", project: "my-assistant", name: "Pebble Bikes assistant", app: "http://127.0.0.1:3000", "save-to": file };
+  await writeFile(file, "OTHER=1\n");
+  poll = [{ status: "pending" }, { ...approved, appKey }];
+  const lines: string[] = [];
+  await login(flags, (line) => lines.push(line), { ...opts, openEnvFile });
+  expect(seen.find((request) => request.url === "/api/cli/logins").body).toMatchObject({
+    project: "my-assistant", guide: { name: "pebble", app: "http://127.0.0.1:3000", projectName: "Pebble Bikes assistant" },
+  });
+  expect(await readFile(file, "utf8")).toBe(`OTHER=1\nLITTLEDB_URL=${url}\nLITTLEDB_API_KEY=${appKey}\n`);
+  expect(lines.join("\n")).not.toContain(appKey);
+  expect(await readdir(home)).toEqual([".config", ".env.local"]);
+  // A file that has a key already is found before anybody is asked to approve another one.
+  seen = [];
+  await expect(login(flags, () => {}, { ...opts, openEnvFile })).rejects.toThrow("already has a LITTLEDB_API_KEY");
+  expect(seen.map((request) => request.url)).toEqual(["/api/cli/config"]);
+  for (const missing of ["project", "name", "app", "save-to"])
+    await expect(login({ ...flags, [missing]: "" }, () => {}, opts)).rejects.toThrow("--guide needs");
+  await expect(login({ url, app: "http://127.0.0.1:3000" }, () => {}, opts)).rejects.toThrow("with --guide");
+});
 test("login strips rejected controls from the device and hashes the poll secret", async () => {
   poll = [approved];
   await login({ url }, () => {}, opts);

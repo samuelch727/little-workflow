@@ -6,7 +6,6 @@ import { apiUrl, requestApi } from "./api.js";
 import { auditAboutNames, auditGroupTargets, auditReadActions, isAuditAbout } from "./audit-groups.generated.js";
 import { auditSentence, auditWords } from "./audit-history.generated.js";
 import { chooseFirstProject, CliError, savedApiConnection, savedOrgApiConnection } from "./auth.js";
-import { dollars } from "./format.js";
 import { commandHint } from "./messages.js";
 import { createProjectKey, gitWarning, listProjectKeys } from "./project-keys.js";
 
@@ -17,7 +16,6 @@ const usage = {
     "projects create <name> --slug <slug>", "projects rename <name> [--project <slug>]"],
   keys: ["keys list [--project <slug>]", "keys create <name> [--project <slug>] [--save-to <path>]"],
   audit: ["audit [--project <slug>] [--about <group>] [--since <7d|YYYY-MM-DD>] [--limit <1-100>] [--cursor <cursor>]"],
-  spend: ["spend --by-day [--project <slug>] [--from YYYY-MM-DD] [--to YYYY-MM-DD]"],
   "model-connections": ["model-connections list [--org | --project <slug>]", "model-connections presets [--org | --project <slug>]"],
 };
 type Command = keyof typeof usage;
@@ -50,10 +48,6 @@ function auditSince(value: string) {
   from.setUTCDate(from.getUTCDate() - Number(value.slice(0, -1)));
   return from.toISOString().slice(0, 10);
 }
-const day = z.object({
-  date: z.iso.date(), totalUsd: z.number(), calls: z.number(), inputTokens: z.number(), outputTokens: z.number(),
-  reviews: z.number(), reviewGate: z.number(), judges: z.number(), themes: z.number(), guardrails: z.number(), assistant: z.number(),
-});
 const graphLabel = z.string().regex(/^[^\p{Cc}\p{Cf}\u2028\u2029]*$/u);
 const versionId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const graphStep = z.object({
@@ -74,7 +68,6 @@ const connectionSummary = z.object({
 const preset = z.object({ id: slug, label: name, popular: z.boolean(), api: z.enum(["openai", "anthropic"]) });
 
 const option = { type: "string" } as const;
-const date = z.iso.date().refine(value => value < "9999-12-31");
 function parse(command: Command, args: string[]) {
   const help = usage[command].map(line => `Usage: ${commandHint(line)} [--json]`).join("\n") +
     (command === "audit" ? `\nFor --about, choose one of ${auditAboutNames.join(", ")}.` : "");
@@ -82,8 +75,8 @@ function parse(command: Command, args: string[]) {
   let parsed;
   try {
     parsed = parseArgs({ args, allowPositionals: true, tokens: true, options: {
-      project: option, slug: option, limit: option, cursor: option, from: option, to: option, about: option, since: option, "save-to": option,
-      "by-day": { type: "boolean" }, org: { type: "boolean" }, json: { type: "boolean" },
+      project: option, slug: option, limit: option, cursor: option, about: option, since: option, "save-to": option,
+      org: { type: "boolean" }, json: { type: "boolean" },
       verbose: { type: "boolean" }, help: { type: "boolean" },
     } });
   } catch {
@@ -134,14 +127,6 @@ function parse(command: Command, args: string[]) {
       if (values.about !== undefined && !isAuditAbout(values.about)) throw invalid();
       if (values.since !== undefined && auditSince(values.since) === null) throw invalid();
       break;
-    case "spend": {
-      check(0, "project", "by-day", "from", "to");
-      hasProject = true;
-      const { from, to } = values;
-      if (!values["by-day"] || !date.optional().safeParse(from).success || !date.optional().safeParse(to).success) throw invalid();
-      if (from && to && from > to) throw invalid();
-      break;
-    }
     case "model-connections":
       check(1, "org", "project");
       if ((action !== "list" && action !== "presets") || (values.org && values.project)) throw invalid();
@@ -288,13 +273,6 @@ export async function runAdministration(command: Command, args: string[], print:
       });
       if (nextCursor) lines.push(`Next page with --cursor ${nextCursor}`);
       return show({ events, nextCursor }, lines);
-    }
-    case "spend": {
-      const params = new URLSearchParams({ byDay: "true" });
-      if (opts.from) params.set("from", opts.from);
-      if (opts.to) params.set("to", opts.to);
-      const data = await request("/v1/usage/spend?" + params, z.object({ days: z.array(day) }));
-      return show(data, data.days.map(d => `${d.date}\t${dollars(d.totalUsd)}\t${d.calls} calls`));
     }
     case "model-connections": {
       const scope = "project" in connection ? `/api/projects/${connection.project}` : "/api/org";

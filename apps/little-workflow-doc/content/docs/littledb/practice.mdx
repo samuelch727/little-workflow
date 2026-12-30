@@ -57,7 +57,8 @@ await db.shutdown();
 | A workflow, or anything else | Your own `send(scenario, { sessionId })`. Return the same `sessionId`, the `output` and, if you have it, the last `traceId`. |
 
 Use a mock model to practice for free. Without `LITTLEDB_URL` the run plays and checks
-the same chats and sends nothing.
+the same chats and sends nothing. To show how far a long run is, pass
+`onProgress: (finished, sessions) => { … }`.
 
 ### With a managed agent
 

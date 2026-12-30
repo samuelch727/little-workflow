@@ -180,7 +180,7 @@ it("signs the exact event bytes and surfaces a retryable response without follow
 it("shares a workflow with a token that is good for that only", async () => {
   const requests: Request[] = [];
   const send = (connection: string, share: Partial<Parameters<typeof shareWorkflow>[2]> = {}) => shareWorkflow(connection, secret,
-    { user: "user-1", keys: { team: "office" }, name: "Mei", workflow: "monday_briefing", people: { team: "office" }, ...share },
+    { user: "user-1", groups: { team: "office" }, name: "Mei", workflow: "monday_briefing", people: { team: "office" }, ...share },
     { fetch: async (input, init) => { requests.push(new Request(input, init)); return Response.json({ shared: null }); } });
   expect((await send("https://agents.example/c/lc_fixture/")).status).toBe(200);
   await send("https://agents.example/c/lc_fixture", { people: null, agents: ["desk"] });
@@ -192,6 +192,7 @@ it("shares a workflow with a token that is good for that only", async () => {
   expect(claims).toMatchObject({ sub: "user-1", aud: "lc_fixture", use: "share", keys: { team: "office" }, name: "Mei" });
   expect(claims.exp! - claims.iat!).toBe(60);
   await expect(send("https://agents.example/other")).rejects.toThrow(invalidClaims);
+  await expect(send("https://agents.example/c/lc_fixture", { keys: { team: "office" } } as never)).rejects.toThrow("Pass groups instead of keys.");
   await expect(signUserToken(secret, { ...options, use: "share", params: {} })).rejects.toThrow(invalidClaims);
 });
 
@@ -284,14 +285,14 @@ describe("signUserToken", () => {
     await expect(signUserToken(secret, { ...options, roles: roles as string[] }, nowSeconds)).rejects.toThrow(invalidClaims);
   });
 
-  it("includes signed memory keys and the name when supplied", async () => {
-    const keys = { project_1: "project-value", org: "org-value", [`a${"b".repeat(31)}`]: "x".repeat(200) };
+  it("signs the groups and the name when supplied", async () => {
+    const groups = { project_1: "project-value", org: "org-value", [`a${"b".repeat(31)}`]: "x".repeat(200) };
     const name = "N".repeat(200);
-    const token = await signUserToken(secret, { ...options, keys, name }, nowSeconds);
+    const token = await signUserToken(secret, { ...options, groups, name }, nowSeconds);
     const claims = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8"));
-    expect(claims).toMatchObject({ keys, name });
+    expect(claims).toMatchObject({ keys: groups, name });
     expect(token.length).toBeLessThanOrEqual(24_000);
-    expect(await signUserToken(secret, { ...options, keys: undefined, name: undefined }, nowSeconds) === chatVector).toBe(true);
+    expect(await signUserToken(secret, { ...options, groups: undefined, name: undefined }, nowSeconds) === chatVector).toBe(true);
   });
 
   it("signs a one-character display name", async () => {
@@ -312,9 +313,7 @@ describe("signUserToken", () => {
   });
 
   it.each<[string, unknown]>([
-    ["person", { person: "x" }],
-    ["agent", { agent: "x" }],
-    ["scope", { scope: "x" }],
+    ...["user", "person", "agent", "scope", "model", "purpose"].map((name): [string, unknown] => [name, { [name]: "x" }]),
     ["empty key", { "": "x" }],
     ["long key", { ["a".repeat(33)]: "x" }],
     ["uppercase key", { Project: "x" }],
@@ -328,14 +327,18 @@ describe("signUserToken", () => {
     ["non-ASCII control character", { project: "a\u0080b" }],
     ["array", ["x"]],
     ["null", null],
-    ["21 keys", Object.fromEntries(Array.from({ length: 21 }, (_, index) => [`key${index}`, "x"]))],
-  ])("refuses memory keys containing %s", async (_name, keys) => {
-    await expect(signUserToken(secret, { ...options, keys: keys as Record<string, string> }, nowSeconds)).rejects.toThrow(invalidClaims);
+    ["21 names", Object.fromEntries(Array.from({ length: 21 }, (_, index) => [`key${index}`, "x"]))],
+  ])("refuses groups containing %s", async (_name, groups) => {
+    await expect(signUserToken(secret, { ...options, groups: groups as Record<string, string> }, nowSeconds)).rejects.toThrow("groups takes up to 20 names");
+  });
+
+  it("refuses keys, so that old code can't put everyone into one memory", async () => {
+    await expect(signUserToken(secret, { ...options, keys: { team: "office" } } as never, nowSeconds)).rejects.toThrow("Pass groups instead of keys.");
   });
 
   it("refuses values that would exceed the wire limit", async () => {
-    const keys = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`key${index}`, "\ud800".repeat(200)]));
-    await expect(signUserToken(secret, { ...options, keys }, nowSeconds)).rejects.toThrow(invalidClaims);
+    const groups = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`key${index}`, "\ud800".repeat(200)]));
+    await expect(signUserToken(secret, { ...options, groups }, nowSeconds)).rejects.toThrow(invalidClaims);
   });
 
   const invalidSecrets: [string, unknown][] = [

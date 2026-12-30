@@ -10,7 +10,7 @@ import { configuredFetch } from "./service-api.js";
 import { printable } from "./trace-compare.js";
 import { workflowFolderEntry } from "./workflow-folder-deploy.js";
 
-export const checksUsage = "checks apply [folder] [--subject harness:<slug>|workflow:<slug>] [--project <slug>] [--dry-run] [--guardrails] [--json]";
+export const checksUsage = "checks apply [folder] [--subject harness:<slug>|workflow:<slug>] [--project <slug>] [--dry-run] [--guardrails] [--no-approval] [--json]";
 export const checkDataUsage = "checks data <eval> <file.json> [--project <slug>] [--json]";
 const slug = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const subjectPattern = /^(?:harness|workflow):[a-z0-9][a-z0-9._-]{0,62}$/;
@@ -49,7 +49,7 @@ type Output = (line: string) => void;
 type Result = { file: string; status: "created" | "same" | "differs" | "skipped"; reason?: string; draft?: unknown };
 type ImportItem = { id: string; inputHash: string; expectedHash: string; specVersion?: string };
 type Action = { method: "POST"; path: string; body: { kind: "import"; items: ImportItem[] } };
-type ChecksOptions = { project?: string | undefined; dryRun?: boolean; guardrails?: boolean; json?: boolean };
+type ChecksOptions = { project?: string | undefined; dryRun?: boolean; guardrails?: boolean; json?: boolean; approval?: boolean };
 
 export function checksProjectKey() {
   const key = process.env.LITTLEDB_API_KEY;
@@ -219,7 +219,6 @@ export async function applyChecks(
     write(flags.json ? JSON.stringify({ results: [], message }) : message);
     return;
   }
-  if (!flags.dryRun) checksProjectKey();
   const deploymentOrigin = deployment ? origin(deployment.url) : undefined;
   const connection = await connect(flags.project, deploymentOrigin);
   const request = client(connection);
@@ -347,7 +346,9 @@ export async function applyChecks(
     }
   }
   if (flags.json) write(JSON.stringify({ results }));
-  await attest(pending, connection, target, request, warn);
+  if (flags.approval !== false) return attest(pending, connection, target, request, warn);
+  const unread = [...pending.values()].reduce((sum, items) => sum + items.length, 0);
+  if (unread) warn(`${unread} expected answer(s) wait for a person. Use Review answers on the dataset's page.`);
 }
 
 /** Applies a data rules check to a JSON file. Nothing is stored. Exit code 1 for anything but a pass. */
@@ -396,7 +397,7 @@ export async function runChecks(argv: string[], write: Output, warn: Output) {
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, tokens: true, options: {
       subject: { type: "string" }, project: { type: "string" }, "dry-run": { type: "boolean" },
-      guardrails: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean" },
+      guardrails: { type: "boolean" }, json: { type: "boolean" }, "no-approval": { type: "boolean" }, help: { type: "boolean" },
     } });
   } catch {
     throw usage();
@@ -410,7 +411,7 @@ export async function runChecks(argv: string[], write: Output, warn: Output) {
   const subject = values.subject ?? (files.length ? defaultSubject(folder) : "");
   if (files.length && !subjectPattern.test(subject)) throw new CliError("Use --subject harness:<slug> or workflow:<slug>.");
   return applyChecks(folder, subject, files, {
-    project: values.project, dryRun: !!values["dry-run"], guardrails: !!values.guardrails, json: !!values.json,
+    project: values.project, dryRun: !!values["dry-run"], guardrails: !!values.guardrails, json: !!values.json, approval: !values["no-approval"],
   }, write, warn);
 }
 

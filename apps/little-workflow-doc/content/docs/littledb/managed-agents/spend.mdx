@@ -1,0 +1,104 @@
+---
+title: Spend by group
+description: See what each customer, team or plan costs you, in any combination, and read it from your own billing code.
+---
+
+You will have the cost of every customer, or of any other grouping that you bill by, one API call away.
+
+## 1. Sign the groups
+
+A **group** is something a person belongs to: a customer, a team, a plan. You choose the names. Add them
+where your backend already [signs the user](/docs/littledb/managed-agents/users#2-sign-the-user-on-your-backend):
+
+```ts
+const token = await signUserToken(secret, {
+  user: session.user.id,
+  connection: "lc_example_dev",
+  groups: { org: session.orgId, plan: session.plan },
+});
+```
+
+A token takes up to 20 groups. A name has lowercase letters, digits, `_` or `-`. The holder of the token
+can read them, so sign only what that person may see. A charge keeps the groups it had: when a customer
+moves to another plan, last month stays as it was.
+
+A group can also [pick a memory](/docs/littledb/memory#managed-website-chats). It does that only when a memory layer uses its name.
+
+## 2. Read what they cost
+
+```ts
+const spend = await db.spend({
+  by: ["org"],
+  from: "2026-12-01",
+  to: "2026-12-31",
+});
+
+for (const { groups, usd, ownKeyUsd, people, answers } of spend.rows) {
+  console.log(groups.org, usd);
+}
+```
+
+`by` takes any names together, such as `["org", "plan"]`. These four always exist, so you don't sign them:
+
+| Name | |
+| --- | --- |
+| `user` | The person, as you signed them |
+| `agent` | The agent that answered |
+| `model` | The model that was called |
+| `purpose` | What the call was for: `model` for an answer, `context-compaction` for the summary of a long chat, `file-reading` for a document, `workflow_plan` and `workflow_run` for a workflow |
+
+| Option | |
+| --- | --- |
+| `where` | `{ plan: "pro" }` counts only that plan. A list takes any of its values, and `null` the calls without that group. |
+| `per` | `"day"` or `"month"`, in UTC. Each row then has a `period`. |
+| `from`, `to` | Days in UTC with `to` included, or exact times. This month until now when you leave them out. |
+
+The answer's `names` are the groups that this time's calls have. The client's API key needs `read`. Keep it on your server.
+
+## 3. Follow one person in one customer
+
+The same person can belong to several of your customers. Split by both, and each pair has a row of its own:
+
+```ts
+const { rows } = await db.spend({ by: ["org", "user"] });
+// { key: "org=acme&user=samuel",  groups: { org: "acme",  user: "samuel" }, usd: 5.71, ... }
+// { key: "org=birch&user=samuel", groups: { org: "birch", user: "samuel" }, usd: 0.80, ... }
+```
+
+`key` is one text for the pair, with the names in the order of the alphabet. It never changes, so you can save
+it in your own database. Pass it back to read that pair alone:
+
+```ts
+await db.spend({ key: "org=acme&user=samuel", per: "month", from: "2026-01-01" });
+```
+
+## In the terminal
+
+```bash
+npx @little-stack/littledb@alpha spend --by org --from 2026-12-01 --to 2026-12-31
+npx @little-stack/littledb@alpha spend --by org,user --where plan=pro --csv > december.csv
+npx @little-stack/littledb@alpha spend --key "org=acme&user=samuel" --per month --from 2026-01-01
+```
+
+Another language can call [`GET /v1/spend`](/docs/littledb/api#spend).
+
+## Calls without a user token
+
+| Where the call comes from | Its groups |
+| --- | --- |
+| A trigger that a person set in a chat | Those of that chat |
+| An [HTTP webhook](/docs/littledb/managed-agents/schedules#4-configure-an-http-webhook) | `groups` in the message you send, such as `{ "org": "acme" }`. Its person is listed as `hook:` and the `user` you send |
+| Your own app, through LittleDB's model gateway | The header `x-littledb-groups: org=acme&plan=pro`, beside `x-littledb-user` |
+| An agent's schedule | Only the keys [fixed on its URL](/docs/littledb/memory#fix-a-key-on-a-connection-url) |
+
+A key that is fixed on the agent's URL is a group too. It wins over the token's.
+
+## What the numbers mean
+
+- `usd` is what you paid with LittleDB credits. `ownKeyUsd` is what the calls on your own provider key cost
+  at your project's prices. Your provider bills those.
+- Calls without a group are in a row where that group is `null`, so the rows add up to the totals.
+- `shared` is what tests and LittleDB's own work cost. It belongs to no customer, so it is in no row.
+- `answers` counts the agent's turns. One turn can call a model several times.
+- A month that is over adds up to the same amounts every time you ask.
+- Calls from before you signed a group don't have it.

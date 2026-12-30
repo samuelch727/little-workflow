@@ -9,6 +9,7 @@
     "triggers-and-workflows",
     "secrets",
     "schedules",
-    "users"
+    "users",
+    "spend"
   ]
 }

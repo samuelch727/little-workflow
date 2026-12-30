@@ -4,6 +4,7 @@ export type { NetworkProblem } from "./network-diagnostics.js";
 export { LittleDBError, apiBase } from "./http.js";
 export type { BeginChatOptions, ChatPage, ChatReceipt, ChatSummary, ChatTurn, LittleDBChats, StoredChat } from "./chats/client.js";
 export type { LittleDBErrorHandler, ExporterStats } from "./exporter.js";
+export type { Spend, SpendQuery, SpendRow } from "./spend.js";
 export type { CodeChange, Content, ContentSchema, Resolution, ResolveInput } from "./resolve.js";
 export { declaredShapes, harnessOutputShape, normalizeShape, shapeHash } from "./output-shape.js";
 export type {

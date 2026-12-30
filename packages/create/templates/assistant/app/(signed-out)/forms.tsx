@@ -14,7 +14,7 @@ type Fields = Record<string, string>;
 
 /** Loads the app anew, so nothing of the person before stays in the browser's memory. */
 async function openApp() {
-  const picture = document.querySelector<SVGSVGElement>(".ripples");
+  const picture = document.querySelector<HTMLCanvasElement>(".ripples");
   if (picture) await gather(picture);
   window.location.assign("/");
 }

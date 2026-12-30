@@ -40,7 +40,7 @@ const commands = {
   "traces flag": ["<trace-id> --span <id> --comment <text> [--expected <text>] [--selection <json>]", ["span", "comment", "expected", "selection"]],
   "agents create": ["<agent> --model <model> --instructions <text|@file|-> [--allowed-origins <json>]", ["model", "instructions", "allowed-origins"]],
   "agents knowledge": ["<agent> --expected-version <id> --files <json|@file|->", ["expected-version", "files"]],
-  "test-user": ["<agent> --memory-env <env> [--branch <branch>] [--keys <json>] [--name <name>]", ["memory-env", "branch", "keys", "name"]],
+  "test-user": ["<agent> --memory-env <env> [--branch <branch>] [--groups <json>] [--name <name>]", ["memory-env", "branch", "groups", "name"]],
 } as const;
 type Command = keyof typeof commands;
 type Request = <T>(flags: Flags, method: string, path: string, body?: unknown) => Promise<T>;
@@ -362,7 +362,7 @@ export async function runImprovement(name: Command, argv: string[], request: Req
       const memoryEnv = required("memory-env");
       if (!NAME_PATTERN.test(first) || !NAME_PATTERN.test(memoryEnv) || memoryEnv === "production" ||
           (flags.branch && !NAME_PATTERN.test(flags.branch))) throw invalid();
-      const keys = flags.keys && json(z.record(z.string(), z.string()), flags.keys, "keys");
+      const keys = flags.groups && json(z.record(z.string(), z.string()), flags.groups, "groups");
       const path = `/agents/${first}`;
       const { agent } = checked(agentDetail, await get(path, " Check the agent name and project."));
       if (agent.name !== first) throw invalidResponse();

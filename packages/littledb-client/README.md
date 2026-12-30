@@ -324,6 +324,20 @@ match `[a-z0-9][a-z0-9._-]{0,62}` and are readable by the token holder.
 Omitting roles preserves the previous wire format. See
 [Roles and layer access](https://little-stack.dev/docs/littledb/memory#roles-and-layer-access).
 
+## See what each customer costs
+
+Sign what a person belongs to as `groups`, and LittleDB keeps them on every charge. The names are yours:
+
+```ts
+const token = await signUserToken(secret, { user, connection, groups: { org: "acme", plan: "pro" } });
+
+const spend = await db.spend({ by: ["org", "user"], from: "2026-12-01", to: "2026-12-31" });
+// spend.rows[0]: { key: "org=acme&user=samuel", groups: { org: "acme", user: "samuel" }, usd: 5.71, ... }
+```
+
+`littledb spend --by org --csv` does the same in a terminal. See
+[Spend by group](https://little-stack.dev/docs/littledb/managed-agents/spend).
+
 ## Share memory with coding agents
 
 `db.memory.forPerson({ subject, person, roles, keys })` opens an agent's memory layers for one

@@ -105,6 +105,10 @@ test("no question, answer or practice chat is part of what is deployed, and neit
   for (const { turns, comment } of scenarios) assert(!turns.some(turn => bundle.includes(turn)) && !bundle.includes(comment));
   const written = [instructions, ...readdirSync(join(agentFolder, "skills")).map(skill => readFileSync(join(agentFolder, "skills", skill, "SKILL.md"), "utf8"))];
   assert.doesNotMatch(written.join("\n"), /refund/iu);
+  // The company's rule about refunds is for LittleDB's reviewer, which guesses none about money.
+  const rules = readFileSync(join(agentFolder, "policy.md"), "utf8");
+  assert.match(rules, /refunded order/u);
+  assert(!bundle.includes("gave the money back"));
 });
 
 test("LittleDB's command reads the checks", async t => {

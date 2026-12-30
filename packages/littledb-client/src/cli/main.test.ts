@@ -207,7 +207,7 @@ test("settings and test-user commands select the production or branch connection
   expect(JSON.parse(stdout())).toEqual({ memoryKeys, memoryRoles: null, ...defaultAttachmentLabels });
   await main(["settings", "set", "patient", "--branch", "preview", `--memory-keys=${JSON.stringify(memoryKeys)}`]);
   const params = { tenant: "demo", nested: { modes: ["careful", null] } };
-  await main(["test-user", "patient", "--branch", "preview", "--keys", '{"team":"fixture"}', "--name", "Fixture Tester", "--params", JSON.stringify(params)]);
+  await main(["test-user", "patient", "--branch", "preview", "--groups", '{"team":"fixture"}', "--name", "Fixture Tester", "--params", JSON.stringify(params)]);
   expect(stdout()).toContain(token.token);
   await main(["test-user", "patient"]);
   expect(requests).toEqual([
@@ -818,7 +818,7 @@ test("the built CLI edits only layer access and sends the planned agent role fie
   await expect(run("settings", "set", "demo", "--memory-roles", "staff", "--clear-memory-roles"))
     .rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("--clear-memory-roles") });
   expect((await run("settings", "--help")).stdout).toContain("settings set <agent> --clear-memory-roles [--branch <b>]");
-  const tester = await run("test-user", "demo", "--branch", "preview", "--roles=staff,team.lead", "--keys", '{"team":"demo"}', "--name", "Tester");
+  const tester = await run("test-user", "demo", "--branch", "preview", "--roles=staff,team.lead", "--groups", '{"team":"demo"}', "--name", "Tester");
   expect(JSON.parse(tester.stdout)).toEqual(token);
   await expect(run("memory", "changes", "approve", "mchg_demo")).rejects.toMatchObject({ code: 1, stdout: "" });
   expect(requests).toEqual([
@@ -3399,7 +3399,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.40 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.41 status support",
   );
 });
 
@@ -3577,8 +3577,6 @@ test("built organization and project commands use the saved origin, keep scope a
   const project = { id: "prj_sample", slug: "sandbox", name: "Sandbox", createdAt };
   const keys = [{ id: "mkey_fixture", scopes: ["read"], status: "active", createdAt, expiresAt: null, lastUsedAt: null, revokedAt: null }];
   const events = [{ at: createdAt, action: "project_created", targetType: "project" }];
-  const days = [{ date: "2026-01-01", totalUsd: 0.01, calls: 1, inputTokens: 3, outputTokens: 5,
-    reviews: 0, reviewGate: 0, judges: 0.01, themes: 0, guardrails: 0, assistant: 0 }];
   const extra = { key: "ldbm_synthetic_private", hash: "private", prefix: "private", terminal: { device: "private" },
     email: "private@example.test", data: { private: true }, targetId: "private", actor: "private", settings: { private: true } };
   const cases = [
@@ -3599,10 +3597,6 @@ test("built organization and project commands use the saved origin, keep scope a
       reply: { events: [{ ...events[0], ...extra }], nextCursor: "YQ" }, output: { events, nextCursor: "YQ" } },
     { args: ["audit", "--project", "sandbox", "--cursor", "YQ"], path: "/v1/audit?history=true&cursor=YQ", selected: "sandbox",
       reply: { events, nextCursor: null } },
-    { args: ["spend", "--by-day", "--from", "2026-01-01", "--to", "2026-01-01"], selected: "signed-in",
-      path: "/v1/usage/spend?byDay=true&from=2026-01-01&to=2026-01-01", reply: { days } },
-    { args: ["spend", "--by-day", "--from", "2025-01-01", "--to", "2026-02-06"], selected: "signed-in",
-      path: "/v1/usage/spend?byDay=true&from=2025-01-01&to=2026-02-06", reply: { days } },
   ];
   const headers: IncomingHttpHeaders[] = [];
   const { url, requests } = await service((_path, _body, _method, h) => {
@@ -3629,29 +3623,11 @@ test.runIf(process.platform !== "win32")("a reader that closes the pipe early en
   expect(stderr).toBe("exit 141\n");
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
-test("spend --by-day sends ranges longer than 400 days unchanged and respects server validation", async () => {
-  const { url, requests } = await service(() => ({ status: 400, body: { error: { code: "bad_request" } } }));
-  await saveParityLogin(url);
-  await expect(main(["spend", "--by-day", "--from", "2025-01-01", "--to", "2026-02-06"]))
-    .rejects.toThrow("LittleDB API returned HTTP 400");
-  expect(requests).toEqual([
-    { method: "GET", path: "/v1/usage/spend?byDay=true&from=2025-01-01&to=2026-02-06", body: undefined },
-  ]);
-});
-
-test("spend --by-day rejects a reversed range before sending a request", async () => {
-  const { url, requests } = await service(() => ({ body: { days: [] } }));
-  await saveParityLogin(url);
-  await expect(main(["spend", "--by-day", "--from", "2026-02-06", "--to", "2025-01-01"]))
-    .rejects.toThrow("Usage: littledb spend --by-day");
-  expect(requests).toEqual([]);
-});
-
 test("administration help and invalid or out-of-scope operations do not contact a service", async () => {
   const { url, requests } = await service(() => ({ body: {} }));
   const stdout = output();
   await main(["help"]);
-  for (const command of ["projects", "orgs", "keys", "audit", "spend"]) {
+  for (const command of ["projects", "orgs", "keys", "audit"]) {
     await main([command, "--help"]);
     expect(stdout()).toContain(`Usage: littledb ${command}`);
   }
@@ -3661,8 +3637,7 @@ test("administration help and invalid or out-of-scope operations do not contact 
     ["keys", "create"], ["keys", "revoke", "fixture"], ["projects", "delete", "fixture"], ["orgs", "create", " "],
     ["orgs", "rename", "Fixture", "--slug", "new"], ["projects", "create", "Fixture"], ["projects", "show", "--project", "../other"],
     ["projects", "rename", "Fixture", "--policy", "{}"], ["audit", "--project"], ["audit", "--limit", "101"],
-    ["audit", "--cursor", "invalid&cursor"], ["audit", "--project", "one", "--project", "two"], ["spend"],
-    ["spend", "--by-day", "--to", "2026-02-30"], ["spend", "--by-day", "--from", "2026-02-10", "--to", "2026-02-01"],
+    ["audit", "--cursor", "invalid&cursor"], ["audit", "--project", "one", "--project", "two"],
   ]) await expect(main(args)).rejects.toThrow("Usage:");
   vi.stubEnv("LITTLEDB_URL", "https://elsewhere.invalid");
   await expect(main(["orgs", "rename", "Fixture"])).rejects.toThrow("different LittleDB origin");
@@ -3870,7 +3845,7 @@ test("test-user pins the selected connection and deployment, never retries or em
   vi.stubEnv("LITTLEDB_AGENTS_URL", "https://unused.fixture.invalid");
   const stdout = output();
   const args = ["test-user", "desk", "--memory-env", "qa", "--project", "target"];
-  await main([...args, "--branch", "preview", "--keys", '{"team":"fiction"}', "--name", "Tester"]);
+  await main([...args, "--branch", "preview", "--groups", '{"team":"fiction"}', "--name", "Tester"]);
   expect(JSON.parse(stdout())).toEqual({ ...signed, connection: "lc_preview", memoryEnv: "qa" });
   const before = stdout();
   await expect(main(args)).rejects.toThrow("unexpected response");

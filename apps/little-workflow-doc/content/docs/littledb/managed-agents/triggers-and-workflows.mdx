@@ -88,7 +88,7 @@ import { shareWorkflow } from "@little-stack/littledb/agents/server";
 
 const response = await shareWorkflow(process.env.NEXT_PUBLIC_AGENT_URL!, process.env.LITTLEDB_USER_SECRET!, {
   user: session.user.id,
-  keys: { team: session.team }, // The same keys as in the person's chat token.
+  groups: { team: session.team }, // The same groups as in the person's chat token.
   name: session.user.name, // What the others see beside it.
   workflow: "monday_briefing",
   people: { team: session.team }, // Or "everyone", or null for nobody else.

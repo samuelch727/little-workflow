@@ -4,7 +4,6 @@ import { littleAgent, type LittleAgent } from "@little-stack/littledb/agents/cli
 import { shareWorkflow as share, signUserToken } from "@little-stack/littledb/agents/server";
 import type { HelperAccess } from "../agents/assistant/helpers.ts";
 import type { SharedRole } from "../agents/assistant/shared.ts";
-import { z } from "zod";
 import { signAppToken } from "./app-token.ts";
 import type { Place } from "./assistant.ts";
 import { notesOfAssistant, roleOf, writersInstead, type SharedAssistant } from "./assistants.ts";
@@ -32,11 +31,6 @@ export function place(): Place {
   if (agent) return { kind: "deployed", url: agent.url, feedback: !littleDBFromEnv().offline };
   return { kind: process.env.LOCAL_AGENT_URL ? "local" : "none", url: "/api/agent", feedback: false };
 }
-
-const traced = z.object({ littledb: z.object({ traceId: z.string() }) });
-
-/** The trace LittleDB has of this reply. An answer on this computer has none. */
-export const traceOf = (reply?: { metadata?: unknown }) => traced.safeParse(reply?.metadata).data?.littledb.traceId;
 
 type Talk = { timeZone?: string; assistant?: SharedAssistant };
 
@@ -87,7 +81,7 @@ export async function groupAgent(group: string, { by, notes, shared, writers, ti
   const user = groupUser(group);
   if (!agent) return agentHere({ id: user });
   return littleAgent(agent.url, { user: () => signUserToken(agent.secret, {
-    user, keys: { team: notes }, name: nameFor(by), connection: agent.id, roles: writers ? [] : memoryRoles("member"), params: { timeZone, shared, writers }, expiresInSeconds: 3600,
+    user, groups: { team: notes }, name: nameFor(by), connection: agent.id, roles: writers ? [] : memoryRoles("member"), params: { timeZone, shared, writers }, expiresInSeconds: 3600,
   }) });
 }
 
@@ -113,7 +107,7 @@ const nameFor = ({ name }: Person) => name.replace(/\p{Cc}/gu, " ").slice(0, 200
  * With a shared assistant, `team` is the name of that assistant's notes.
  */
 const whoIs = (person: Person, assistant?: SharedAssistant) => ({
-  user: person.id, keys: { team: assistant ? notesOfAssistant(assistant) : notesOf(person.team) }, name: nameFor(person),
+  user: person.id, groups: { team: assistant ? notesOfAssistant(assistant) : notesOf(person.team) }, name: nameFor(person),
 });
 
 /** Lets others run a person's workflow as it is now, or nobody else again. LittleDB refuses one that is not theirs. */
@@ -121,7 +115,7 @@ export async function shareWorkflow(person: Person, name: string, sharing: Shari
   const agent = connection();
   if (!agent) throw new Refused(409, "Workflows can be shared once the assistant is in LittleDB.");
   const who = whoIs(person);
-  const people = { me: null, team: who.keys, all: "everyone" as const }[sharing];
+  const people = { me: null, team: who.groups, all: "everyone" as const }[sharing];
   const response = await share(agent.url, agent.secret, { ...who, workflow: name, people, agents });
   if (response.ok) return;
   if (response.status === 409) throw new Refused(409, (await response.json() as { error: string }).error);

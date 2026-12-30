@@ -48,6 +48,7 @@ import { createManagedMemory, createMemoryLinks, type ManagedMemory } from "./me
 import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "./memory-environment.js";
 import { createResolver, type CodeChange, type Content, type Resolution, type ResolveInput } from "./resolve.js";
 import { AgentWorkflowListSchema, OutcomeBatchSchema, ShapeUploadReceiptSchema } from "./contract.js";
+import { readSpend, type Spend, type SpendQuery } from "./spend.js";
 import { atMost, isRecord, sha256Hex } from "./util.js";
 import { createEvalWorker, type EvalWorker, type EvalWorkerOptions } from "./worker.js";
 import {
@@ -213,6 +214,12 @@ export type LittleDB = {
   retractOutcome(id: string, options?: RetractOutcomeOptions): Promise<OutcomeRetracted>;
   /** A harness outcome sink: chat reactions and reported outcomes become user feedback. */
   outcomeSink(options?: OutcomeSinkOptions): LittleDBOutcomeSink;
+  /**
+   * What your hosted agents cost, split by any combination of the groups that your backend signs, and by user,
+   * agent, model or purpose: `db.spend({ by: ["org", "user"], from: "2026-12-01", to: "2026-12-31" })`.
+   * Reads every row. Needs a key with `read`; throws `LittleDBError` also when the client is offline.
+   */
+  spend(query?: SpendQuery): Promise<Spend>;
   /** Call any other `/v1` endpoint (datasets, experiments, proposals). Throws `LittleDBError`. */
   request<T = unknown>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T>;
   /**
@@ -432,6 +439,10 @@ function createLittleDBClient(options: LittleDBOptions, offline: boolean, memory
     feedbackHandler: (handlerOptions) => createFeedbackHandler(handlerOptions, { ...feedbackApi, onError }),
     ...createOutcomeApi(transport, options.redact),
     outcomeSink: (sinkOptions = {}) => createOutcomeSink(sinkOptions, { ...feedbackApi, onError }),
+    spend: (query) => {
+      if (offline) return Promise.reject(new LittleDBError("Spend is kept in LittleDB. Set LITTLEDB_URL and LITTLEDB_API_KEY.", 0, "no_key"));
+      return readSpend((path) => transport.request("GET", path), query);
+    },
     request: (method, path, body) => transport.request(method, path.startsWith("/") ? path : `/${path}`, body),
     flush: async () => {
       await Promise.all([exporter.flush(flushTimeoutMs), atMost(Promise.all([plans.flush(), shapeUploads?.flush()]), flushTimeoutMs), resolver.flushSave()]);

@@ -131,7 +131,7 @@
           "expiresInSeconds": 300,
           "jti": "nonce_test_1",
           "name": "Test Café",
-          "keys": {
+          "groups": {
             "team": "support"
           },
           "roles": [
@@ -152,7 +152,7 @@
           "expiresInSeconds": 300,
           "jti": "nonce_test_1",
           "name": "Test Café",
-          "keys": {
+          "groups": {
             "team": "support"
           },
           "roles": [

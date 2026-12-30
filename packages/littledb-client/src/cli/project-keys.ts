@@ -51,7 +51,7 @@ export async function createProjectKey(connection: Connection, name: string, env
 }
 
 /** Checked and opened before the key exists, so a key is never made that has nowhere to go. */
-async function openEnvFile(path: string, url: string) {
+export async function openEnvFile(path: string, url: string) {
   const target = await realpath(path).catch(() => resolve(path));
   const info = await stat(target).catch(() => undefined);
   if (info && !info.isFile()) throw new CliError(`${path} is not a file.`);

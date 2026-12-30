@@ -7,13 +7,14 @@ import { askedBy, notesOfAssistant, roleOf, sawWhatTheyTaught } from "./assistan
 import { db } from "./db.ts";
 import { tellMessage, writersIn } from "./group-messages.ts";
 import { groupIn, groupOf, peopleIn } from "./groups.ts";
-import { groupAgent, traceOf } from "./littledb.ts";
+import { groupAgent } from "./littledb.ts";
 import { namesOf } from "./names.ts";
 import { saveOrderNote } from "./order-notes.ts";
 import { activePerson, type Person } from "./people.ts";
 import { newChat } from "./places.ts";
 import { Refused } from "./refused.ts";
 import { groupAssistant, groupChat, groupMessage } from "./schema.ts";
+import { traceOf } from "./trace.ts";
 
 // An assistant answers in a group chat when somebody tags it. The app asks it, reads the answer and gives it to every
 // page there, so all of them see it grow, and it goes on when the person who asked is gone.

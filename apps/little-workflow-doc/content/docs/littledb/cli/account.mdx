@@ -5,7 +5,7 @@ description: Manage organizations, projects and keys, read your inbox, and call 
 
 Use these commands for the account around your agents. Sign in first with [`littledb login`](/docs/littledb/cli#sign-in).
 
-## Organizations, projects and spend
+## Organizations and projects
 
 Use your saved LittleDB sign-in. Run `littledb whoami` to check which organization and project it selects. The server checks the approving person's current role on each terminal request.
 
@@ -16,13 +16,11 @@ npx @little-stack/littledb@alpha projects members --project sandbox
 npx @little-stack/littledb@alpha keys list --project sandbox
 npx @little-stack/littledb@alpha audit --limit 25
 npx @little-stack/littledb@alpha audit --project sandbox --limit 25 --json
-npx @little-stack/littledb@alpha spend --by-day --project sandbox --from 2026-01-01 --to 2026-01-31
 ```
 
 - `projects` and `projects list` show projects in the signed-in organization. Project membership comes from the organization. `projects members` shows counts by role and omits personal details.
 - `keys list --project <slug>` shows the project's API keys, and `keys list` the organization's keys: IDs, scopes, status and dates. Both require a current owner or admin's browser-approved terminal sign-in.
 - `audit` shows one page of organization events, newest first. Use `--project <slug>` to select project history. Both require admin access. Keep the same scope and pass `--cursor <nextCursor>` for the next page. The default limit is 50 and the maximum is 100. Each event shows its time, action and target type.
-- `spend --by-day` reports LittleDB's own project spend for each UTC day, including days with zero spend. The range includes both endpoints and defaults to the last 30 days through today. Use `--json` for the cost breakdown and token counts.
 
 All these commands accept `--json`. Project commands use `--project`, then `LITTLEDB_PROJECT`, then the saved project. Audit defaults to the organization even when a project is saved.
 

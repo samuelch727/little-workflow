@@ -1,5 +1,6 @@
 import type { UIMessage } from "ai";
 import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import type { FunctionDraft } from "../agents/assistant/functions.ts";
 import type { Role, Sharing } from "./roles.ts";
 
 // Every table of this app. After a change here, run `npm run db:generate`. It writes the change to
@@ -203,6 +204,45 @@ export const pageVersion = sqliteTable("page_version", {
   data: text("data", { mode: "json" }),
   at: moment("at").notNull(),
 }, table => [primaryKey({ columns: [table.page, table.version] })]);
+
+/** A function that the assistant wrote for its pages. It never changes: a new version is a new one, so an earlier version of a page goes on working. See `functions.ts`. */
+export const pageFunction = sqliteTable("page_function", {
+  id: text("id").primaryKey(),
+  /** Whose assistant wrote it. It outlives them in a page that somebody else made from theirs. */
+  owner: text("owner").references(() => user.id, { onDelete: "set null" }),
+  title: text("title").notNull(),
+  code: text("code").notNull(),
+  /** What it was tried with. It runs with this while no page is open. */
+  input: text("input").notNull(),
+  perPerson: integer("per_person", { mode: "boolean" }).notNull(),
+  wakes: text("wakes", { mode: "json" }).$type<FunctionDraft["wakes"]>(),
+});
+
+/** The last answer of a function to each input. It gets that back when it runs again. */
+export const functionAnswer = sqliteTable("function_answer", {
+  function: text("function_id").notNull().references(() => pageFunction.id, { onDelete: "cascade" }),
+  input: text("input").notNull(),
+  /** Whom it ran for, or nobody when everyone gets the same. */
+  person: text("person").notNull(),
+  answer: text("answer", { mode: "json" }),
+  /** When it answered. */
+  at: moment("at"),
+  /** When it ran last, and what went wrong then. */
+  ranAt: moment("ran_at").notNull(),
+  error: text("error"),
+}, table => [primaryKey({ columns: [table.function, table.input, table.person] })]);
+
+/** Whether a page may wake a person's assistant. See `waking.ts`. */
+export const pageWake = sqliteTable("page_wake", {
+  person: text("person").notNull().references(() => user.id, { onDelete: "cascade" }),
+  page: text("page").notNull().references(() => page.id, { onDelete: "cascade" }),
+  on: integer("on", { mode: "boolean" }).notNull(),
+  /** For the times that the assistant writes. */
+  timeZone: text("time_zone"),
+  /** What is wrong now was told already. */
+  told: integer("told", { mode: "boolean" }).notNull().default(false),
+  wokeAt: moment("woke_at"),
+}, table => [primaryKey({ columns: [table.person, table.page] })]);
 
 /** The assistant's turns that a person got an email about, so nobody gets the same one twice. */
 export const mailedTurn = sqliteTable("mailed_turn", { id: text("id").primaryKey() });

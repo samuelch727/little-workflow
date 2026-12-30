@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { UIDataError, type PageDraft, type PageStore } from "@little-ui/ai-sdk";
-import { and, asc, eq, or } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
+import { functionsIn } from "../agents/assistant/live.ts";
 import { db } from "./db.ts";
-import type { Person } from "./people.ts";
+import { findFunction, runsIn, type Runs } from "./functions.ts";
+import { mayOpen, type Viewer } from "./page-access.ts";
 import { Refused } from "./refused.ts";
 import type { Sharing } from "./roles.ts";
-import { page, pageVersion, user } from "./schema.ts";
-
-type Viewer = Pick<Person, "id" | "team">;
+import { page, pageVersion, pageWake, user } from "./schema.ts";
 
 /** An interface somebody kept, for one person who may open it. `source` is what the assistant wrote. */
 export type Page = Required<Pick<PageDraft, "id" | "title" | "source">> & Pick<PageDraft, "data"> & {
@@ -20,6 +20,10 @@ export type Page = Required<Pick<PageDraft, "id" | "title" | "source">> & Pick<P
   owner: { name: string; team: string; me: boolean };
   /** All of them, the newest first. Only the person who made the page can go back to one. */
   versions: { version: number; at: string }[];
+  /** The functions it runs. */
+  runs: Runs[];
+  /** It wakes this person's assistant. */
+  wakes: boolean;
 };
 
 /** The page in its newest version, or in an earlier one for its owner. Undefined when this person may not open it. */
@@ -37,11 +41,11 @@ export function findPage(viewer: Viewer, id: string, version?: number): Page | u
     id, title, source, ...data !== null && { data: data as PageDraft["data"] }, version: shown.version, url: `/pages/${id}`,
     createdAt: saved[0]!.at.toISOString(), updatedAt: at.toISOString(), sharing, owner: { name, team, me },
     versions: me ? saved.map(({ version, at }) => ({ version, at: at.toISOString() })).reverse() : [],
+    runs: runsIn(source), wakes: wakesFor(viewer.id, id),
   };
 }
 
-/** A person opens their own pages, and what was shared with their team or with everyone. */
-const mayOpen = ({ id, team }: Viewer) => or(eq(page.owner, id), eq(page.sharing, "all"), and(eq(page.sharing, "team"), eq(user.team, team)));
+const wakesFor = (person: string, id: string) => db().select({ on: pageWake.on }).from(pageWake).where(and(eq(pageWake.person, person), eq(pageWake.page, id))).get()?.on ?? false;
 
 /** Every page this person may open. The one that changed last is the first. */
 export function listPages(viewer: Viewer) {
@@ -59,6 +63,9 @@ export const pages: PageStore<Viewer> = {
     if (before && !before.owner.me) {
       throw new UIDataError(`Only ${before.owner.name} can change this page. Save it without a page id, as a page of this person's own.`, 403);
     }
+    // Else a page could run a function that this person was never shown.
+    const unknown = functionsIn(source).find(id => !findFunction(viewer, id));
+    if (unknown) throw new UIDataError(`There is no function ${unknown}. Write it first, with write_function.`, 400);
     const id = known ?? randomUUID();
     if (!before) db().insert(page).values({ id, owner: viewer.id, sharing: "me" }).run();
     db().insert(pageVersion).values({ page: id, version: (before?.version ?? 0) + 1, title, source, data: data ?? null, at: new Date() }).run();

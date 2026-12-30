@@ -166,11 +166,12 @@ test("the folder builds for LittleDB, without the parts that only run here", asy
 
 test("the deployed assistant knows the person's clock, on top of what LittleDB says", async () => {
   const { default: deployed } = await import("../agents/assistant/agent.ts");
+  const { addressInstructions } = await import("../agents/assistant/network.ts");
   const { turnOptions } = deployed.config;
   const told = async (extraBody: object) => (await (turnOptions as (context: { extraBody: object }) => { system: string } | Promise<{ system: string }>)({ extraBody })).system;
   const littledb = { content: { instructions: "Better instructions." } };
-  assert.equal(await told({ littledb }), "Better instructions.");
-  assert.match(await told({ littledb, params: { timeZone: "Asia/Taipei" } }), /^Better instructions\.\n\nThis person's time zone is Asia\/Taipei\./u);
+  assert.equal(await told({ littledb }), `Better instructions.\n\n${addressInstructions()}`);
+  assert.match(await told({ littledb, params: { timeZone: "Asia/Taipei" } }), /^Better instructions\.\n\n[\s\S]+\n\nThis person's time zone is Asia\/Taipei\./u);
 });
 
 type Listed = { status: string; spec: { id: string; description?: string } };

@@ -1,0 +1,32 @@
+import { withEffect } from "@little-stack/harness";
+import { tool } from "ai";
+import { z } from "zod";
+
+// A live page has a function of its own. The assistant writes it once. After that the page asks it for new numbers, and
+// the assistant has no part in it. The app runs it, in `lib/functions.ts`.
+
+/** What the assistant writes. */
+export const functionDraft = z.object({
+  title: z.string().min(1).describe('What it reads, in two or three words, such as "Model servers". The person sees it.'),
+  code: z.string().describe("The whole TypeScript file. It exports one async function as its default."),
+  input: z.record(z.string(), z.json()).optional().describe("What the page gives it. It is tried with this, and runs with it while the page is closed."),
+  perPerson: z.boolean().optional().describe("True when it reads `data`. It then runs for each person apart, and sees only what that person may see."),
+  wakes: z.object({
+    when: z.string().describe('What ends the sentence "Wakes you when …", such as "requests keep waiting".'),
+    rule: z.string().describe('The exact rule in a few words, such as "More than 5, for a minute".'),
+  }).optional().describe("Only when the person wants to hear of something. The answer then says in `wake` what you should know, or null."),
+});
+export type FunctionDraft = z.infer<typeof functionDraft>;
+
+/** The person's browser hands both to the app, as it does with `save_page`. */
+export const functionTools = {
+  write_function: withEffect(tool({
+    description: "Write a function that a page runs by itself, to read a server and keep its numbers up to date. It is tried at once. "
+      + "The result has its answer and the `function` id for `useQuery(\"run\", …)`, or what went wrong. Read the live-pages skill first.",
+    inputSchema: functionDraft,
+  }), "write"),
+  read_function: withEffect(tool({
+    description: "Read the code of a function that a page runs, to change it. A changed one is a new function: write it with write_function, and put the new id into the page.",
+    inputSchema: z.object({ function: z.string().describe("Its id, such as fn_3f9a51c07be2") }),
+  }), "read"),
+};

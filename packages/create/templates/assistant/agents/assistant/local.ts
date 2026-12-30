@@ -11,7 +11,9 @@ import { calendarTool } from "./calendar.ts";
 import { isGroup, notInGroups } from "./group.ts";
 import { helperTool, type HelperAccess } from "./helpers.ts";
 import { clockOf, helperInstructions, instructions } from "./instructions.ts";
+import { isWokenPrompt } from "./live.ts";
 import { workflows } from "./made-workflows.ts";
+import { addresses, addressInstructions, network } from "./network.ts";
 import { readOnlyInstructions, sharedInstructions, type SharedRole } from "./shared.ts";
 
 export const agentFolder = fileURLToPath(new URL(".", import.meta.url));
@@ -89,7 +91,8 @@ export async function localAssistant({ dataDir, model, answers, onTaught, helper
     host: localHost({ dataDir }),
     model: wrapLanguageModel({ model, middleware: offered(forThePage) }),
     // Here the person and the assistant share one computer, so also one clock.
-    system: `${instructions}\n\n${clockOf(Intl.DateTimeFormat().resolvedOptions().timeZone)}`,
+    system: [instructions, addressInstructions(), clockOf(Intl.DateTimeFormat().resolvedOptions().timeZone)].join("\n\n"),
+    ...addresses.length > 0 && { runtime: { network: network() } },
     tools,
     skills: agent.config.skills,
     triggers: true,
@@ -139,18 +142,19 @@ function files(name: string, folder: (session: string) => string | undefined): H
 }
 
 /**
- * Leaves tools out where they can't work, as on LittleDB. Nobody has a page open when a trigger or the assistant
- * starts a turn, so then it is the tools a page answers. A group chat has its own.
+ * Leaves tools out where they can't work, as on LittleDB. Nobody has a page open when a trigger, a page or the
+ * assistant starts a turn, so then it is the tools a page answers. A group chat has its own.
  */
-function offered(byPage: string[]): LanguageModelMiddleware {
+function offered(forThePage: string[]): LanguageModelMiddleware {
   return {
     specificationVersion: "v3",
     transformParams: async ({ params }) => {
       const asked = params.prompt.findLast(({ role }) => role === "user")?.content.at(-1);
       const byTrigger = typeof asked === "object" && asked.type === "text" && /\n```json\n\{[\s\S]*"trigger":[\s\S]*\}\n```$/u.test(asked.text);
+      const byPage = typeof asked === "object" && asked.type === "text" && isWokenPrompt(asked.text);
       const byAssistant = typeof asked === "object" && asked.type === "text" && asked.text.startsWith(helperInstructions);
       const group = params.prompt.some(({ role, content }) => role === "system" && isGroup(content));
-      const out = [...byTrigger || byAssistant ? byPage : [], ...group ? notInGroups : []];
+      const out = [...byTrigger || byPage || byAssistant ? forThePage : [], ...group ? notInGroups : []];
       return out.length ? { ...params, tools: params.tools?.filter(({ name }) => !out.includes(name)) } : params;
     },
   };

@@ -1,9 +1,10 @@
 "use client";
 
 import type { GenerativeChat } from "@little-ui/react/chat";
-import { BookmarkIcon, CheckIcon, ChevronRightIcon, CircleSlashIcon, ClockIcon, EyeIcon, LoaderIcon, PenLineIcon, PlayIcon, UsersIcon, WorkflowIcon } from "lucide-react";
+import { BookmarkIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleSlashIcon, ClockIcon, CodeIcon, EyeIcon, LayoutGridIcon, LoaderIcon, PenLineIcon, PlayIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
+import { Code } from "@/components/abilities";
 import { useAssistant, useWho } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { Markdown } from "@/components/markdown";
@@ -11,6 +12,7 @@ import { firstName, PersonAvatar } from "@/components/person";
 import { showBeside } from "@/components/side-panel";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Marker, MarkerContent } from "@/components/ui/marker";
 import { Message, MessageContent, MessageHeader } from "@/components/ui/message";
@@ -83,7 +85,8 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
       const watch = from && state.watches.find(({ id }) => id === from.id);
       return <Message><MessageContent>
         {from && <MessageHeader className="gap-2 px-0 font-normal">
-          <EyeIcon className="size-4 shrink-0" /><span className="truncate">{watch?.description ?? from.title ?? "Something you asked for"}</span>
+          {from.page ? <><LayoutGridIcon className="size-4 shrink-0" /><Link href={`/pages/${from.id}`} className="truncate hover:underline">{from.title}</Link></>
+            : <><EyeIcon className="size-4 shrink-0" /><span className="truncate">{watch?.description ?? from.title ?? "Something you asked for"}</span></>}
           {from.at && <time dateTime={from.at} className="shrink-0">{timeWords(from.at)}</time>}
         </MessageHeader>}
         <Markdown writing={writing}>{text}</Markdown>
@@ -106,6 +109,12 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
     }
     case "view": return <Interface entry={entry} ui={ui} chat={chat} />;
     case "page": return <PageCard entry={entry} />;
+    case "function": return <Collapsible>
+      <CollapsibleTrigger className="group/row flex h-7 max-w-full items-center gap-1.5 rounded-md bg-muted/50 px-2 text-[13px] text-muted-foreground inset-ring inset-ring-border outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50">
+        <CodeIcon className="size-3.5 shrink-0" /><span className="truncate">Wrote the function “{entry.title}”</span><ChevronDownIcon className="size-3.5 shrink-0 transition-transform duration-150 group-data-panel-open/row:rotate-180" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-2"><Code>{entry.code}</Code></CollapsibleContent>
+    </Collapsible>;
     case "watch": return <Item className="max-w-md rounded-xl bg-card shadow-raised hover:bg-muted/50" render={<Link href="/watching" />}>
       <ItemMedia className="size-8 rounded-lg bg-assistant-soft text-assistant"><EyeIcon className="size-4" /></ItemMedia>
       <ItemContent><ItemTitle>{entry.title}</ItemTitle><ItemDescription>{whenWords(entry.when, entry.once)}</ItemDescription></ItemContent>

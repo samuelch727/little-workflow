@@ -320,6 +320,33 @@ test("the first conversation opens beside the list, and misses nothing that was 
   assert.deepEqual(words(page.screen("chat-both")).slice(-1), ["Two."]);
 });
 
+test("what woke the assistant is there, also when that began while the page loaded the conversation", async t => {
+  connect(t);
+  const messages: object[] = [{ id: "one", role: "assistant", parts: [{ type: "text", text: "One." }] }];
+  const day = "2026-12-27T09:00";
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit = {}) => {
+    const url = new URL(input, site);
+    if (url.origin === site) return call(init.method ?? "GET", url.pathname, { cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.pathname.endsWith("/triggers")) return Response.json({ enabled: true, triggers: [], nextCursor: null });
+    if (url.pathname.endsWith("/chats/chat-woken")) return Response.json({ messages });
+    if (url.pathname.endsWith("/stream")) {
+      if (messages.length > 1) return new Response(null, { status: 204 });
+      // The page has the conversation, and only now the assistant is woken.
+      messages.push({ id: "why", role: "user", parts: [], metadata: { littledb: { startedBy: { kind: "trigger", id: "velo", at: `${day}:02.000Z` } } } },
+        { id: "two", role: "assistant", parts: [{ type: "text", text: "Two." }] });
+      return new Response([{ type: "start", messageId: "two" }, { type: "start-step" }, { type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "Two." }, { type: "text-end", id: "t" },
+        { type: "finish-step" }, { type: "finish" }].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join(""));
+    }
+    const turns = messages.length > 1 ? 2 : 1;
+    return Response.json({ chats: [{ id: "chat-woken", title: "One", turns, createdAt: `${day}:00.000Z`, updatedAt: `${day}:0${turns}.000Z` }], cursor: null });
+  });
+  const page = await open(tao, { kind: "deployed", url: "https://agents.example/c/lc_test", feedback: false });
+  await page.show("chat-woken");
+  const last = await until(() => page.screen("chat-woken").find(entry => entry.kind === "assistant" && entry.text === "Two." && entry.from));
+  assert(last.kind === "assistant" && last.from?.id === "velo");
+  assert.deepEqual(words(page.screen("chat-woken")), ["away", "One.", "Two."]);
+});
+
 test("an answer is cut off unless it ends with words", () => {
   const ends = (...parts: object[]) => cutOff([{ id: "q", role: "user", parts: [] }, { id: "a", role: "assistant", parts }] as never);
   const looked = { type: "tool-staff_directory", toolCallId: "look", state: "output-available", input: {}, output: {} };

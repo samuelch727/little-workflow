@@ -1,6 +1,7 @@
 import type { AgentTrigger } from "@little-stack/littledb/agents/client";
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import { helperChat, isTask, taskMessage } from "../agents/assistant/helper-chat.ts";
+import { isWoken, wokenBy } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import { startedBy } from "./assistant.ts";
 import type { Note } from "./notes.ts";
@@ -12,8 +13,8 @@ export type Entry = { id: string } & (
   /** What others taught a shared assistant while the person was not here. */
   | { kind: "news"; notes: Note[] }
   | { kind: "you"; text: string }
-  /** `from` is the watch that made the assistant write. Its title is known when it was set in this conversation. */
-  | { kind: "assistant"; text: string; writing: boolean; message: UIMessage; from?: { id: string; at?: string; title?: string } }
+  /** `from` is the watch, or the page, that made the assistant write. The title of a watch is known when it was set in this conversation. */
+  | { kind: "assistant"; text: string; writing: boolean; message: UIMessage; from?: From }
   /** An interface the assistant drew, in the place where it began to. `ui` is its name in this message. */
   | { kind: "view"; ui: string; title: string; part: UIMessage["parts"][number]; message: UIMessage; writing: boolean }
   /** An interface that was kept as a page, or a page that the assistant opened. */
@@ -28,6 +29,8 @@ export type Entry = { id: string } & (
   | { kind: "did"; what: "read" | "remembered" | "changed" | "ran"; text: string; now?: boolean; workflow?: string }
   /** What the assistant saved for everyone who shares it. `reply` is the message that did. */
   | { kind: "taught"; text: string; reply: string }
+  /** A function that it wrote for a page. */
+  | { kind: "function"; title: string; code: string }
   /** A job that the assistant can run again, in every conversation of this person. */
   | { kind: "workflow"; name: string; title: string; text: string }
   /** `once` is a reminder that comes a single time. */
@@ -36,6 +39,7 @@ export type Entry = { id: string } & (
   | { kind: "ask"; call: string; order: string; note: string; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
 );
 
+type From = { id: string; at?: string; title?: string; page?: boolean };
 type Tool = { call: string; name: string; title?: string; state: string; input: Record<string, any>; output: Record<string, any> };
 
 /** What a tool call looks like while it runs and when it is done. A tool that is not here leaves no line. */
@@ -46,6 +50,8 @@ const words: Record<string, [doing: string, done: string]> = {
   company_calendar: ["Reading the calendar", "Read the calendar"],
   save_page: ["Saving the page", "Saved the page"],
   open_page: ["Looking through your pages", "Looked through your pages"],
+  write_function: ["Writing a function", "Wrote a function"],
+  read_function: ["Reading the function", "Read the function"],
   run_ad_hoc_plan: ["Working through a plan", "Worked through a plan"],
 };
 
@@ -67,7 +73,7 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
   const tell = (after?: string) => { if (news && news.after === after) entries.push({ id: "news", kind: "news", notes: news.notes }); };
   tell();
   const titles = new Map<string, string>();
-  let from: { id: string; at?: string; title?: string } | undefined, request = "";
+  let from: From | undefined, request = "";
   // Its name comes from its place in the turn, so it stays the same line from before the first word until it is over.
   let turn = "", thoughts = 0;
   const think = () => {
@@ -81,9 +87,10 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
     if (message.role === "user") {
       turn = message.id;
       thoughts = 0;
-      // Nobody wrote this one. It is the instruction a watch carries for the assistant.
-      const started = startedBy(message);
-      from = started && { ...started, title: titles.get(started.id) ?? titles.get(started.id.replace(/\.[^.]*$/u, "")) };
+      // Nobody wrote this one. It is the instruction a watch carries for the assistant, or what a page found.
+      const started = startedBy(message), woken = isWoken(message) && wokenBy(textOf(message));
+      from = started ? { ...started, title: titles.get(started.id) ?? titles.get(started.id.replace(/\.[^.]*$/u, "")) }
+        : woken ? { ...woken, id: woken.page, page: true } : undefined;
       if (!from) entries.push({ id: message.id, kind: isTask(message) ? "task" : "you", text: request = textOf(message) });
       tell(message.id);
       continue;
@@ -116,6 +123,7 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
       // The same thing twice in a row is one line. A workflow that the assistant changes after its first run keeps its one card.
       const before = entries.findLastIndex((each, at) => entry.kind === "workflow"
         ? each.kind === "workflow" && each.title === entry.title && each.id.startsWith(message.id)
+        : entry.kind === "function" ? each.kind === "function" && each.title === entry.title && each.id.startsWith(message.id)
         : entry.kind === "did" && each.kind === "did" && at === entries.length - 1 && (each.text === entry.text || words[tool.name]?.includes(each.text)));
       if (before >= 0) entries[before] = { ...entry, id: entries[before]!.id };
       else entries.push({ id, ...entry });
@@ -207,6 +215,7 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
     if (state === "input-streaming" || !called || state === "output-available" && !output.helper) return;
     return { kind: "helper", chat: helperChat(chat, call, helper), task: taskMessage(call), name: called, ...done && { answer: output.answer }, ...now && !state.startsWith("output") && { now } };
   }
+  if (name === "write_function" && done) return { kind: "function", title: input.title, code: input.code };
   if (name === "define_workflow") {
     if (!done) return now ? { kind: "did", what: "ran", text: "Making a workflow", now } : undefined;
     return output.status === "defined" ? { kind: "workflow", name: output.tool, title: workflowTitle(input.id), text: input.description } : undefined;

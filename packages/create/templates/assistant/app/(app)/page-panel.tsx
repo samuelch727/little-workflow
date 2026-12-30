@@ -4,6 +4,7 @@ import { ExternalLinkIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { Abilities } from "@/components/abilities";
 import { LivePage } from "@/components/live-page";
 import { EarlierVersion, PageMenu, Share, sharingOf } from "@/components/page-actions";
 import { closeBeside, showBeside, SidePanel } from "@/components/side-panel";
@@ -42,5 +43,6 @@ export function PagePanel({ address }: { address: string }) {
   </>}>
     <EarlierVersion page={page} onVersion={onVersion} />
     <LivePage page={page} className="p-4 md:p-6" onMessage={say => router.replace(`${path}?${new URLSearchParams([...params, ["say", say]])}`)} />
+    <Abilities page={page} className="m-4 mt-2 md:m-6 md:mt-2" />
   </SidePanel>;
 }

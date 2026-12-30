@@ -5,6 +5,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin } from "better-auth/plugins/admin";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
+import { assistant } from "./brand.ts";
 import { dataFolder, db } from "./db.ts";
 import { sendMail } from "./mail.ts";
 import * as schema from "./schema.ts";
@@ -40,7 +41,8 @@ function create() {
       async sendResetPassword({ user, url, token }) {
         const link = new URL("/reset-password", url);
         link.search = new URLSearchParams({ token, email: user.email }).toString();
-        await sendMail({ to: user.email, subject: "Choose a new password", text: link.href });
+        // Nobody waits for it, or the time it takes would say whether an address has an account.
+        void sendMail({ to: user.email, subject: "Choose a new password", text: `Open this link to choose a new password for ${assistant}. It works once, for an hour.\n\n${link.href}\n\nIf you didn't ask for it, you can ignore this email.` }).catch(console.error);
       },
     },
     user: {

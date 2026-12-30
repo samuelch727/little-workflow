@@ -1,35 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { and, desc, eq } from "drizzle-orm";
-import { z } from "zod";
 import { personOfAppToken } from "../../../lib/app-token.ts";
-import { db } from "../../../lib/db.ts";
-import { activePerson, type Person } from "../../../lib/people.ts";
-import { orderNote } from "../../../lib/schema.ts";
+import { addTools } from "../../../lib/company-data.ts";
+import { activePerson } from "../../../lib/people.ts";
 
 /**
  * This app's own MCP server, for what a person keeps here. The assistant reaches it through LittleDB, which sends the
  * key `userToken` signed for that person. So each call is for one person, and sees only what is theirs. LittleDB finds
- * the app at `APP_URL`, which `agents/assistant/agent.ts` uses.
+ * the app at `APP_URL`, which `agents/assistant/agent.ts` uses. Its tools are in `lib/company-data.ts`.
  */
-function serverFor(person: Person) {
-  const server = new McpServer({ name: "assistant-app", version: "1.0.0" });
-
-  server.registerTool("order_notes", {
-    description: "The notes this person allowed the assistant to write on orders, newest first.",
-    inputSchema: { order: z.string().optional().describe("Only the notes on this order, such as PB-3107") },
-    annotations: { readOnlyHint: true },
-  }, ({ order }) => {
-    const notes = db().select({ order: orderNote.order, note: orderNote.note, at: orderNote.at }).from(orderNote)
-      .where(and(eq(orderNote.person, person.id), order ? eq(orderNote.order, order) : undefined))
-      .orderBy(desc(orderNote.at), desc(orderNote.id)).limit(50).all();
-    const answer = { notes: notes.map(({ at, ...note }) => ({ ...note, at: at.toISOString() })) };
-    return { content: [{ type: "text" as const, text: JSON.stringify(answer) }] };
-  });
-
-  return server;
-}
-
 export async function POST(request: Request) {
   const [scheme, token] = (request.headers.get("authorization") ?? "").split(" ");
   const id = scheme?.toLowerCase() === "bearer" ? personOfAppToken(token) : undefined;
@@ -41,7 +20,9 @@ export async function POST(request: Request) {
     });
   }
   // A new server for each request: nothing is kept between calls, and nothing is shared between people.
+  const server = new McpServer({ name: "assistant-app", version: "1.0.0" });
+  addTools(server, person);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-  await serverFor(person).connect(transport);
+  await server.connect(transport);
   return transport.handleRequest(request);
 }

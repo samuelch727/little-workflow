@@ -29,7 +29,7 @@ export const POST = signedIn<Params>(async (request, person, { id }) => {
   if ("read" in what) markRead(person, id, what.read);
   else if ("stop" in what) stopAnswer(person, id, what.stop);
   else if ("undo" in what) await undo(person, id, what.undo);
-  else decide(person, id, what.message, what.call, what.allow);
+  else await decide(person, id, what.message, what.call, what.allow);
   return Response.json({});
 });
 

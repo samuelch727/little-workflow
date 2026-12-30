@@ -33,7 +33,11 @@ export function adminOnly<Params = object>(handle: (request: Request, person: Pe
 
 /** The request's JSON, or a 400 that says what is wrong with it. */
 export async function read<Schema extends z.ZodType>(request: Request, schema: Schema): Promise<z.output<Schema>> {
-  const result = schema.safeParse(await request.json().catch(() => undefined));
+  return parse(schema, await request.json().catch(() => undefined));
+}
+
+export function parse<Schema extends z.ZodType>(schema: Schema, value: unknown): z.output<Schema> {
+  const result = schema.safeParse(value);
   if (!result.success) throw new Refused(400, result.error.issues[0]!.message);
   return result.data;
 }

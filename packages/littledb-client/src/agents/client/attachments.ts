@@ -1,4 +1,5 @@
 import type { FileUIPart } from "ai";
+import { chatFileKind } from "../chat-file-types.js";
 import type { WireFilePart } from "../protocol.js";
 
 export type AgentUploadFile = Blob | {
@@ -131,6 +132,12 @@ export async function fitAttachment(file: Attachment, maxBytes: number): Promise
   return { blob, filename: filename && blob.type !== file.blob.type ? filename.replace(/\.[^.]*$/, "") + ".jpg" : filename };
 }
 
+/** What a file counts for in a message's size. Only pictures and PDFs go to the model as they are. */
+export function messageBytes(bytes: number, mediaType: string, filename?: string): number {
+  const kind = chatFileKind(mediaType, filename);
+  return kind === "image" || kind === "pdf" ? bytes : 0;
+}
+
 export async function prepareMessageAttachments(
   files: readonly Attachment[],
   maxSide: number | undefined,
@@ -143,7 +150,7 @@ export async function prepareMessageAttachments(
     signal.throwIfAborted();
     const attachment = { ...await prepareAttachment(file, maxSide) };
     attachments.push(attachment);
-    totalBytes += attachment.blob.size;
+    totalBytes += messageBytes(attachment.blob.size, attachment.blob.type, attachment.filename);
   }
   if (totalBytes <= maxBytes) return attachments;
 

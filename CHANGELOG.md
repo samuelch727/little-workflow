@@ -117,6 +117,41 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.48] - 2026-12-30
+
+### Little Harness
+
+- **Added:** a chat takes any kind of file. A file that no model reads, such as a zip, is kept in `/session/user-input/`,
+  and the model is told its path, so the agent opens it in its shell.
+- **Added:** `unzip` in the built-in shell (`justBashSandbox()`): `-l`, `-p`, `-o`, `-n`, `-j`, `-q`, `-d` and `-x`. A
+  sandbox of your own gets the same command from `unzipCommand()`.
+- **Changed:** the server takes messages of up to 150 MB instead of 10 MB, so that a large file fits.
+
+### LittleDB client
+
+- **Added:** `littledb agents` commands and the chat transport send any kind of file, up to 100 MB each. Only pictures
+  and PDFs count towards the size of one message, because the model reads those whole.
+- **Added:** `littledb credits` shows how much a project's stored files take, and what they cost this month, on a LittleDB
+  that charges for them.
+
+### Little Stack Create
+
+- **Added:** `npm run own -- "Your company"` makes the Team assistant (`--template assistant`) your company's own. It
+  replaces the made-up bike shop with the smallest version of the same files and leaves no trace of it. After that, what
+  the assistant knows of your systems is in `agents/assistant/company.ts`, the words on the pages in `lib/company.ts` and
+  the data in `lib/company-data.ts`. The environment variable `COMPANY` names the company without a change to the code,
+  so one build can serve several. With `LITTLEDB_SIGN_URL`, a service of yours signs people in to LittleDB for them.
+- **Added:** when `LITTLEDB_SIGN_URL` signs for the Team assistant, the app also asks it for a notice to show above
+  the message box, such as that the team is out of credit. Tool calls now prove their person with SHA-384, so deploy
+  the assistant and the app together.
+- **Added:** `MAIL_URL` turns on email in the Team assistant: a service of yours gets each invitation, password link and
+  reminder as a POST. The invitation's dialog says whether its email went out, and still has the link.
+- **Breaking:** in the Team assistant, `agents/assistant/calendar.ts` is now `app-tools.ts` with the contracts in
+  `contracts.ts`, `world/company` is now `company`, and the table `order_note` is now `allowed`, one table for every
+  change that a person allows. `POST /api/allow` replaces `/api/order-notes`. A migration keeps the old notes.
+- **Changed:** people can give the Team assistant (`--template assistant`) any kind of file, up to 100 MB on LittleDB.
+  It opens the ones that no model reads, such as a zip, in its shell.
+
 ## [0.2.0-alpha.47] - 2026-12-30
 
 ### Little Harness

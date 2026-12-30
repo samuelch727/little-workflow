@@ -26,6 +26,10 @@ const extensions = new Map([
   ["image/gif", "gif"], ["application/pdf", "pdf"],
 ]);
 
+function extensionOf({ mediaType, filename }: Attachment): string {
+  return extensions.get(mediaType) ?? /\.([a-z0-9]{1,10})$/i.exec(typeof filename === "string" ? filename : "")?.[1]?.toLowerCase() ?? "bin";
+}
+
 function validId(id: unknown): id is string {
   return typeof id === "string" && id !== "" && id !== "." && id !== "..";
 }
@@ -60,7 +64,7 @@ async function saveFile(
   try {
     await checkDownload(response);
     await mkdir(dir, { recursive: true });
-    const path = join(dir, `${file.sha256}.${extensions.get(file.mediaType) ?? "bin"}`);
+    const path = join(dir, `${file.sha256}.${extensionOf(file)}`);
     const temp = join(dir, `.${randomUUID()}.tmp`);
     const handle = await open(temp, "wx", 0o600);
     try {

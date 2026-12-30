@@ -2831,6 +2831,11 @@ type CreditSummary = {
       charged: false;
     }[];
   };
+  /** Absent on a service that doesn't charge for stored files. */
+  storage?: {
+    usdPerGbMonth: number;
+    projects: { projectId: string; bytes: number; monthChargeUsd: number }[];
+  };
   ledger: {
     at: string;
     kind: string;
@@ -2864,6 +2869,10 @@ async function credits(args: string[], flags: Flags): Promise<void> {
     for (const m of c.month)
       out(
         `  this month: ${m.calls} calls, ${dollars(m.chargeUsd)} (LittleDB's cost ${dollars(m.costUsd)})`,
+      );
+    for (const files of c.storage?.projects ?? [])
+      out(
+        `  stored files: ${(files.bytes / 1_000_000).toFixed(1)} MB now, ${dollars(files.monthChargeUsd)} this month`,
       );
     out("  Compute (not charged), last 30 days:");
     if ((c.compute?.agents.length ?? 0) === 0) out("    No recorded compute.");

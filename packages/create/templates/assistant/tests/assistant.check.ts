@@ -173,6 +173,7 @@ test("the deployed assistant knows the person's clock, on top of what LittleDB s
   const littledb = { content: { instructions: "Better instructions." } };
   assert.equal(await told({ littledb }), `Better instructions.\n\n${addressInstructions()}`);
   assert.match(await told({ littledb, params: { timeZone: "Asia/Taipei" } }), /^Better instructions\.\n\n[\s\S]+\n\nThis person's time zone is Asia\/Taipei\./u);
+  assert.match(await told({ littledb, params: { company: "Acme" } }), /^Better instructions\.\n\nThis person works at Acme\.\n\n/u);
 });
 
 type Listed = { status: string; spec: { id: string; description?: string } };

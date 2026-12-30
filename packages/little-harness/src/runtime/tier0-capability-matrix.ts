@@ -11,7 +11,7 @@ export const TIER0_MATRIX_SCHEMA_VERSION = 1;
  * Bump when the *content* below changes (a new needs-real-exec entry, a re-pinned
  * snapshot after a just-bash upgrade). Date-ordinal so it sorts.
  */
-export const TIER0_MATRIX_VERSION = "2026-11-12.2";
+export const TIER0_MATRIX_VERSION = "2026-12-30.1";
 
 /**
  * The emulator the pinned halves of this matrix were observed against. Informational
@@ -44,7 +44,7 @@ export type Tier0CapabilityMatrix = {
   readonly emulator: string;
   /**
    * Registered commands Harness can serve, mapped to their runtime toggle.
-   * Derived from the library, excluding pinned build and filesystem gaps.
+   * Derived from the library plus Harness's own, excluding pinned build and filesystem gaps.
    */
   readonly commands: ReadonlyMap<string, Tier0Capability>;
   /**
@@ -73,6 +73,9 @@ export const TIER0_ALWAYS_COMMANDS_SNAPSHOT: readonly string[] = [
   "true", "unalias", "unexpand", "uniq", "wc", "which", "whoami", "xan", "xargs", "yes", "yq",
   "zcat",
 ];
+
+/** Commands Harness adds to just-bash itself, in every one of its shells. */
+export const TIER0_HARNESS_COMMANDS: readonly string[] = ["unzip"];
 
 /** Snapshot of `getPythonCommandNames()` — CPython on WASM, gated on `runtime.python`. */
 export const TIER0_PYTHON_COMMANDS_SNAPSHOT: readonly string[] = ["python", "python3"];
@@ -226,7 +229,7 @@ let cached: Tier0CapabilityMatrix | undefined;
 export function tier0CapabilityMatrix(): Tier0CapabilityMatrix {
   if (cached === undefined) {
     const commands = new Map<string, Tier0Capability>();
-    for (const name of getCommandNames()) {
+    for (const name of [...getCommandNames(), ...TIER0_HARNESS_COMMANDS]) {
       commands.set(name, "always");
     }
     // The browser build (workerd, browsers) has no Python or JavaScript runner and lists

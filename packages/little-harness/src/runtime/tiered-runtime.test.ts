@@ -1205,6 +1205,26 @@ it.each(["in-process", "subprocess"] as const)("keeps expanded runner targets un
   });
 });
 
+it.each(["in-process", "subprocess"] as const)("unpacks a zip in tier 0 on %s, unless the policy denies unzip", async adapter => {
+  await withTempDir(async dir => {
+    const session = await sessionFor(dir);
+    await session.files.writeText("/session/note.b64", "UEsDBAoAAAAAAGJCnl1NPwKJDQAAAA0AAAAIAAAAbm90ZS50eHRmcm9tIHRoZSB6aXAKUEsBAh4DCgAAAAAAYkKeXU0/AokNAAAADQAAAAgAAAAAAAAAAQAAAKSBAAAAAG5vdGUudHh0UEsFBgAAAAABAAEANgAAADMAAAAAAA==");
+    const next = justBashTier();
+    const tier0 = adapter === "subprocess" ? subprocessSandbox() : justBashSandbox();
+    const open = await tieredSandbox({ tier0, nextTier: next.factory })({ workspace: localSessionWorkspace(session), files: session.files });
+    const closed = await tieredSandbox({ tier0, nextTier: next.factory, policy: { denyCommands: ["unzip"] } })({ workspace: localSessionWorkspace(session), files: session.files });
+    try {
+      expect(await run(open, "base64 -d note.b64 > note.zip && unzip -q note.zip -d out && cat out/note.txt")).toMatchObject({ exitCode: 0, stdout: "from the zip\n" });
+      expect((await run(closed, "unzip -p note.zip")).exitCode).toBe(126);
+      expect((await run(closed, "T='5 unzip -p note.zip'; timeout $T")).stdout).toBe("");
+      expect(next.created()).toBe(0);
+    } finally {
+      await open.dispose?.();
+      await closed.dispose?.();
+    }
+  });
+});
+
 it.each(["in-process", "subprocess"] as const)("follows a runner to mktemp on %s: no destination stays at tier 0, a destination escalates", async adapter => {
   await withTempDir(async dir => {
     const session = await sessionFor(dir);

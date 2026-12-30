@@ -22,11 +22,11 @@ import { putAway, tellGuide, useGuide } from "@/lib/guide-state";
 import { signOut } from "@/lib/send";
 
 /** The navigation around every page. The conversations with the assistants are the home, and everything else is a side room. */
-export function AppShell({ open, children }: { open: boolean; children: ReactNode }) {
+export function AppShell({ company, open, children }: { company: string; open: boolean; children: ReactNode }) {
   // The pages only read the session. This one call from the browser renews it, so a person who comes back often stays signed in.
   useEffect(() => { void fetch("/api/auth/get-session").catch(() => {}); }, []);
   return <SidebarProvider defaultOpen={open} className="h-dvh min-h-0">
-    <AppSidebar />
+    <AppSidebar company={company} />
     <SidebarInset className="min-h-0 min-w-0">{children}</SidebarInset>
   </SidebarProvider>;
 }
@@ -50,7 +50,7 @@ function useAssistants() {
   });
 }
 
-function AppSidebar() {
+function AppSidebar({ company }: { company: string }) {
   const { me, state } = useAssistant();
   const path = usePathname();
   const assistants = useAssistants();
@@ -67,7 +67,7 @@ function AppSidebar() {
     ...me.role === "admin" ? [{ href: "/people", label: "People", icon: UsersIcon }] : [],
   ];
   return <><Sidebar>
-    <SidebarHeader className="h-14 justify-center px-4"><Brand /></SidebarHeader>
+    <SidebarHeader className="h-14 justify-center px-4"><Brand company={company} /></SidebarHeader>
     <SidebarContent>
       <SidebarGroup>
         <SidebarGroupLabel>Assistants</SidebarGroupLabel>

@@ -2,7 +2,7 @@
 
 import { useChat, type Chat } from "@ai-sdk/react";
 import type { FileUIPart, UIMessage } from "ai";
-import { BookmarkIcon, EyeIcon, InfoIcon, LockIcon, SearchIcon, TrendingUpIcon, UsersIcon } from "lucide-react";
+import { BookmarkIcon, InfoIcon, LockIcon, SearchIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
@@ -12,11 +12,13 @@ import { AssistantMark } from "@/components/assistant-mark";
 import { firstName } from "@/components/person";
 import { closeBeside, showBeside, useBeside } from "@/components/side-panel";
 import { useWriters } from "@/components/writers";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { chatsWith, cutOff, isClosed, presenceOf, whoIs, whoseChat, type Held } from "@/lib/assistant";
 import { assistant as ownName } from "@/lib/brand";
+import { sample, starters } from "@/lib/company";
 import { entriesOf, textOf } from "@/lib/entries";
 import { filesOf, whyNot } from "@/lib/files";
 import { assistantPage, chatPage } from "@/lib/places";
@@ -117,9 +119,18 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
       {!closed && !busy && !empty && !expired && (error
         ? <Again onAgain={() => void regenerate()} serious>{whyNot(error, name) ?? `${name} couldn't answer. Your message is still here.`}</Again>
         : cutOff(messages) && !asking && <Again onAgain={() => void regenerate()}>The answer was cut off.</Again>)}
+      {!closed && state.notice && <Notice {...state.notice} />}
       <Foot chat={id} closed={closed} unsent={refused} busy={busy} onSend={send} onStop={() => assistant.stop(id)} onLeave={() => { if (refused) setMessages(messages.slice(0, -1)); }} />
     </div>
   </>;
+}
+
+/** From whoever runs this app for the team. See `noticeFor` in `lib/littledb.ts`. */
+function Notice({ text, link }: { text: string; link?: { text: string; url: string } }) {
+  return <Alert role="status" className="min-h-12 items-center">
+    <AlertDescription>{text}</AlertDescription>
+    {link && <AlertAction className="top-1/2 -translate-y-1/2"><Button size="sm" variant="outline" nativeButton={false} render={<a href={link.url} target="_blank" rel="noreferrer" />}>{link.text}</Button></AlertAction>}
+  </Alert>;
 }
 
 type FootProps = { chat: string; closed: boolean; unsent?: UIMessage; busy: boolean; onSend: (text: string, files: FileUIPart[]) => void; onStop: () => Held | undefined; onLeave: () => void };
@@ -157,7 +168,7 @@ function Foot({ chat, closed, unsent, busy, onSend, onStop, onLeave }: FootProps
     <Composer id={messageBox} to={name} value={draft} onChange={setDraft} added={added} waits={waits} busy={busy} onSend={() => void submit()} onStop={stop} />
     {shared && <p className="text-center text-xs text-balance text-muted-foreground"><LockIcon className="mr-1 inline size-3 align-[-1.5px]" />Only you see this conversation. {
       shared.may.update ? `${shared.people.length > 2 ? `All ${shared.people.length} of you` : "You all"} share its memory.` : `${writers} can update its memory.`}</p>}
-    {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">The assistant runs on this computer, with sample data.</p>}
+    {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">The assistant runs on this computer{sample && ", with sample data"}.</p>}
   </>;
 }
 
@@ -186,13 +197,6 @@ function Restart() {
   </Empty>;
 }
 
-const starters = [
-  { icon: TrendingUpIcon, text: "How did we sell this week?" },
-  { icon: UsersIcon, text: "Get me ready for Monday's meeting." },
-  { icon: EyeIcon, text: "Tell me when any bike drops below 5 in stock." },
-  { icon: BookmarkIcon, text: "Remember that I like short answers." },
-];
-
 /** The first time a person comes to an assistant. */
 function Hello({ onSend }: { onSend: (text: string) => void }) {
   const { me } = useAssistant();
@@ -204,7 +208,7 @@ function Hello({ onSend }: { onSend: (text: string) => void }) {
       <EmptyDescription className="enter text-base text-balance [--i:2]">{shared ? shared.does || "Everyone here can ask me, and I remember for all of you." : "Ask me something, or ask me to keep an eye on it."}</EmptyDescription>
     </EmptyHeader>
     <EmptyContent>
-      {(shared ? [{ icon: SearchIcon, text: "What do you know so far?" }] : starters).map(({ icon: Icon, text }, index) => <Starter key={text} index={index}>
+      {(shared ? [{ icon: SearchIcon, text: "What do you know so far?" }] : starters.filter(({ admin }) => !admin || me.role === "admin")).map(({ icon: Icon, text }, index) => <Starter key={text} index={index}>
         <Button variant="secondary" className={starter} onClick={() => onSend(text)}><Icon className="text-muted-foreground" />{text}</Button>
       </Starter>)}
       {shared?.may.update && <Starter index={1}><Button variant="secondary" className={starter} nativeButton={false} render={<Link href={assistantPage(id, "Remember that ")} />}><BookmarkIcon className="text-muted-foreground" />Teach me something</Button></Starter>}

@@ -7,10 +7,10 @@ import {
 import { virtualWorld, type World } from "@little-stack/workflow";
 import { wrapLanguageModel, type LanguageModelMiddleware, type ToolExecutionOptions, type ToolSet } from "ai";
 import { ReadWriteFs } from "just-bash";
-import { calendarTool } from "./calendar.ts";
+import { appTools } from "./app-tools.ts";
 import { isGroup, notInGroups } from "./group.ts";
 import { helperTool, type HelperAccess } from "./helpers.ts";
-import { clockOf, helperInstructions, instructions } from "./instructions.ts";
+import { clockOf, helperInstructions, instructions, workplace } from "./instructions.ts";
 import { isWokenPrompt } from "./live.ts";
 import { workflows } from "./made-workflows.ts";
 import { addresses, addressInstructions, network } from "./network.ts";
@@ -34,6 +34,8 @@ export type TriggerAnswer = { session: string; trigger: string; label?: string; 
 
 type Options = {
   dataDir: string;
+  /** Where the people work. */
+  company?: string;
   /** A stand-in, or a model of your own. */
   model: Parameters<typeof wrapLanguageModel>[0]["model"];
   answers: (person: string, chat: string) => Here;
@@ -41,7 +43,7 @@ type Options = {
   onTaught?: (notes: string, files: string[], person: string) => void;
   /** Lets the assistant begin conversations with helpers for this person. Without it, the assistant does everything itself. */
   helpers?: (person: string) => HelperAccess;
-  /** Waits for the open page to answer a tool that has no code, such as `add_order_note`. */
+  /** Waits for the open page to answer a tool that has no code: `asksFirst` in `company.ts`, and the ones for pages. */
   askPage: (toolCallId: string, signal?: AbortSignal) => Promise<unknown>;
   /** Called when a trigger made the assistant write while nobody was asking. */
   onAnswer: (answer: TriggerAnswer) => void;
@@ -57,13 +59,13 @@ const chatIn = (session: string) => session.slice(session.indexOf(".") + 1);
  * The assistant on your computer, with no LittleDB and no keys. It has the same tools, skills and
  * instructions as `agent.ts`. Its memory is three folders of files instead of LittleDB's three layers.
  */
-export async function localAssistant({ dataDir, model, answers, onTaught, helpers, askPage, onAnswer }: Options) {
+export async function localAssistant({ dataDir, company, model, answers, onTaught, helpers, askPage, onAnswer }: Options) {
   const agent = await loadHarness(agentFolder);
   const found: ToolSet = agent.config.tools;
   const forThePage = Object.keys(found).filter(name => !found[name]!.execute);
   const tools: ToolSet = {
     ...found,
-    company_calendar: calendarTool(call => personIn(call.sessionId)),
+    ...appTools(call => personIn(call.sessionId)),
     ask_helper: helperTool(({ session }) => {
       const person = personIn(session.id);
       return person ? helpers?.(person) : undefined;
@@ -91,7 +93,7 @@ export async function localAssistant({ dataDir, model, answers, onTaught, helper
     host: localHost({ dataDir }),
     model: wrapLanguageModel({ model, middleware: offered(forThePage) }),
     // Here the person and the assistant share one computer, so also one clock.
-    system: [instructions, addressInstructions(), clockOf(Intl.DateTimeFormat().resolvedOptions().timeZone)].join("\n\n"),
+    system: [instructions, ...company ? [workplace(company)] : [], addressInstructions(), clockOf(Intl.DateTimeFormat().resolvedOptions().timeZone)].join("\n\n"),
     ...addresses.length > 0 && { runtime: { network: network() } },
     tools,
     skills: agent.config.skills,
@@ -100,7 +102,7 @@ export async function localAssistant({ dataDir, model, answers, onTaught, helper
     memory: [
       { harnessDir: "/persistent/memory/personal", description: "What this person told you about themselves and how they like to work.", backend: files("memory", personal) },
       { forTurn: team },
-      { harnessDir: "/persistent/memory/company", description: "What everyone at Pebble Bikes shares.", sourceDir: projectDir("world/company"), commit: "read-only" },
+      { harnessDir: "/persistent/memory/company", description: "What everyone at the company shares.", sourceDir: projectDir("company"), commit: "read-only" },
     ],
     persistentDirs: [
       // The checks the assistant writes for its triggers.

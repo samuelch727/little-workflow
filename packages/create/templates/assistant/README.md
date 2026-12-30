@@ -1,6 +1,10 @@
 # Pebble Bikes team assistant
 
-An app where each person at a made-up bike company has an assistant. The assistant remembers the person, looks things up for them, and watches things while they are away. People can also make assistants for each other, such as one for finance, that remember what anyone there tells them, and take them into group chats. The app has its own accounts, an admin who invites people, and teams.
+An app where each person at a company has an assistant. The assistant remembers the person, looks things up for them, and watches things while they are away. People can also make assistants for each other, such as one for finance, that remember what anyone there tells them, and take them into group chats. The app has its own accounts, an admin who invites people, and teams.
+
+<!-- sample -->
+The company in it is made up. `npm run own` takes it out and leaves the app for yours: see [Make it yours](#make-it-yours).
+<!-- /sample -->
 
 ## Run it
 
@@ -14,6 +18,7 @@ npm run dev
 
 With pnpm, make the app with `pnpm create @little-stack@alpha my-assistant --template assistant --install`, and write `pnpm run` for `npm run` and `pnpm add` for `npm install` below. pnpm 11 and later leaves out releases that are less than a day old, so you may get an earlier version of this app. For the newest one, put the number that `pnpm view @little-stack/create@alpha version` prints in place of `alpha`.
 
+<!-- sample -->
 This needs no account and no key. A stand-in model with a small script plays the assistant, so it knows only a few questions, and it answers from sample data.
 
 Open http://127.0.0.1:3000 and make the first account. It is the admin. On the People page, invite a second person and open the link in another browser to see the app as a member. Then say one of these:
@@ -31,13 +36,14 @@ Open http://127.0.0.1:3000 and make the first account. It is the admin. On the P
 - Run my Monday briefing
 
 `npm run practice` plays 26 made-up chats with the same stand-in. More about them under [Connect LittleDB](#connect-littledb).
+<!-- /sample -->
 
-**With your own model.** The assistant can then answer anything. Install a provider with `npm install @ai-sdk/anthropic`, put its key in `.env.local` as `ANTHROPIC_API_KEY`, and give `dev.ts` the model:
+**With your own model.** The assistant can then answer anything. Install a provider with `npm install @ai-sdk/anthropic`, put its key in `.env.local` as `ANTHROPIC_API_KEY`, and give `model.ts` the model:
 
 ```ts
 import { anthropic } from "@ai-sdk/anthropic";
 
-model: anthropic("claude-sonnet-5-6"), // instead of standInModel({ slow: true })
+export const model: Model | undefined = anthropic("claude-sonnet-5-6");
 ```
 
 **With LittleDB.** LittleDB runs the assistant for you, tests changes to it and makes it better. You need a LittleDB account, and for now you get one only by invitation. With an account, run:
@@ -48,24 +54,31 @@ npm start
 
 The first `npm start` connects the app to LittleDB. You approve it once in your browser. That signs the terminal in, makes a project and gives this app its key. The terminal then deploys the assistant, gives it a memory and brings its questions with known answers, which takes a few minutes. After that `npm start` only starts the app. While it runs, the assistant can also ask the app itself, with no tunnel: LittleDB's calls come over a connection that your computer opened, and the terminal shows each one. You need no model key: LittleDB credits, or a model provider you add in LittleDB, pay for the answers.
 
+<!-- sample -->
 **The guide.** Your approval also begins a guide of 12 steps. It takes you through LittleDB and this app in turns: the assistant answers one question wrong, you say so, and LittleDB finds the cause, tests a fix and asks you about it. In step 9, six made-up colleagues ask 26 questions. With the review and the test after them, that takes about 10 minutes and uses about $0.70 of your credit. Skip the guide whenever you like. "Go on with the setup" in the menu under your name brings it back. It is there only for an admin, and only while the app runs on your computer. `lib/guide.ts` says how to leave it out.
+<!-- /sample -->
 
 Everything the app keeps is in the `data` folder. That is the accounts, and without LittleDB also the chats, the assistant's memory and its triggers. Delete the folder to start again.
 
-Email is off. Invitations and password links are printed in the terminal until you call your mail provider in `lib/mail.ts`.
+Email is off. Invitations and password links are printed in the terminal until you set `MAIL_URL`, the address of a service of yours that sends email. Each one goes there as a POST with `to`, `subject` and `text`, and `MAIL_KEY` as the bearer token. Or call your mail provider in `lib/mail.ts`.
 
 ## What is in it
 
 | Folder | What it holds |
 | --- | --- |
-| `agents/assistant/` | The assistant: its instructions, tools, skills, checks and triggers, and the sample company in `world/` |
+| `agents/assistant/` | The assistant: its instructions, tools and skills |
+| `agents/assistant/company.ts`, `lib/company.ts`, `lib/company-data.ts` | Your company: what the assistant knows of its systems, the words on the pages, and what the app answers |
 | `agents/assistant/policy.md` | The company's own rules, for LittleDB's reviewer |
 | `agents/assistant/cases/`, `evals/`, `guardrails/` | Questions with known answers, and how an answer is judged. They are never deployed with the assistant |
-| `practice/` | The practice chats |
 | `app/` | The pages and routes |
 | `lib/` | Accounts, people, roles, the database and the connection to LittleDB |
 | `drizzle/` | Each change to the tables, written by `npm run db:generate` |
-| `world/` | What only the sample needs: the stand-in model, company memory and the calendar |
+| `company/` | What everyone's assistant knows of the company while it runs on your computer |
+| `model.ts` | The model that answers without LittleDB |
+<!-- sample -->
+| `world/`, `agents/assistant/world/`, `practice/` | What only the made-up company needs: its data, the stand-in model and the practice chats |
+| `own/`, `own.ts` | What `npm run own` puts in its place |
+<!-- /sample -->
 
 Without LittleDB, `npm run dev` starts two programs, the app and the assistant beside it. The assistant's triggers go on when no page is open. Once LittleDB runs the assistant, only the app runs here.
 
@@ -77,11 +90,11 @@ The button at the top right shows what the assistant remembers, who can use it a
 
 **One conversation.** A person has one conversation with each assistant, and it goes on for good, as with a colleague. There is no new chat to start and nothing to clear. When it gets long, LittleDB sums up the earlier part for the model. The person still sees all of it. A blue dot also means that the assistant wrote something the person has not read, for example after a reminder.
 
-**Files.** People give the assistant pictures, PDFs, documents, tables and text with the paper clip, by dropping them on the page or by pasting a picture. On a phone the paper clip also offers the camera. The page sends each file as soon as it is added, and shows it in the conversation again. Only the person who sent a file can open it. LittleDB keeps the files with the conversation and says how large they can be, and `lib/files.ts` lists the kinds. LittleDB reads Word files, spreadsheets and slides only where it has its document converter switched on. Elsewhere the assistant asks for a PDF or a CSV file. A group chat takes no files yet, and neither does a helper.
+**Files.** People give the assistant any kind of file with the paper clip, by dropping them on the page or by pasting a picture. On a phone the paper clip also offers the camera. The page sends each file as soon as it is added, and shows it in the conversation again. Only the person who sent a file can open it. LittleDB keeps the files with the conversation and says how large they can be, and `lib/files.ts` names the kinds. The assistant sees pictures and PDFs and reads text with the message. It opens anything else, such as a zip, in its shell. LittleDB also reads Word files, spreadsheets and slides with the message, where it has its document converter switched on. A group chat takes no files yet, and neither does a helper.
+
+Without LittleDB, the assistant opens every Word file, spreadsheet and slide deck and any text over 100 KB in its shell. A picture can have 5 MB, a PDF 20 MB and any other file 80 MB. The files that the assistant reads at a time can have 20 MB together, and those that it opens in its shell 80 MB. The oldest ones make room for new ones. The app keeps them in its own database.
 
 **The web.** The assistant searches the public web and reads pages there. The chat shows the words it searched for, because they leave the company, and the answer links to its pages. [Parallel](https://parallel.ai) does the search. It gets those words and the addresses that the assistant opens, and nothing about who asks. That needs no account, and Parallel limits how much is free. For more, make a key there and set `PARALLEL_API_KEY` in `.env.local` and with `npx littledb secrets set assistant PARALLEL_API_KEY`. The assistant opens only addresses that stand in the conversation, so a web page can't make it carry something out in an address of its own. For the same reason a picture from the web is a link in the chat. To use another service, change `agents/assistant/web.ts`. To do without the web, delete `search_web.ts` and `read_web_page.ts` in `agents/assistant/tools/`.
-
-Without LittleDB, a file can have 5 MB, and all files that the assistant reads at a time 7 MB. The oldest ones make room for new ones. The app keeps them in its own database.
 
 **Group chats.** The plus sign next to "Group chats" makes a chat for several people, with shared assistants in it. People write to each other there and can reply to one message. An assistant answers only when somebody tags it, as in "@Finance how did May go?". It reads what they wrote since it was last asked, and everyone sees the answer while it is written.
 
@@ -115,7 +128,7 @@ Other agents in your LittleDB project can run a shared workflow too. List them i
 
 A workflow can also be part of the assistant, so everyone has it from the start: a file in `agents/assistant/workflows/` that exports `asHarnessWorkflow(defineWorkflow({ … }), { definitionIdentity })` from `@little-stack/workflow`. It uses the same tools as the assistant, with steps that you write yourself. LittleDB's reviewer can propose such a file too. The Workflows page lists it under "Comes with".
 
-**Memory** has a part for each person, each team, each shared assistant, and one for the whole company. The assistant saves by itself, and nobody has to approve it. The Memory page shows what it remembers and can forget one thing at a time. Undo, "Only for me" and each memory that a person forgets there also reach LittleDB's reviewer, as something they did and not as a complaint. It hears which reply or memory that was, and the app never sends what the memory said (`db.logUserAction`). To add or change something, tell the assistant. On your computer the company's part is the folder `world/company`, which only you change.
+**Memory** has a part for each person, each team, each shared assistant, and one for the whole company. The assistant saves by itself, and nobody has to approve it. The Memory page shows what it remembers and can forget one thing at a time. Undo, "Only for me" and each memory that a person forgets there also reach LittleDB's reviewer, as something they did and not as a complaint. It hears which reply or memory that was, and the app never sends what the memory said (`db.logUserAction`). To add or change something, tell the assistant. On your computer the company's part is the folder `company`, which only you change.
 
 | | Yours | Team | Shared assistant | Company |
 | --- | --- | --- | --- | --- |
@@ -136,16 +149,28 @@ An admin can let a team share another team's memory, on the Teams tab. LittleDB 
 
 **Roles.** An admin manages people. In LittleDB an admin's chats can also change the company's memory. `lib/roles.ts` holds both roles. Blocking a person signs them out and pauses what the assistant watches for them, until an admin allows them again.
 
-**Changes ask first.** The assistant has no code that changes an order. The page shows the person what would be written, and `lib/order-notes.ts` writes it when they allow it. Replace the insert there with a call to your own system. For another change, copy the tool `add_order_note.ts`, its route, its card in `app/(app)/entry.tsx`, and what `lib/group-answers.ts` does with it in a group chat.
+**Changes ask first.** The assistant has no code that changes anything of the company. It calls a tool that has none, the page shows the person exactly what would be written, and `lib/allow.ts` writes it when they allow it. The app keeps who allowed what. In a group chat only the person who asked can allow it. To add such a tool, write its description and its input in `agents/assistant/tools/`, add its name to `asksFirst` in `agents/assistant/company.ts` and the words of its card to `asks` in `lib/company.ts`, and write to your own system in `changes` in `lib/company-data.ts`.
 
 ## Make it yours
 
-1. Change the names in `lib/brand.ts`, the icon in `components/brand.tsx` and the colors in `app/globals.css`. The components come from [shadcn/ui](https://ui.shadcn.com) and are yours to edit.
-2. Rewrite `agents/assistant/instructions.ts` for your company, and write its rules about money, dates and promises in `agents/assistant/policy.md`, which LittleDB's reviewer goes by. LittleDB improves the instructions too. So once it runs the assistant, a change you deploy waits there as the proposal "Changed in code" until you approve it. `npm run deploy` puts everything you changed in `agents/assistant` into LittleDB.
-3. Replace the sample tools. There are three ways to add one:
-   - A file in `agents/assistant/tools/`. It runs inside the assistant, like `find_orders.ts`. Mark it with `withEffect` as a read or a write. A check can use only reads.
-   - A tool that runs in this app, next to your database, like `company_calendar`. Its contract is in `agents/assistant/calendar.ts` and its answer in `app/api/tools/route.ts`. Each call proves which person it is for. `agent.ts` adds it once LittleDB knows [the app's address](#the-apps-address).
-   - An MCP server, in `agents/assistant/agent.ts`. The assistant uses MCP servers once LittleDB runs it, and not with `npm run dev` alone. One is this app's own, `app/api/mcp/route.ts`, which shows each person what they saved here. The app signs a key for each person itself, so LittleDB holds no secret of yours for it. One more is there, switched off: a server that needs your company's own account.
+<!-- sample -->
+Begin with this, before you change anything:
+
+```sh
+npm run own -- "Your company"
+```
+
+It takes the made-up company out: its orders, stock, staff and calendar, the tools and tests that need them, the practice chats and the guide. What stays is an app with your company's name. The assistant can already remember, search the web, read files, watch things and make pages, and it knows who uses the app. `npm run dev` then needs a model of your own in `model.ts`.
+<!-- /sample -->
+
+1. The assistant's name and your company's are in `lib/brand.ts`, the icon is in `lib/company.ts`, and the colors are in `app/globals.css`. One build can also serve several companies, each on a server of its own: `COMPANY` in the environment goes before the name in the file. The components come from [shadcn/ui](https://ui.shadcn.com) and are yours to edit.
+2. Say in `agents/assistant/company.ts` what the assistant can find out and what it can change. The rest of what it is told is in `agents/assistant/instructions.ts`. Write the company's rules about money, dates and promises in `agents/assistant/policy.md`, which LittleDB's reviewer goes by. LittleDB improves the instructions too. So once it runs the assistant, a change you deploy waits there as the proposal "Changed in code" until you approve it. `npm run deploy` puts everything you changed in `agents/assistant` into LittleDB.
+3. Give it tools for your own systems. There are three ways:
+   - A file in `agents/assistant/tools/`. It runs inside the assistant. Mark it with `withEffect` as a read or a write. A check can use only reads.
+   - A tool that runs in this app, next to your database. Its contract is in `agents/assistant/contracts.ts` and its answer in `lib/company-data.ts`. Each call proves which person it is for. The assistant has it once LittleDB knows [the app's address](#the-apps-address).
+   - An MCP server, in `agents/assistant/agent.ts`. The assistant uses MCP servers once LittleDB runs it, and not with `npm run dev` alone. One is this app's own, `app/api/mcp/route.ts`, for what each person saved here. Its tools are in `addTools` in `lib/company-data.ts`, and it is on when `appServer` in `agents/assistant/company.ts` says what it has. The app signs a key for each person itself, so LittleDB holds no secret of yours for it. One more is there, switched off: a server that needs your company's own account.
+
+   `tools` in `lib/company.ts` has the words that the page shows while the assistant uses one.
 4. Write what your team does often as a skill, a folder with a `SKILL.md` in `agents/assistant/skills/`.
 5. Add tables of your own in `lib/schema.ts`, then run `npm run db:generate`. It writes the change to `drizzle/`, and the app makes it when it starts.
 
@@ -153,12 +178,12 @@ An admin can let a team share another team's memory, on the Teams tab. LittleDB 
 
 The assistant writes each view as a small program of components, with little-ui. The program runs in a sandbox in the browser, with no network and no way into your app, except to ask for the data you list.
 
-1. `agents/assistant/interfaces.ts` lists the components and the data. The assistant and the app both read it.
+1. `agents/assistant/interfaces.ts` lists the components, and `sources` in `agents/assistant/company.ts` the data. The assistant and the app both read them.
 2. The assistant calls `show_ui` with a program. The view appears in the chat while the assistant still writes it. If the program has a mistake, the assistant is told and corrects it.
-3. The view asks `app/api/ui/route.ts` for its data, as the person who looks. The answers are in `lib/sources.ts`.
+3. The view asks `app/api/ui/route.ts` for its data, as the person who looks. The answers are in `lib/company-data.ts`.
 4. A saved page goes into the tables `page` and `page_version`. `lib/pages.ts` decides who can open, change and share it.
 
-**Show your own data.** Describe it in `sources` in `interfaces.ts`, answer it in `lib/sources.ts`, and run `npm run deploy`. The assistant wrote the question and nobody checked it, so check it there, answer only what this person may see, and change nothing.
+**Show your own data.** Describe it in `sources` in `agents/assistant/company.ts`, answer it in `lib/company-data.ts`, and run `npm run deploy`. The assistant wrote the question and nobody checked it, so check it there, answer only what this person may see, and change nothing.
 
 **Add a component.** It has two halves. Describe it with `defineComponentSpec` from `@little-ui/catalog`, and add that to the `catalog` in `interfaces.ts` with `defineCatalog`. The assistant reads the description, so say when to use it. Then write the React component with `defineComponent` from `@little-ui/react`, and add it to the `catalog` in `lib/interfaces.ts` with `defineReactCatalog`. Its props come from a model, so don't put them into HTML.
 
@@ -168,7 +193,7 @@ The assistant writes each view as a small program of components, with little-ui.
 
 **Maps.** `Map` loads its streets from [OpenFreeMap](https://openfreemap.org), which needs no key. So that service sees the address of whoever looks at a map, and which part of the world it shows, and nothing of your data. For streets from somewhere else, give `mapComponent` in `lib/interfaces.ts` a `style` for MapLibre. A route is a straight line until you give it `routes`, the address of a route service. To leave maps out, take `mapSpec` and `mapComponent` out of the same two files.
 
-A view only reads. For something that changes data, let the assistant ask first, as the order note does.
+A view only reads. For something that changes data, let the assistant ask first.
 
 ### Your own servers
 
@@ -206,7 +231,7 @@ The app's data is in one SQLite file, through [Drizzle](https://orm.drizzle.team
 
 ## Connect LittleDB
 
-LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. It needs a LittleDB account, for now by invitation. `npm start` does steps 1 to 4 the first time, in a new project with the name of your folder, and the guide does the rest with you. Set `LITTLEDB_PROJECT` for another name. If something stops it halfway, `npm run connect` goes on from there. These are the same steps by hand.
+LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. It needs a LittleDB account, for now by invitation. `npm start` does steps 1 to 4 the first time, in a new project with the name of your folder. Set `LITTLEDB_PROJECT` for another name. If something stops it halfway, `npm run connect` goes on from there. These are the same steps by hand.
 
 **1. Deploy the assistant.** Approve the sign-in in your browser. The first message makes LittleDB start to track the assistant, so say anything, then send an empty line to stop.
 
@@ -239,14 +264,15 @@ npx littledb user-secret assistant
 
 Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page and the thumbs under an answer need a key. With `npm start` or `npm run connect` your approval makes it. By hand, an owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's memory, so keep it on your server. Without it, the app also can't show what a shared assistant remembers, and its reminders and watches can't look there. Then start the app again.
 
-**4. Add the checks.** They are 35 questions with known answers, three evals and two guardrails. Your sign-in from step 1 is enough for this.
+**4. Add the checks.** They are the questions with known answers in `agents/assistant/cases/`, if there are any, the evals and the guardrails. Your sign-in from step 1 is enough for this.
 
 ```sh
 npx littledb checks apply agents/assistant
 ```
 
-Open the link it prints and approve the answers. Without a link, use **Review answers** on the page of `assistant-questions` under **Datasets**. LittleDB trusts an answer to decide about a new version only after a person approved it. With `--guardrails` it also drafts the two guardrails, for you to save in LittleDB.
+Open the link it prints and approve the answers. Without a link, use **Review answers** on the page of the questions under **Datasets**. LittleDB trusts an answer to decide about a new version only after a person approved it. With `--guardrails` it also drafts the guardrails, for you to save in LittleDB.
 
+<!-- sample -->
 **5. Play the practice chats.** Put the assistant's address in `.env.local` once more, as `LITTLEDB_PRACTICE_URL`. That is your permission to send made-up chats there.
 
 ```sh
@@ -262,10 +288,11 @@ The assistant counts refunded orders as sales. Its instructions say "Every custo
 The company's own rule is in `agents/assistant/policy.md`: a refunded order is no sale. LittleDB's reviewer goes by that file, and the assistant doesn't get it. Without a written rule the reviewer guesses nothing about money: it asks you on the issue, and goes on with your answer.
 
 You don't have to fix it. LittleDB reads the thumbs and the comments, opens an issue, and proposes new instructions. It then asks the old and the new version the 15 questions it held back. The new version goes live by itself when it does better and your project allows that. Otherwise the proposal waits for you.
+<!-- /sample -->
 
 ### The app's address
 
-The calendar tool and the app's own MCP server run in this app, so LittleDB has to reach it.
+The tools in `lib/company-data.ts` run in this app, so LittleDB has to reach it.
 
 **On your computer** `npm start` does this with `littledb listen`. LittleDB has an address for your computer, which only this assistant can call, and only for the four routes in `connect.ts`. When the app is off, the assistant says what it couldn't look up and does the rest. After you sign in to LittleDB again, `npm run connect` gives the assistant the new address.
 
@@ -280,14 +307,15 @@ npx littledb settings set assistant --params-refresh-url https://<your app>/api/
 
 LittleDB connects only to the MCP servers it saw at the deploy, so run `npm run deploy` again when the address changes. The last command lets a trigger's turn use the app's server too, and know what a shared assistant remembers.
 
-The app can email people what the assistant wrote to them after a reminder or a watch. Send real mail in `lib/mail.ts`, then give LittleDB the address to call when that happens, `APP_URL` with this route:
+The app can email people what the assistant wrote to them after a reminder or a watch. Turn on real mail with `MAIL_URL`, then give LittleDB the address to call when that happens, `APP_URL` with this route:
 
 ```sh
 npx littledb settings set assistant --turn-callback-url <APP_URL>/api/assistant-acted
 ```
 
-On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`, and keep that folder between releases. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.
+On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`, and keep that folder between releases. When several apps share one assistant, none of them should hold the secret that signs for all: set `LITTLEDB_SIGN_URL` to a service of yours that checks the app's own signature and signs again for LittleDB. The app also asks it with `GET` for something to say above the message box, such as that the team is out of credit: `{ "notice": { "text": "…", "link": { "text": "Top up", "url": "https://…" } } }`, or `{ "notice": null }`. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.
 
+<!-- sample -->
 ## What you should see
 
 This is what happened in a new LittleDB project on 30 December 2026, when the assistant, the reviewer and the judges ran on GPT-6.2 Sol.
@@ -302,3 +330,4 @@ This is what happened in a new LittleDB project on 30 December 2026, when the as
 It took nine minutes from the first chat to the new version, and $0.69 of the project's credit: about $0.33 for the practice and $0.29 for the experiment. The review cost $0.51 in model calls, which LittleDB paid.
 
 Your numbers will differ. A real model is not the same on every run, and the reviewer may word the issue and the fix in its own way. If fewer than ten chats get a thumbs down, run `npm run practice` again. Each run starts new chats.
+<!-- /sample -->

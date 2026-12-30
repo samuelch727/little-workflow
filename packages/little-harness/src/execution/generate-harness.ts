@@ -97,6 +97,7 @@ import {
   parkedTurnBudgetRef,
   saveParkedTurn,
 } from "./parked-turns.js";
+import { placeMessageFiles } from "./message-files.js";
 import { stageChatMessages, type StageChatMessagesOptions } from "./stage-message.js";
 import {
   interruptedModelEvent, savedTurnDecision, turnContinuedEvent, turnRecording, withSavedTurn, type TurnResume,
@@ -626,9 +627,14 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
           return preparationSkipped("attachments_need_staging");
         }
       }
-      const staging = options.messages && resumed === undefined
+      const messages = options.messages && resumed === undefined && !config.chat?.stageMessage
+        ? await placeMessageFiles(options.messages, {
+            files: agentFiles, bash: config.runtime?.bash !== false, write: !contextOnly, abortSignal: options.abortSignal,
+          })
+        : options.messages;
+      const staging = messages && resumed === undefined
         ? await stageChatMessages(
-            stageOptions(options.messages, session, agentFiles, emitTurnEvent, config, options),
+            stageOptions(messages, session, agentFiles, emitTurnEvent, config, options),
           )
         : { notices: [], stagedMessageIds: [], stripStagedFileParts: false };
 
@@ -645,6 +651,7 @@ async function executeGenerateHarness<TOutput, TInput, TExtraBody>(
             resolvedSkills,
             toolFiles: turnToolFiles,
             ...messageInputOptions(options),
+            ...(messages === undefined ? {} : { messages }),
           });
       warnings.push(...built.warnings);
       if (saved === undefined) await emitMountedFiles(prepared.files, emitTurnEvent, { persistentDirs: config.persistentDirs });

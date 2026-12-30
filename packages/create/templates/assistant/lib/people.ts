@@ -97,7 +97,7 @@ export function giveNotes(team: string, notes: string) {
   db().insert(teamNotes).values({ team, notes }).onConflictDoUpdate({ target: teamNotes.team, set: { notes } }).run();
 }
 
-/** Teams share a memory by name, so "workshop" becomes "Workshop" when that team exists. */
+/** Teams share a memory by name, so "sales" becomes "Sales" when that team exists. */
 function knownTeam(team: string) {
   return listPeople().find(person => person.team.toLowerCase() === team.toLowerCase())?.team ?? team;
 }

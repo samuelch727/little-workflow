@@ -7,7 +7,7 @@ const { askedParts, didIn, insideOf, isWorkflowChat, rowsOf, sharingIn, tookWord
 
 let max: Awaited<ReturnType<typeof member>>;
 before(async () => {
-  const admin = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  const admin = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
   max = await member(admin, "Max", { team: "Field" });
 });
 

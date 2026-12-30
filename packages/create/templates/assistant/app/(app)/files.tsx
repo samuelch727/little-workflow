@@ -5,7 +5,7 @@ import { FileIcon, FileSpreadsheetIcon, FileTextIcon, ImageIcon, LoaderIcon, Pap
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAssistant, useWho } from "@/components/assistant";
 import { Button } from "@/components/ui/button";
-import { accepted, isPicture, kindOf } from "@/lib/files";
+import { isPicture, kindOf } from "@/lib/files";
 import { cn } from "@/lib/utils";
 import type { AddedFile } from "./add-files";
 
@@ -50,7 +50,7 @@ export function AddedFiles({ files, onRemove }: { files: AddedFile[]; onRemove: 
 export function AddFilesButton({ onAdd }: { onAdd: (files: File[]) => void }) {
   const input = useRef<HTMLInputElement>(null);
   return <>
-    <input ref={input} type="file" multiple accept={accepted} hidden onChange={event => {
+    <input ref={input} type="file" multiple hidden onChange={event => {
       onAdd([...event.target.files ?? []]);
       // So the same file can be picked again.
       event.target.value = "";

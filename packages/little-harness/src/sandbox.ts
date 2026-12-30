@@ -33,6 +33,7 @@ export {
   TIER0_ALWAYS_COMMANDS_SNAPSHOT,
   TIER0_BUILTINS,
   TIER0_EMULATOR,
+  TIER0_HARNESS_COMMANDS,
   TIER0_JAVASCRIPT_COMMANDS_SNAPSHOT,
   TIER0_MATRIX_SCHEMA_VERSION,
   TIER0_MATRIX_VERSION,
@@ -60,6 +61,7 @@ export {
   type ShellCommandResult,
   type TrackedMountSnapshot,
 } from "./runtime/shell-runtime.js";
+export { unzipCommand, type FileRangeReader, type UnzipCommandOptions } from "./runtime/unzip-command.js";
 export { TIER_REFUSED_EXIT_CODE } from "./runtime/tiered-runtime.js";
 export { createWorkspaceFileTools, type WorkspaceFileTools, type WorkspaceFileToolsOptions } from "./runtime/workspace-file-tools.js";
 export { resolveSubprocessWorkerPath } from "./sandbox/subprocess/subprocess-sandbox.js";

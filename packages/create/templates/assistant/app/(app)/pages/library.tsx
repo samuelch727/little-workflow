@@ -9,6 +9,7 @@ import { sharingOf } from "@/components/page-actions";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { assistant as name } from "@/lib/brand";
+import { examples } from "@/lib/company";
 import { dayWords, inSentence } from "@/lib/dates";
 import type { Page } from "@/lib/pages";
 import { askOwn } from "@/lib/places";
@@ -43,7 +44,7 @@ function Nothing() {
       <EmptyDescription className="text-base">Ask {name} for something you want to look at again, for example:</EmptyDescription>
     </EmptyHeader>
     <EmptyContent>
-      {["Make me a page of our sales, week by week.", "Make me a page that shows what is low in stock."].map(text =>
+      {examples.pages.map(text =>
         <Button key={text} variant="outline" nativeButton={false} className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" render={<Link href={askOwn(text)} />}><LayoutGridIcon className="text-muted-foreground" />{text}</Button>)}
     </EmptyContent>
   </Empty>;

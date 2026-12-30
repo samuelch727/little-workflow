@@ -52,7 +52,7 @@ export const find = async (admin: string, email: string) => (await people(admin)
 
 /** Invites a person and lets them join. */
 export async function member(admin: string, name: string, change: { role?: string; team?: string } = {}) {
-  const email = `${name.toLowerCase()}@pebble-bikes.example`;
+  const email = `${name.toLowerCase()}@company.example`;
   const invited = await call("POST", "/api/people", { cookie: admin, body: { email, role: "member", team: "Workshop", ...change } });
   assert.equal(invited.status, 200);
   const { link } = await invited.json() as { link: string };

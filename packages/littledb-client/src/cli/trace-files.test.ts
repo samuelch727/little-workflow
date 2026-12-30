@@ -134,6 +134,15 @@ test("uses .bin for an unknown media type and escapes the uploaded name in both 
   expect(await readFile(join(folder, "evidence", basename))).toEqual(contents);
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
+test("saves a file that has no type of its own with the ending of its name", async () => {
+  const contents = Buffer.from("PK synthetic");
+  const entry = { sha256: digest(contents), mediaType: "application/octet-stream", filename: "報表.ZIP", available: true };
+  const control = await controlFor({ files: [entry] });
+  await signIn(control, await server("agents", (_path, response) => response.end(contents)));
+  await files("--out", "evidence");
+  expect(await readdir(join(folder, "evidence"))).toEqual([`${entry.sha256}.zip`]);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
 test("rejects malformed digests, failed verification and denied downloads while saving the remaining entry", async () => {
   const malformed = { ...photo, sha256: "../outside" };
   const newline = { ...photo, sha256: `${photo.sha256}\n` };

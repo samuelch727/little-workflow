@@ -21,5 +21,10 @@ export function restrictTier0Commands(options: BashOptions, denied: readonly str
     ...(justBashNodeExport("getPythonCommandNames")?.() ?? []),
     ...(justBashNodeExport("getJavaScriptCommandNames")?.() ?? []),
   ];
-  return { ...options, commands: names.filter(name => !denied.includes(name)) as NonNullable<BashOptions["commands"]> };
+  return {
+    ...options,
+    commands: names.filter(name => !denied.includes(name)) as NonNullable<BashOptions["commands"]>,
+    // just-bash registers these whatever `commands` says.
+    ...(options.customCommands && { customCommands: options.customCommands.filter(({ name }) => !denied.includes(name)) }),
+  };
 }

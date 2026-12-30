@@ -80,18 +80,19 @@ Piped input sends one turn per nonempty message line.
 Use `--file <path>` one or more times to attach local files to the first message.
 In the chat loop, enter `/file <path>` to queue a file for the next message. An
 empty line sends queued files on their own or exits if the queue is empty.
-The CLI accepts PNG, JPEG, WebP, GIF, PDF, Word (`.docx`, `.doc`), Excel (`.xlsx`,
-`.xlsm`, `.xls`), OpenDocument (`.odt`, `.ods`, `.odp`), PowerPoint (`.pptx`,
-`.ppt`), CSV, Markdown, and plain text. It recognizes images and PDFs by their
+The CLI sends any kind of file. It recognizes images and PDFs by their
 signatures, Office and OpenDocument files by their extensions and signatures,
-and text files by their extensions. It sends the original bytes and includes
+and CSV, Markdown and plain text files by their extensions. Everything else goes as
+`application/octet-stream`, and [the agent opens it in its shell](/docs/littledb/managed-agents/files#which-files-work).
+The CLI sends the original bytes and includes
 their SHA-256 when the service offers a larger upload for that file kind. If
 the file is too large, the CLI prints the reported limit.
 
 With the chat document converter off, the model can read UTF-8 CSV, Markdown,
 and plain text attachments as text. The service keeps Word (`.docx`, `.odt`,
 `.doc`), spreadsheets (`.xlsx`, `.xlsm`, `.xls`, `.ods`), and slide decks
-(`.pptx`, `.ppt`, `.odp`) as uploaded and sends the model an omission note.
+(`.pptx`, `.ppt`, `.odp`) as uploaded. The model gets a note with the file's path,
+so an agent with bash can still open it there.
 
 ```sh
 npx @little-stack/littledb@alpha chat support --branch dev --file ./fixture.pdf

@@ -12,6 +12,7 @@ The alpha runtime uses just-bash for:
 - copy-on-write overlays
 - standard shell commands
 - text and data tools such as `rg`, `jq`, `sqlite3`, and `xan`
+- archives: `tar`, `gzip`, and an `unzip` that Little Harness adds
 - optional Python and JavaScript execution
 - network disabled by default
 - Runtime Tool Bridge exposure for configured Little Harness tools inside `js-exec`
@@ -60,6 +61,18 @@ Custom just-bash sandboxes can offer `read`, `write`, and `edit` alongside `bash
 | `edit` | `path`, `oldText`, `newText` | Replaces one literal match. Zero or multiple matches, including overlaps, fail. Empty `newText` deletes the match. |
 
 The tools refuse symbolic links. Use the usual AI SDK `needsApproval` field when adding a definition that requires approval. File-tool mutations to the same path on the same filesystem run in order. If shell commands also mutate that path concurrently, the host is responsible for coordinating them.
+
+## Zip files
+
+just-bash has no `unzip`, so Little Harness adds one to every shell it starts. It lists
+(`-l`), prints (`-p`), tests and unpacks zip files, and other files that are zips inside,
+such as `.docx` and `.xlsx`. Names never lead outside the target folder, and symbolic
+links are skipped. `-O big5` reads names that an older Windows wrote in another encoding.
+It can't open files with a password.
+
+A custom just-bash sandbox adds it with `customCommands: [unzipCommand()]` from
+`@little-stack/harness/sandbox`. Pass `openRanges` when an archive lies in remote storage:
+the command then reads the parts it needs instead of the whole file.
 
 ## Runtime Tool Bridge
 

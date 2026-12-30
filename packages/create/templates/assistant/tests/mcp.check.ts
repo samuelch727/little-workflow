@@ -19,11 +19,11 @@ let admin = "";
 let mina = { cookie: "", id: "" };
 let joe = { cookie: "", id: "" };
 before(async () => {
-  admin = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  admin = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
   mina = await member(admin, "Mina");
   joe = await member(admin, "Joe");
   for (const [cookie, order, note] of [[mina.cookie, "PB-2001", "Call before delivery"], [joe.cookie, "PB-2002", "Gift wrap"]] as const) {
-    assert.equal((await call("POST", "/api/order-notes", { cookie, body: { order, note } })).status, 200);
+    assert.equal((await call("POST", "/api/allow", { cookie, body: { tool: "add_order_note", input: { order, note } } })).status, 200);
   }
 });
 

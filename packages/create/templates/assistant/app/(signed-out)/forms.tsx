@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { assistant, company } from "@/lib/brand";
+import { assistant } from "@/lib/brand";
 import { gather } from "@/lib/gather";
 import { send, useWork } from "@/lib/send";
 import { BackToSignIn, Heading } from "./parts";
@@ -33,7 +33,7 @@ export function SignInForm() {
   </Form>;
 }
 
-export function SignUpForm({ first, passwordLength }: { first: boolean; passwordLength: number }) {
+export function SignUpForm({ company, first, passwordLength }: { company: string; first: boolean; passwordLength: number }) {
   return <Form
     title={first ? `Set up ${company}` : `Join ${company}`}
     lead={first && "The first account is the admin. You invite everyone else."}
@@ -47,7 +47,7 @@ export function SignUpForm({ first, passwordLength }: { first: boolean; password
   </Form>;
 }
 
-export function JoinForm({ invitation, email, invitedBy, passwordLength }: { invitation: string; email: string; invitedBy: string; passwordLength: number }) {
+export function JoinForm({ company, invitation, email, invitedBy, passwordLength }: { company: string; invitation: string; email: string; invitedBy: string; passwordLength: number }) {
   return <Form title={`Join ${company}`} lead={`${invitedBy} invited you to work with ${assistant}.`} button="Join" onSend={async fields => {
     await send("POST", "/api/join", { ...fields, invitation });
     await openApp();
@@ -60,7 +60,7 @@ export function ForgotPasswordForm({ mailIsOn }: { mailIsOn: boolean }) {
   const [sent, setSent] = useState(false);
   if (sent) return <div className="grid gap-6">
     <Heading title="Check your email">If there is an account for that address, the link is on its way.</Heading>
-    {!mailIsOn && <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">Developer: email is off, so the link is in the terminal. Turn it on in <code className="font-mono text-foreground">lib/mail.ts</code>.</p>}
+    {!mailIsOn && <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">Developer: email is off, so the link is in the terminal. Turn it on with <code className="font-mono text-foreground">MAIL_URL</code>.</p>}
     <BackToSignIn />
   </div>;
   return <Form title="Reset your password" button="Send me a link" back onSend={async fields => {

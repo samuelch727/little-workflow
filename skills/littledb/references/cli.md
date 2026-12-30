@@ -421,7 +421,7 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha users export <agent> <user> [--branch <branch>] [--out <file>] [--files 0\|1]` | Export user data; no `--out` means stdout. |
 | `npx @little-stack/littledb@alpha users delete <agent> <user> [--branch <branch>] --yes` | Delete scoped user data; inspect completion/retained data. |
 | `npx @little-stack/littledb@alpha origins <agent> <origin,...\|*>` | Set allowed website origins. |
-| `npx @little-stack/littledb@alpha chat <agent-or-url> [--branch <branch>] [--chat <id>] [--context <json>] [--file <path> ...]` | Read stdin or open an interactive terminal. An agent name uses the existing developer tester credential for the selected connection, including on a private agent. A raw URL uses an anonymous identity. Repeat `--file` for initial PNG, JPEG, WebP, GIF, PDF, Word, Excel, OpenDocument, PowerPoint, CSV, Markdown, or plain text attachments, or queue one with `/file <path>`. An empty line sends queued files or exits. |
+| `npx @little-stack/littledb@alpha chat <agent-or-url> [--branch <branch>] [--chat <id>] [--context <json>] [--file <path> ...]` | Read stdin or open an interactive terminal. An agent name uses the existing developer tester credential for the selected connection, including on a private agent. A raw URL uses an anonymous identity. Repeat `--file` to attach files of any kind to the first message, or queue one with `/file <path>`. The agent opens kinds that no model reads, such as a zip, in its shell. An empty line sends queued files or exits. |
 | `npx @little-stack/littledb@alpha schedules <agent>` | Inspect production schedules. |
 | `npx @little-stack/littledb@alpha schedules run\|pause\|resume <agent> <id>` | Queue, pause or resume a production schedule. |
 | `npx @little-stack/littledb@alpha triggers [--failing] [--project <slug>] [--json]` | List every production schedule and trigger in the project, or only the failing ones. Needs a terminal sign-in. |
@@ -446,7 +446,7 @@ the effect on existing pins. Pass `--yes` to archive while keeping those pins.
 | `npx @little-stack/littledb@alpha models use <provider/model-or-default> --agent <agent> [--harness <slug>] [--now\|--branch <branch>] [-m <reason>]` | Propose, switch immediately, or set branch override. |
 | `npx @little-stack/littledb@alpha spend [--by <name,name>] [--where <name>=<value>] [--key <key>] [--per day\|month] [--from <day>] [--to <day>] [--csv\|--json]` | What the project's hosted agents cost, by the groups that the backend signs and by `user`, `agent`, `model` and `purpose`. Days are in UTC, `--to` included. `--csv` has a `key` for each combination and the exact amounts. |
 | `npx @little-stack/littledb@alpha budgets --by-day [--from <day>] [--to <day>] [--json]` | What LittleDB's own work cost on each UTC day, the last 30 days by default. |
-| `npx @little-stack/littledb@alpha credits` | Read account, caps and usage. |
+| `npx @little-stack/littledb@alpha credits` | Read account, caps, stored files and usage. |
 | `npx @little-stack/littledb@alpha gateway-keys create --label <name>` | Create a key for model calls on project credits. Requires a browser-approved terminal sign-in with current deploy access. Save the key shown once in a backend secret store. |
 | `npx @little-stack/littledb@alpha gateway-keys list` | List active gateway key metadata for the selected project. |
 | `npx @little-stack/littledb@alpha gateway-keys revoke <id>` | Revoke one gateway key. Calls started after success are refused. |

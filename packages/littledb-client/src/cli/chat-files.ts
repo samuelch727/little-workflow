@@ -15,10 +15,8 @@ export async function readChatFile(path: string): Promise<AgentUploadFile> {
     const { bytesRead } = await file.read(header);
     const prefix = header.subarray(0, bytesRead);
     const filename = basename(path);
-    const mediaType = sniffMediaType(prefix) ?? documentMediaType(filename, prefix);
-    if (!mediaType) {
-      throw new CliError("Chat attachments must be PNG, JPEG, WebP, GIF, PDF, Word, Excel, OpenDocument, PowerPoint, CSV, Markdown, or plain text.");
-    }
+    // The agent opens any other kind of file in its shell.
+    const mediaType = sniffMediaType(prefix) ?? documentMediaType(filename, prefix) ?? "application/octet-stream";
     const data = Buffer.concat([prefix, await file.readFile()]);
     return { data, mediaType, filename };
   } catch (error) {

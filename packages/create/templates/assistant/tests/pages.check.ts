@@ -11,13 +11,13 @@ const { entriesOf } = await import("../lib/entries.ts");
 const { memoryPage } = await import("../lib/memory.ts");
 const { personFrom } = await import("../lib/people.ts");
 const { own } = await import("../lib/places.ts");
-const { orderNote } = await import("../lib/schema.ts");
+const { allowed } = await import("../lib/schema.ts");
 
 let stop = async () => {};
 let ada = "", tao = "", una = "";
 before(async () => {
   stop = await startLocalAssistant();
-  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
   tao = (await member(ada, "Tao")).cookie;
   una = (await member(ada, "Una")).cookie;
 });
@@ -77,22 +77,25 @@ test("each assistant has one conversation, and one from before can only be read"
 
 test("nothing is written before Allow, and then the app writes it for the signed-in person", async () => {
   const page = await open(una);
-  const notes = () => db().select({ order: orderNote.order, note: orderNote.note, person: orderNote.person }).from(orderNote).all();
+  const written = () => db().select({ tool: allowed.tool, what: allowed.what, person: allowed.person }).from(allowed).all();
   const asked = () => page.state.opened.main && page.screen("main").findLast(entry => entry.kind === "ask");
-  const ask = async (answer: (question: { order: string; note: string }) => Promise<object>) => {
+  const ask = async (answer: (question: { tool: string; input: object }) => Promise<object>) => {
     const said = page.say("main", "Add a note to order PB-3107: please deliver on 27 December");
     const question = await until(() => { const last = asked(); return last && last.answer === "waiting" && last; });
-    assert.deepEqual([question.order, question.note], ["PB-3107", "please deliver on 27 December"]);
+    assert.deepEqual([question.title, question.text], ["Add a note to order PB-3107", "please deliver on 27 December"]);
     page.state.questions[question.call]!.answer(await answer(question));
     return [words(await said).at(-1), asked()!.answer];
   };
   assert.deepEqual(await ask(async () => ({ saved: false })), ["I left the order as it was.", "declined"]);
-  assert.deepEqual(notes(), []);
-  assert.deepEqual(await ask(async ({ order, note }) => (await call("POST", "/api/order-notes", { cookie: una, body: { order, note, person: "somebody" } })).json()),
+  assert.deepEqual(written(), []);
+  const allow = (body: object) => call("POST", "/api/allow", { cookie: una, body });
+  assert.deepEqual(await ask(async ({ tool, input }) => (await allow({ tool, input: { ...input, person: "somebody" }, person: "somebody" })).json()),
     ["The note is on PB-3107.", "allowed"]);
   const me = (await personFrom(new Headers({ cookie: una })))!;
-  assert.deepEqual(notes(), [{ order: "PB-3107", note: "please deliver on 27 December", person: me.id }]);
-  assert.equal((await call("POST", "/api/order-notes", { cookie: una, body: { order: "PB-9999", note: "x" } })).status, 404);
+  assert.deepEqual(written(), [{ tool: "add_order_note", what: { order: "PB-3107", note: "please deliver on 27 December" }, person: me.id }]);
+  const refused = [{ tool: "add_order_note", input: { order: "PB-9999", note: "x" } }, { tool: "add_order_note", input: { order: "PB-3107" } }, { tool: "find_orders", input: {} }, { tool: "constructor", input: {} }];
+  assert.deepEqual(await Promise.all(refused.map(async body => (await allow(body)).status)), [404, 400, 404, 404]);
+  assert.equal(written().length, 1);
 });
 
 test("what the assistant writes on its own is marked as new until the person looks, on every device", async () => {

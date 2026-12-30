@@ -178,11 +178,11 @@ export const pausedTrigger = sqliteTable("paused_trigger", {
   id: text("id").notNull(),
 }, table => [primaryKey({ columns: [table.person, table.id] })]);
 
-/** What the assistant was allowed to write on an order. It stays when the person who allowed it is removed. */
-export const orderNote = sqliteTable("order_note", {
+/** What people allowed the assistant to write, with which tool. It stays when the person who allowed it is removed. See `allow.ts`. */
+export const allowed = sqliteTable("allowed", {
   id: integer("id").primaryKey(),
-  order: text("order_id").notNull(),
-  note: text("note").notNull(),
+  tool: text("tool").notNull(),
+  what: text("what", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
   person: text("person").notNull(),
   at: moment("at").notNull(),
 });

@@ -43,7 +43,7 @@ const notesIn = (folder: string) => listFolder(folder, true).filter(file => file
 ));
 
 function folderOf(keeper: Keeper) {
-  if (keeper.kind === "company") return join("world", "company");
+  if (keeper.kind === "company") return "company";
   return join(assistantFolder, keeper.kind === "team" ? `${teamFolder}${encodeURIComponent(keeper.id)}` : `person-${keeper.id}`, "memory");
 }
 

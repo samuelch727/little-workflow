@@ -3,6 +3,7 @@ import { littleAgent, LittleAgentError, type AgentTrigger, type ChatSummary, typ
 import { addInterfaces, withInterfaces } from "@little-ui/ai-sdk/client";
 import { uiPages, type SavedPage } from "@little-ui/react/chat";
 import { generateId, getToolName, isToolUIPart, type FileUIPart, type UIMessage } from "ai";
+import { asksFirst } from "../agents/assistant/company.ts";
 import { helperChat, isHelper } from "../agents/assistant/helper-chat.ts";
 import { catalog } from "../agents/assistant/interfaces.ts";
 import { isWoken } from "../agents/assistant/live.ts";
@@ -189,9 +190,10 @@ export class Assistant {
     const news = (summary?.turns ?? 0) - (this.#state.seen[id] ?? 0);
     const answers = messages.filter(({ role }) => role === "assistant");
     const away = news > 0 ? answers.at(-news)?.id ?? answers[0]?.id : undefined;
-    // `tools` save and open pages, and need nobody. `add_order_note` waits for the person.
+    // `tools` save and open pages, and need nobody. The ones that ask first wait for the person.
+    const waits = (_input: unknown, { toolCallId, signal }: { toolCallId: string; signal?: AbortSignal }) => this.#ask(id, toolCallId, signal);
     const transport = withInterfaces(tools => this.#agentOf(id).transport({
-      tools: { ...tools, ...functionsOfPages, add_order_note: (_input, { toolCallId, signal }) => this.#ask(id, toolCallId, signal) },
+      tools: { ...tools, ...functionsOfPages, ...Object.fromEntries(asksFirst.map(tool => [tool, waits])) },
     }), { catalog, messages, pages: this.pagesFrom(id) });
     let turns = 0;
     // The person can send a message while the page still asks whether an earlier answer goes on.

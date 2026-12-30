@@ -24,7 +24,8 @@ pins the list. Everything else has its own subpath:
 - `@little-stack/harness/sandbox` — for writing your own sandbox: `createShellRuntime`,
   `createEnvironmentToolBridge`, `createRuntimeToolBridge`, `localSessionWorkspace`, `resolveSandbox`,
   the just-bash building blocks, tracked-mount helpers and tier-0 command classification
-  (`classifyCommand`, `detectEmulationGap`, `tier0CapabilityMatrix`). The ready-made sandboxes
+  (`classifyCommand`, `detectEmulationGap`, `tier0CapabilityMatrix`), and `unzipCommand`, the
+  `unzip` that every just-bash shell of Harness has. The ready-made sandboxes
   (`justBashSandbox`, `tieredSandbox`, `subprocessSandbox`) stay on the root.
 - `@little-stack/harness/host` — for writing or tuning a host: `createInMemoryOrchestrationServices`,
   `createDurableOrchestrationServices`, the durable stores, `resolveLocalHostPaths`, `LocalSessionStore`,
@@ -558,7 +559,8 @@ Direct messages and mentions are enabled by default; set `mention: false` for di
 connectors.
 
 Files attached to the **incoming** message become UIMessage `file` parts, so they reach
-`chat.stageMessage` (to be written into the session filesystem) and the model's context. Bytes come
+`chat.stageMessage` (to be written into the session filesystem) and the model's context. Without
+that hook, a kind that no model reads, such as a zip, goes to `/session/user-input/` for the agent's shell. Bytes come
 from the attachment's `data` or its `fetchData()` — which is where a platform's private-URL
 authentication lives — never from fetching `url` directly. Attachments on *older* history messages
 are not re-inlined. Each file is capped at 10 MiB (`attachments: { maxBytes }`); an attachment that

@@ -2,12 +2,13 @@ import { fork } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { sample } from "./company.ts";
 import { dataFolder } from "./db.ts";
 import { connection } from "./littledb.ts";
 import { Refused } from "./refused.ts";
 
 // The first `npm start` begins a guide that goes through LittleDB's pages and this app. LittleDB keeps how far it is, for
-// both. It is only there while the app runs on your computer, so a built app has none of it. To leave it out, delete
+// both. It is only there while the app runs on your computer and shows the sample company, so a built app has none of it. To leave it out, delete
 // this file, `lib/guide-state.ts`, `components/guide.tsx` and `app/api/guide`, and what the type checker then points to.
 
 const Known = z.object({
@@ -38,7 +39,7 @@ const here = shared.guide ??= {};
 
 function littledb() {
   const { NODE_ENV, LITTLEDB_URL: url, LITTLEDB_API_KEY: key } = process.env;
-  return NODE_ENV !== "production" && url && key && connection() ? { url: `${url.replace(/\/$/u, "")}/v1/guide`, key } : null;
+  return sample && NODE_ENV !== "production" && url && key && connection() ? { url: `${url.replace(/\/$/u, "")}/v1/guide`, key } : null;
 }
 
 /** Whether there can be a guide. */

@@ -1,9 +1,10 @@
 "use client";
 
 import type { AgentWorkflowRun, AgentWorkflowRunStep, AgentWorkflowStep } from "@little-stack/littledb/agents/client";
-import { CalendarIcon, ChevronRightIcon, CircleAlertIcon, CodeIcon, GlobeIcon, LayersIcon, LoaderIcon, PackageIcon, ReceiptTextIcon, SparklesIcon, SplitIcon, UsersIcon, WrenchIcon } from "lucide-react";
+import { ChevronRightIcon, CircleAlertIcon, CodeIcon, GlobeIcon, LayersIcon, LoaderIcon, SparklesIcon, SplitIcon, WrenchIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { closeBeside, showBeside, SidePanel } from "@/components/side-panel";
+import { tools as company } from "@/lib/company";
 import { cn } from "@/lib/utils";
 import { askedParts, didIn, insideOf, rowsOf, tookWords, workflowTitle } from "@/lib/workflows";
 import { short, Value } from "../value";
@@ -12,10 +13,7 @@ type Look = [icon: typeof WrenchIcon, words: string];
 
 /** What a step with one of the assistant's tools does. A tool that is not here goes by its own name. */
 const tools: Record<string, Look> = {
-  find_orders: [ReceiptTextIcon, "Looks through the orders"],
-  stock_levels: [PackageIcon, "Checks the stock"],
-  staff_directory: [UsersIcon, "Looks people up"],
-  company_calendar: [CalendarIcon, "Reads the calendar"],
+  ...Object.fromEntries(Object.entries(company).map(([name, { icon, step }]) => [name, [icon, step]])),
   search_web: [GlobeIcon, "Searches the web"],
   read_web_page: [GlobeIcon, "Reads a web page"],
 };

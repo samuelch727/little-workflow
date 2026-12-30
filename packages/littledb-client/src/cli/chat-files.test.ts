@@ -74,21 +74,53 @@ it("chat --file uploads each explicit file before the first chat and /file queue
   expect(JSON.stringify(output.mock.calls)).not.toMatch(/synthetic photo|%PDF-/);
 });
 
-it("chat --file rejects unsupported content and symlinks before any request", async () => {
+it("chat --file rejects symlinks before any request", async () => {
   const { dir, path } = await localFixture();
-  const fake = join(dir, "unrecognized.pdf");
-  const zip = join(dir, "unrecognized.zip");
   const link = join(dir, "link.pdf");
-  await writeFile(fake, "Synthetic text without a supported file signature.");
-  await writeFile(zip, Buffer.from("PK\x03\x04synthetic"));
   await symlink(path, link);
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
-  await expect(main(["chat", base, "--file", fake])).rejects.toThrow("Chat attachments must be PNG");
-  await expect(main(["chat", base, "--file", zip])).rejects.toThrow("Chat attachments must be PNG");
   await expect(main(["chat", base, "--file", link])).rejects.toThrow("Could not open the chat attachment.");
   await expect(main(["chat", base, "--file"])).rejects.toThrow("Pass a local path");
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("chat --file sends every other kind of file as it is", async () => {
+  const { dir } = await localFixture();
+  // Neither a zip nor text behind the name of a PDF is a kind the message itself can carry.
+  const files = { "bundle.zip": Buffer.from("PK\x03\x04synthetic"), "notes.pdf": Buffer.from("Only text."), "Makefile": Buffer.from("all:\n") };
+  const paths = await Promise.all(Object.entries(files).map(async ([name, data]) => {
+    const path = join(dir, name);
+    await writeFile(path, data);
+    return path;
+  }));
+  vi.mocked(createInterface).mockReturnValue({
+    close: vi.fn(),
+    async *[Symbol.asyncIterator]() { yield "Open them."; },
+  } as unknown as ReturnType<typeof createInterface>);
+  vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const uploads: Record<string, Buffer> = {};
+  let sent: unknown;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    if (request.url === base) return Response.json({ agent: "fixture", branch: "dev" });
+    if (url.pathname.endsWith("/chat")) {
+      sent = await request.json();
+      return new Response("data: [DONE]\n\n");
+    }
+    if (request.method === "GET") return Response.json({ other: { maxBytes: 64 }, maxMessageBytes: 256 });
+    expect(request.headers.get("content-type")).toBe("application/octet-stream");
+    const filename = url.searchParams.get("name")!;
+    uploads[filename] = Buffer.from(await request.arrayBuffer());
+    return Response.json({ url: reference, mediaType: "application/octet-stream", bytes: uploads[filename].length, filename }, { status: 201 });
+  });
+  await main(["chat", base, ...paths.flatMap(path => ["--file", path])]);
+  expect(uploads).toEqual(files);
+  expect(sent).toMatchObject({ message: { parts: [
+    { type: "text", text: "Open them." },
+    ...Object.keys(files).map(filename => ({ type: "file", url: reference, mediaType: "application/octet-stream", filename })),
+  ] } });
 });
 
 it("chat --file uploads an Office type with the hash from its own kind's limit advice", async () => {

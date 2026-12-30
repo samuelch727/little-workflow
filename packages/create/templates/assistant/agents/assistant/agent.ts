@@ -3,13 +3,14 @@ import type { RemoteToolClientCall } from "@little-stack/harness/remote-tools";
 import { generativeUI } from "@little-ui/little-harness";
 import { z } from "zod";
 import { inApp } from "./app-address.ts";
-import { calendarTool } from "./calendar.ts";
+import { appTools } from "./app-tools.ts";
+import { appServer, sources } from "./company.ts";
 import { functionTools } from "./functions.ts";
 import { groupGate } from "./group.ts";
 import { isHelper } from "./helper-chat.ts";
 import type { HelperAccess } from "./helpers.ts";
-import { clockOf, helperInstructions, instructions } from "./instructions.ts";
-import { catalog, liveSources, sources } from "./interfaces.ts";
+import { clockOf, helperInstructions, instructions, workplace } from "./instructions.ts";
+import { catalog, liveSources } from "./interfaces.ts";
 import { workflows } from "./made-workflows.ts";
 import { addresses, addressInstructions, network } from "./network.ts";
 import { readOnlyInstructions, sharedInstructions, type SharedRole } from "./shared.ts";
@@ -23,12 +24,12 @@ type Context = {
    * What the app says about the person, from `userToken` in lib/littledb.ts. A turn that a trigger starts has only
    * what `app/api/agent-params` gives it, and none when LittleDB doesn't know that address.
    */
-  params?: { timeZone?: string; appToken?: string; helpers?: HelperAccess; shared?: SharedRole; writers?: string };
+  params?: { company?: string; timeZone?: string; appToken?: string; helpers?: HelperAccess; shared?: SharedRole; writers?: string };
 };
 
 /**
  * MCP servers. LittleDB connects to them for the assistant, so each needs an address on the internet. Their tools
- * have the server's name in front, such as `app_order_notes`. LittleDB asks each server for its tools when a turn
+ * have the server's name in front, such as `linear_list_issues`. LittleDB asks each server for its tools when a turn
  * starts, and leaves out one that doesn't answer.
  */
 const servers: HarnessMcpServerConfig[] = [];
@@ -37,9 +38,9 @@ const servers: HarnessMcpServerConfig[] = [];
 // signed for that person, `params.appToken`, so the app never gives LittleDB a secret. LittleDB connects only to the
 // servers it saw at the deploy, so `npm run deploy` deploys with APP_URL. While the app runs on your computer,
 // `npm start` passes these calls on to it.
-if (process.env.APP_URL) servers.push({
+if (process.env.APP_URL && appServer) servers.push({
   id: "app",
-  description: "This app: what the person saved in it.",
+  description: appServer,
   transport: { type: "http", url: inApp("/api/mcp") },
   auth: { param: { bearer: "appToken" } },
 });
@@ -48,7 +49,7 @@ if (process.env.APP_URL) servers.push({
 // `npx littledb secrets set assistant LINEAR_TOKEN`, and adds it to each request:
 // servers.push({
 //   id: "linear",
-//   description: "Pebble Bikes' issues in Linear",
+//   description: "The company's issues in Linear",
 //   transport: { type: "http", url: "https://mcp.linear.app/mcp" },
 //   auth: { agent: { bearer: "LINEAR_TOKEN" } },
 // });
@@ -67,8 +68,8 @@ export default createHarness<{}, Context>({
     ...generativeUI({ catalog, sources: addresses.length ? liveSources : sources }).tools({ pages: "client" }),
     // Pages that read the addresses in `network.ts` by themselves.
     ...addresses.length > 0 && functionTools,
-    // Its code runs in your app, so the assistant has it only once LittleDB knows the app's address.
-    ...process.env.APP_URL && { company_calendar: calendarTool(personIn) },
+    // Their code runs in your app, so the assistant has them only once LittleDB knows the app's address.
+    ...process.env.APP_URL && appTools(personIn),
   },
   ...addresses.length > 0 && { runtime: { network: network() } },
   triggers: true,
@@ -78,7 +79,8 @@ export default createHarness<{}, Context>({
   sendReasoning: true,
   turnOptions: ({ sessionId, extraBody }) => {
     const system = [extraBody?.littledb?.content?.instructions ?? managed.bootstrap.instructions];
-    const { timeZone, shared, writers } = extraBody?.params ?? {};
+    const { company, timeZone, shared, writers } = extraBody?.params ?? {};
+    if (company) system.push(workplace(company));
     system.push(addressInstructions());
     if (timeZone) system.push(clockOf(timeZone));
     if (shared) system.push(sharedInstructions(shared, writers));

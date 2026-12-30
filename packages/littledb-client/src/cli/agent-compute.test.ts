@@ -39,9 +39,11 @@ describe("compute credits CLI", () => {
       account: "project:test", balanceUsd: 4, heldUsd: 0,
       caps: { projectMonthUsd: null, userDayUsd: 1, agentPerMinute: 120 }, autoTopUp: null, card: false, month: [], ledger: [],
       compute: { since: "2026-09-29T00:00:00Z", agents: [{ projectId: "test", agent: "patient", turns: 2, activeMs: 4_000, vcpuSeconds: 1, browserSeconds: 2.5, costUsd: 0.000073, charged: false }] },
+      storage: { usdPerGbMonth: 0.04625, projects: [{ projectId: "test", bytes: 1_234_000_000, monthChargeUsd: 0.03 }] },
     } }));
     await main(["credits", ...login]);
     expect(output()).toContain("project:test: $4.00 left");
+    expect(output()).toContain("stored files: 1234.0 MB now, $0.03 this month");
     expect(output()).toContain("Compute (not charged), last 30 days:");
     expect(output()).toContain("patient  2 turns, 1.000 active vCPU-seconds, 2.500 browser seconds, $0.000073 list-price estimate");
   });

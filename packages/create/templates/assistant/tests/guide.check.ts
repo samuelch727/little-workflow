@@ -35,7 +35,7 @@ const guide = async (method = "GET", body?: object) => {
 before(async () => {
   await new Promise<void>(resolve => littledb.listen(0, "127.0.0.1", resolve));
   url = `http://127.0.0.1:${(littledb.address() as AddressInfo).port}`;
-  admin = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  admin = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
 });
 after(() => { littledb.close(); });
 beforeEach(() => {

@@ -2,14 +2,15 @@ import { littleDBFromEnv } from "@little-stack/littledb";
 import { LittleAgentError, type LittleAgent } from "@little-stack/littledb/agents/client";
 import { getToolName, isToolUIPart, readUIMessageStream, type UIMessage } from "ai";
 import { and, asc, eq, gt, lt, ne } from "drizzle-orm";
+import { asksFirst } from "../agents/assistant/company.ts";
 import { groupPrompt } from "../agents/assistant/group.ts";
+import { allow as write } from "./allow.ts";
 import { askedBy, notesOfAssistant, roleOf, sawWhatTheyTaught } from "./assistants.ts";
 import { db } from "./db.ts";
 import { tellMessage, writersIn } from "./group-messages.ts";
 import { groupIn, groupOf, peopleIn } from "./groups.ts";
 import { groupAgent } from "./littledb.ts";
 import { namesOf } from "./names.ts";
-import { saveOrderNote } from "./order-notes.ts";
 import { activePerson, type Person } from "./people.ts";
 import { newChat } from "./places.ts";
 import { Refused } from "./refused.ts";
@@ -28,7 +29,7 @@ type Run = {
   parts?: UIMessage["parts"];
   trace?: string;
   /** What the assistant asked the person for, until they answer. */
-  questions: Map<string, { order: string; note: string; answer: (answer: object) => void }>;
+  questions: Map<string, { tool: string; input: unknown; answer: (answer: object) => void }>;
   over: Promise<void>;
 };
 /** The answers that are being written now, by their message. Next.js loads this file more than once, so they are kept outside it. */
@@ -94,10 +95,10 @@ async function answer(row: Row, run: Run) {
   const people = namesOf(peopleIn(row.group), 40);
   const { name } = db().select().from(groupChat).where(eq(groupChat.id, row.group)).get()!;
   const agent = await groupAgent(row.group, { by: asker, notes: notesOfAssistant(assistant), shared: { ...roleOf(assistant), group: { name, people } }, writers, timeZone: run.timeZone });
-  const transport = agent.transport({ tools: { add_order_note: (input: { order: string; note: string }, { toolCallId }) => new Promise<object>(answer => {
-    run.questions.set(toolCallId, { ...input, answer });
+  const transport = agent.transport({ tools: Object.fromEntries(asksFirst.map(tool => [tool, (input, { toolCallId }) => new Promise<object>(answer => {
+    run.questions.set(toolCallId, { tool, input, answer });
     setTimeout(() => run.questions.delete(toolCallId), secondsToAnswer * 1000).unref();
-  }) } });
+  })])) });
   const id = `message-${question.id}`;
   const send = (again: boolean) => {
     const { chat, told } = lineTo(row.group, assistant, again);
@@ -141,7 +142,7 @@ async function answerOf(agent: LittleAgent, transport: ReturnType<LittleAgent["t
 }
 
 /** What these tools gave back is drawn on the page. */
-const drawn = new Set(["show_ui", "edit_ui", "add_order_note"]);
+const drawn = new Set(["show_ui", "edit_ui", ...asksFirst]);
 
 /**
  * What a tool found stays in the app. The pages show only that it was used, and a memory can hold more than somebody
@@ -196,14 +197,14 @@ function promptOf(question: Row, assistant: string, told: number, timeZone?: str
 }
 
 /** Whoever asked allows what the assistant wants to write, or doesn't. Then the app writes it, not the assistant. */
-export function decide(person: Person, group: string, message: number, call: string, allow: boolean) {
+export async function decide(person: Person, group: string, message: number, call: string, allow: boolean) {
   groupOf(person, group);
   const run = shared.groupAnswers?.get(message);
   const question = run?.group === group ? run.questions.get(call) : undefined;
   if (!question) throw new Refused(409, "It is too late for this. Ask again.");
   if (db().select().from(groupMessage).where(eq(groupMessage.id, message)).get()?.person !== person.id) throw new Refused(403, "Only the person who asked can allow this.");
-  const { answer, order, note } = question;
-  answer(allow ? saveOrderNote(person, { order, note }) : { saved: false });
+  const { answer, tool, input } = question;
+  answer(allow ? await write(person, tool, input) : { saved: false });
   run!.questions.delete(call);
 }
 

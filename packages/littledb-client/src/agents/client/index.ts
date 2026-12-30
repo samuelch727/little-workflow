@@ -26,7 +26,7 @@ import {
   type StopBody, type UploadFileResponse, type WireFilePart, type WireUIMessage,
 } from "../protocol.js";
 import {
-  attachmentHash, decodeFileDataUrl, fitAttachment, isAttachmentUrl, prepareAttachment, prepareMessageAttachments, uploadBlob,
+  attachmentHash, decodeFileDataUrl, fitAttachment, isAttachmentUrl, messageBytes, prepareAttachment, prepareMessageAttachments, uploadBlob,
   type AgentUploadFile, type Attachment, type ResizeImages, type UploadFileOptions,
 } from "./attachments.js";
 import { chatFileKind } from "../chat-file-types.js";
@@ -792,7 +792,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
                   id, original, attachmentUser, resize, signal, prepared?.[index - preparedFrom],
                 ));
                 parts.push(part);
-                if (remainingBytes !== undefined) remainingBytes -= sentBytes;
+                if (remainingBytes !== undefined) remainingBytes -= messageBytes(sentBytes, part.mediaType, part.filename);
               }
               signal.throwIfAborted();
               messages = [...before, user];

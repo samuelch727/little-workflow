@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import { littleAgent } from "@little-stack/littledb/agents/client";
 import { signUserToken } from "@little-stack/littledb/agents/server";
 import { company } from "./lib/brand.ts";
+import { sample } from "./lib/company.ts";
 
 // `npm run connect` puts the assistant into LittleDB and writes how to reach it to `.env.local`.
 // It uses the same commands as the README, and it is safe to run again: what is there already stays.
@@ -76,8 +77,14 @@ async function signIn() {
   console.log("Sign in to LittleDB. An owner or admin of the organization approves it in the browser.\nNo LittleDB account? Press Ctrl+C and run npm run dev, which needs none.");
   const guide = ["--guide", "pebble", "--name", name, "--app", own, "--save-to", settingsFile, ...here];
   await show(["login", ...setting("LITTLEDB_API_KEY") ? here : guide]);
+  if (!sample) await leaveGuide();
   return signedIn();
 }
+
+/** The approval also begins the guide, which is about the sample company. */
+const leaveGuide = () => fetch(`${setting("LITTLEDB_URL")}/v1/guide`, {
+  method: "POST", headers: { authorization: `Bearer ${setting("LITTLEDB_API_KEY")}`, "content-type": "application/json" }, body: JSON.stringify({ ended: true }),
+}).catch(() => {}); // Then a person can still leave it on LittleDB's pages.
 
 async function ownProject() {
   const { projects } = JSON.parse(await littledb(["projects", "list", "--json"])) as { projects: { slug: string }[] };
@@ -115,7 +122,7 @@ async function reachable() {
   });
   return true;
 }
-export const cannotCall = "The assistant can't call this app, so it goes without the calendar and the app's MCP server.";
+export const cannotCall = "The assistant can't call this app, so it goes without the tools that the app gives it.";
 
 /** The routes of this app that LittleDB can call while the app runs here. Nothing else of this computer can be reached. */
 const routes = ["/api/mcp", "/api/tools", "/api/agent-params", "/api/assistant-acted"];
@@ -170,7 +177,7 @@ function setting(name: string) {
 export const connected = () => Boolean(setting("NEXT_PUBLIC_AGENT_URL"));
 
 /** LittleDB tests a fix on questions with known answers. A person confirms the answers there first. */
-const checks = () => step("Bring 35 questions with known answers", () => littledb(["checks", "apply", "agents/assistant", "--no-approval", ...here]))
+const checks = () => step(existsSync("agents/assistant/cases") ? "Bring 35 questions with known answers" : "Bring the checks of its answers", () => littledb(["checks", "apply", "agents/assistant", "--no-approval", ...here]))
   .catch((error: Error) => console.log(`  Without them LittleDB can't test a fix. Run npm run connect to try again. ${error.message}`));
 
 export async function connect() {

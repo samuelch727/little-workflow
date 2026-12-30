@@ -3,9 +3,18 @@ title: Message Files
 description: Stage uploaded files and resolve stored attachments at the model call.
 ---
 
-Chat messages are still the normal AI SDK path. When a user sends a message
-with files, Little Harness should let the app stage those files into the
-session before the model turn starts.
+People can send any kind of file. A model reads some kinds in the message itself:
+images, PDFs, text, audio and video. Little Harness writes every other kind, such as a
+zip, to `/session/user-input/` and puts its path in the message in its place, so the
+agent opens it with `bash`. Its shell has `unzip`, `tar` and `gzip`. You don't need to
+set anything up for this. It covers file parts that carry their bytes in a `data:` URL,
+which is what `useChat` sends for a file picker. With `runtime: { bash: false }` the
+message names the file and says that the agent can't open it.
+
+## Decide it yourself
+
+Set `chat.stageMessage` to choose which files go where. It replaces the behavior above.
+Chat messages are still the normal AI SDK path, and the hook runs before the model turn starts.
 
 ```ts
 const harness = createHarness({

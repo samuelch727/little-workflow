@@ -325,7 +325,8 @@ chat: {
 
 Runs before a newly submitted user message reaches the model. It lets the app
 move uploaded files into the session filesystem and return a short notice that
-mentions paths instead of raw file contents.
+mentions paths instead of raw file contents. Without this hook, a file that models
+don't read, such as a zip, goes to `/session/user-input/` and the message names its path.
 
 `StageMessageOptions`:
 

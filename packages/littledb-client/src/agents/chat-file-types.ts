@@ -1,4 +1,4 @@
-export const chatFileKinds = ["image", "pdf", "word", "sheet", "deck", "text"] as const;
+export const chatFileKinds = ["image", "pdf", "word", "sheet", "deck", "text", "other"] as const;
 export type ChatFileKind = typeof chatFileKinds[number];
 
 type DocumentType = {
@@ -30,12 +30,13 @@ export function chatDocumentType(filename?: string): DocumentType | undefined {
   return extension && Object.hasOwn(documents, extension) ? documents[extension] : undefined;
 }
 
-export function chatFileKind(mediaType: string, filename?: string): ChatFileKind | undefined {
+/** Any file can be sent. "other" is one that the agent opens in its shell instead of reading it in the message. */
+export function chatFileKind(mediaType: string, filename?: string): ChatFileKind {
   const type = mediaType.split(";", 1)[0]?.trim().toLowerCase();
   if (type === "application/pdf") return "pdf";
   if (type && ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(type)) return "image";
   const kind = Object.values(documents).find(document => document.mediaType === type)?.kind;
   // The service uses the document extension when the browser supplies no recognized
   // MIME type or reports a more specific text format as plain text.
-  return kind !== undefined && type !== "text/plain" ? kind : chatDocumentType(filename)?.kind ?? kind;
+  return kind !== undefined && type !== "text/plain" ? kind : chatDocumentType(filename)?.kind ?? kind ?? "other";
 }

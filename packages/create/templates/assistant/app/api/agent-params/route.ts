@@ -2,6 +2,7 @@ import { paramsRefreshRoute } from "@little-stack/littledb/agents/server";
 import { assistantIn } from "../../../agents/assistant/shared.ts";
 import { signAppToken } from "../../../lib/app-token.ts";
 import { assistantsOf, knownBy, roleOf, writersInstead } from "../../../lib/assistants.ts";
+import { company } from "../../../lib/brand.ts";
 import { connection, helperAccess } from "../../../lib/littledb.ts";
 import { activePerson } from "../../../lib/people.ts";
 
@@ -21,6 +22,6 @@ export async function POST(request: Request) {
     // A turn that a trigger starts can't open shared notes, so what a shared assistant knows goes along.
     const knows = assistant && reason === "turn-start" ? await knownBy(person, assistant) : undefined;
     // Their time zone is known only while a page is open.
-    return { params: { appToken: signAppToken(person.id), helpers: await helperAccess(person, { assistant }), shared: assistant && roleOf(assistant, knows), writers: writersInstead(person, assistant) }, expiresInSeconds: 300 };
+    return { params: { company, appToken: signAppToken(person.id), helpers: await helperAccess(person, { assistant }), shared: assistant && roleOf(assistant, knows), writers: writersInstead(person, assistant) }, expiresInSeconds: 300 };
   })(request);
 }

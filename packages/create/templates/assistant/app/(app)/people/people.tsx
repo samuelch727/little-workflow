@@ -26,7 +26,7 @@ import { cn } from "@/lib/utils";
 const roles: Record<Role, string> = { admin: "Admin", member: "Member" };
 const states: Record<Person["state"], string | null> = { active: null, invited: "Invited", blocked: "Blocked", removing: "Not removed yet" };
 
-type Open = { kind: "invite" } | { kind: "link"; email: string; link: string } | { kind: "edit" | "remove"; person: Person };
+type Open = { kind: "invite" } | { kind: "link"; email: string; link: string; sent: boolean } | { kind: "edit" | "remove"; person: Person };
 
 export function People({ people, me }: { people: Person[]; me: string }) {
   const router = useRouter();
@@ -38,8 +38,8 @@ export function People({ people, me }: { people: Person[]; me: string }) {
   const isOpen = (kind: Open["kind"]) => ({ open: open && dialog?.kind === kind, onOpenChange: setOpen });
 
   const invite = async ({ email, role, team }: Record<string, string>) => {
-    const { link } = await send<{ link: string }>("POST", "/api/people", { email, role, team });
-    show({ kind: "link", email: email!, link });
+    const made = await send<{ link: string; sent: boolean }>("POST", "/api/people", { email, role, team });
+    show({ kind: "link", email: email!, ...made });
     router.refresh();
   };
   const change = async (person: Person, changes: { role?: string; team?: string; blocked?: boolean }) => {
@@ -73,7 +73,7 @@ export function People({ people, me }: { people: Person[]; me: string }) {
                 {person.id !== me && <DropdownMenu>
                   <DropdownMenuTrigger render={<Button variant="ghost" size="icon" disabled={busy} aria-label={`Actions for ${person.name}`} />}><MoreHorizontalIcon /></DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-44">
-                    {person.state === "invited" && <DropdownMenuItem onClick={() => void run(() => invite(person))}>Copy invitation link</DropdownMenuItem>}
+                    {person.state === "invited" && <DropdownMenuItem onClick={() => void run(() => invite(person))}>Invite again</DropdownMenuItem>}
                     {person.state !== "removing" && <DropdownMenuItem onClick={() => show({ kind: "edit", person })}>Change role or team</DropdownMenuItem>}
                     {person.state === "active" && <DropdownMenuItem onClick={() => void run(() => change(person, { blocked: true }))}>Block sign-in</DropdownMenuItem>}
                     {person.state === "blocked" && <DropdownMenuItem onClick={() => void run(() => change(person, { blocked: false }))}>Allow sign-in</DropdownMenuItem>}
@@ -91,7 +91,7 @@ export function People({ people, me }: { people: Person[]; me: string }) {
     <Dialog {...isOpen("invite")}>
       <DialogContent>
         <DialogForm title="Invite a person" button="Make a link" onSave={invite}>
-          <Field><FieldLabel htmlFor="email">Email</FieldLabel><Input id="email" name="email" type="email" required placeholder="una.hub@pebble-bikes.example" /></Field>
+          <Field><FieldLabel htmlFor="email">Email</FieldLabel><Input id="email" name="email" type="email" required placeholder="name@example.com" /></Field>
           <RoleAndTeam role="member" />
         </DialogForm>
       </DialogContent>
@@ -101,8 +101,8 @@ export function People({ people, me }: { people: Person[]; me: string }) {
       <DialogContent>
         {dialog?.kind === "link" && <>
           <DialogHeader>
-            <DialogTitle>Send this link</DialogTitle>
-            <DialogDescription>It works once, for {dialog.email}.</DialogDescription>
+            <DialogTitle>{dialog.sent ? "Invitation sent" : "Send this link"}</DialogTitle>
+            <DialogDescription>{dialog.sent ? `${dialog.email} has an email with this link. It works once.` : `It works once, for ${dialog.email}.`}</DialogDescription>
           </DialogHeader>
           <CopyLink link={dialog.link} />
           <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>Done</Button></DialogFooter>
@@ -148,7 +148,7 @@ function RoleAndTeam({ role, team }: { role: Role; team?: string }) {
         <SelectContent>{Object.entries(roles).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
       </Select>
     </Field>
-    <Field><FieldLabel htmlFor="team">Team</FieldLabel><Input id="team" name="team" required maxLength={200} defaultValue={team} placeholder="Workshop" /></Field>
+    <Field><FieldLabel htmlFor="team">Team</FieldLabel><Input id="team" name="team" required maxLength={200} defaultValue={team} placeholder="Sales" /></Field>
   </div>;
 }
 

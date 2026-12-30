@@ -21,7 +21,7 @@ type Member = Awaited<ReturnType<typeof member>>;
 const everyPage = new AbortController();
 before(async () => {
   stop = await startLocalAssistant();
-  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
   [tao, una, eva] = [await member(ada, "Tao"), await member(ada, "Una"), await member(ada, "Eva", { team: "Field" })];
   finance = await makeAssistant(tao.cookie, { people: [una.id] });
 });

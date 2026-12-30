@@ -34,6 +34,7 @@ import { createShellRuntime, hostBudget, type ShellCommandInput } from "./shell-
 import { createRuntimeToolBridge, type RuntimeToolBridge } from "./tool-bridge.js";
 import { hasJustBashNodeBuild, justBashNodeExport } from "./just-bash-builds.js";
 import { SubtreeFs } from "./subtree-fs.js";
+import { unzipCommand } from "./unzip-command.js";
 
 type DirentEntry = Awaited<ReturnType<NonNullable<IFileSystem["readdirWithFileTypes"]>>>[number];
 type ReadFileOption = Parameters<IFileSystem["readFile"]>[1];
@@ -149,6 +150,7 @@ export function bashOptionsForRuntime(
     python: runtime?.python ?? true,
     javascript: extras.javascript,
     defenseInDepth: extras.defenseInDepth,
+    customCommands: [unzipCommand()],
   };
   if (runtime?.executionLimits !== undefined) {
     bashOptions.executionLimits = runtime.executionLimits;

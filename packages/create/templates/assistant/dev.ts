@@ -5,11 +5,12 @@ import { agentFolder, localAssistant } from "./agents/assistant/local.ts";
 import { addressHere, cannotCall, passesOn, passOn } from "./connect.ts";
 import { signAppToken } from "./lib/app-token.ts";
 import { answersHere } from "./lib/assistants.ts";
+import { company } from "./lib/brand.ts";
 import { db } from "./lib/db.ts";
 import { connection } from "./lib/littledb.ts";
 import { noteTaught } from "./lib/local-memory.ts";
 import { assistantFolder, pageAnswer, saveTriggerAnswer } from "./lib/local.ts";
-import { standInModel } from "./world/stand-in.ts";
+import { model } from "./model.ts";
 
 // `npm run dev` starts two programs: the app, and beside it the assistant. The assistant has its own,
 // because its triggers go on while no page is open. Once it is deployed, LittleDB runs it. Beside the app
@@ -24,6 +25,11 @@ let line: ChildProcess | undefined;
 db();
 
 if (!connection()) {
+  const answering = model;
+  if (!answering) {
+    console.error("No model answers here yet. Put one into model.ts, or run npm start to let LittleDB run the assistant.");
+    process.exit(1);
+  }
   // Only these two programs know these secrets.
   env.LOCAL_AGENT_TOKEN = randomBytes(32).toString("base64url");
   process.env.APP_TOOL_SECRET = env.APP_TOOL_SECRET = randomBytes(32).toString("base64url");
@@ -37,8 +43,7 @@ if (!connection()) {
     log: line => { if (/fail|could not/iu.test(line)) console.error(line); },
     loadHarness: () => localAssistant({
       dataDir: assistantFolder,
-      // For real answers, install a provider such as @ai-sdk/anthropic and put its model here.
-      model: standInModel({ slow: true }),
+      company, model: answering,
       answers: answersHere,
       onTaught: noteTaught,
       helpers: person => ({ url: `${process.env.APP_URL}/api/agent`, token: signAppToken(person) }),

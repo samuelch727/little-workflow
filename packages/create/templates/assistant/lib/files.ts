@@ -3,7 +3,7 @@ import type { FileUIPart, UIMessage } from "ai";
 
 const office = "application/vnd.openxmlformats-officedocument", open = "application/vnd.oasis.opendocument";
 
-/** The files that LittleDB takes, by the end of their name. It looks into a file too, so the wrong name doesn't help. */
+/** The files that the assistant reads with the message, by the end of their name. It opens any other file with a command. */
 const types: Record<string, [mediaType: string, kind: string]> = {
   png: ["image/png", "Picture"], jpg: ["image/jpeg", "Picture"], jpeg: ["image/jpeg", "Picture"], webp: ["image/webp", "Picture"], gif: ["image/gif", "Picture"],
   pdf: ["application/pdf", "PDF"],
@@ -14,9 +14,6 @@ const types: Record<string, [mediaType: string, kind: string]> = {
   csv: ["text/csv", "Table"], md: ["text/markdown", "Text"], markdown: ["text/markdown", "Text"], txt: ["text/plain", "Text"],
 };
 
-/** What a file picker offers. A phone needs the pictures by their type, to offer its camera. */
-export const accepted = Object.entries(types).map(([end, [mediaType, kind]]) => kind === "Picture" ? mediaType : `.${end}`).join();
-
 type Named = { mediaType: string; filename?: string };
 const typeOf = ({ mediaType, filename = "" }: Named) => {
   const type = mediaType.split(";", 1)[0]!.trim().toLowerCase();
@@ -24,8 +21,8 @@ const typeOf = ({ mediaType, filename = "" }: Named) => {
   // A browser knows no type for some files, and says that a table is plain text.
   return named && (named[0].startsWith("text/") || !type || type === "application/octet-stream") ? named : Object.values(types).find(([each]) => each === type);
 };
-/** The type the assistant gets, or undefined for a file that it can't be given. */
-export const mediaTypeOf = (file: Named) => typeOf(file)?.[0];
+/** The type the assistant gets. */
+export const mediaTypeOf = (file: Named) => typeOf(file)?.[0] ?? "application/octet-stream";
 /** What kind of file it is, in a word. */
 export const kindOf = (file: Named) => typeOf(file)?.[1] ?? "File";
 export const isPicture = (file: Named) => kindOf(file) === "Picture";

@@ -1,27 +1,12 @@
 import { withEffect } from "@little-stack/harness";
-import { remoteTool, remoteTools, type RemoteToolClientCall } from "@little-stack/harness/remote-tools";
-import { z } from "zod";
+import { remoteTools, type RemoteToolClientCall } from "@little-stack/harness/remote-tools";
+import type { ToolSet } from "ai";
 import { inApp } from "./app-address.ts";
+import { contracts } from "./contracts.ts";
 
-export const dates = z.object({
-  from: z.iso.date().optional().describe("First day, such as 2026-12-14"),
-  through: z.iso.date().optional().describe("Last day, included"),
-});
-
-/** What the assistant can ask the app. The app answers in `app/api/tools/route.ts`. */
-export const calendarContract = remoteTool({
-  name: "company_calendar",
-  description: "Dates at Pebble Bikes: the company's and the person's own team's.",
-  inputSchema: dates,
-  outputSchema: z.object({
-    today: z.string(),
-    events: z.array(z.object({ date: z.string(), title: z.string(), who: z.string() })),
-  }),
-});
-
-/** The tool that calls the app. `personOf` says who the turn is for. */
-export function calendarTool(personOf: (call: RemoteToolClientCall) => string | undefined) {
-  const { company_calendar } = remoteTools([calendarContract], {
+/** The tools that call the app, which answers in `app/api/tools/route.ts`. `personOf` says who the turn is for. */
+export function appTools(personOf: (call: RemoteToolClientCall) => string | undefined): ToolSet {
+  const tools: ToolSet = remoteTools(contracts, {
     // `npm run connect` gives both sides the same APP_TOOL_SECRET.
     endpoint: inApp("/api/tools"),
     scope: "assistant",
@@ -33,7 +18,7 @@ export function calendarTool(personOf: (call: RemoteToolClientCall) => string | 
       return headers;
     },
   });
-  return withEffect(company_calendar, "read");
+  return Object.fromEntries(Object.entries(tools).map(([name, tool]) => [name, withEffect(tool, "read")]));
 }
 
 const minutes = 5;
@@ -52,5 +37,5 @@ export async function readPerson(secret: string, proof: string | null, now = Dat
 }
 
 function key(secret: string) {
-  return crypto.subtle.importKey("raw", Buffer.from(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  return crypto.subtle.importKey("raw", Buffer.from(secret), { name: "HMAC", hash: "SHA-384" }, false, ["sign", "verify"]);
 }

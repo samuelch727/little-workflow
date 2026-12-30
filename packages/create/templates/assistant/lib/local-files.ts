@@ -11,24 +11,34 @@ import { localFile } from "./schema.ts";
 // The files that people give the assistant while it runs on this computer. LittleDB keeps them for a deployed one.
 
 const mega = 1_000_000;
-/** The assistant's program takes 10 MB at a time, and a file grows by a third on its way there. */
-const together = 7 * mega, each = 5 * mega;
+/** What a model takes of pictures and PDFs: one picture, and all of them together. A file grows by a third on its way there. */
+const picture = 5 * mega, seen = 20 * mega;
+/** Any other file, and all of those together. The assistant's program takes 150 MB at a time. */
+const opened = 80 * mega;
+/** A longer text is no reading matter. The assistant searches it with a command. */
+const longText = 100_000;
+
+type Kept = { mediaType: string; data: Buffer };
+/** Whether the model gets the file itself. The assistant opens any other one in its shell. */
+const isSeen = (file: Kept) => isPicture(file) || file.mediaType === "application/pdf" || file.mediaType.startsWith("text/") && file.data.length <= longText;
+const mostOf = (mediaType: string) => isPicture({ mediaType }) ? picture : mediaType === "application/pdf" ? seen : opened;
 
 /** What the page asks before its first file. It makes larger pictures smaller by itself. */
 export const fileLimits = () => Response.json({
-  ...Object.fromEntries(["image", "pdf", "word", "sheet", "deck", "text"].map(kind => [kind, { maxBytes: each }])), maxMessageBytes: together, imageEdge: 2000,
+  image: { maxBytes: picture }, pdf: { maxBytes: seen },
+  ...Object.fromEntries(["word", "sheet", "deck", "text", "other"].map(kind => [kind, { maxBytes: opened }])), maxMessageBytes: seen, imageEdge: 2000,
 });
 
-const tooLarge = (maxBytes: number) => Response.json({ code: "attachment_too_large", maxBytes, maxMessageBytes: together }, { status: 413 });
+const tooLarge = (maxBytes: number, maxMessageBytes?: number) => Response.json({ code: "attachment_too_large", maxBytes, maxMessageBytes }, { status: 413 });
 
 /** Keeps a file of a conversation. Its name in the message is the hash of what is in it. */
 export async function takeFile(request: Request, session: string) {
   const filename = new URL(request.url).searchParams.get("name") ?? undefined;
   const mediaType = mediaTypeOf({ mediaType: request.headers.get("content-type") ?? "", filename });
-  if (!mediaType) return Response.json({ code: "unsupported_attachment_type" }, { status: 415 });
-  if (Number(request.headers.get("content-length")) > each) return tooLarge(each);
+  const most = mostOf(mediaType);
+  if (Number(request.headers.get("content-length")) > most) return tooLarge(most);
   const data = Buffer.from(await request.arrayBuffer());
-  if (data.length > each) return tooLarge(each);
+  if (data.length > most) return tooLarge(most);
   const hash = createHash("sha256").update(data).digest("hex");
   db().insert(localFile).values({ session, hash, mediaType, data }).onConflictDoUpdate({ target: [localFile.session, localFile.hash], set: { mediaType } }).run();
   return Response.json({ url: `${scheme}${hash}`, mediaType, bytes: data.length, filename }, { status: 201 });
@@ -48,7 +58,9 @@ export function giveFile(session: string, hash: string) {
 export function refusal(session: string, message: UIMessage) {
   const files = filesOf(message).map(part => fileOf(session, part));
   if (files.includes(undefined)) return Response.json({ code: "invalid_attachment" }, { status: 400 });
-  if (files.reduce((sum, file) => sum + file!.data.length, 0) > together) return tooLarge(together);
+  for (const [most, group] of [[seen, files.filter(file => isSeen(file!))], [opened, files.filter(file => !isSeen(file!))]] as const) {
+    if (group.reduce((sum, file) => sum + file!.data.length, 0) > most) return tooLarge(most, most);
+  }
 }
 
 /**
@@ -57,18 +69,21 @@ export function refusal(session: string, message: UIMessage) {
  * call without its result.
  */
 export function readUpTo(session: string, answers: string): UIMessage[] {
-  let room = together;
+  const room = { seen, opened };
   const read = (message: UIMessage): UIMessage["parts"] => message.parts.flatMap((part): UIMessage["parts"] => {
     if (part.type === "text" && message.role === "user" && isTask(message)) return [{ type: "text", text: taskPrompt(part.text) }];
     if (part.type !== "file") return isToolUIPart(part) && !part.state.startsWith("output") ? [] : [part];
     const name = `File ${JSON.stringify(part.filename ?? "without a name")}`;
     const file = fileOf(session, part);
-    if (!file || file.data.length > room) return [{ type: "text", text: `${name}: it was given to you earlier, and is not here any more.` }];
-    room -= file.data.length;
-    const { mediaType, data } = file;
-    if (mediaType.startsWith("text/")) return [{ type: "text", text: `${name}:\n\n${data.toString()}` }];
-    if (!isPicture(file) && mediaType !== "application/pdf") return [{ type: "text", text: `${name}: you can't read this kind of file on this computer.` }];
-    return [{ type: "text", text: `${name}:` }, { type: "file", mediaType, filename: part.filename, url: `data:${mediaType};base64,${data.toString("base64")}` }];
+    const kind = file && isSeen(file) ? "seen" : "opened";
+    if (!file || file.data.length > room[kind]) return [{ type: "text", text: `${name}: it was given to you earlier, and is not here any more.` }];
+    room[kind] -= file.data.length;
+    const { data } = file;
+    if (kind === "seen" && file.mediaType.startsWith("text/")) return [{ type: "text", text: `${name}:\n\n${data.toString()}` }];
+    // Little Harness puts a file of a type that no model reads among the assistant's own files, and says where.
+    const mediaType = kind === "opened" && file.mediaType.startsWith("text/") ? "application/octet-stream" : file.mediaType;
+    const whole = { type: "file" as const, mediaType, filename: part.filename, url: `data:${mediaType};base64,${data.toString("base64")}` };
+    return kind === "seen" ? [{ type: "text", text: `${name}:` }, whole] : [whole];
   });
   const messages = messagesIn(session);
   // The newest first, so they get the room.

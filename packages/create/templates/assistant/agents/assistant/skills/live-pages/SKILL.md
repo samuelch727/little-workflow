@@ -62,7 +62,7 @@ export default async ({ last }) => {
 - It runs at most once in 5 seconds for everybody together, whatever the page asks, and has 60 seconds.
 - A day in it is the person's day: `new Date().setHours(0, 0, 0, 0)` is their midnight, and in SQL `date(at / 1000, 'unixepoch', 'localtime')` their date. It has no `Intl`, so return times as numbers, and let the page write them as words. The page is in their time zone too, so give it no `timeZone`.
 - Catch a server that doesn't answer, so the others still show.
-- Everybody who opens the page gets the same answer, so nothing personal may be in it. When it needs orders, stock, people or the calendar, set `perPerson` and read them with `await data.orders({ … })`. It then runs for each person apart, as that person.
+- Everybody who opens the page gets the same answer, so nothing personal may be in it. When it needs the company's data, set `perPerson` and read a source as a page does, such as `await data.orders({ … })`. It then runs for each person apart, as that person.
 
 write_function tries it twice and gives you the second answer, or what went wrong. Read the answer: are the names there, and are the numbers what the server says? Correct it before you draw.
 

@@ -17,6 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { WeekDots } from "@/components/week-dots";
 import { isClosed, whoIs, whoseChat } from "@/lib/assistant";
 import { assistant as ownName } from "@/lib/brand";
+import { examples } from "@/lib/company";
 import { inSentence, momentWords, scheduleWords, whenWords } from "@/lib/dates";
 import { askOwn, assistantPage, chatPage, own } from "@/lib/places";
 import { useWork } from "@/lib/send";
@@ -144,7 +145,7 @@ function Nothing() {
       <EmptyDescription className="text-base">Ask {ownName} in the chat, for example:</EmptyDescription>
     </EmptyHeader>
     <EmptyContent>
-      {["Tell me when any bike drops below 5 in stock.", "Remind me in 1 hour to call Velo Parts."].map(text =>
+      {examples.watching.map(text =>
         <Button key={text} variant="outline" nativeButton={false} className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" render={<Link href={askOwn(text)} />}><EyeIcon className="text-muted-foreground" />{text}</Button>)}
     </EmptyContent>
   </Empty>;

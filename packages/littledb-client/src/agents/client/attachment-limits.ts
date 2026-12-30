@@ -23,7 +23,7 @@ function fileLimit(value: unknown): FileLimit | undefined {
 
 export type LimitSource = {
   chatId: string;
-  source: ChatFileKind | "turn" | undefined;
+  source: ChatFileKind | "turn";
   hashed?: boolean;
 };
 
@@ -82,14 +82,12 @@ export class AttachmentLimits {
     return { maxBytes: limits?.message ?? limits?.legacy, maxMessageBytes: limits?.message };
   }
 
-  file(chatId: string, kind: ChatFileKind | undefined): FileLimit | undefined {
-    if (!kind) return;
+  file(chatId: string, kind: ChatFileKind): FileLimit | undefined {
     const limits = this.chats.get(chatId);
     return limits?.[kind] ?? (limits?.legacy === undefined ? undefined : { maxBytes: limits.legacy });
   }
 
   learn({ chatId, source, hashed }: LimitSource, maxBytes: number | undefined, message: number | undefined, withHash: number | undefined) {
-    if (source === undefined) return;
     const offer = source !== "turn" && maxBytes !== undefined && withHash !== undefined && withHash > maxBytes ? withHash : undefined;
     if (maxBytes === undefined && message === undefined) return;
     const limits = this.chats.get(chatId) ?? {};

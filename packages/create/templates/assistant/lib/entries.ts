@@ -4,6 +4,7 @@ import { helperChat, isTask, taskMessage } from "../agents/assistant/helper-chat
 import { isWoken, wokenBy } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import { isDoing, startedBy, type Held } from "./assistant.ts";
+import { asks, tools } from "./company.ts";
 import { filesOf } from "./files.ts";
 import type { Note } from "./notes.ts";
 import { workflowTitle } from "./workflows.ts";
@@ -40,7 +41,7 @@ export type Entry = { id: string } & (
   /** `once` is a reminder that comes a single time. */
   | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"]; once: boolean }
   /** The assistant asks before it writes. `call` is the question's name in `State.questions`, for as long as `answer` is `waiting`. */
-  | { kind: "ask"; call: string; order: string; note: string; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
+  | { kind: "ask"; call: string; tool: string; input: Record<string, unknown>; title: string; text: string; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
 );
 
 export type Todo = { text: string; state: "done" | "now" | "open" };
@@ -49,10 +50,7 @@ type Tool = { call: string; name: string; title?: string; state: string; input: 
 
 /** What a tool call looks like while it runs and when it is done. A tool that is not here leaves no line. */
 const words: Record<string, [doing: string, done: string]> = {
-  find_orders: ["Looking through the orders", "Looked through the orders"],
-  stock_levels: ["Checking the stock", "Checked the stock"],
-  staff_directory: ["Looking people up", "Looked people up"],
-  company_calendar: ["Reading the calendar", "Read the calendar"],
+  ...Object.fromEntries(Object.entries(tools).map(([name, { doing, done }]) => [name, [doing, done]])),
   search_web: ["Searching the web", "Searched the web"],
   read_web_page: ["Reading a web page", "Read a web page"],
   save_page: ["Saving the page", "Saved the page"],
@@ -230,11 +228,10 @@ type Drawn = Entry extends infer Each ? Each extends Entry ? Omit<Each, "id"> : 
 
 function toolEntry({ call, name, title, state, input, output }: Tool, reply: string, chat: string, open: boolean, now: boolean): Drawn | undefined {
   const done = state === "output-available" && !output.error && !output.exitCode;
-  if (name === "add_order_note") {
-    const { order, note } = input as { order: string; note: string };
+  if (asks[name]) {
     if (state === "input-streaming") return;
     const unfinished = open ? "waiting" : now && state === "input-available" ? "saving" : "none";
-    return { kind: "ask", call, order, note, answer: !done ? unfinished : output.saved ? "allowed" : "declined" };
+    return { kind: "ask", call, tool: name, input, ...asks[name](input), answer: !done ? unfinished : output.saved ? "allowed" : "declined" };
   }
   if (name === "ask_helper") {
     const { name: called, helper } = input as { name?: string; helper?: string };

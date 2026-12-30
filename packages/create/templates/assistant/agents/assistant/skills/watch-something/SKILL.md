@@ -14,7 +14,7 @@ First choose the kind.
 ## Write the check
 
 1. Pick the tool that shows what the person cares about, and call it once to see its answer. A check can call only tools that read.
-2. Write `/persistent/checks/<name>.ts`. Checks anywhere else are refused.
+2. Write `/persistent/checks/<name>.ts`. Checks anywhere else are refused. This one is for a tool called stock_levels:
 
    ```ts
    import type { TriggerCheck } from "@little-stack/harness";
@@ -35,10 +35,10 @@ First choose the kind.
    ```json
    [
      { "name": "low", "args": { "below": 5 },
-       "tools": [{ "tool": "stock_levels", "input": {}, "output": { "models": [{ "model": "City 2", "inStock": 4 }] } }],
+       "tools": [{ "tool": "stock_levels", "input": {}, "output": { "models": [{ "model": "B-20", "inStock": 4 }] } }],
        "expect": { "fire": true } },
      { "name": "enough", "args": { "below": 5 },
-       "tools": [{ "tool": "stock_levels", "input": {}, "output": { "models": [{ "model": "City 2", "inStock": 5 }] } }],
+       "tools": [{ "tool": "stock_levels", "input": {}, "output": { "models": [{ "model": "B-20", "inStock": 5 }] } }],
        "expect": { "fire": false } }
    ]
    ```

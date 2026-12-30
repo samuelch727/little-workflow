@@ -25,7 +25,7 @@ let ada = "", tao: Member, una: Member, eva: Member;
 type Member = Awaited<ReturnType<typeof member>>;
 before(async () => {
   stop = await startLocalAssistant();
-  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
   [tao, una, eva] = [await member(ada, "Tao"), await member(ada, "Una"), await member(ada, "Eva", { team: "Field" })];
 });
 after(() => stop());
@@ -302,7 +302,7 @@ function claimsIn(token: string) {
   const [sealed, info] = [Buffer.from(hidden, "base64url"), "littledb/user-token/lut4/sealed/v1"];
   const key = Buffer.from(hkdfSync("sha384", "a secret for tests only", sealed.subarray(0, 16), info, 32));
   const open = createDecipheriv("aes-256-gcm", key, sealed.subarray(16, 28)).setAAD(Buffer.from(JSON.stringify([info, claims.sub, claims.aud, claims.iat, claims.exp]))).setAuthTag(sealed.subarray(-16));
-  return { ...claims, ...JSON.parse(Buffer.concat([open.update(sealed.subarray(28, -16)), open.final()]).toString()) as { params: { shared?: { knows?: string[] }; writers?: string } } };
+  return { ...claims, ...JSON.parse(Buffer.concat([open.update(sealed.subarray(28, -16)), open.final()]).toString()) as { params: { company?: string; shared?: { knows?: string[] }; writers?: string } } };
 }
 
 test("LittleDB hears which assistant a person talks with, and only for one they have", async t => {
@@ -314,7 +314,7 @@ test("LittleDB hears which assistant a person talks with, and only for one they 
   };
   const [his, hers] = [await claims(tao.cookie), await claims(una.cookie)];
   const shared = { name: "Signed", does: finance.does };
-  assert.deepEqual([his.sub, his.keys, his.roles, his.params.shared, his.params.writers], [tao.id, { team: `assistant-${id}` }, ["staff"], shared, undefined]);
+  assert.deepEqual([his.sub, his.keys, his.roles, his.params.company, his.params.shared, his.params.writers], [tao.id, { team: `assistant-${id}` }, ["staff"], "Pebble Bikes", shared, undefined]);
   assert.deepEqual([hers.sub, hers.keys, hers.roles, hers.params.shared, hers.params.writers], [una.id, { team: `assistant-${id}` }, [], shared, "Tao"], "without a role LittleDB lets nobody write shared memory");
   assert.equal(await status("POST", "/api/agent-token", eva.cookie, { assistant: id }), 404);
 });

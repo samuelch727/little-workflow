@@ -11,6 +11,7 @@
     "build": "next build",
     "serve": "next start",
     "db:generate": "drizzle-kit generate",
+    "own": "node own.ts",
     "practice": "node --env-file-if-exists=.env.local practice/run.ts",
     "test": "node --test tests/*.check.ts"
   },

@@ -135,8 +135,8 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
       {onAsk && <ItemActions className="relative"><Button size="sm" variant="outline" onClick={() => onAsk(`Run my workflow "${entry.title}"`)}><PlayIcon />Run</Button></ItemActions>}
     </Item>;
     case "ask": {
-      const { call, order, note } = entry;
-      return <Ask entry={entry} onDecide={async allow => state.questions[call]?.answer(allow ? await send("POST", "/api/order-notes", { order, note }) : { saved: false })} onAsk={onAsk} />;
+      const { call, tool, input } = entry;
+      return <Ask entry={entry} onDecide={async allow => state.questions[call]?.answer(allow ? await send("POST", "/api/allow", { tool, input }) : { saved: false })} onAsk={onAsk} />;
     }
     // Several of these share a row, in `Did` and in `Helpers`. A list has a component of its own.
     case "did": case "thought": case "helper": case "todos": return null;
@@ -191,19 +191,19 @@ type AskProps = {
  * The assistant asks before it changes anything, and the card shows exactly what will be written. Nothing is
  * written before Allow. Then the app writes it, not the assistant. The answer takes the place of the buttons.
  */
-export function Ask({ entry: { order, note, answer }, who = "You", onDecide, onAsk }: AskProps) {
+export function Ask({ entry: { title, text, answer }, who = "You", onDecide, onAsk }: AskProps) {
   const { busy, error, run } = useWork();
   const waiting = answer === "waiting", mine = waiting && !!onDecide;
   const { word, icon: Icon } = answers(who)[answer];
   const decide = (allow: boolean) => void run(async () => { await onDecide?.(allow); });
-  return <div role="group" aria-label={`Add a note to order ${order}?`}
+  return <div role="group" aria-label={`${title}?`}
     className={cn("max-w-md overflow-hidden rounded-xl bg-card text-sm transition-shadow duration-200", waiting ? "shadow-[0_0_0_1.5px_var(--waiting-line)]" : "shadow-raised")}>
     <div className="grid gap-2 p-3.5">
       <div className="flex items-center justify-between gap-3">
-        <p className="font-medium">Add a note to order {order}</p>
+        <p className="font-medium">{title}</p>
         {mine && <span className="shrink-0 rounded-full bg-waiting-soft px-2 py-0.5 text-xs font-medium text-waiting">{word}</span>}
       </div>
-      <blockquote className="border-l-2 pl-3 whitespace-pre-wrap text-muted-foreground">{note}</blockquote>
+      <blockquote className="border-l-2 pl-3 whitespace-pre-wrap text-muted-foreground">{text}</blockquote>
       {error && <p role="alert" className="text-destructive">{error}</p>}
     </div>
     <div className="swap items-center border-t bg-muted/40 px-2.5 py-2">
@@ -213,7 +213,7 @@ export function Ask({ entry: { order, note, answer }, who = "You", onDecide, onA
       </div>}
       <div data-off={mine || undefined} className={cn("flex min-h-7 items-center gap-2 px-1 text-[13px]", waiting ? "font-medium text-waiting" : "text-muted-foreground")}>
         <Icon className={cn("size-3.5 shrink-0", answer === "allowed" && "text-foreground", answer === "saving" && "animate-spin text-assistant")} />{!mine && word}
-        {answer === "none" && onAsk && <Button size="sm" variant="outline" className="ml-auto" onClick={() => onAsk(`Add a note to order ${order}: ${note}`)}>Ask me again</Button>}
+        {answer === "none" && onAsk && <Button size="sm" variant="outline" className="ml-auto" onClick={() => onAsk(`${title}: ${text}`)}>Ask me again</Button>}
       </div>
     </div>
   </div>;

@@ -54,7 +54,7 @@ function Fields({ group, onDone }: Pick<Props, "group"> & { onDone: () => void }
   return <form className="contents" onSubmit={event => { event.preventDefault(); void run(save); }}>
     <DialogHeader><DialogTitle>{group ? `Change ${group.name}` : "New group chat"}</DialogTitle></DialogHeader>
     <FieldGroup>
-      <Field><FieldLabel htmlFor="group-name">Name</FieldLabel><Input id="group-name" required maxLength={60} placeholder="Spring order" value={form.name} onChange={event => fill({ name: event.target.value })} /></Field>
+      <Field><FieldLabel htmlFor="group-name">Name</FieldLabel><Input id="group-name" required maxLength={60} placeholder="Spring campaign" value={form.name} onChange={event => fill({ name: event.target.value })} /></Field>
       <FieldSet className="gap-2">
         <FieldLegend variant="label">People</FieldLegend>
         <PeoplePicker label="People" from={everyone} first={me} people={form.people} whole={false} onPick={({ people }) => fill({ people })} />

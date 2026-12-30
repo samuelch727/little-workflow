@@ -4,6 +4,7 @@ import { AppShell } from "@/components/app-shell";
 import { AssistantProvider } from "@/components/assistant";
 import { GroupsProvider } from "@/components/groups";
 import { SetupGuide } from "@/components/guide";
+import { company } from "@/lib/brand";
 import { mine } from "@/lib/chats";
 import { groupsOf } from "@/lib/groups";
 import { guided } from "@/lib/guide";
@@ -15,7 +16,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const { id, name, role, team } = person;
   const open = (await cookies()).get("sidebar_state")?.value !== "false";
   return <AssistantProvider place={place()} mine={mine(person)} me={{ id, name, role, team }}>
-    <GroupsProvider groups={groupsOf(person)} me={id}><AppShell open={open}>{children}</AppShell></GroupsProvider>
+    <GroupsProvider groups={groupsOf(person)} me={id}><AppShell company={company} open={open}>{children}</AppShell></GroupsProvider>
     {role === "admin" && guided() && <SetupGuide />}
   </AssistantProvider>;
 }

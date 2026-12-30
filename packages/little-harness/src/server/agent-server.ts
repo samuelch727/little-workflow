@@ -1245,12 +1245,15 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(`${JSON.stringify(body)}\n`);
 }
 
+/** A message carries its files in base64. This holds 100 MB of them, as much as one file can have in LittleDB. */
+const MAX_BODY_BYTES = 150 * 1000 * 1000;
+
 async function readJson(req: IncomingMessage): Promise<{ readonly value: unknown } | { readonly error: string }> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > 10 * 1024 * 1024) return { error: "The request body is over 10 MB." };
+    if (size > MAX_BODY_BYTES) return { error: "The request body is over 150 MB." };
     chunks.push(chunk as Buffer);
   }
   if (chunks.length === 0) return { value: undefined };

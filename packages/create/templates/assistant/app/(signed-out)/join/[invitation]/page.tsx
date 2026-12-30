@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { passwordLength } from "@/lib/auth";
+import { company } from "@/lib/brand";
 import { findInvitation } from "@/lib/people";
 import { JoinForm } from "../../forms";
 import { BackToSignIn, Heading } from "../../parts";
@@ -14,5 +15,5 @@ export default async function JoinPage({ params }: { params: Promise<{ invitatio
     <Heading title="This invitation has ended">It was used, or it is too old. Ask for a new one.</Heading>
     <BackToSignIn />
   </div>;
-  return <JoinForm invitation={id} email={invitation.email} invitedBy={invitation.invitedBy} passwordLength={passwordLength} />;
+  return <JoinForm company={company} invitation={id} email={invitation.email} invitedBy={invitation.invitedBy} passwordLength={passwordLength} />;
 }

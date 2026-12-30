@@ -91,6 +91,7 @@ import { requiredRecords, settleRequiredRecords, type RequiredRecords } from "./
 import { closeParkedTurn, requireOrchestration, resumedModelMessages, resumedWithToolFiles, saveParkedTurn } from "./parked-turns.js";
 import { interruptedModelEvent, savedTurnDecision, turnContinuedEvent, turnRecording, withSavedTurn } from "./continue-turn.js";
 import { savedAsParkedTurn, type SavedTurn, type TurnRecorder } from "./turn-journal.js";
+import { placeMessageFiles } from "./message-files.js";
 import { stageChatMessages, type StageChatMessagesOptions } from "./stage-message.js";
 import { stepToolEmitter, toolCallEventData } from "./tool-events.js";
 import { uncachedInstructions, withPromptCaching } from "./prompt-caching.js";
@@ -524,9 +525,14 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
       warnings.push(...assembled.warnings);
       await prepared.stageSkills(resolvedSkills);
 
-      const staging = options.messages && resumed === undefined
+      const messages = options.messages && resumed === undefined && !config.chat?.stageMessage
+        ? await placeMessageFiles(options.messages, {
+            files: agentFiles, bash: config.runtime?.bash !== false, write: true, abortSignal: options.abortSignal,
+          })
+        : options.messages;
+      const staging = messages && resumed === undefined
         ? await stageChatMessages(
-            stageOptions(options.messages, session, agentFiles, emitTurnEvent, config, options),
+            stageOptions(messages, session, agentFiles, emitTurnEvent, config, options),
           )
         : { notices: [], stagedMessageIds: [], stripStagedFileParts: false };
 
@@ -543,6 +549,7 @@ async function runStreamHarnessTurn<TOutput, TInput, TExtraBody>(
             resolvedSkills,
             toolFiles: turnToolFiles,
             ...messageInputOptions(options),
+            ...(messages === undefined ? {} : { messages }),
           });
       warnings.push(...built.warnings);
       if (saved === undefined) await emitMountedFiles(prepared.files, emitTurnEvent, { persistentDirs: config.persistentDirs });

@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { cpSync, globSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { root } from "./app.ts";
+
+const run = promisify(execFile);
+
+test("npm run own leaves an app of your own company, with nothing of the sample", async t => {
+  const folder = mkdtempSync(join(tmpdir(), "own-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  // `template.json` is not in an app that was made with `npm create`.
+  const stays = ["node_modules", ".next", "data", ".env.local", "tsconfig.tsbuildinfo", "template.json"];
+  cpSync(root, folder, { recursive: true, filter: path => !stays.includes(basename(path)) });
+  symlinkSync(join(root, "node_modules"), join(folder, "node_modules"));
+  const node = (...args: string[]) => run(process.execPath, args, { cwd: folder, env: { ...process.env, DATA_FOLDER: undefined, NODE_TEST_CONTEXT: undefined } });
+
+  await assert.rejects(node("own.ts"), /npm run own -- "Acme"/u);
+  assert.match((await node("own.ts", "Fern & Co")).stdout, /This is the app of Fern & Co now\./u);
+  await assert.rejects(node("own.ts", "Acme"));
+
+  const files = globSync("**/*", { cwd: folder, exclude: name => name === "node_modules" }).filter(file => statSync(join(folder, file)).isFile() && !file.startsWith("drizzle"));
+  const about = files.filter(file => /[Bb]ikes?\b|\bPB-\d|Velo Parts|[Rr]efund|find_orders|order_note|<!-- \/?sample/u.test(readFileSync(join(folder, file), "utf8")));
+  assert.deepEqual(about, []);
+
+  writeFileSync(join(folder, "look.ts"), `
+import { bundleAgent } from "@little-stack/littledb/agents/bundle";
+import { company } from "./lib/brand.ts";
+import { agentFolder } from "./agents/assistant/local.ts";
+const tools = async () => (await bundleAgent(agentFolder)).manifest.tools.map(({ name }) => name).sort();
+console.log(JSON.stringify({ company, tools: await tools() }));
+`);
+  const [types, tests, look] = await Promise.all([
+    node("node_modules/typescript/bin/tsc", "--noEmit", "--incremental", "false", "-p", ".").catch((error: { stdout: string }) => error),
+    node("--test", ...globSync("tests/*.check.ts", { cwd: folder })).catch((error: { stdout: string }) => error),
+    node("look.ts"),
+  ]);
+  assert.equal(types.stdout, "");
+  assert.match(tests.stdout, /^# fail 0$|ℹ fail 0/mu, tests.stdout);
+  assert.deepEqual(JSON.parse(look.stdout.trim().split("\n").at(-1)!), {
+    company: "Fern & Co", tools: ["ask_helper", "edit_ui", "open_page", "read_web_page", "save_page", "search_web", "show_ui", "write_todos"],
+  });
+  await assert.rejects(node("dev.ts"), /No model answers here yet/u);
+});

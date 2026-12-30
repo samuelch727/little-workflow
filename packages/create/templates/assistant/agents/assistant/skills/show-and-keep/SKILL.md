@@ -5,40 +5,41 @@ description: Show a chart, a table or something to try in the chat, and keep it 
 
 ## Show
 
-- Read the data with `useQuery`, from the sources `orders`, `stock`, `people` and `calendar`. Never copy what a tool told you into the interface. Read this way, the numbers are right each time somebody opens it, for the person who looks.
-- The sample data stops on the day in `today`. If you don't know that day yet, call stock_levels first. Write dates from it into the queries, and never use the clock.
-- Count the way the sales-numbers skill says. Compute every figure from the answer of the source, in a script.
+- Read the company's data with `useQuery`, from the sources that show_ui lists. Never copy what a tool told you from one of them into the interface. Read this way, the numbers are right each time somebody opens it, for the person who looks.
+- What no source has, such as numbers from a file, a web page or this conversation, goes into the first script as a list, `const rows = [{ month: "May", costs: 1240 }]`. It stays as it is now, so say below in one line where it comes from and of which day.
+- When a source answers with `today`, its data stops on that day. If you don't know it yet, ask the tool with the same data first. Write dates from it into the queries, and never use the clock.
+- Count the way the company does: read the skill about that, when there is one. Compute every figure from the answer of the source, in a script.
 - The person watches it grow while you write, and a script shows nothing. So write several short scripts, each right above the part that needs it. The first has only the state and the queries, so that the control is there after a few lines. Never compute everything in one script at the top.
 - Give show_ui a short `title`, such as "Weekly sales". The app shows it, so the interface has no heading of its own, and no line that says what the person just asked.
 - While a source loads, show one `Skeleton` as high as what comes. When it fails, say so in one line.
 
 What it looks like, from top to bottom. Leave out what the question doesn't need:
 
-1. One control, when it helps them decide: bikes or euros, which bike, how many weeks.
+1. One control, when it helps them decide: pieces or euros, which product, how many weeks.
 2. Two or three `Stat` in a `Grid`. Say with `change` how a number compares with the time before. One number alone belongs in your answer.
-3. One chart. Bars compare things and weeks, stacked when the parts matter. A line shows many days. The orders begin on 2 November 2026, so a week before that is not empty but unknown: leave it out. Write a week as the day it begins, such as "2 Nov".
+3. One chart. Bars compare things and weeks, stacked when the parts matter. A line shows many days. A week before the first day of the data is not empty but unknown: leave it out. Write a week as the day it begins, such as "2 Nov".
 4. A table with the details. People also read it on a phone, so use four columns at most, with the answer in the second one, right after the name. Put what it was worked out from in one line below.
 
 The app's own colors fit nearly everything, so set none. Use `Theme` and `color` when the person asks for a look, or when a color has a meaning they know, such as that of a team.
 
 The app puts a frame around all of it. So use a `Card` only to hold several things of the same kind, never around one chart or one number.
 
-This one shows bikes sold by week:
+This one shows sales by week, from a source called `orders`:
 
 ```
 <script>
-const [unit, setUnit] = useState("Bikes")
+const [unit, setUnit] = useState("Pieces")
 const { data, error } = useQuery("orders", { kind: "sale", from: "2026-11-02" })
 </script>
 
-<ToggleGroup options={["Bikes", "Euros"]} value={unit} onChange={setUnit} />
+<ToggleGroup options={["Pieces", "Euros"]} value={unit} onChange={setUnit} />
 
 {error && "The sales could not be loaded."}
 {!data && !error && <Skeleton height={360} />}
 
 <script>
 const orders = data?.orders ?? []
-const sum = (list) => list.reduce((total, order) => total + (unit === "Bikes" ? order.quantity : order.totalEur), 0)
+const sum = (list) => list.reduce((total, order) => total + (unit === "Pieces" ? order.quantity : order.totalEur), 0)
 const words = (number) => (unit === "Euros" ? "€" : "") + Math.round(number).toLocaleString("en-GB")
 const monday = (date) => {
   const day = new Date(date)

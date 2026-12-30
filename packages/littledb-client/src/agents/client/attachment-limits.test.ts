@@ -86,21 +86,23 @@ it("uses the upload advice for each document's own kind and sends the original b
     sheet: { maxBytes: 5, maxBytesWithSha256: 16 },
     deck: { maxBytes: 6, maxBytesWithSha256: 16 },
     text: { maxBytes: 7, maxBytesWithSha256: 16 },
+    other: { maxBytes: 8, maxBytesWithSha256: 16 },
   }));
   const files = [
     new File(["PK\x03\x04word"], "synthetic.docx", { type: word }),
     new File(["PK\x03\x04s"], "synthetic.ods", { type: "application/vnd.oasis.opendocument.spreadsheet" }),
     new File(["PK\x03\x04deck"], "synthetic.pptx", { type: "" }),
     new File(["a,b,c\n"], "synthetic.csv", { type: "text/plain" }),
+    new File(["PK\x03\x04 bundle"], "synthetic.zip", { type: "application/zip" }),
   ];
   for (const document of files) await agent.uploadFile(chatId, document);
-  expect(methods(calls)).toEqual(["GET", "POST", "POST", "POST", "POST"]);
+  expect(methods(calls)).toEqual(["GET", "POST", "POST", "POST", "POST", "POST"]);
   expect(calls[1]?.headers.get("content-type")).toBe(word);
   expect(calls[3]?.headers.get("content-type")).toBe("application/octet-stream");
   for (const [index, document] of files.entries()) {
     const request = calls[index + 1]!;
     expect(new URL(request.url).searchParams.get("name")).toBe(document.name);
-    await expectBytes(request, document, index === 0 || index === 2);
+    await expectBytes(request, document, index === 0 || index === 2 || index === 4);
   }
 });
 
@@ -441,4 +443,21 @@ it("passes the leading upload's abort signal and lets a waiting upload abort on 
   await expect(first).rejects.toMatchObject({ name: "AbortError" });
   expect(calls[0]!.signal.aborted).toBe(true);
   expect(methods(calls)).toEqual(["GET"]);
+});
+
+it("counts only pictures and PDFs towards a message's size", async () => {
+  const document = { maxBytes, maxBytesWithSha256: 100_000_000 };
+  const { agent, calls } = fixture(() => Response.json({ image: { maxBytes }, pdf: { maxBytes }, word: document, other: document, maxMessageBytes: maxBytes }));
+  const zip = file(5_000_000, "application/zip");
+  const word = { data: new Uint8Array(3_000_000), mediaType: "", filename: "report.docx" };
+  const chat = agent.chat({ id: chatId });
+  await chat.send({ text: "Look.", files: [zip, file(2_000_000, pdf), word] });
+  expect(chat.error).toBeUndefined();
+  expect(chat.status).toBe("ready");
+  expect(methods(calls)).toEqual(["GET", "POST", "POST", "POST", "POST"]);
+  await expectBytes(calls[1]!, zip, true);
+
+  await chat.send({ files: [zip, file(2_000_000, pdf), file(2_000_000, pdf)] });
+  expect(chat.errorDetails).toMatchObject({ code: "attachment_too_large", maxBytes, maxMessageBytes: maxBytes });
+  expect(calls).toHaveLength(5);
 });

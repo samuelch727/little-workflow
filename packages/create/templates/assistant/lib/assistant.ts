@@ -56,7 +56,7 @@ const pages = uiPages("/api/ui");
 
 /** The app tries and keeps what the assistant wrote for a page, also as that person. */
 const functionsOfPages = {
-  write_function: (draft: object) => send<object>("POST", "/api/functions", draft),
+  write_function: (draft: object) => send<object>("POST", "/api/functions", { ...draft, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   read_function: ({ function: id }: { function: string }) => send<object>("GET", `/api/functions/${encodeURIComponent(id)}`),
 };
 
@@ -386,6 +386,12 @@ export class Assistant {
   /** Lets a page wake the person's own assistant, or not. */
   async letWake(page: string, wakes: boolean) {
     await send("PATCH", `/api/pages/${page}`, { wakes, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    this.#set(await ownChats());
+  }
+
+  /** Lets their own page do things by itself, or stops that. */
+  async letRun(page: string, runs: boolean) {
+    await send("PATCH", `/api/pages/${page}`, { paused: !runs });
     this.#set(await ownChats());
   }
 

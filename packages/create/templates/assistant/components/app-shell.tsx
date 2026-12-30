@@ -60,7 +60,7 @@ function AppSidebar() {
   const { setOpenMobile } = useSidebar();
   const close = () => setOpenMobile(false);
   const pages = [
-    { href: "/watching", label: "Watching", icon: EyeIcon, count: state.watches.filter(({ status }) => status === "armed").length + state.wakes.filter(({ on }) => on).length },
+    { href: "/watching", label: "Watching", icon: EyeIcon, count: state.watches.filter(({ status }) => status === "armed").length + state.wakes.filter(({ on }) => on).length + state.planned.filter(({ paused }) => !paused).length },
     { href: "/workflows", label: "Workflows", icon: WorkflowIcon },
     { href: "/memory", label: "Memory", icon: BookmarkIcon },
     { href: "/pages", label: "Pages", icon: LayoutGridIcon },

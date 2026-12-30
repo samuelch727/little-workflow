@@ -21,7 +21,7 @@ The person asked to hear when ${when}. That is so now. This is what the page fou
 
 ${JSON.stringify(found, null, 2)}
 
-Look closer if you can, then tell the person in two or three sentences what is wrong, and what they can do about it. They are not here, so ask them nothing.`;
+Look closer if you can, then tell the person about it in two or three sentences, and when something is wrong, what they can do. They are not here, so ask them nothing.`;
 
 export const isWokenPrompt = (text: string) => text.startsWith(start);
 

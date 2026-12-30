@@ -85,7 +85,7 @@ export function PageMenu({ page, onVersion, onDeleted }: { page: Page; onVersion
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Delete "{page.title}"?</AlertDialogTitle>
-          <AlertDialogDescription>{page.sharing === "me" ? "All its versions are gone after that." : "All its versions are gone after that, for everyone who can open it."}</AlertDialogDescription>
+          <AlertDialogDescription>All its versions {page.runs.some(({ stored }) => stored !== undefined) && "and what it keeps "}are gone after that{page.sharing !== "me" && ", for everyone who can open it"}.</AlertDialogDescription>
         </AlertDialogHeader>
         <FieldError>{error}</FieldError>
         <AlertDialogFooter>

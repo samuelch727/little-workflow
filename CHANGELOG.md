@@ -117,6 +117,18 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.42] - 2026-12-30
+
+### Little Stack Create
+
+- **Added:** a view that the Team assistant (`--template assistant`) draws appears piece by piece while the model writes
+  it, and each part fades in. Before, a large view stayed empty for the first seconds. The template uses little-ui
+  0.1.0-alpha.2.
+- **Added:** a page of the Team assistant can keep a history and work while nobody has it open. The assistant gives the
+  page's function a small SQLite database of its own and a schedule, such as every minute or weekdays at 9. The app runs
+  it without the model. The page's owner stops it under the page or in Watching. An app that exists already needs the new
+  migration: `npm run dev` and `npm start` apply it.
+
 ## [0.2.0-alpha.41] - 2026-12-30
 
 ### LittleDB client

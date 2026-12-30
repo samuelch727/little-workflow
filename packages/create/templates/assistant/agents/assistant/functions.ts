@@ -3,7 +3,16 @@ import { tool } from "ai";
 import { z } from "zod";
 
 // A live page has a function of its own. The assistant writes it once. After that the page asks it for new numbers, and
-// the assistant has no part in it. The app runs it, in `lib/functions.ts`.
+// the assistant has no part in it. The app runs it, in `lib/functions.ts`, and by itself when it has a schedule.
+
+/** When a function runs by itself. */
+const schedule = z.union([
+  z.object({ every: z.string().regex(/^[1-9]\d*[smh]$/u, 'Write it as "30s", "5m" or "1h".').describe('Such as "1m", "15m" or "6h". The shortest is "5s".') }),
+  z.object({
+    at: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u, 'Write it as "09:00".').describe('A time of day where the person is, such as "09:00".'),
+    days: z.array(z.int().min(0).max(6)).min(1).optional().describe("Only on these days. 0 is Sunday, 1 is Monday."),
+  }),
+]);
 
 /** What the assistant writes. */
 export const functionDraft = z.object({
@@ -11,12 +20,16 @@ export const functionDraft = z.object({
   code: z.string().describe("The whole TypeScript file. It exports one async function as its default."),
   input: z.record(z.string(), z.json()).optional().describe("What the page gives it. It is tried with this, and runs with it while the page is closed."),
   perPerson: z.boolean().optional().describe("True when it reads `data`. It then runs for each person apart, and sees only what that person may see."),
+  store: z.string().min(1).max(100).optional().describe("The name of its database, when it keeps something. Functions of yours with the same name share one, such as this one and the one that takes its place later."),
+  schedule: schedule.optional().describe("When it runs by itself, also while nobody has the page open."),
   wakes: z.object({
     when: z.string().describe('What ends the sentence "Wakes you when …", such as "requests keep waiting".'),
     rule: z.string().describe('The exact rule in a few words, such as "More than 5, for a minute".'),
   }).optional().describe("Only when the person wants to hear of something. The answer then says in `wake` what you should know, or null."),
 });
 export type FunctionDraft = z.infer<typeof functionDraft>;
+/** As it is kept. A time of day is one where the person is. */
+export type Schedule = { every: string } | { at: string; days?: number[]; timeZone: string };
 
 /** The person's browser hands both to the app, as it does with `save_page`. */
 export const functionTools = {

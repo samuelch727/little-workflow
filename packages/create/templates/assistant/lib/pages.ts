@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { UIDataError, type PageDraft, type PageStore } from "@little-ui/ai-sdk";
 import { and, asc, eq } from "drizzle-orm";
+import type { Schedule } from "../agents/assistant/functions.ts";
 import { functionsIn } from "../agents/assistant/live.ts";
 import { db } from "./db.ts";
 import { findFunction, runsIn, type Runs } from "./functions.ts";
@@ -8,6 +9,7 @@ import { mayOpen, type Viewer } from "./page-access.ts";
 import { Refused } from "./refused.ts";
 import type { Sharing } from "./roles.ts";
 import { page, pageVersion, pageWake, user } from "./schema.ts";
+import { forgetStores } from "./stores.ts";
 
 /** An interface somebody kept, for one person who may open it. `source` is what the assistant wrote. */
 export type Page = Required<Pick<PageDraft, "id" | "title" | "source">> & Pick<PageDraft, "data"> & {
@@ -17,21 +19,23 @@ export type Page = Required<Pick<PageDraft, "id" | "title" | "source">> & Pick<P
   updatedAt: string;
   sharing: Sharing;
   /** Who made it. Only this person can change it. */
-  owner: { name: string; team: string; me: boolean };
+  owner: { id: string; name: string; team: string; me: boolean };
   /** All of them, the newest first. Only the person who made the page can go back to one. */
   versions: { version: number; at: string }[];
   /** The functions it runs. */
   runs: Runs[];
+  /** Its owner stopped the schedules of its functions. */
+  paused: boolean;
   /** It wakes this person's assistant. */
   wakes: boolean;
 };
 
 /** The page in its newest version, or in an earlier one for its owner. Undefined when this person may not open it. */
 export function findPage(viewer: Viewer, id: string, version?: number): Page | undefined {
-  const found = db().select({ sharing: page.sharing, owner: user }).from(page).innerJoin(user, eq(user.id, page.owner))
+  const found = db().select({ sharing: page.sharing, paused: page.paused, owner: user }).from(page).innerJoin(user, eq(user.id, page.owner))
     .where(and(eq(page.id, id), mayOpen(viewer))).get();
   if (!found) return;
-  const { sharing, owner: { id: owner, name, team } } = found;
+  const { sharing, paused, owner: { id: owner, name, team } } = found;
   const me = owner === viewer.id;
   const saved = db().select().from(pageVersion).where(eq(pageVersion.page, id)).orderBy(asc(pageVersion.version)).all();
   const shown = version && me ? saved.find(each => each.version === version) : saved.at(-1);
@@ -39,9 +43,9 @@ export function findPage(viewer: Viewer, id: string, version?: number): Page | u
   const { title, source, data, at } = shown;
   return {
     id, title, source, ...data !== null && { data: data as PageDraft["data"] }, version: shown.version, url: `/pages/${id}`,
-    createdAt: saved[0]!.at.toISOString(), updatedAt: at.toISOString(), sharing, owner: { name, team, me },
+    createdAt: saved[0]!.at.toISOString(), updatedAt: at.toISOString(), sharing, owner: { id: owner, name, team, me },
     versions: me ? saved.map(({ version, at }) => ({ version, at: at.toISOString() })).reverse() : [],
-    runs: runsIn(source), wakes: wakesFor(viewer.id, id),
+    runs: runsIn(source, owner), paused, wakes: wakesFor(viewer.id, id),
   };
 }
 
@@ -91,7 +95,28 @@ export async function bringBack(viewer: Viewer, id: string, version: number) {
   await pages.save({ id, title, source, data }, viewer);
 }
 
+/** Stops the schedules of its functions, or lets them go on. */
+export function pausePage(viewer: Viewer, id: string, paused: boolean) {
+  ownPage(viewer, id);
+  db().update(page).set({ paused }).where(eq(page.id, id)).run();
+}
+
+/** The pages of this person with a function that runs by itself, for Watching. */
+export type Planned = { page: string; title: string; schedules: Schedule[]; paused: boolean; error?: string };
+
+export function plannedPages(viewer: Viewer): Planned[] {
+  const own = db().select({ id: page.id }).from(page).where(eq(page.owner, viewer.id)).all().map(({ id }) => findPage(viewer, id)!);
+  return own.flatMap(({ id, title, runs, paused }) => {
+    const schedules = runs.flatMap(({ schedule }) => schedule ?? []);
+    const error = runs.find(({ planned }) => planned?.error)?.planned!.error;
+    return schedules.length ? { page: id, title, schedules, paused, ...error !== undefined && { error } } : [];
+  });
+}
+
+/** What its functions kept goes too, unless another page has them. */
 export function deletePage(viewer: Viewer, id: string) {
   ownPage(viewer, id);
+  const functions = db().select({ source: pageVersion.source }).from(pageVersion).where(eq(pageVersion.page, id)).all().flatMap(({ source }) => functionsIn(source));
   db().delete(page).where(eq(page.id, id)).run();
+  forgetStores(functions);
 }

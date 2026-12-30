@@ -1,4 +1,5 @@
 import type { AgentTrigger } from "@little-stack/littledb/agents/client";
+import type { Schedule } from "../agents/assistant/functions.ts";
 
 /** Dates and times in words. Every one is in the person's own time zone. */
 
@@ -45,9 +46,23 @@ export function whenWords(when: AgentTrigger["when"], once = false) {
     return names ? `Every ${count === "1" ? names[0] : `${count} ${names[1]}`}` : `Every ${when.every}`;
   }
   const [, minute, hour, days] = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7]|1-5|0,6|6,0)$/u.exec(when.cron) ?? [];
-  const zone = when.timezone === Intl.DateTimeFormat().resolvedOptions().timeZone ? "" : ` (${when.timezone.split("/").at(-1)!.replaceAll("_", " ")} time)`;
+  const zone = zoneWords(when.timezone);
   const often = once ? ", only once" : "";
   if (!days) return `On the schedule ${when.cron}${zone}${often}`;
   const on = days === "*" ? "Every day" : days === "1-5" ? "Weekdays" : days.length > 1 ? "Weekends" : weekdays[Number(days)];
   return `${on} at ${hour!.padStart(2, "0")}:${minute!.padStart(2, "0")}${zone}${often}`;
 }
+
+/** The person's own time zone needs no words. */
+const zoneWords = (timeZone: string) => timeZone === Intl.DateTimeFormat().resolvedOptions().timeZone ? "" : ` (${timeZone.split("/").at(-1)!.replaceAll("_", " ")} time)`;
+
+/** When a page does something by itself, in the same words. */
+export function scheduleWords(schedule: Schedule) {
+  if ("every" in schedule) return whenWords({ kind: "every", every: schedule.every });
+  const days = [...new Set(schedule.days)].sort();
+  const names: Record<string, string> = { "": "Every day", "0123456": "Every day", "12345": "Weekdays", "06": "Weekends" };
+  return `${names[days.join("")] ?? days.map(day => weekdays[day]).join(", ")} at ${schedule.at}${zoneWords(schedule.timeZone)}`;
+}
+
+/** Such as 640 KB or 12 MB. */
+export const sizeWords = (bytes: number) => bytes < 1_000_000 ? `${Math.ceil(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`;

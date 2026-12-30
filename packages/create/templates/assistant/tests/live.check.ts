@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { after, before } from "node:test";
 import type { SavedPage } from "@little-ui/react/chat";
+import { eq } from "drizzle-orm";
+import type { Schedule } from "../agents/assistant/functions.ts";
 import { call, cookieOf, find, member } from "./app.ts";
 
 // Two servers that write their numbers as vLLM and SGLang do. The assistant learns of them before it starts.
@@ -36,6 +39,10 @@ process.env.JITI_ALIAS = JSON.stringify({ "./network.ts": sameList });
 
 const { open, signedIn, startLocalAssistant, words } = await import("./browser.ts");
 const { uiPages } = await import("@little-ui/react/chat");
+const { db } = await import("../lib/db.ts");
+const { isDue, runDue } = await import("../lib/schedules.ts");
+const { pageFunction } = await import("../lib/schema.ts");
+const { storeFile } = await import("../lib/stores.ts");
 const { lookOnce } = await import("../lib/waking.ts");
 const pagesOf = uiPages("/api/ui");
 
@@ -61,6 +68,13 @@ const run = async (cookie: string, id: string, input?: object) => {
 };
 const pageOf = async (cookie: string, id: string) => (await json(call("GET", `/api/pages/${id}`, { cookie }))).body;
 const save = (cookie: string, title: string, source: string, id?: string) => signedIn.run(cookie, () => pagesOf.save({ title, source, ...id && { id } })) as Promise<SavedPage>;
+
+/** What a function keeps. The app itself never looks into it. */
+const fileOf = (id: string) => storeFile(db().select().from(pageFunction).where(eq(pageFunction.id, id)).get()!.store!);
+function stored(id: string, sql: string) {
+  const store = new DatabaseSync(fileOf(id), { readOnly: true });
+  try { return store.prepare(sql).all() as { server?: string; rows: number }[]; } finally { store.close(); }
+}
 
 /** Made by the assistant in the first test. */
 let dashboard = "", busy = "";
@@ -225,6 +239,141 @@ test("a page wakes the assistant of whoever switched it on, once when it begins"
   await minute(9);
   await comes(2);
   load.waiting = 0;
+});
+
+test("the assistant makes a page that keeps a history, and it goes on while nobody looks", async t => {
+  // Begins with a minute, so it is clear when the next one does.
+  t.mock.timers.enable({ apis: ["Date"], now: Math.ceil(Date.now() / 60_000 + 60) * 60_000 });
+  const page = await open(una);
+  const said = await page.say("main", "Keep a history of our model servers");
+  const card = said.at(-2);
+  assert(card?.kind === "page", JSON.stringify(words(said)));
+  const saved = await pageOf(una, card.page);
+  const [fn] = saved.runs;
+  assert.deepEqual([fn.schedule, saved.paused, fn.stored > 0], [{ every: "1m" }, false, true]);
+  await page.refresh();
+  assert.deepEqual(page.state.planned, [{ page: card.page, title: "History of the model servers", schedules: [{ every: "1m" }], paused: false }]);
+
+  // Written down once while it was tried, and then once a minute, however often somebody looks.
+  const kept = async () => { t.mock.timers.tick(5000); return stored(fn.id, "select server, count(*) as rows, count(per_second) as rates from load group by server order by server"); };
+  const [first] = await kept();
+  assert.deepEqual([first?.server, first?.rows], ["SGLang", 1]);
+  await run(una, fn.id, { hours: 168 });
+  await run(una, fn.id);
+  assert.equal((await kept())[0]!.rows, 1);
+  for (const passed of [0, 60_000, 0, 60_000]) { t.mock.timers.tick(passed); await runDue(); }
+  assert.deepEqual((await kept()).map(({ rows }) => rows), [3, 3]);
+  // After a night asleep it runs once, and not for each minute that it missed.
+  t.mock.timers.tick(8 * 3_600_000);
+  await Promise.all([runDue(), runDue()]);
+  await runDue();
+  assert.deepEqual((await kept()).map(({ rows }) => rows), [4, 4]);
+
+  // Only its owner stops it.
+  await call("PATCH", `/api/pages/${card.page}`, { cookie: una, body: { sharing: "all" } });
+  assert.notEqual((await call("PATCH", `/api/pages/${card.page}`, { cookie: tao, body: { paused: true } })).status, 200);
+  await page.as(() => page.assistant.letRun(card.page, false));
+  assert.equal(page.state.planned[0]!.paused, true);
+  t.mock.timers.tick(600_000);
+  await runDue();
+  assert.equal((await kept())[0]!.rows, 4);
+  await page.as(() => page.assistant.letRun(card.page, true));
+  await runDue();
+  assert.equal((await kept())[0]!.rows, 5);
+
+  // What it keeps goes with the page.
+  const file = fileOf(fn.id);
+  assert(existsSync(file));
+  await call("DELETE", `/api/pages/${card.page}`, { cookie: una });
+  assert(!existsSync(file));
+  t.mock.timers.tick(600_000);
+  await runDue();
+  assert(!existsSync(file), "nothing runs for a page that is gone");
+});
+
+test("a function changes its database only when all of it worked, and the next one goes on with it", async () => {
+  const more = { store: "counts", schedule: { every: "1h" } };
+  const count = (rest = "") => `export default async ({ db, scheduled, last }) => {
+    await db.query("create table if not exists seen (at integer primary key, note text)");
+    if (scheduled) await db.query("insert into seen (note) values (?)", [{ whole: 1 }]);
+    ${rest}
+    return { rows: await db.query("select note, 7 / ? as whole, :a as named from seen".replace(", :a as named", ""), [2]), named: await db.query("select :a as a", { a: true }) };
+  }`;
+  const { body: first } = await write(tao, count(), more);
+  assert.deepEqual(first.answer, { rows: [{ note: '{"whole":1}', whole: 3 }], named: [{ a: 1 }] });
+  const rows = () => stored(first.function, "select count(*) as rows from seen")[0]!.rows;
+  assert.equal(rows(), 1);
+  assert.match((await write(tao, count(`if (last) { await db.query("delete from seen"); throw new Error("too late"); }`), more)).body.error, /too late/u);
+  assert.equal(rows(), 1);
+  const { body: next } = await write(tao, count(), more);
+  assert.equal(next.answer.rows.length, 2, "it was tried on a copy with what is there");
+  assert.equal(rows(), 1);
+  assert.equal(fileOf(next.function), fileOf(first.function));
+  assert.notEqual(fileOf((await write(una, count(), more)).body.function), fileOf(first.function), "a name is one person's");
+  assert.deepEqual((await json(call("GET", `/api/functions/${next.function}`, { cookie: tao }))).body.schedule, { every: "1h" });
+  assert.match((await write(tao, count())).body.error, /no database/u);
+});
+
+test("a function reaches its own database and no other file", async () => {
+  const tries = ["attach database '/tmp/other.sqlite' as other", "/* x */ -- y\n attach '/tmp/other.sqlite' as other", "vacuum into '/tmp/other.sqlite'", "pragma journal_mode = delete",
+    "select 1; attach '/tmp/other.sqlite' as other", "select load_extension('/tmp/x')", "begin"];
+  const { body } = await write(una, `export default async ({ db }) => {
+    const answers = [];
+    for (const sql of ${JSON.stringify(tries)}) answers.push(await db.query(sql).then((rows) => "ran: " + JSON.stringify(rows), (error) => "refused: " + error.message));
+    return { answers, columns: await db.query("select 1 as one; -- so it is") };
+  }`, { store: "tries" });
+  assert(body.answer, body.error);
+  for (const [index, answer] of (body.answer.answers as string[]).entries()) assert.match(answer, /^refused/u, tries[index]);
+  assert.deepEqual(body.answer.columns, [{ one: 1 }]);
+  assert(!existsSync("/tmp/other.sqlite"));
+});
+
+test("a schedule goes by the clock where the person is", () => {
+  const due = (schedule: Schedule, last: string, now: string) => isDue(schedule, new Date(last), new Date(now));
+  assert.equal(due({ every: "15m" }, "2026-12-30T09:14:59Z", "2026-12-30T09:15:00Z"), true);
+  assert.equal(due({ every: "15m" }, "2026-12-30T09:15:01Z", "2026-12-30T09:29:59Z"), false);
+  const nine = { at: "09:00", timeZone: "Asia/Taipei" };
+  assert.equal(due(nine, "2026-12-29T02:00:00Z", "2026-12-30T00:59:59Z"), false);
+  assert.equal(due(nine, "2026-12-29T02:00:00Z", "2026-12-30T01:00:00Z"), true);
+  assert.equal(due(nine, "2026-12-30T01:00:03Z", "2026-12-30T15:00:00Z"), false);
+  // 30 December 2026 is a Wednesday. The app was off on Monday, and catches up.
+  const mondays = { ...nine, days: [1] };
+  assert.equal(due(mondays, "2026-12-21T01:00:03Z", "2026-12-30T05:00:00Z"), true);
+  assert.equal(due(mondays, "2026-12-28T01:00:03Z", "2026-12-30T05:00:00Z"), false);
+});
+
+test("a day in a function is the day of the person it was written for", async () => {
+  const at = Date.UTC(2026, 11, 30, 4);
+  const code = `export default async ({ db }) => ({
+    hours: new Date(${at}).getHours(), midnight: new Date(${at}).setHours(0, 0, 0, 0), sql: await db.query("select datetime(? / 1000, 'unixepoch', 'localtime') as here", [${at}]),
+  })`;
+  for (const [timeZone, hours, midnight, here] of [["Asia/Taipei", 12, Date.UTC(2026, 11, 29, 16), "2026-12-30 12:00:00"], ["America/New_York", 23, Date.UTC(2026, 11, 29, 5), "2026-12-29 23:00:00"]] as const) {
+    assert.deepEqual((await write(una, code, { store: "days", timeZone })).body.answer, { hours, midnight, sql: [{ here }] });
+  }
+});
+
+test("a page with a schedule wakes the assistant with what that found", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 20_000_000 });
+  const goes = setInterval(() => t.mock.timers.tick(1), 1);
+  t.after(() => clearInterval(goes));
+  const wakes = { when: "the numbers of the day are there", rule: "Every day at 9" };
+  const { body } = await write(ada, "export default async ({ scheduled, last }) => ({ days: (last?.days ?? 0) + (scheduled ? 1 : 0), wake: scheduled ? { days: (last?.days ?? 0) + 1 } : null })",
+    { wakes, schedule: { at: "09:00" }, timeZone: "Asia/Taipei" });
+  const { id: daily } = await save(ada, "The day", `<script>\nconst { data } = useQuery("run", { function: "${body.function}" })\n</script>\n\n<Text>{data?.answer.days}</Text>`);
+  const page = await open(ada);
+  const comes = async (count: number) => {
+    const woken = async () => { await page.refresh(); return (await page.show(page.main())).filter(entry => entry.kind === "assistant" && entry.from?.id === daily).length; };
+    for (let i = 0; i < 100 && await woken() < count; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(await woken(), count);
+  };
+  await page.as(() => page.assistant.letWake(daily, true));
+  for (const day of [1, 2]) {
+    t.mock.timers.tick(24 * 3_600_000);
+    await runDue();
+    await lookOnce();
+    await lookOnce();
+    await comes(day);
+  }
 });
 
 test("a server that is off is on the page as such, and what a removed person wrote goes with them", async t => {

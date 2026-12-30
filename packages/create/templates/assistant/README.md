@@ -89,7 +89,7 @@ Everyone in a group chat can change its name, people and assistants, and leave. 
 
 **Pages.** The assistant can answer with a live view: a chart, a table, or something to try, such as how many weeks of stock to cover. "Save as a page" under it keeps it, and the assistant does the same when asked for a page. A page opens beside the conversation, reads its data again each time, and keeps every version. At first only its maker can open it. They share it with their team or with everyone, and each person who opens it sees only the data they may see. More under [Pages](#pages).
 
-**Live pages.** List the servers the assistant may read, such as your own vLLM or SGLang, and ask for a dashboard of them. The assistant writes a function for the page, and from then on the page reads the servers by itself, without the assistant. It has a Refresh button, and people choose how often it reads. What the page reads is listed under it, with the code. A button in a page can write a question to the assistant, which the person sends or changes. And a page can wake the assistant when something is wrong: a switch under the page allows it, and Watching lists it too. More under [Your own servers](#your-own-servers).
+**Live pages.** List the servers the assistant may read, such as your own vLLM or SGLang, and ask for a dashboard of them. The assistant writes a function for the page, and from then on the page reads the servers by itself, without the assistant. It has a Refresh button, and people choose how often it reads. What the page reads is listed under it, with the code. A page can also keep a history in a small database and go on every minute or every morning while nobody has it open, for as long as this app runs: ask "Keep a history of our model servers". A button in a page can write a question to the assistant, which the person sends or changes. And a page can wake the assistant when something is wrong: a switch under the page allows it, and Watching lists it too. More under [Your own servers](#your-own-servers).
 
 **Helpers.** The assistant shares out a larger job. Each helper is another copy of it that does one part, and they work at the same time. A list in the conversation shows what each one does. Click one to open its conversation beside yours, read along, and tell it something else while it works. The assistant goes on with what you told it. A helper has no helpers of its own. The tool is `agents/assistant/helpers.ts`. LittleDB counts each helper as a turn of the person who asked, so the first deploy sets the limit to 60 turns a minute (`connect.ts`).
 
@@ -170,11 +170,19 @@ The list counts for the assistant's shell and for the functions it writes for a 
 
 - It runs at most every 5 seconds, however many people look at the page. Who asks sooner gets the last answer. When the page gives it something to go by, such as which server, this counts for each of them.
 - It is stopped after 60 seconds.
-- It gets its own last answer back. That is how a page shows tokens per second, and a line for the last hour. The line grows only while somebody has the page open, or while the page may wake the assistant.
+- It gets its own last answer back. That is how a page shows tokens per second, and a line for the last hour. That line grows only while somebody has the page open. For more, the function keeps a history.
 - It can also read what the assistant's own tools read, such as orders. It then runs for each person apart and sees what that person may see.
 - When the assistant changes a function, it gets a new name. Earlier versions of the page keep the earlier one.
 
-**How a page wakes the assistant.** `lib/waking.ts` runs the functions of each page that somebody switched on once a minute, also when nobody has the page open. When a function finds something, it writes to that person's own assistant, once, and at most once an hour. The answer is in their conversation, under the name of the page. Each time costs one turn of the model.
+**A history, and work while nobody looks.** The assistant can give a function a database and a schedule, such as every minute, or weekdays at 9.
+
+- The schedule runs in this app (`lib/schedules.ts`), so it needs no browser and no model, and costs nothing. While the app is off or the computer sleeps, nothing runs. Afterwards it runs once, not for each time that it missed.
+- "At 9" and "yesterday" are those of the person it was written for, from their browser's time zone, wherever this app runs.
+- It is on as soon as the page is saved. The page's owner stops it with a switch under the page or in Watching.
+- The database is a SQLite file for the function alone, in `data/pages`, and holds up to 1 GB. The function can't open any other file. Two servers written down every minute for three months are about 20 MB. When a page is changed, the new function goes on with the same database.
+- The database goes when its last page is deleted. Copy the whole `data` folder for a backup, while the app is off.
+
+**How a page wakes the assistant.** `lib/waking.ts` runs the functions of each page that somebody switched on once a minute, also when nobody has the page open. One with a schedule runs by that instead. When a function finds something, it writes to that person's own assistant, once, and at most once an hour, or each time when the schedule is a time of day. The answer is in their conversation, under the name of the page. Each time costs one turn of the model.
 
 The app's data is in one SQLite file, through [Drizzle](https://orm.drizzle.team). `npx drizzle-kit studio` shows what is in it. Drizzle is pinned to a release candidate, because its stable version can't open the SQLite that comes with Node.js.
 

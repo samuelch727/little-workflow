@@ -117,6 +117,13 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.44] - 2026-12-30
+
+### LittleDB client
+
+- **Changed:** `littledb deploy` sends an agent's source files eight at a time. The first deployment of the Team
+  assistant to a new project took 14 to 20 seconds instead of 40.
+
 ## [0.2.0-alpha.43] - 2026-12-30
 
 ### Little Stack Create

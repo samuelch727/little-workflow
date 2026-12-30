@@ -577,6 +577,7 @@ function migrationLiveDependencies(): MigrationLiveDependencies {
   };
 }
 
+const SOURCE_UPLOADS_AT_ONCE = 8;
 /** Stores the folder's files, and the packages of its build when the service can build with them. */
 async function uploadAgentSource(connection: Config, { name: agent, folder, manifest, packages }: WorkspaceBundleResult): Promise<Pick<AgentManifest, "source" | "packages">> {
   if (!NAME_PATTERN.test(agent)) throw new CliError("Invalid agent name.");
@@ -605,7 +606,14 @@ async function uploadAgentSource(connection: Config, { name: agent, folder, mani
     if (result.sha256 !== file.sha256 || result.bytes !== file.bytes) throw new CliError("Source upload did not match the local file.");
     stored.set(file.sha256, file.bytes);
   };
-  for (const { file, data } of source) await upload(file, data);
+  // Each file is a request of its own, and a first deployment sends them all. Equal files go once.
+  const waiting = [...new Map(source.map((entry) => [entry.file.sha256, entry])).values()];
+  await Promise.all(Array.from({ length: SOURCE_UPLOADS_AT_ONCE }, async () => {
+    for (let next = waiting.shift(); next; next = waiting.shift()) await upload(next.file, next.data);
+  })).catch((error: unknown) => {
+    waiting.length = 0;
+    throw error;
+  });
   const files = source.map(({ file }) => file);
   // A service that names the field builds a changed folder itself. Others have no use for the packages.
   if (latest.packages === undefined || manifest.managed !== true) return { source: files };

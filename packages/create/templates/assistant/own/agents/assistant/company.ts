@@ -24,7 +24,7 @@ export const appServer: string | undefined = undefined;
 export const sources = {
   people: {
     description: "The people who use this app, with their teams.",
-    signature: "(query: { name?: string; team?: string }) => { people: { name: string; team: string }[] }",
+    signature: "(query: { name?: string; team?: string }) => { people: { id: string; name: string; team: string }[] }",
     example: 'useQuery("people", {})',
   },
 };

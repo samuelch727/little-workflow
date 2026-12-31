@@ -163,6 +163,8 @@ test("Stop right after sending ends the answer, and what the person wrote stays 
     return everything.slice(everything.indexOf(questions[0]!));
   };
   await until(async () => (await all()).includes(questions.at(-1)!));
+  // Stop can reach the app a moment after the question. Until then the model stays held, so only Stop can end the answer.
+  await until(async () => (await call("GET", `/api/agent/chats/${id}/stream`, { cookie: ada })).status === 204);
   goOn();
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.deepEqual((await all()).filter(text => text.startsWith("Question")), questions);

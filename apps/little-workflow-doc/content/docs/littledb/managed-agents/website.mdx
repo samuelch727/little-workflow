@@ -363,6 +363,42 @@ const transport = agent.transport({
 The model waits for the tool's result. A client tool that the page does not
 supply is not offered to the model.
 
+### Show the model a picture
+
+A tool in the page can return pictures, for example so that the model sees what
+the user sees. Return `toolContent` from `run`, with text and pictures in the
+order the model should read them:
+
+```ts
+import { toolContent, uiTool } from "@little-stack/littledb/agents/client";
+
+const lookAtChart = uiTool({
+  description: "See the sales chart as the user sees it.",
+  input: { type: "object", properties: {}, additionalProperties: false },
+  run: async () => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#sales")!;
+    const picture = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!picture) throw new Error("The chart is empty.");
+    return toolContent([{ type: "text", text: "The sales chart" }, { type: "file", data: picture }]);
+  },
+});
+```
+
+A picture is a `Blob`, or bytes with a `mediaType`: PNG, JPEG, WebP or GIF. The
+saved chat and the trace hold its type, size and SHA-256, and never the picture.
+
+| Model | Sees the picture |
+| --- | --- |
+| Claude | Yes |
+| OpenAI and DeepSeek with your own key | Yes |
+| OpenAI and DeepSeek on LittleDB credits | No |
+| Other providers and your own model server | No |
+
+A model that can't see it reads `[file not shown to the model: image/png]` in its
+place. So does every model in a chat where the user attached a file, and on a
+LittleDB version from before this. New pictures fit up to about 1 MB in a turn. The model
+sees the ones of earlier turns too, until the oldest make room for new ones.
+
 ## 7. Handle errors
 
 `useChat` returns `error` when a request fails, as the component in step 2

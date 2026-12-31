@@ -9,7 +9,7 @@ import { commandHint } from "./messages.js";
 import { readSecret } from "./read-secret.js";
 
 type Action = keyof typeof usage;
-const line = (action: Action) => `model-connections ${action} ${usage[action]} [--json]`;
+const line = (action: Action) => `${usage[action]} [--json]`;
 export const changesModelConnections = (argv: string[]): boolean =>
   argv[0] === "model-connections" && argv[1] !== undefined && Object.hasOwn(usage, argv[1]);
 

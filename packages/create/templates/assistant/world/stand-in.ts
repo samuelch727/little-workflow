@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { MockLanguageModelV3 } from "ai/test";
 import { notInGroups, questionIn } from "../agents/assistant/group.ts";
 import { addresses } from "../agents/assistant/network.ts";
+import type { Who } from "../agents/assistant/who.ts";
+import staff from "../agents/assistant/world/people.json" with { type: "json" };
 import { budget, offer, plan, meeting as slidesForMeeting } from "./documents.ts";
 import { bikeGame, byCity, customerMap, historyPage, orderPlan, weeklySales } from "./drawings.ts";
 
@@ -84,13 +86,14 @@ const thoughts: Record<string, string> = {
   make_document: "They want something to keep and to send, so it should be a real document and no text in the chat. I know what belongs in it, so I'll write it part by part.",
   read_document: "I should see what is in it now before I say anything about it.",
   change_document: "I know where that is. I'll change only this, and leave the rest as it is.",
+  look: "It's written. Before I say so, I'll look at it once, as they see it.",
   save_page: "They want to keep this, so I'll save it as a page.",
   open_page: "I have to see the page as it is now before I change anything in it.",
   edit_ui: "Only one part has to change. The rest stays as it is.",
   bash: "This is worth keeping. I'll write it down in a few words, so I find it again next time.",
   test_trigger: "Before I rely on this check, I want to see that it is right: once with a bike that is low, and once with enough in stock.",
   set_trigger: "I can't wait here for it. I'll set it up, and then I hear of it at the right moment.",
-  write_function: "These numbers change all the time, and I shouldn't be asked for each of them. I'll write a small function that reads the servers, and the page asks that.",
+  write_function: "The page has to go on without me. So I'll write a small function for it, and the page asks that each time somebody opens it.",
   define_workflow: "They will want this every week. A workflow does the same steps in the same order each time, so I'll make one and try it once.",
   add_order_note: "This changes an order. I may not do that alone, so I'll show exactly what I want to write and ask.",
 };
@@ -148,8 +151,8 @@ function answer(prompt: Message[]): Step {
   }
   return "I can't answer that. I'm a stand-in with a small script, not a language model. Try one of these:\n\n"
     + "- How did we sell this week?\n- Remember that I like short answers\n- What do you remember about me?\n- Remember for my team that we answer dealers within a day\n- Tell me when any bike drops below 5\n"
-    + "- Remind me in 1 minute to call Velo Parts\n- Add a note to order PB-3107: please deliver on 27 December\n- Who is away?\n- What is on the calendar?\n- Get me ready for Monday's meeting\n- Make a workflow for our Monday briefing\n- Run my Monday briefing\n"
-    + "- Show me our sales as a chart\n- Make me a page of our sales, week by week\n- Make me a page that shows what to order\n- Change my page \"Weekly sales\": show the cities too\n- Make me a 3D game\n- Show me our customers on a map"
+    + "- Remind me in 1 minute to call Velo Parts\n- Add a note to order PB-3107: please deliver on 27 December\n- How does an order go through?\n- Who is away?\n- What is on the calendar?\n- Get me ready for Monday's meeting\n- Make a workflow for our Monday briefing\n- Run my Monday briefing\n"
+    + "- Show me our sales as a chart\n- Make me a page of our sales, week by week\n- Make me a page that shows what to order\n- Make a page where each of us sees only their own target\n- Change my page \"Weekly sales\": show the cities too\n- Make me a 3D game\n- Show me our customers on a map"
     + (addresses.length ? "\n- Make me a dashboard of our model servers\n- Keep a history of our model servers" : "");
 }
 
@@ -231,11 +234,14 @@ const script: [RegExp, (turn: Turn) => Step][] = [
   }],
   [/\b(?:make|write|draft|prepare)\b.*?\b(?:(word|offer|letter)|(excel|workbook|budget)|(slides|powerpoint|presentation)|(markdown|plan|notes))\b/iu, ({ match: [, word, sheet, slides], step, result }) => {
     if (step === 0) return { tool: "make_document", input: word ? offer : sheet ? budget : slides ? slidesForMeeting : plan };
-    if (!result?.document) return `That didn't work. ${result?.error ?? ""}`.trim();
+    if (step === 1 && !result?.document) return `That didn't work. ${result?.error ?? ""}`.trim();
+    if (step === 1) return { tool: "look", input: { at: result.document } };
     return word ? "It offers twelve City 2 for €9,360, with delivery on 20 January. Check the price and the dates before you send it."
       : sheet ? "It has three months with four kinds of costs, and adds them up by itself. The numbers are examples, so put in yours."
-        : slides ? "It has four slides: the title, what sells, what to decide, and who does what." : "It has the goals, who does what, and what is still open.";
+        : slides ? "It has four slides: the title, what sells, what to decide, and who does what." : "It has the goals with a chart, the way from a ride to a bike, who does what, and what is still open.";
   }],
+  [/\bhow does an order\b/iu, () => "It waits only when a bike is out of stock.\n\n```mermaid\nflowchart TD\n  A([Order comes in]) --> B{In stock?}\n  B -->|Yes| C[The workshop packs it]\n  B -->|No| D[We order from the supplier]\n"
+    + "  D --> E[We tell the dealer the new day]\n  E --> C\n  C --> F([It leaves on the next truck])\n```\n\nMost of the time goes into waiting for the supplier."],
   [/\bwhat did (?:we|they) (?:write|say|agree)\b/iu, ({ said }) => {
     const lines = [...said.matchAll(/^- (.+?), [^"]*: (".*")$/gmu)].map(([, who, text]) => `- ${who}: ${JSON.parse(text!)}`);
     return lines.length ? `Since you last asked me:\n\n${lines.join("\n")}` : "Nothing since you last asked me.";
@@ -252,6 +258,14 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 0) return meeting.map(([name, task]) => ({ tool: "ask_helper", input: { name, task } }));
     const found = (results as { answer?: string }[]).map(({ answer }, index) => `**${meeting[index]![0]}**\n\n${answer ?? "This one was stopped."}`);
     return `Here is what to know for Monday.\n\n${found.join("\n\n")}`;
+  }],
+  // The function and the page are those of the for-each-person skill, with the person who asks in it.
+  [/\bpage\b.*\bown targets?\b/iu, ({ step, result, system }) => {
+    const title = "Targets", { code, page } = ownTargets(system);
+    if (step === 0) return { tool: "write_function", input: { title, code, perPerson: true } };
+    if (step === 1) return result.function ? { tool: "show_ui", input: { title, source: page.replace("fn_000000000000", result.function) } } : `The function doesn't work. ${result.error}`;
+    if (step === 2) return { tool: "save_page", input: { uiId: result.uiId, title } };
+    return "Each of you sees only their own target, and admins see all of them. I made the numbers up, so tell me yours. Share the page with the button on it.";
   }],
   // The function and the page are those of the live-pages skill, for the servers in `network.ts`.
   [/\bhistory\b.*\bmodel servers\b/iu, ({ step, result }) => {
@@ -394,9 +408,20 @@ function cellOf(text: string, old: string, next: string) {
   return sheet && row && { sheet, set: { [`${String.fromCharCode(64 + row.indexOf(old))}${row[0]}`]: next } };
 }
 
+const skillOf = (name: string) => readFileSync(new URL(`../agents/assistant/skills/${name}/SKILL.md`, import.meta.url), "utf8");
+
+/** What a real model would copy from the skill, with the people it knows. */
+function ownTargets(system: string) {
+  const [, code, page] = /```ts\n([\s\S]*?)```[\s\S]*?```\n([\s\S]*?)```/u.exec(skillOf("for-each-person"))!;
+  const me = JSON.parse(/^You work with (\{.*\})\. /mu.exec(system)![1]!) as Who;
+  const rows = [me, ...staff.people.filter(({ team, email, name }) => team === "Office" && email !== me.email && name !== me.name)]
+    .map(({ email, name }, index) => `  ${JSON.stringify({ email, name, target: 40 - 5 * index, sold: 31 - 2 * index })},`);
+  return { page: page!, code: code!.replace(/const targets = \[[\s\S]*?\n\];/u, () => `const targets = [\n${rows.join("\n")}\n];`) };
+}
+
 /** What a real model would copy from the skill, and fit to the servers it knows. */
 function modelServers() {
-  const skill = readFileSync(new URL("../agents/assistant/skills/live-pages/SKILL.md", import.meta.url), "utf8");
+  const skill = skillOf("live-pages");
   const [, first, page, keeping] = /```ts\n([\s\S]*?)```[\s\S]*?```\n([\s\S]*?)```[\s\S]*?```ts\n([\s\S]*?)```/u.exec(skill)!;
   const code = addresses.reduce((code, { name, url }) => code.replace(new RegExp(`(name: "${name}", url: )"[^"]*"`, "u"), `$1${JSON.stringify(url.replace(/\/$/u, ""))}`), first!);
   return { page: page!, code, history: code.slice(0, code.indexOf("export default")) + keeping! };

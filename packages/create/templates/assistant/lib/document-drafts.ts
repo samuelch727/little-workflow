@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db } from "./db.ts";
-import { changeDocument, documentFrom, findDocument, makeDocument, others, reading, rewrite, type Document } from "./documents.ts";
+import { changeDocument, documentFrom, findDocument, makeDocument, mistakes, others, reading, rewrite, type Document } from "./documents.ts";
 import type { NewDocument } from "./office/checks.ts";
 import { blocksOf, readText, writeText } from "./office/markdown.ts";
 import { moreSlides, type NewSlide } from "./office/slides.ts";
@@ -57,7 +57,7 @@ async function write(viewer: Viewer, id: string, draft: NewDocument, writing: bo
   if (writing) return { document: findDocument(viewer, id)! };
   keep(null);
   const last = [...word?.page ? [{ page: word.page }] : [], ...look ? [{ theme: look }] : [], ...changes];
-  if (!last.length) return { document: findDocument(viewer, id)! };
+  if (!last.length) { const made = findDocument(viewer, id)!; return { document: made, ...await mistakes(viewer, made) }; }
   // The words are there. So a last change that goes wrong is no reason to begin again.
   return changeDocument(viewer, id, last, { apart: false }).catch(error => {
     if (error instanceof Refused) return { document: findDocument(viewer, id)!, problem: `The document is there, without its last changes: ${error.message}` };

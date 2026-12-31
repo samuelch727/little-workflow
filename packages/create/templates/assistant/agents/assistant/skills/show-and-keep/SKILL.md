@@ -6,6 +6,7 @@ description: Show a chart, a table or something to try in the chat, and keep it 
 ## Show
 
 - Read the company's data with `useQuery`, from the sources that show_ui lists. Never copy what a tool told you from one of them into the interface. Read this way, the numbers are right each time somebody opens it, for the person who looks.
+- `useQuery("me", {})` is the person who looks at it, with their team and role. When people should see different things, read the for-each-person skill first.
 - What no source has, such as numbers from a file, a web page or this conversation, goes into the first script as a list, `const rows = [{ month: "May", costs: 1240 }]`. It stays as it is now, so say below in one line where it comes from and of which day.
 - When a source answers with `today`, its data stops on that day. If you don't know it yet, ask the tool with the same data first. Write dates from it into the queries, and never use the clock.
 - Count the way the company does: read the skill about that, when there is one. Compute every figure from the answer of the source, in a script.
@@ -68,13 +69,15 @@ const weeks = starts.map((start) => {
 {data && <BarChart label="Sales by week" data={weeks} category="week" series={models} stacked prefix={unit === "Euros" ? "€" : ""} />}
 ```
 
+Then call look with its `uiId`, and see what the person sees. Look for a part that is empty or broken, words that are cut off or lie over each other, a chart whose numbers don't fit what you know, and a table that is too wide. For a page, or when the person is on a phone, look with `phone` too. Correct what is wrong with edit_ui, and look once more. What is only a matter of taste stays.
+
 Then say in one or two sentences what stands out. Don't repeat the numbers they can see.
 
 ## Keep
 
 A page is an interface that stays: it has its own place in the app, reads its data again each time, and can be shared.
 
-1. Show it with show_ui. Correct every mistake it reports.
+1. Show it with show_ui. Correct every mistake it reports, and what you see with look.
 2. Call save_page with its `uiId` and a short title in the person's words, such as "Weekly sales".
 3. Say in one sentence what is on the page. The person sees it at once, so give no link. At first only they can open it, and they share it with the button on the page.
 

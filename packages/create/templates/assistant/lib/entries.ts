@@ -67,6 +67,7 @@ const words: Record<string, [doing: string, done: string]> = {
   read_document: ["Reading a document", "Read"],
   change_document: ["Changing a document", ""],
   keep_file: ["Opening the file", ""],
+  look: ["Looking at it", "Looked at it"],
   run_ad_hoc_plan: ["Working through a plan", "Worked through a plan"],
 };
 

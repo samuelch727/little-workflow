@@ -16,6 +16,7 @@ import { Refused } from "./refused.ts";
 import { assistantPerson, sharedAssistant, talk } from "./schema.ts";
 import { forgetSkills } from "./skills.ts";
 import { removeTriggers } from "./triggers.ts";
+import { whoOf } from "./who.ts";
 
 /**
  * An assistant that several people share. Each of them has their own conversation with it, and what it remembers
@@ -108,9 +109,9 @@ export function answersHere(user: string, chat: string): Here {
   const there = askerHere(user, id);
   const person = there?.person ?? activePerson(user);
   if (!person) return {};
-  if (id === undefined) return { notes: notesOf(person.team), writers: writersInstead(person) };
+  if (id === undefined) return { notes: notesOf(person.team), writers: writersInstead(person), who: whoOf(person) };
   const found = there || assistantsOf(person).some(each => each.id === id) ? askedBy(person, id) : undefined;
-  return found ? { notes: notesOfAssistant(found.assistant), shared: { ...roleOf(found.assistant), group: there?.group }, writers: found.writers, by: person.id } : {};
+  return found ? { notes: notesOfAssistant(found.assistant), shared: { ...roleOf(found.assistant), group: there?.group }, writers: found.writers, by: person.id, ...!there && { who: whoOf(person) } } : {};
 }
 
 /** In bytes. The params travel in a token of at most 24,000. */

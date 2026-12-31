@@ -31,6 +31,7 @@ Open http://127.0.0.1:3000 and make the first account. It is the admin. On the P
 - Add a note to order PB-3107: please deliver on 27 December
 - Show me our sales as a chart
 - Make me a page that shows what to order
+- Make a page where each of us sees only their own target
 - Get me ready for Monday's meeting
 - Write an offer for Mori Cycles as a Word document
 - Make slides for the Monday meeting
@@ -128,6 +129,8 @@ Pull the edge of the panel beside the conversation to make it wider or narrower.
 
 **Games, 3D and maps.** Ask "Make me a 3D game" or "Show me our customers on a map". A game, a 3D scene or a simulation is a small web page that the assistant writes for you, in a frame that is locked away from the app. A real model takes a minute or so for a game, and you can ask for changes, such as "make it night". It can be saved and shared as a page like anything else.
 
+**Pages that know who looks.** A page gets the name, the email, the team and the role of whoever opens it, from their sign-in. So it can greet people, begin with their team, or show some things only to admins, to one team or to each person alone. Ask for it as in "Make a page of our targets where everyone sees their own, and admins see all". The assistant then writes a function that gives each person only their part, checks what somebody else would get, and says under the page that it knows who looks at it. More under [Who sees what](#who-sees-what).
+
 **Live pages.** List the servers the assistant may read, such as your own vLLM or SGLang, and ask for a dashboard of them. The assistant writes a function for the page, and from then on the page reads the servers by itself, without the assistant. It has a Refresh button, and people choose how often it reads. What the page reads is listed under it, with the code. A page can also keep a history in a small database and go on every minute or every morning while nobody has it open, for as long as this app runs: ask "Keep a history of our model servers". A button in a page can write a question to the assistant, which the person sends or changes. And a page can wake the assistant when something is wrong: a switch under the page allows it, and Watching lists it too. More under [Your own servers](#your-own-servers).
 
 **Writing while it answers.** Send a message at any time. The assistant leaves what it writes and goes on from your new words. If it is in the middle of a tool, or its helpers are at work, your message waits as "Up next" until that is done, or until you press "Send now". Stop ends the answer and its helpers.
@@ -206,6 +209,21 @@ The assistant writes each view as a small program of components, with little-ui.
 3. The view asks `app/api/ui/route.ts` for its data, as the person who looks. The answers are in `lib/company-data.ts`.
 4. A saved page goes into the tables `page` and `page_version`. `lib/pages.ts` decides who can open, change and share it.
 
+#### Who sees what
+
+A page has two ways to go by the person who looks:
+
+- `useQuery("me", {})` in the interface is that person: `id`, `name`, `email`, `team` and `role`. It suits a page to them and protects nothing, because everything in the interface reaches the browser.
+- `viewer` in a function of the page is the same person. The function runs in this app and returns only what they may see. This is what keeps something from the others.
+
+Both come from the sign-in and the database at that moment, never from the page. A new role or team counts from the next run.
+
+- When the assistant writes such a function, the app also tries it as somebody with the other role and as somebody of another team, and the assistant reads what they would get. These people don't exist, and the function reads your company's data as the person who asked for the page.
+- Only the person who made it can see its code, and so can their assistant. The others see that the page knows who looks at it.
+- With a history, everyone reads the same database, and only the runs for the person who made the page are kept. So nobody can write a function that keeps what it reads as somebody else.
+
+To let pages go by something else too, such as a job or a level of your own, add it in `agents/assistant/who.ts` and `lib/who.ts`. Everyone who can open a page can still ask for the company's data that `lib/company-data.ts` gives them, so decide there who may see that.
+
 **Show your own data.** Describe it in `sources` in `agents/assistant/company.ts`, answer it in `lib/company-data.ts`, and run `npm run deploy`. The assistant wrote the question and nobody checked it, so check it there, answer only what this person may see, and change nothing.
 
 **Add a component.** It has two halves. Describe it with `defineComponentSpec` from `@little-ui/catalog`, and add that to the `catalog` in `interfaces.ts` with `defineCatalog`. The assistant reads the description, so say when to use it. Then write the React component with `defineComponent` from `@little-ui/react`, and add it to the `catalog` in `lib/interfaces.ts` with `defineReactCatalog`. Its props come from a model, so don't put them into HTML.
@@ -226,7 +244,14 @@ A view only reads. For something that changes data, let the assistant ask first.
 | Excel | Fill in cells and formulas, formats, sort, filter, charts, pictures, sheets | The same |
 | PowerPoint | Write, move and add shapes, tables, charts and pictures, order slides, notes, present | The same |
 | PDF | Fill in forms, highlight, draw, write, add notes, sign, turn, order and remove pages | The same except draw and sign, and put several files together |
-| Markdown | Write as on a page, with headings, lists, tables, checkboxes, pictures and code | The same |
+| Markdown | Write as on a page, with headings, lists, tables, checkboxes, pictures, code, flowcharts and charts | The same |
+
+**Flowcharts and charts in Markdown.** A block of code draws a picture when its first line names one of two languages. Both are in the menu Insert, and the assistant writes them too. A drawing shows its text only while somebody changes it, and changes with every letter.
+
+- `mermaid` is a flowchart or another diagram of [Mermaid](https://mermaid.js.org), such as a timeline or a mind map. GitHub and many other programs draw it from the same text. The assistant also puts flowcharts into its answers in the chat.
+- `little-ui` is a chart, or a small view with several, in [little-ui](#pages). Its numbers stand in the block and stay as they are, for everybody who may read the document. For numbers that are read again each time, make a page.
+
+A drawing loads nothing from other addresses. A link in one is only text, and pictures from the web are left out. When the assistant writes a drawing with a mistake, `lib/drawings.ts` tells it at once, so that it can correct it. The colors are in `components/drawing.css`.
 
 A signature is a picture of one on the page. It is not a digital certificate. The words that are already in a PDF can't be changed: ask the assistant to write the page anew as a Word document.
 
@@ -234,7 +259,9 @@ A signature is a picture of one on the page. It is not a digital certificate. Th
 
 **Everyone at once.** The server holds the newest state of an open document and puts the changes of every page in order (`lib/live/`). It saves the file a moment after the last change. This needs the app to run as one process, like the group chats.
 
-**What it is made of.** `lib/office/` reads and changes the files, on the server and in the page. The editors come from [docx-editor](https://docx-editor.dev) and [pptx-editor](https://pptx-editor.dev) (Apache 2.0), and [react-xlsx](https://github.com/extend-hq/react-xlsx), [EmbedPDF](https://www.embedpdf.com) and [Tiptap](https://tiptap.dev) (MIT). They work in the browser, and no file goes to another service. With their fonts they are most of what `npm install` brings, more than a gigabyte in all. A page loads an editor only when somebody opens that kind of document. The three editors for Office files are pinned to one version, because the app also uses parts of them that a small release can change.
+**What it is made of.** `lib/office/` reads and changes the files, on the server and in the page. The editors come from [docx-editor](https://docx-editor.dev) and [pptx-editor](https://pptx-editor.dev) (Apache 2.0), and [react-xlsx](https://github.com/extend-hq/react-xlsx), [EmbedPDF](https://www.embedpdf.com), [Tiptap](https://tiptap.dev) and [Mermaid](https://mermaid.js.org) (MIT). They work in the browser, and no file goes to another service. With their fonts they are most of what `npm install` brings, more than a gigabyte in all. A page loads an editor only when somebody opens that kind of document. The three editors for Office files are pinned to one version, because the app also uses parts of them that a small release can change.
+
+**The assistant looks at its work.** After it made something, it calls `look`. This person's browser then draws the same document, page or view once more, where nobody sees it, and sends pictures of it (`components/looking/`, with [snapdom](https://github.com/zumerlab/snapdom), MIT). So the assistant sees what they see, and nothing that they may not open. It corrects a column that is cut off or a slide that is too full before it says that it's done. This needs the page to be open, and a model that takes pictures in a tool's result: Claude, or OpenAI and DeepSeek with your own key. With another model it goes on without looking.
 
 The assistant's tools are in `agents/assistant/documents.ts`, and how it should write is in `agents/assistant/skills/documents/SKILL.md`. Put your company's own way there: the paper, the tone, which letter to begin from. It can also begin from a document of yours, as in "make this month's letter from the last one".
 
@@ -257,7 +284,7 @@ The list counts for the assistant's shell and for the functions it writes for a 
 - It runs at most every 5 seconds, however many people look at the page. Who asks sooner gets the last answer. When the page gives it something to go by, such as which server, this counts for each of them.
 - It is stopped after 60 seconds.
 - It gets its own last answer back. That is how a page shows tokens per second, and a line for the last hour. That line grows only while somebody has the page open. For more, the function keeps a history.
-- It can also read what the assistant's own tools read, such as orders. It then runs for each person apart and sees what that person may see.
+- It can also read what the assistant's own tools read, such as orders, and know [who looks](#who-sees-what). It then runs for each person apart and sees what that person may see.
 - When the assistant changes a function, it gets a new name. Earlier versions of the page keep the earlier one.
 
 **A history, and work while nobody looks.** The assistant can give a function a database and a schedule, such as every minute, or weekdays at 9.

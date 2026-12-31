@@ -23,7 +23,7 @@ import type { ChatTransport, JSONValue, UIMessage, UIMessageChunk as AIUIMessage
 import {
   PARAMS_REFRESH_CHUNK_TYPE, type ChatRequestBody, type ChatSummary as StoredChatSummary,
   type ConnectionInfo, type JsonSchema, type PageToolSpec, type ParamsRefreshBody, type ParamsRefreshResponse,
-  type StopBody, type StopChatOptions, type UploadFileResponse, type WireFilePart, type WireUIMessage,
+  type StopBody, type StopChatOptions, type ToolResultBody, type UploadFileResponse, type WireFilePart, type WireUIMessage,
 } from "../protocol.js";
 import {
   attachmentHash, decodeFileDataUrl, fitAttachment, isAttachmentUrl, messageBytes, prepareAttachment, prepareMessageAttachments, uploadBlob,
@@ -33,6 +33,9 @@ import { chatFileKind } from "../chat-file-types.js";
 import { retryAfterSeconds } from "../../retry-after.js";
 import { AttachmentLimits, byteLimit, sha256, type LimitSource } from "./attachment-limits.js";
 import { MAX_TOOL_INPUT_PREVIEW_LENGTH, parsePartialJson } from "./partial-json.js";
+import { answerOf } from "./tool-content.js";
+
+export { toolContent, type ToolContent, type ToolContentPart } from "./tool-content.js";
 
 export type { AgentUploadFile, ResizeImages, UploadFileOptions } from "./attachments.js";
 export type { UploadFileResponse, WireFilePart } from "../protocol.js";
@@ -612,11 +615,11 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
       const toolCallId = String(chunk.toolCallId);
       const entry = tools[toolName];
       if (entry === undefined) return;
-      let result: { output?: unknown; error?: string };
+      let result: Omit<ToolResultBody, "toolCallId">;
       try {
         const run = typeof entry === "function" ? entry : entry.run;
         const input = typeof entry === "function" ? chunk.input : await validate(entry.input, chunk.input);
-        result = { output: (await run(input, { toolCallId, chatId, signal })) ?? null };
+        result = await answerOf(await run(input, { toolCallId, chatId, signal }));
       } catch (error) {
         result = { error: error instanceof Error ? error.message : String(error) };
       }

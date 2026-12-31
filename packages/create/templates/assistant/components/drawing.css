@@ -1,0 +1,60 @@
+/* What a block of Markdown draws. A flowchart and the other diagrams of Mermaid take the colors of the app, by the names that Mermaid has for them. */
+.drawing { min-width: 0; }
+.drawing-source { font-family: ui-monospace, monospace; font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
+.diagram {
+  overflow-x: auto;
+  --box: color-mix(in oklab, var(--muted) 45%, var(--card));
+  --edge: color-mix(in oklab, var(--foreground) 24%, var(--card));
+  --mermaid-background: var(--background);
+  --mermaid-fontFamily: var(--font-sans);
+  --mermaid-primaryColor: var(--box);
+  --mermaid-primaryBorderColor: var(--edge);
+  --mermaid-primaryTextColor: var(--foreground);
+  --mermaid-secondaryColor: var(--muted);
+  --mermaid-tertiaryColor: var(--muted);
+  --mermaid-textColor: var(--foreground);
+  --mermaid-nodeTextColor: var(--foreground);
+  --mermaid-titleColor: var(--foreground);
+  --mermaid-lineColor: var(--muted-foreground);
+  --mermaid-edgeLabelBackground: var(--background);
+  --mermaid-clusterBkg: color-mix(in oklab, var(--muted) 45%, transparent);
+  --mermaid-clusterBorder: var(--border);
+  --mermaid-noteBkgColor: color-mix(in oklab, var(--waiting-line) 14%, var(--card));
+  --mermaid-noteBorderColor: color-mix(in oklab, var(--waiting-line) 45%, var(--card));
+  --mermaid-noteTextColor: var(--foreground);
+  --mermaid-activationBkgColor: var(--muted);
+  --mermaid-activationBorderColor: var(--edge);
+  --mermaid-rowOdd: var(--card);
+  --mermaid-rowEven: var(--box);
+  --mermaid-erMarkerFill: var(--background);
+  --mermaid-gridColor: var(--border);
+  --mermaid-sectionBkgColor: var(--muted);
+  --mermaid-altSectionBkgColor: transparent;
+  --mermaid-doneTaskBkgColor: var(--muted);
+  --mermaid-doneTaskBorderColor: var(--edge);
+  --mermaid-activeTaskBkgColor: color-mix(in oklab, var(--chart-1) 22%, var(--card));
+  --mermaid-activeTaskBorderColor: var(--chart-1);
+  --mermaid-critBkgColor: color-mix(in oklab, var(--destructive) 20%, var(--card));
+  --mermaid-critBorderColor: var(--destructive);
+  --mermaid-critTextColor: var(--foreground);
+  --mermaid-pie1: var(--chart-1); --mermaid-pie2: var(--chart-2); --mermaid-pie3: var(--chart-3); --mermaid-pie4: var(--chart-4); --mermaid-pie5: var(--chart-5);
+  --mermaid-pieStrokeColor: var(--background);
+  --mermaid-pieOuterStrokeColor: transparent;
+  --mermaid-pieSectionTextColor: var(--background);
+}
+.diagram svg { display: block; width: 100%; height: auto; }
+.diagram .node > rect:not([rx]) { rx: 6px; }
+.diagram .edgeLabel rect { stroke: none; }
+.diagram .pieCircle { opacity: 1; }
+
+/* A mind map and a timeline have a color for each branch, which Mermaid doesn't let a page name. */
+.diagram [class*="section-"] { --branch: var(--chart-1); }
+.diagram :is(.section-0, .section-5, .section-10, .section-edge-0, .section-edge-5, .section-edge-10) { --branch: var(--chart-2); }
+.diagram :is(.section-1, .section-6, .section-edge-1, .section-edge-6) { --branch: var(--chart-3); }
+.diagram :is(.section-2, .section-7, .section-edge-2, .section-edge-7) { --branch: var(--chart-4); }
+.diagram :is(.section-3, .section-8, .section-edge-3, .section-edge-8) { --branch: var(--chart-5); }
+.diagram .node-bkg { fill: color-mix(in oklab, var(--branch) 18%, var(--card)); }
+.diagram :is(.mindmap-edges path, [class^="node-line-"]) { stroke: var(--branch); }
+.diagram :is(.mindmap-node, .timeline-node) text { fill: var(--foreground); }
+.diagram :is(.mermaid-timeline line:not([class]), .lineWrapper line) { stroke: var(--muted-foreground); }
+.diagram .mermaid-timeline .arrowhead { fill: var(--muted-foreground); }

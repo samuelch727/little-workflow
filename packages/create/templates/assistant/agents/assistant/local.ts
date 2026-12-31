@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  createHarness, loadHarness, localDir, localHost, projectDir, type HarnessEventHandler, type HarnessMemoryBackend, type HarnessMemoryOptions,
+  createHarness, loadHarness, localDir, localHost, projectDir, toolContent, type HarnessEventHandler, type HarnessMemoryBackend, type HarnessMemoryOptions,
 } from "@little-stack/harness";
 import { virtualWorld, type World } from "@little-stack/workflow";
 import { wrapLanguageModel, type LanguageModelMiddleware, type ToolExecutionOptions, type ToolSet } from "ai";
@@ -15,6 +15,7 @@ import { isWokenPrompt } from "./live.ts";
 import { workflows } from "./made-workflows.ts";
 import { addresses, addressInstructions, network } from "./network.ts";
 import { readOnlyInstructions, sharedInstructions, type SharedRole } from "./shared.ts";
+import { whoInstructions, type Who } from "./who.ts";
 
 export const agentFolder = fileURLToPath(new URL(".", import.meta.url));
 
@@ -27,6 +28,8 @@ export type Here = {
   writers?: string;
   /** Who talks, when that isn't the person in the conversation's name: a group chat has several. */
   by?: string;
+  /** The person in the conversation. A group chat has several, so it has none. */
+  who?: Who;
 };
 
 /** What the assistant wrote on its own, in the chat where the trigger was set. */
@@ -72,16 +75,17 @@ export async function localAssistant({ dataDir, company, model, answers, onTaugh
     }),
   };
   for (const name of forThePage) {
-    tools[name] = { ...found[name], execute: (_input: unknown, { toolCallId, abortSignal }: ToolExecutionOptions<unknown>) => askPage(toolCallId, abortSignal) } as ToolSet[string];
+    tools[name] = { ...found[name], execute: async (_input: unknown, { toolCallId, abortSignal }: ToolExecutionOptions<unknown>) => seen(await askPage(toolCallId, abortSignal)) } as ToolSet[string];
   }
   const personal = (session: string) => folderFor("person", personIn(session));
   /** The notes that are shared in this conversation. In one with a shared assistant they also say which one it is. */
   const team = ({ session: { id } }: { session: { id: string } }): HarnessMemoryOptions[] => {
     const person = personIn(id);
-    const { notes, shared, writers, by = person } = answers(person ?? "", chatIn(id));
+    const { notes, shared, writers, by = person, who } = answers(person ?? "", chatIn(id));
     const { load, store } = files("memory", () => folderFor("team", notes));
     return [{
-      harnessDir: "/persistent/memory/team", description: "What this person's team shares.", ...(shared || writers) && { instructions: shared ? sharedInstructions(shared, writers) : readOnlyInstructions(writers!) },
+      harnessDir: "/persistent/memory/team", description: "What this person's team shares.",
+      instructions: [...who ? [whoInstructions(who)] : [], ...shared ? [sharedInstructions(shared, writers)] : writers ? [readOnlyInstructions(writers)] : []].join("\n\n"),
       ...(!notes || writers) && { commit: "read-only" },
       backend: { load, store: async options => {
         await store?.(options);
@@ -112,6 +116,13 @@ export async function localAssistant({ dataDir, company, model, answers, onTaugh
     trace: { content: { previewBytes: 1_000_000 } },
     onEvent: triggerAnswers(onAnswer),
   });
+}
+
+type Answered = { content?: ({ type: "text"; text: string } | { type: "file"; mediaType: string; data: string })[] } | null | undefined;
+/** The pictures in a page's answer, for the model to see. Any other answer stays as it is. */
+function seen(answer: unknown) {
+  const { content } = (answer as Answered) ?? {};
+  return Array.isArray(content) ? toolContent(content.map(part => part.type === "text" ? part : { ...part, data: Buffer.from(part.data, "base64") })) : answer;
 }
 
 const runs = new Map<string, World>();

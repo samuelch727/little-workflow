@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { strFromU8, unzipSync } from "fflate";
 import { documentIn, documentsIn, withDocuments } from "../lib/document-links.ts";
+import { charts, flowchart, mistakesInText } from "../lib/drawings.ts";
 import { errorsIn, newWorkbook, changeWorkbook, sheetText } from "../lib/office/calculate.ts";
 import { checkedDocument } from "../lib/office/checks.ts";
 import { changeMarkdown, readText, writeText } from "../lib/office/markdown.ts";
@@ -110,6 +112,20 @@ test("a PDF is put together, written on, and loses its pages", async () => {
 test("Markdown changes only where it was asked to", () => {
   const text = "# Plan\n\nWe start in May.\n\n* one\n* two\n";
   assert.equal(readText(changeMarkdown(writeText(text), [{ replace: "May", with: "June" }, { after: 2, markdown: "We end in July." }])), "# Plan\n\nWe start in June.\n\nWe end in July.\n\n* one\n* two\n");
+});
+
+const drawing = (language: string, text: string) => `\`\`\`${language}\n${text}\n\`\`\``;
+test("a mistake in a flowchart or a chart is found where it is", async () => {
+  assert.deepEqual(await mistakesInText([drawing("mermaid", flowchart), ...charts.map(([, text]) => drawing("little-ui", text)), drawing("js", "flowchart TD\n A[")].join("\n\n")), []);
+  const [box, name, data, ...more] = await mistakesInText(["# Plan", drawing("mermaid", "flowchart TD\n  A[One --> B"), drawing("little-ui", "<BarChrt />"), `- In a list:\n\n  ${drawing("little-ui", 'const { data } = useQuery("orders")').replaceAll("\n", "\n  ")}`].join("\n\n"));
+  assert.match(box!, /^Block 2: .*line 2.*\n?/u);
+  assert.match(name!, /^Block 3: .*<BarChrt>/u);
+  assert.match(data!, /^Block 4: A document reads no data/u);
+  assert.deepEqual(more, []);
+});
+
+test("what a skill shows as an example of a drawing can be drawn", async () => {
+  assert.deepEqual(await mistakesInText(readFileSync(new URL("../agents/assistant/skills/documents/SKILL.md", import.meta.url), "utf8")), []);
 });
 
 test("what the assistant writes is only taken once a piece is whole", async () => {

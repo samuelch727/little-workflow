@@ -19,8 +19,8 @@ export const functionDraft = z.object({
   title: z.string().min(1).describe('What it reads, in two or three words, such as "Model servers". The person sees it.'),
   code: z.string().describe("The whole TypeScript file. It exports one async function as its default."),
   input: z.record(z.string(), z.json()).optional().describe("What the page gives it. It is tried with this, and runs with it while the page is closed."),
-  perPerson: z.boolean().optional().describe("True when it reads `data`. It then runs for each person apart, and sees only what that person may see."),
-  store: z.string().min(1).max(100).optional().describe("The name of its database, when it keeps something. Functions of yours with the same name share one, such as this one and the one that takes its place later."),
+  perPerson: z.boolean().optional().describe("True when it reads `data`, or goes by `viewer`, the person who looks. It then runs for each person apart, as that person."),
+  store: z.string().min(1).max(100).optional().describe("The name of its database, when it keeps something. Functions of yours with the same name share one, such as this one and the one that takes its place later. With `perPerson`, only what it does as the person you write it for is kept, and for the others it can only read."),
   schedule: schedule.optional().describe("When it runs by itself, also while nobody has the page open."),
   wakes: z.object({
     when: z.string().describe('What ends the sentence "Wakes you when …", such as "requests keep waiting".'),
@@ -35,7 +35,8 @@ export type Schedule = { every: string } | { at: string; days?: number[]; timeZo
 export const functionTools = {
   write_function: withEffect(tool({
     description: "Write a function that a page runs by itself, to read a server and keep its numbers up to date. It is tried at once. "
-      + "The result has its answer and the `function` id for `useQuery(\"run\", …)`, or what went wrong. Read the live-pages skill first.",
+      + "The result has its answer and the `function` id for `useQuery(\"run\", …)`, or what went wrong. "
+      + "When it goes by `viewer`, `others` has what somebody with another role or of another team gets. Read the live-pages skill first, or the for-each-person skill when people get different things.",
     inputSchema: functionDraft,
   }), "write"),
   read_function: withEffect(tool({

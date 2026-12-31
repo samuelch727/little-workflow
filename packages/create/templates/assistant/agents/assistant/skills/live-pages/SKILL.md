@@ -56,13 +56,13 @@ export default async ({ last }) => {
 };
 ```
 
-- The file exports one async function as its default. It gets `{ input, last, data, db, scheduled }` and returns an object that can be JSON. Nothing else is there: no packages, no files, no keys.
+- The file exports one async function as its default. It gets `{ input, last, data, viewer, db, scheduled }` and returns an object that can be JSON. Nothing else is there: no packages, no files, no keys.
 - `fetch` reads the addresses on your list, and only with GET. One goes after the other, also with `Promise.all`. Each gives up by itself after 10 seconds, so give it no `signal`: `AbortSignal` isn't there.
 - `last` is what it returned the time before, and undefined the first time. Take rates from it, and keep the last hour for a chart in it. That fills only while somebody has the page open. For more, see "Keep a history".
 - It runs at most once in 5 seconds for everybody together, whatever the page asks, and has 60 seconds.
 - A day in it is the person's day: `new Date().setHours(0, 0, 0, 0)` is their midnight, and in SQL `date(at / 1000, 'unixepoch', 'localtime')` their date. It has no `Intl`, so return times as numbers, and let the page write them as words. The page is in their time zone too, so give it no `timeZone`.
 - Catch a server that doesn't answer, so the others still show.
-- Everybody who opens the page gets the same answer, so nothing personal may be in it. When it needs the company's data, set `perPerson` and read a source as a page does, such as `await data.orders({ … })`. It then runs for each person apart, as that person.
+- Everybody who opens the page gets the same answer, so nothing personal may be in it. When it needs the company's data, set `perPerson` and read a source as a page does, such as `await data.orders({ … })`. It then runs for each person apart, as that person, and knows them as `viewer`. When some people may see more than others, read the for-each-person skill.
 
 write_function tries it twice and gives you the second answer, or what went wrong. Read the answer: are the names there, and are the numbers what the server says? Correct it before you draw.
 
@@ -186,7 +186,7 @@ export default async ({ input, db, scheduled }) => {
 - The page asks for another time with `input`, such as `useQuery("run", { function: "…", input: { hours: 168 }, turn })`. The schedule runs it with the `input` that you give write_function.
 - write_function tries it on a copy, so nothing is written twice. When the function is changed later, the same `store` goes on with the same tables. A new column then needs `alter table`, and `select name from pragma_table_info('load')` says whether it is there.
 - A schedule is `{ every: "1m" }`, or a time of day where the person is, such as `{ at: "09:00", days: [1, 2, 3, 4, 5] }`. It runs on the computer that runs this app. While that is off or asleep nothing runs, and afterwards it runs once.
-- With `perPerson` the schedule runs it only as the person who made the page, so nobody else has a history there.
+- With `perPerson` the schedule runs it as the person you write it for, and only that is written down. The others read the same history, so return only what `viewer` may see of it.
 - The history begins now. Say so, and show from when it is until there is enough for the whole chart.
 
 It costs nothing, so it is on from the start. The person can stop it under the page and in Watching. To tell the person of the numbers, see "A report" below. When it has nothing to do with a server, it is a reminder: read the watch-something skill.

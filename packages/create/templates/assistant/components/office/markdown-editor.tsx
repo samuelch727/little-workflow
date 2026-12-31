@@ -19,10 +19,12 @@ import { DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSeparator, Drop
 import { Input } from "@/components/ui/input";
 import { assistant as name } from "@/lib/brand";
 import { mapOffset } from "@/lib/live/sequences";
+import { charts, flowchart } from "@/lib/drawings";
 import type { Editable, LiveStatus } from "@/lib/live/session";
 import { blocksOf } from "@/lib/office/markdown";
 import { nodeOf, textOf, type Node } from "@/lib/office/markdown-nodes";
 import { asPicture, pickFiles } from "@/lib/pictures";
+import { DrawnCode } from "./markdown-drawings";
 import { keys, TableSizes, Tool, Toolbar, ToolGap, ToolMenu } from "./toolbar";
 import { live, MarkdownDoc, OthersInside, type Cursor } from "./markdown-doc";
 
@@ -70,7 +72,7 @@ function Drawn({ open, status, mayChange, onText }: { open: Editable<string>; st
   const editor = useEditor({
     immediatelyRender: false, editable: mayChange, shouldRerenderOnTransaction: false,
     extensions: [
-      StarterKit.configure({ underline: false, link: { openOnClick: !mayChange, defaultProtocol: "https" } }), Source, TaskList, TaskItem.configure({ nested: true }), Image.configure({ inline: true, allowBase64: true }),
+      StarterKit.configure({ underline: false, codeBlock: false, link: { openOnClick: !mayChange, defaultProtocol: "https" } }), DrawnCode, Source, TaskList, TaskItem.configure({ nested: true }), Image.configure({ inline: true, allowBase64: true }),
       TableKit.configure({ tableCell: false, tableHeader: false, table: { resizable: false, renderWrapper: true } }), TableCell.extend(cell), TableHeader.extend(cell),
       Placeholder.configure({ placeholder: `Write, or ask ${name}` }), OthersInside.configure({ doc: () => reads.current }),
     ],
@@ -135,6 +137,8 @@ function Tools({ editor, onText, onPicture }: { editor: Editor; onText: () => vo
     bullets: editor.isActive("bulletList"), numbers: editor.isActive("orderedList"), tasks: editor.isActive("taskList"), quote: editor.isActive("blockquote"), block: editor.isActive("codeBlock"), table: editor.isActive("table"), undo: editor.can().undo(), redo: editor.can().redo(),
   }) });
   const run = () => editor.chain().focus();
+  /** The cursor stays in it, so its text is open. */
+  const draw = (language: string, text: string) => run().insertContent({ type: "codeBlock", attrs: { language }, content: [{ type: "text", text }] }).run();
   const save = () => { const to = link?.trim(); setLink(undefined); if (to) run().extendMarkRange("link").setLink({ href: /^(?:[a-z]+:|\/|#)/iu.test(to) ? to : `https://${to}` }).run(); else run().extendMarkRange("link").unsetLink().run(); };
   return <Toolbar label="Write" end={<Tool label="Show the Markdown" onClick={onText}><FileCode2Icon /></Tool>}>
     <Tool label="Undo" keys={keys("Mod+Z")} disabled={!now.undo} onClick={() => run().undo().run()}><Undo2Icon /></Tool>
@@ -159,6 +163,8 @@ function Tools({ editor, onText, onPicture }: { editor: Editor; onText: () => vo
     <ToolMenu label="Insert" shown={<span className="flex items-center gap-1.5"><PlusIcon />Insert</span>}>
       <DropdownMenuItem onClick={onPicture}>Picture</DropdownMenuItem>
       <DropdownMenuSub><DropdownMenuSubTrigger disabled={now.table}>Table</DropdownMenuSubTrigger><DropdownMenuSubContent><TableSizes onPick={(rows, cols) => run().insertTable({ rows, cols }).run()} /></DropdownMenuSubContent></DropdownMenuSub>
+      <DropdownMenuItem onClick={() => draw("mermaid", flowchart)}>Flowchart</DropdownMenuItem>
+      <DropdownMenuSub><DropdownMenuSubTrigger>Chart</DropdownMenuSubTrigger><DropdownMenuSubContent>{charts.map(([name, text]) => <DropdownMenuItem key={name} onClick={() => draw("little-ui", text)}>{name}</DropdownMenuItem>)}</DropdownMenuSubContent></DropdownMenuSub>
       <DropdownMenuItem onClick={() => run().setHorizontalRule().run()}>Line</DropdownMenuItem>
     </ToolMenu>
     {now.table && <ToolMenu label="Table" on shown={<TableIcon />}>

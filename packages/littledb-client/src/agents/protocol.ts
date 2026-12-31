@@ -609,7 +609,14 @@ export type ToolResultBody = {
   readonly output?: unknown;
   /** Set when the browser's tool threw; the model sees it as the tool's error. */
   readonly error?: string | undefined;
+  /** What the model sees in place of `output`: text and pictures. `output` is then the same in words, for a service that takes no pictures here. */
+  readonly content?: readonly ToolResultPart[] | undefined;
 };
+
+/** A part of what a page's tool shows the model: words, or a picture as base64. */
+export type ToolResultPart =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "file"; readonly mediaType: string; readonly data: string; readonly filename?: string | undefined };
 
 export const PARAMS_REFRESH_CHUNK_TYPE = "data-littledb-params-refresh";
 

@@ -11,9 +11,9 @@ export const whom = z.object({
 
 export const people = remoteTool({
   name: "company_people",
-  description: "Find the people who use this app: their names and teams.",
+  description: "Find the people who use this app: their names and teams, and the id that a page knows them by.",
   inputSchema: whom,
-  outputSchema: z.object({ people: z.array(z.object({ name: z.string(), team: z.string() })) }),
+  outputSchema: z.object({ people: z.array(z.object({ id: z.string(), name: z.string(), team: z.string() })) }),
 });
 
 export const contracts = [people];

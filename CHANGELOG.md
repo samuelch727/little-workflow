@@ -117,6 +117,34 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.52] - 2026-12-31
+
+### LittleDB client
+
+- **Added:** a tool in a website's page can show the model pictures. Return `toolContent([...])`, from
+  `@little-stack/littledb/agents/client`, from its `run`. A LittleDB from before this gives the model the same in words.
+
+### Little Stack Create
+
+- **Breaking:** a function with `perPerson` and a `store` has one database for all. It writes there only as the person who
+  made it; for others it reads. Before, each person had a database of their own, and those are no longer read.
+- **Added:** Markdown in the Team assistant draws flowcharts and charts. A `mermaid` block is a flowchart or another
+  diagram, in documents and in the assistant's answers. A `little-ui` block is a chart with its numbers in it. People
+  add both from the menu Insert, and the assistant learns of a mistake in a drawing at once and corrects it.
+- **Added:** the Team assistant sees what it makes. After it made or changed a document, a page, a chart or a game, it
+  gets pictures of it from the person's browser, and corrects what is wrong, such as a column that is cut off. It can
+  look at anything that this person may open. It needs a model that takes pictures in a tool's result, such as Claude.
+- **Added:** pages of the Team assistant know who looks at them. `useQuery("me", {})` gives a page the name, email, team
+  and role of the person who is signed in, and a function with `perPerson` gets them as `viewer`. It runs in the app and
+  answers with what that person may see, so "everyone sees their own target, admins see all" holds for the data too, not
+  only for what the page draws. The assistant tries such a function as an admin, a member and somebody of another team
+  before it uses it.
+- **Added:** the Team assistant knows who it works with, from their sign-in, in a chat of their own.
+- **Changed:** only the person who made a function with `perPerson` can see its code, since the code can hold what others
+  may not see.
+- **Changed:** the assistant can write functions also while `network.ts` has no addresses.
+- **Fixed:** a page of the Team assistant can run a function that has no `turn`. It got "The input does not fit".
+
 ## [0.2.0-alpha.51] - 2026-12-31
 
 ### LittleDB client

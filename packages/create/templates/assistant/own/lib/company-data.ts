@@ -21,7 +21,7 @@ export const answers: Record<keyof typeof sources, Answer> = {
 const find = ({ name = "", team = "" }: z.infer<typeof whom>) => ({
   people: listPeople()
     .filter(each => each.state === "active" && each.name.toLowerCase().includes(name.toLowerCase()) && (!team || each.team.toLowerCase() === team.toLowerCase()))
-    .map(({ name, team }) => ({ name, team })),
+    .map(({ id, name, team }) => ({ id, name, team })),
 });
 
 /** The tools of `agents/assistant/contracts.ts`. The second value of each has `principal`, the person whose turn it is. */

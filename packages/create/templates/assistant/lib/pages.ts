@@ -45,7 +45,7 @@ export function findPage(viewer: Viewer, id: string, version?: number): Page | u
     id, title, source, ...data !== null && { data: data as PageDraft["data"] }, version: shown.version, url: `/pages/${id}`,
     createdAt: saved[0]!.at.toISOString(), updatedAt: at.toISOString(), sharing, owner: { id: owner, name, team, me },
     versions: me ? saved.map(({ version, at }) => ({ version, at: at.toISOString() })).reverse() : [],
-    runs: runsIn(source, owner), paused, wakes: wakesFor(viewer.id, id),
+    runs: runsIn(source, owner, viewer), paused, wakes: wakesFor(viewer.id, id),
   };
 }
 

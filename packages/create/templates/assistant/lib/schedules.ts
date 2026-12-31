@@ -45,8 +45,9 @@ export async function runDue(now = new Date()) {
       const fn = planned.find(fn => fn.id === id);
       // One that stands in several pages runs once, or once for each person when it runs for them apart.
       const name = fn?.perPerson ? `${id} ${owner}` : id;
-      if (!fn || going.has(name) || !isDue(fn.schedule!, lastPlanned(fn, owner)?.plannedAt, now)) continue;
-      going.set(name, inTurn(() => runPlanned(fn, owner, readFor(person))).finally(() => going.delete(name)));
+      // Only runs for its writer are kept in its database, so one for somebody else who has it in a page writes nothing.
+      if (!fn || fn.perPerson && fn.store && fn.owner !== owner || going.has(name) || !isDue(fn.schedule!, lastPlanned(fn, owner)?.plannedAt, now)) continue;
+      going.set(name, inTurn(() => runPlanned(fn, person, readFor(person))).finally(() => going.delete(name)));
     }
   }
   await Promise.all(going.values());

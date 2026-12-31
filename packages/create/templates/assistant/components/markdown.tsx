@@ -2,9 +2,11 @@
 
 import NextLink from "next/link";
 import { useEffect, useState } from "react";
-import { defaultComponents, Streamdown, type Components } from "streamdown";
+import { defaultComponents, Streamdown, type Components, type CustomRendererProps } from "streamdown";
+import { Drawing } from "@/components/drawing";
 import { besideHere, showBeside } from "@/components/side-panel";
 import { documentIn } from "@/lib/document-links";
+import { drawn, type Drawn } from "@/lib/drawings";
 import { cn } from "@/lib/utils";
 
 /** How a new word comes in. Words that arrive together follow each other. */
@@ -25,10 +27,15 @@ const components: Components = {
   },
 };
 
+/** A flowchart grows line by line while the assistant writes it. */
+const DrawnBlock = ({ code, language, isIncomplete }: CustomRendererProps) =>
+  <Drawing language={language as Drawn} source={isIncomplete ? code.slice(0, code.lastIndexOf("\n") + 1) : code} writing={isIncomplete} />;
+const plugins = { renderers: [{ language: [...drawn], component: DrawnBlock }] };
+
 /** The assistant's words. It writes Markdown, and globals.css says how that looks. While it is `writing`, each new word goes from soft to sharp. */
 export function Markdown({ writing = false, className, children }: { writing?: boolean; className?: string; children: string }) {
   const paused = usePaused(children, writing);
-  return <Streamdown components={components} controls={false} lineNumbers={false} animated={wordIn} isAnimating={writing} aria-busy={writing || undefined} data-paused={paused || undefined}
+  return <Streamdown components={components} plugins={plugins} controls={false} lineNumbers={false} animated={wordIn} isAnimating={writing} aria-busy={writing || undefined} data-paused={paused || undefined}
     className={cn("markdown text-base leading-relaxed md:text-[15px] md:leading-6", className)}>{children}</Streamdown>;
 }
 

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { and, eq, inArray } from "drizzle-orm";
@@ -13,8 +13,8 @@ import { pageFunction, pageStore, pageVersion } from "./schema.ts";
 
 const folder = join(dataFolder, "pages");
 
-/** The file of a store. A function that runs for each person apart also has one for each person. */
-export const storeFile = (store: string, person = "") => join(/* turbopackIgnore: true */ folder, `${store}${person && `-${person}`}.sqlite`);
+/** The file of a store. */
+export const storeFile = (store: string) => join(/* turbopackIgnore: true */ folder, `${store}.sqlite`);
 
 /** This person's store with that name. It is there once a function with it was kept. */
 export function storeNamed(owner: string, name: string) {
@@ -53,13 +53,8 @@ export function forgetStores(functions: string[]) {
   for (const store of stores) {
     if (db().select({ id: pageFunction.id }).from(pageFunction).where(eq(pageFunction.store, store)).all().some(({ id }) => used.has(id))) continue;
     db().delete(pageStore).where(eq(pageStore.id, store)).run();
-    remove(filesOf(name => name.startsWith(store)));
+    remove([storeFile(store)]);
   }
 }
 
-/** What functions kept for one person apart. */
-export const forgetPerson = (person: string) => remove(filesOf(name => name.includes(`-${person}.sqlite`)));
-
-const filesOf = (which: (name: string) => boolean) => existsSync(/* turbopackIgnore: true */ folder)
-  ? readdirSync(/* turbopackIgnore: true */ folder).filter(which).map(name => join(/* turbopackIgnore: true */ folder, name)) : [];
 const remove = (files: string[]) => files.forEach(file => ["", "-wal", "-shm", "-journal"].forEach(end => rmSync(/* turbopackIgnore: true */ file + end, { force: true })));

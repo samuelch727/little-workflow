@@ -1,6 +1,6 @@
 import { createUIMessageStreamResponse, readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
-import { littleAgent, LittleAgentError, MessageBuilder, type AgentTrigger, type AgentWorkflow, type AgentWorkflowDetails, type ChatPage, type ChatSummary, type ChatUpdate } from "./index.js";
+import { littleAgent, LittleAgentError, MessageBuilder, type AgentTrigger, type AgentWorkflow, type AgentWorkflowDetails, type ChatPage, type ChatSummary, type ChatUpdate, toolContent } from "./index.js";
 import { MAX_TOOL_INPUT_PREVIEW_LENGTH } from "./partial-json.js";
 import { PARAMS_REFRESH_CHUNK_TYPE, type ParamsRefreshChunk } from "../protocol.js";
 
@@ -338,6 +338,39 @@ describe("managed chat reconnect", () => {
     expect(showNote).toHaveBeenCalledTimes(1);
     expect(acceptToolResult).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("sends the pictures of a page's tool, with the same in words for a service that takes none", async () => {
+    const answered = vi.fn();
+    const { agent } = fakeAgent(async (request) => {
+      if (request.url.endsWith("/tool-results")) {
+        answered(await request.json());
+        return Response.json({ delivered: true });
+      }
+      return createUIMessageStreamResponse({ stream: new ReadableStream<UIMessageChunk>({ start(controller) {
+        controller.enqueue({ type: "start", messageId: "assistant-1" });
+        controller.enqueue({ type: "tool-input-available", toolCallId: "call-1", toolName: "look", input: {}, dynamic: true });
+        controller.close();
+      } }) });
+    });
+    const look = () => toolContent([
+      { type: "text", text: "The plan" },
+      { type: "file", data: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) },
+      { type: "file", data: new Uint8Array([4]), mediaType: "image/jpeg", filename: "plan.jpg" },
+    ]);
+    await readAssistant(await agent.transport({ tools: { look } }).sendMessages({
+      chatId: "chat-1", messages: [{ id: "user-1", role: "user", parts: [{ type: "text", text: "Look." }] }],
+      trigger: "submit-message", messageId: undefined, abortSignal: undefined,
+    }));
+    await vi.waitFor(() => expect(answered).toHaveBeenCalledWith({
+      toolCallId: "call-1",
+      output: "The plan\n[file not shown to the model: image/png]\n[file not shown to the model: image/jpeg]",
+      content: [
+        { type: "text", text: "The plan" },
+        { type: "file", mediaType: "image/png", data: "AQID" },
+        { type: "file", mediaType: "image/jpeg", data: "BA==", filename: "plan.jpg" },
+      ],
+    }));
   });
 
   it("preserves service errors on reconnect", async () => {

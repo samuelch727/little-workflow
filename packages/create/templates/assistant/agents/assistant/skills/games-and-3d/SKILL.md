@@ -18,6 +18,8 @@ Make it right away, with your own idea of what would be fun or clear, and don't 
 - It keeps nothing once it closes, and `localStorage` is an error in it. A best score counts until then, so don't promise more.
 - It can't read our data. When it shows real numbers, look them up first, write them into the page, and say that they stay as they are now.
 
+- When it's there, call look with its `uiId`. You see its first moment, before anybody plays: is there a picture at all, is the light right, does the camera look at what matters, can the words be read? Errors in the page stand beside it. Correct what is wrong. You can't play it, so don't say that you did.
+
 ## Maps
 
 `Map` shows streets, with places on it. It works beside the other parts, so a list can open a place.

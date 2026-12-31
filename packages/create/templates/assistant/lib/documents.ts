@@ -3,6 +3,7 @@ import { and, desc, eq, like, or, type SQL } from "drizzle-orm";
 import { assistant as assistantName } from "./brand.ts";
 import { db } from "./db.ts";
 import { becomesOf, documentKind, documentType, endingOf, kinds, mostBytes, notHere, titleOf, type DocumentKind } from "./document-kinds.ts";
+import { mistakesInText } from "./drawings.ts";
 import { dropFiles, keepFile, readFileOf } from "./file-store.ts";
 import { changedSheet, type SheetState } from "./live/sheet.ts";
 import { changeWorkbook, errorsIn, newWorkbook, sheetText, workbookOfCsv } from "./office/calculate.ts";
@@ -317,6 +318,14 @@ export const readDocument = (viewer: Viewer, id: string, { from = 1, to, sheet, 
   return { ...about, text: `A picture of ${width} by ${height} pixels, ${Math.round(size / 1000)} KB. You can put it into a document. To look at it yourself, ask the person to send it in the chat.` };
 });
 const problems = (data: Uint8Array) => { const errors = errorsIn(data); return errors.length ? { errors: errors.slice(0, 20) } : {}; };
+/** What the assistant should correct: a formula in a workbook, or a drawing in a text. */
+export async function mistakes(viewer: Viewer, { id, kind }: Document) {
+  if (kind !== "sheet" && kind !== "markdown") return {};
+  const { data } = await fileOf(viewer, id);
+  if (kind === "sheet") return problems(data);
+  const errors = await mistakesInText(readText(data));
+  return errors.length ? { errors } : {};
+}
 
 async function apply(viewer: Viewer, kind: DocumentKind, data: Uint8Array, changes: unknown[], keep: (picture: Uint8Array) => Promise<string>): Promise<Uint8Array> {
   const { picture, pdf } = await others(viewer, changes);
@@ -343,7 +352,7 @@ export const changeDocument = (viewer: Viewer, id: string, changes: unknown[], {
     make.live = (state, version) => changedSheet(state as SheetState, asked, version, picture);
   }
   const document = await rewrite(viewer, known, make, { assistant: true, apart });
-  return { document, ...kind === "sheet" && problems((await fileOf(viewer, known)).data) };
+  return { document, ...await mistakes(viewer, document) };
 });
 
 /** A new document from what the assistant wrote, or a blank one for a person who begins. */
@@ -358,5 +367,5 @@ export const makeDocument = (viewer: Viewer, { name, word, markdown, sheets, sli
   if (from && kind === "markdown") data = await movePictures(viewer, data, ({ data }) => keep(data));
   if (changes.length) data = await apply(viewer, kind, data, changes, keep);
   const made = await add(viewer, named(name, from ? endingOf(from.document.name) : kinds[kind].ending), data, { id, pictures, assistant });
-  return { document: made, ...kind === "sheet" && problems(data) };
+  return { document: made, ...await mistakes(viewer, made) };
 });

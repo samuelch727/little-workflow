@@ -1,7 +1,7 @@
 import { Chat } from "@ai-sdk/react";
 import { littleAgent, LittleAgentError, type AgentTrigger, type ChatSummary, type LittleAgent } from "@little-stack/littledb/agents/client";
 import { addInterfaces, withInterfaces } from "@little-ui/ai-sdk/client";
-import { uiPages, type SavedPage } from "@little-ui/react/chat";
+import { interfacesIn, uiPages, type SavedPage } from "@little-ui/react/chat";
 import { generateId, getToolName, isToolUIPart, type FileUIPart, type UIMessage, type UIMessageChunk } from "ai";
 import { asksFirst } from "../agents/assistant/company.ts";
 import { helperChat, isHelper } from "../agents/assistant/helper-chat.ts";
@@ -9,6 +9,7 @@ import { catalog } from "../agents/assistant/interfaces.ts";
 import { isWoken } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import type { Presence } from "../components/assistant-mark.tsx";
+import type { Part, Sight } from "../components/looking/look.ts";
 import type { SharedAssistant } from "./assistants.ts";
 import { assistant as ownName } from "./brand.ts";
 import type { Mine } from "./chats.ts";
@@ -67,6 +68,9 @@ const secondsToAnswer = 115;
 /** Keeps what the assistant drew. The app does it as the person who is signed in. */
 const pages = uiPages("/api/ui");
 
+/** Makes pictures of something. The code for that is large, so it comes with the first look. */
+const inThisTab = async (sight: Sight, part: Part) => (await import("../components/looking/look.ts")).look(sight, part);
+
 /** The app tries and keeps what the assistant wrote for a page, also as that person. */
 const functionsOfPages = {
   write_function: (draft: object) => send<object>("POST", "/api/functions", { ...draft, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
@@ -80,6 +84,7 @@ const functionsOfPages = {
 export class Assistant {
   #state: State;
   #place: Place;
+  #look: (sight: Sight, part: Part) => Promise<unknown>;
   /** One for each assistant. They have the same conversations, and each has the key to its own shared notes. */
   #agents = new Map<string, LittleAgent>();
   #opening = new Map<string, Promise<void>>();
@@ -88,8 +93,9 @@ export class Assistant {
   #looking?: string;
   #tokens = new Map<string, { value: Promise<string>; until: number }>();
 
-  constructor(place: Place, mine: Mine) {
+  constructor(place: Place, mine: Mine, look: (sight: Sight, part: Part) => Promise<unknown> = inThisTab) {
     this.#place = place;
+    this.#look = look;
     this.#state = { ...mine, chats: [], helpers: [], watches: [], opened: {}, news: {}, working: [], held: {}, questions: {}, drafts: {} };
   }
 
@@ -204,7 +210,7 @@ export class Assistant {
     // `tools` save and open pages, and need nobody. The ones that ask first wait for the person.
     const waits = (_input: unknown, { toolCallId, signal }: { toolCallId: string; signal?: AbortSignal }) => this.#ask(id, toolCallId, signal);
     const transport = withInterfaces(tools => this.#agentOf(id).transport({
-      tools: { ...tools, ...functionsOfPages, ...this.#documentsFrom(id, writing), ...Object.fromEntries(asksFirst.map(tool => [tool, waits])) },
+      tools: { ...tools, ...functionsOfPages, ...this.#documentsFrom(id, writing), look: this.#lookFrom(id), ...Object.fromEntries(asksFirst.map(tool => [tool, waits])) },
     }), { catalog, messages, pages: this.pagesFrom(id) });
     let turns = 0;
     // The person can send a message while the page still asks whether an earlier answer goes on.
@@ -451,6 +457,24 @@ export class Assistant {
         if (!file) throw new Error(`There is no file "${name}" in this conversation.`);
         return done({ document: await this.keepFile(chat, file) });
       },
+    };
+  }
+
+  /** Shows the assistant what the person sees: something it drew here, a document or a page. */
+  #lookFrom(chat: string) {
+    return async ({ at, ...part }: { at: string } & Part) => {
+      const drawn = interfacesIn(this.#state.opened[chat]!.chat.messages, "in-place").get(at);
+      if (drawn?.source) return this.#look({ kind: "interface", name: "What you drew", source: drawn.source, data: drawn.data }, part);
+      const id = documentIn(at) ?? documentIn(`/documents/${at}`);
+      const document = id && await send<Document>("GET", `/api/documents/${id}`).catch(() => undefined);
+      if (document) {
+        const response = await fetch(`/api/documents/${id}/file`);
+        if (!response.ok) throw new Error("The document could not be opened.");
+        return this.#look({ kind: document.kind, name: `"${document.name}", version ${document.version}`, file: new Uint8Array(await response.arrayBuffer()) }, part);
+      }
+      const page = await pages.get(at.split("/").at(-1)!).catch(() => undefined);
+      if (!page) throw new Error(`There is no document, page or interface "${at}" that this person can open.`);
+      return this.#look({ kind: "interface", name: `The page "${page.title}"`, source: page.source, data: page.data }, part);
     };
   }
 

@@ -1,41 +1,44 @@
 /* A markdown document while somebody reads or writes it. */
 .markdown-page { flex: 1; width: 100%; max-width: 48rem; margin-inline: auto; padding: 2rem 1.25rem 40vh; outline: none; font-size: 1rem; line-height: 1.7; overflow-wrap: anywhere; }
 @media (min-width: 48rem) { .markdown-page { padding: 3rem 2.5rem 40vh; } }
-.markdown-page > * + * { margin-top: 0.9em; }
-.markdown-page :is(h1, h2, h3, h4, h5, h6) { font-weight: 650; line-height: 1.25; letter-spacing: -0.012em; text-wrap: balance; }
-.markdown-page h1 { font-size: 1.9rem; }
-.markdown-page h2 { font-size: 1.4rem; }
-.markdown-page h3 { font-size: 1.15rem; }
-.markdown-page > :is(h2, h3, h4, h5, h6):not(:first-child) { margin-top: 1.8em; }
-.markdown-page > :is(h1, h2, h3, h4, h5, h6) + * { margin-top: 0.6em; }
-.markdown-page a { color: var(--ring); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }
-.markdown-page ul { list-style: disc; padding-left: 1.5rem; }
-.markdown-page ol { list-style: decimal; padding-left: 1.6rem; }
-.markdown-page li::marker { color: var(--muted-foreground); }
-.markdown-page li > * + *:not(div) { margin-top: 0.4em; }
-.markdown-page li > div > * + * { margin-top: 0.4em; }
-.markdown-page li + li { margin-top: 0.3em; }
-.markdown-page ul[data-type="taskList"] { list-style: none; padding-left: 0.1rem; }
-.markdown-page ul[data-type="taskList"] li { display: flex; gap: 0.6rem; }
-.markdown-page ul[data-type="taskList"] li > div { flex: 1; min-width: 0; }
-.markdown-page ul[data-type="taskList"] input { width: 1rem; height: 1rem; margin-top: 0.36em; accent-color: var(--primary); }
-.markdown-page li[data-checked="true"] > div > p:first-child { color: var(--muted-foreground); text-decoration: line-through; }
-.markdown-page blockquote { border-left: 3px solid var(--border); padding-left: 1rem; color: var(--muted-foreground); }
-.markdown-page blockquote > * + * { margin-top: 0.6em; }
-.markdown-page code { font-family: ui-monospace, monospace; font-size: 0.88em; background: var(--muted); border-radius: 0.3rem; padding: 0.12em 0.35em; }
-.markdown-page pre { font-family: ui-monospace, monospace; font-size: 0.84rem; line-height: 1.6; background: var(--muted); border-radius: var(--radius); padding: 0.85rem 1rem; white-space: pre-wrap; }
-.markdown-page pre code { background: none; padding: 0; font-size: inherit; }
-.markdown-page pre[data-source] { background: none; border: 1px dashed var(--input); color: var(--muted-foreground); }
-.markdown-page hr { border: 0; border-top: 1px solid var(--border); margin-block: 2em; }
-.markdown-page hr.ProseMirror-selectednode { border-color: var(--ring); }
-.markdown-page img { display: inline-block; max-width: 100%; height: auto; border-radius: var(--radius); }
-.markdown-page img.ProseMirror-selectednode { outline: 2px solid var(--ring); outline-offset: 2px; }
-.markdown-page .tableWrapper { overflow-x: auto; }
-.markdown-page table { border-collapse: collapse; min-width: 50%; font-size: 0.94em; line-height: 1.5; }
-.markdown-page :is(th, td) { position: relative; border: 1px solid var(--border); padding: 0.45rem 0.75rem; min-width: 5rem; text-align: start; vertical-align: top; }
-.markdown-page th { font-weight: 600; background: color-mix(in srgb, var(--muted) 60%, transparent); }
-.markdown-page .selectedCell::after { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--ring) 14%, transparent); pointer-events: none; }
-.markdown-page p.is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; height: 0; color: var(--muted-foreground); pointer-events: none; }
+/* None of it is for the parts of a chart. */
+@scope (.markdown-page) to (.drawing) {
+  :scope > * + * { margin-top: 0.9em; }
+  :scope :is(h1, h2, h3, h4, h5, h6) { font-weight: 650; line-height: 1.25; letter-spacing: -0.012em; text-wrap: balance; }
+  :scope h1 { font-size: 1.9rem; }
+  :scope h2 { font-size: 1.4rem; }
+  :scope h3 { font-size: 1.15rem; }
+  :scope > :is(h2, h3, h4, h5, h6):not(:first-child) { margin-top: 1.8em; }
+  :scope > :is(h1, h2, h3, h4, h5, h6) + * { margin-top: 0.6em; }
+  :scope a { color: var(--ring); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }
+  :scope ul { list-style: disc; padding-left: 1.5rem; }
+  :scope ol { list-style: decimal; padding-left: 1.6rem; }
+  :scope li::marker { color: var(--muted-foreground); }
+  :scope li > * + *:not(div) { margin-top: 0.4em; }
+  :scope li > div > * + * { margin-top: 0.4em; }
+  :scope li + li { margin-top: 0.3em; }
+  :scope ul[data-type="taskList"] { list-style: none; padding-left: 0.1rem; }
+  :scope ul[data-type="taskList"] li { display: flex; gap: 0.6rem; }
+  :scope ul[data-type="taskList"] li > div { flex: 1; min-width: 0; }
+  :scope ul[data-type="taskList"] input { width: 1rem; height: 1rem; margin-top: 0.36em; accent-color: var(--primary); }
+  :scope li[data-checked="true"] > div > p:first-child { color: var(--muted-foreground); text-decoration: line-through; }
+  :scope blockquote { border-left: 3px solid var(--border); padding-left: 1rem; color: var(--muted-foreground); }
+  :scope blockquote > * + * { margin-top: 0.6em; }
+  :scope code { font-family: ui-monospace, monospace; font-size: 0.88em; background: var(--muted); border-radius: 0.3rem; padding: 0.12em 0.35em; }
+  :scope pre { font-family: ui-monospace, monospace; font-size: 0.84rem; line-height: 1.6; background: var(--muted); border-radius: var(--radius); padding: 0.85rem 1rem; white-space: pre-wrap; }
+  :scope pre code { background: none; padding: 0; font-size: inherit; }
+  :scope pre[data-source] { background: none; border: 1px dashed var(--input); color: var(--muted-foreground); }
+  :scope hr { border: 0; border-top: 1px solid var(--border); margin-block: 2em; }
+  :scope hr.ProseMirror-selectednode { border-color: var(--ring); }
+  :scope img { display: inline-block; max-width: 100%; height: auto; border-radius: var(--radius); }
+  :scope img.ProseMirror-selectednode { outline: 2px solid var(--ring); outline-offset: 2px; }
+  :scope .tableWrapper { overflow-x: auto; }
+  :scope table { border-collapse: collapse; min-width: 50%; font-size: 0.94em; line-height: 1.5; }
+  :scope :is(th, td) { position: relative; border: 1px solid var(--border); padding: 0.45rem 0.75rem; min-width: 5rem; text-align: start; vertical-align: top; }
+  :scope th { font-weight: 600; background: color-mix(in srgb, var(--muted) 60%, transparent); }
+  :scope .selectedCell::after { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--ring) 14%, transparent); pointer-events: none; }
+  :scope p.is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; height: 0; color: var(--muted-foreground); pointer-events: none; }
+}
 
 /* What the assistant wrote a moment ago. */
 .just-written { animation: just-written 2.6s var(--ease-out); }
@@ -47,3 +50,13 @@
 .live-caret:hover::after { opacity: 1; }
 @keyframes live-name { from, 80% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .just-written { animation-timing-function: steps(1); } }
+
+/* A flowchart or a chart. Its text is under it while the cursor is in there. */
+.markdown-page .drawn { position: relative; border-radius: var(--radius); line-height: 1.5; }
+.markdown-page .drawn > [data-drawing] { padding: 1rem; border-radius: inherit; box-shadow: var(--shadow-raised); user-select: none; }
+.markdown-page.ProseMirror-focused .drawn[data-marked] > [data-drawing] { box-shadow: 0 0 0 2px var(--ring); }
+.markdown-page .drawn[data-open] > [data-drawing] { border-radius: var(--radius) var(--radius) 0 0; }
+.markdown-page .drawn > pre { display: none; border-radius: 0 0 var(--radius) var(--radius); }
+.markdown-page .drawn[data-open] > pre { display: block; box-shadow: var(--shadow-raised); }
+.drawn-button { position: absolute; top: 0.5rem; right: 0.5rem; }
+@media (hover: hover) { .drawn:not([data-open], :hover, :focus-within) .drawn-button { opacity: 0; } }

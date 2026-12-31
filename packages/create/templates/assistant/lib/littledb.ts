@@ -16,6 +16,7 @@ import { forgetHere } from "./local.ts";
 import { notesOf, type Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 import { memoryRoles, type Sharing } from "./roles.ts";
+import { whoOf } from "./who.ts";
 
 /** The deployed assistant, or null while the app runs on its own. */
 export function connection() {
@@ -64,7 +65,7 @@ function sign(person: Person, { timeZone, assistant }: Talk, helpers?: HelperAcc
     ...whoIs(person, assistant),
     // Without a role, a person reads the shared notes and changes only their own.
     roles: writers ? [] : memoryRoles(person.role),
-    params: { company, timeZone, appToken: signAppToken(person.id), helpers, shared: assistant && roleOf(assistant), writers },
+    params: { company, who: whoOf(person), timeZone, appToken: signAppToken(person.id), helpers, shared: assistant && roleOf(assistant), writers },
     // Long enough for a slow answer. The last token of a person who is blocked, or taken off an assistant's list, works until it ends.
     expiresInSeconds: 3600,
   });

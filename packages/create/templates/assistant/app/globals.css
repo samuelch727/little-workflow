@@ -237,18 +237,21 @@ body:has([role="separator"][data-pulled]) iframe { pointer-events: none; }
 /* The assistant's Markdown, drawn by Streamdown. It reads as one message, so nothing in it is large. */
 .markdown { display: flex; flex-direction: column; gap: .75rem; }
 .markdown > * { margin-block: 0; }
-.markdown :is(h1, h2, h3, h4, h5, h6) { margin-block: .25rem 0; font-size: 1em; }
-.markdown :is(ul, ol) { list-style-position: outside; padding-inline-start: 1.25rem; }
-.markdown li { padding-block: .125rem; }
-.markdown li::marker { color: var(--muted-foreground); }
-.markdown blockquote { border-inline-start-width: 2px; padding-inline-start: .75rem; font-style: normal; }
-.markdown [data-streamdown="code-block"] { margin: 0; padding: 0; gap: 0; border-radius: var(--radius); background: color-mix(in srgb, var(--muted) 50%, transparent); }
-.markdown [data-streamdown="code-block-header"] { display: none; }
-.markdown [data-streamdown="code-block-body"] { padding: .625rem .75rem; border: 0; background: none; font-size: 13px; line-height: 1.6; }
-.markdown [data-streamdown="table-wrapper"] { padding: 0; border: 0; background: none; }
-.markdown [data-streamdown="table-wrapper"] > div { border-radius: var(--radius); }
-.markdown thead { background: color-mix(in srgb, var(--muted) 50%, transparent); }
-.markdown :is(th, td) { padding: .5rem .75rem; }
+/* None of it is for the parts of a chart. */
+@scope (.markdown) to (.drawing) {
+  :scope :is(h1, h2, h3, h4, h5, h6) { margin-block: .25rem 0; font-size: 1em; }
+  :scope :is(ul, ol) { list-style-position: outside; padding-inline-start: 1.25rem; }
+  :scope li { padding-block: .125rem; }
+  :scope li::marker { color: var(--muted-foreground); }
+  :scope blockquote { border-inline-start-width: 2px; padding-inline-start: .75rem; font-style: normal; }
+  :scope [data-streamdown="code-block"] { margin: 0; padding: 0; gap: 0; border-radius: var(--radius); background: color-mix(in srgb, var(--muted) 50%, transparent); }
+  :scope [data-streamdown="code-block-header"] { display: none; }
+  :scope [data-streamdown="code-block-body"] { padding: .625rem .75rem; border: 0; background: none; font-size: 13px; line-height: 1.6; }
+  :scope [data-streamdown="table-wrapper"] { padding: 0; border: 0; background: none; }
+  :scope [data-streamdown="table-wrapper"] > div { border-radius: var(--radius); }
+  :scope thead { background: color-mix(in srgb, var(--muted) 50%, transparent); }
+  :scope :is(th, td) { padding: .5rem .75rem; }
+}
 
 /* Each new word comes in from soft to sharp. A line at the end shows that more follows when no word came for a moment. */
 [data-paused] > :last-child:is(p, h1, h2, h3, h4)::after,

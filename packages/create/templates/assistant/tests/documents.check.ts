@@ -236,6 +236,15 @@ test("somebody can open a document in the middle of a change, or leave it then",
   assert.equal((await look(ada, plan)).version, version + 3);
 });
 
+test("the assistant hears of a mistake in a flowchart, and when it is gone", async () => {
+  const flow = (end: string) => `# Orders\n\n\`\`\`mermaid\nflowchart TD\n  A[Order] --> B[Sent${end}\n\`\`\`\n`;
+  const made = await ok<{ document: Document; errors?: string[] }>(await call("POST", "/api/documents/new", { cookie: ada, body: { name: "Orders", markdown: flow("") } }));
+  assert.match(made.errors![0]!, /^Block 2: /u);
+  const mended = await ok<{ errors?: string[] }>(await call("POST", `/api/documents/${made.document.id}/changes`, { cookie: ada, body: { changes: [{ replace: "Sent", with: "Sent]" }] } }));
+  assert.equal(mended.errors, undefined);
+  assert.equal(await textOf(ada, made.document), flow("]"));
+});
+
 test("what the assistant wrote stays when its last part is refused", async () => {
   const page = await open(ada), { Writing } = await import("../lib/writing.ts");
   const begun: Document[] = [], writing = new Writing((_, document) => begun.push(document));

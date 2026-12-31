@@ -251,17 +251,18 @@ the session's files deleted. The small JSON says why a file was not shown in
 
 A stand-in from a tool gate is never shown a file: a mock that returns
 `toolContent` gives the line. A tool with its own `toModelOutput` works as
-before, but `toolContent` is the supported way to return files. Remote tools,
-page tools and a workflow step's tools return JSON over a wire, so their files
-are the line too. A sub-agent's model also gets the line. Code in an installed
+before, but `toolContent` is the supported way to return files. Remote tools
+and a workflow step's tools return JSON over a wire, so their files are the line
+too. A tool in a website's page has
+[a `toolContent` of its own](/docs/littledb/managed-agents/website#show-the-model-a-picture). A sub-agent's model also gets the line. Code in an installed
 version that calls the tool gets the small JSON, with the tool's text. An MCP
 tool's image stays inside its JSON result as it is.
 
 A custom host passes its store as `toolFiles` from `prepareTurn`;
 `sessionToolFileStore(files)` from `@little-stack/harness/host` is the one the
 built-in hosts use. A host that passes none sends the line. A hosted LittleDB
-agent shows its tools' files only on a LittleDB version that says it supports
-them. Until then its model gets the line.
+agent shows the pictures of the page's tools. For files that its own tools return,
+the model gets the line until a LittleDB version says that it supports them.
 
 ## Refresh Session Parameters
 

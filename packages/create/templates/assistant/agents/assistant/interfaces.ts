@@ -1,5 +1,6 @@
 import { defaultCatalog, defineCatalog, frameSpec, mapSpec } from "@little-ui/catalog";
 import { sources } from "./company.ts";
+import { whoType } from "./who.ts";
 
 // What the assistant can build an interface from. The app reads this file too, so both know the same parts and data.
 
@@ -9,11 +10,17 @@ import { sources } from "./company.ts";
  */
 export const catalog = defineCatalog([...Object.values(defaultCatalog.components), frameSpec, mapSpec]);
 
-/** The company's data in `company.ts`, with what a page reads through a function of its own. See `functions.ts`. */
+/** The company's data in `company.ts`, with who looks, and what a page reads through a function of its own. See `functions.ts`. */
 export const liveSources = {
   ...sources,
+  me: {
+    description: "The person who looks at it, from their sign-in. Greet them, begin with their team, or leave out what is not for them. "
+      + "That hides nothing for good: what some people may not see, a function has to leave out. The for-each-person skill says how.",
+    signature: `(query: {}) => ${whoType}`,
+    example: 'useQuery("me", {})',
+  },
   run: {
-    description: "The answer of a function you wrote with write_function. `at` is when it ran, in milliseconds. It runs at most once in 5 seconds for everybody together, and asked sooner it gives the last answer. A new `turn` asks again.",
+    description: "The answer of a function you wrote with write_function. `at` is when it ran, in milliseconds. It runs at most once in 5 seconds for everybody together, or for each person with `perPerson`. Asked sooner, it gives the last answer. A new `turn` asks again.",
     signature: '(query: { function: string; input?: object; turn?: number }) => { at: number; answer: any }',
     example: 'useQuery("run", { function: "fn_3f9a51c07be2", turn })',
   },

@@ -8,6 +8,6 @@ import { asksFirst } from "./company.ts";
  * A workflow runs without the page and the person, so it can't use what needs one of them.
  */
 export const workflows = (world?: DynamicWorkflowWorld) => dynamicWorkflows({
-  exclude: [...asksFirst, "ask_helper", "write_todos", "show_ui", "edit_ui", "save_page", "open_page", "find_documents", "read_document", "make_document", "change_document", "keep_file"],
+  exclude: [...asksFirst, "ask_helper", "write_todos", "show_ui", "edit_ui", "save_page", "open_page", "find_documents", "read_document", "make_document", "change_document", "keep_file", "look"],
   ...world && { world },
 });

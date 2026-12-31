@@ -50,6 +50,28 @@ We want families to try a cargo bike before the summer.
 - [ ] 40 cargo bikes sold
 - [x] A page where people book a ride
 
+The rides come first, and the sales follow.
+
+\`\`\`little-ui
+<BarChart label="Test rides and sales" category="month" data={[
+  { month: "February", "Test rides": 30, "Bikes sold": 5 },
+  { month: "March", "Test rides": 70, "Bikes sold": 13 },
+  { month: "April", "Test rides": 100, "Bikes sold": 22 },
+]} />
+\`\`\`
+
+## From a ride to a bike
+
+\`\`\`mermaid
+flowchart TD
+  A([A family books a ride]) --> B[They ride in the park]
+  B --> C{Do they like it?}
+  C -->|Yes| D[We make an offer]
+  C -->|Not sure| E[They take a bike home for a weekend]
+  E --> D
+  D --> F([They pick up their bike])
+\`\`\`
+
 ## Who does what
 
 | Part | Who | By |

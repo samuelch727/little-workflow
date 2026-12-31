@@ -41,9 +41,9 @@ mock.method(globalThis, "fetch", async (input: string | URL | Request, init: Req
 Object.assign(globalThis, { document: { visibilityState: "visible" } });
 
 /** Opens the app in a browser of its own. */
-export async function open(cookie: string, place: Place = { kind: "local", url: `${site}/api/agent`, feedback: false }) {
+export async function open(cookie: string, place: Place = { kind: "local", url: `${site}/api/agent`, feedback: false }, look?: ConstructorParameters<typeof Assistant>[2]) {
   const mine = await (await call("GET", "/api/chats", { cookie })).json();
-  const assistant = new Assistant(place, mine);
+  const assistant = new Assistant(place, mine, look);
   const as = <T>(run: () => T) => signedIn.run(cookie, run);
   const chat = (id: string) => assistant.read().opened[id]!;
   const page = {

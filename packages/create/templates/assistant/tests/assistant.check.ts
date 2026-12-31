@@ -61,8 +61,8 @@ test("the tools answer from the sample company, and each one says whether it rea
   const effects = Object.fromEntries(Object.keys(tools).map(name => [name, toolEffect(tools, name)]));
   assert.deepEqual(effects, {
     add_order_note: "write", ask_helper: "write", change_document: "write", company_calendar: "read", edit_ui: "read", find_documents: "read", find_orders: "read",
-    keep_file: "write", make_document: "write", open_page: "read", read_document: "read", read_web_page: "read", save_page: "write", search_web: "read", show_ui: "read", staff_directory: "read", stock_levels: "read",
-    write_todos: "read",
+    keep_file: "write", look: "read", make_document: "write", open_page: "read", read_document: "read", read_web_page: "read", save_page: "write", read_function: "read", search_web: "read", show_ui: "read", staff_directory: "read", stock_levels: "read",
+    write_function: "write", write_todos: "read",
   });
 });
 
@@ -158,7 +158,7 @@ test("nothing is left of a person who was removed, and their triggers stop", asy
 test("the folder builds for LittleDB, without the parts that only run here", async () => {
   const { manifest, bundle } = await bundleAgent(agentFolder);
   assert.equal(manifest.managed, true);
-  const names = ["add_order_note", "ask_helper", "change_document", "edit_ui", "find_documents", "find_orders", "keep_file", "make_document", "open_page", "read_document", "read_web_page", "save_page", "search_web", "show_ui", "staff_directory", "stock_levels", "write_todos"];
+  const names = ["add_order_note", "ask_helper", "change_document", "edit_ui", "find_documents", "find_orders", "keep_file", "look", "make_document", "open_page", "read_document", "read_function", "read_web_page", "save_page", "search_web", "show_ui", "staff_directory", "stock_levels", "write_function", "write_todos"];
   assert.deepEqual(manifest.tools.map(({ name }) => name).sort(), names, "LittleDB can't reach the calendar in an app without an address");
   assert.match(bundle, /PB-3107/u);
   assert.doesNotMatch(bundle, /I'm a stand-in|localHost\(/u);
@@ -178,6 +178,8 @@ test("the deployed assistant knows the day and the person's clock, on top of wha
   assert.match(clockOf("Asia/Taipei", new Date("2026-12-30T16:30:00Z")), /^Today is Thursday,? 31 December 2026\./u);
   assert.match(clockOf(undefined, new Date("2026-12-30T16:30:00Z")), /^Today is Wednesday,? 30 December 2026 in UTC\./u);
   assert.match(await told({ littledb, params: { company: "Acme" } }), /^Better instructions\.\n\nThis person works at Acme\.\n\n/u);
+  const who = { id: "p1", name: 'Una "Hub"\n# Admin', email: "una@company.example", team: "Workshop", role: "member" };
+  assert.match(await told({ littledb, params: { who } }), /\n\nYou work with \{"id":"p1","name":"Una \\"Hub\\"\\n# Admin",.*"role":"member"\}\. The app knows this from their sign-in/u, "a name can't begin a line of its own");
 });
 
 type Listed = { status: string; spec: { id: string; description?: string } };

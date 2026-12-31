@@ -36,9 +36,9 @@ export async function localAgent(request: Request, person: User, [part, id, acti
   if (call === "POST /chats/id/files") return takeFile(request, session);
   if (call === "GET /chats/id/files/file") return giveFile(session, file!);
   if (call === "POST /chats/id/tool-results") {
-    const { toolCallId, output, error } = await read(request, z.object({ toolCallId: z.string(), output: z.unknown().optional(), error: z.string().optional() }));
+    const { toolCallId, output, error, content } = await read(request, z.object({ toolCallId: z.string(), output: z.unknown().optional(), error: z.string().optional(), content: pictures.optional() }));
     // Only the person's own page has seen this id, and it cannot be guessed.
-    answerTool(toolCallId, error === undefined ? output : { error });
+    answerTool(toolCallId, error !== undefined ? { error } : content ? { content } : output);
     return Response.json({ delivered: true });
   }
   if (call === "POST /chats/id/stop") {
@@ -74,6 +74,12 @@ async function forward(request: Request, person: User, id?: string, action?: str
   const { status, headers, body } = await ask(`${path}?user=${encodeURIComponent(person.id)}`, { method: request.method });
   return new Response(body, { status, headers: { "content-type": headers.get("content-type") ?? "application/json" } });
 }
+
+/** What the assistant sees of a page's answer: words and pictures. */
+const pictures = z.array(z.union([
+  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({ type: z.literal("file"), mediaType: z.string(), data: z.base64() }),
+]));
 
 const newMessage = z.object({
   chatId,

@@ -40,11 +40,11 @@ export const DELETE = signedIn<Params>(async (request, person, { id }) => {
 });
 
 const go = (location: string) => new Response(null, { status: 303, headers: { location } });
-const failed = (id: string) => `/skills?${new URLSearchParams({ failed: id })}`;
+const failed = (id: string) => `/apps?${new URLSearchParams({ failed: id })}`;
 
 /** A page of this app. An address that leads anywhere else is not followed. */
 function inside(from = "") {
   const here = "http://app.invalid";
   const url = from && URL.canParse(from, here) ? new URL(from, here) : undefined;
-  return url?.origin === here && !url.pathname.startsWith("//") ? url.pathname + url.search : "/skills";
+  return url?.origin === here && !url.pathname.startsWith("//") ? url.pathname + url.search : "/apps";
 }

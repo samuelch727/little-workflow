@@ -8,11 +8,11 @@ import { useSearch } from "@embedpdf/plugin-search/react";
 import { useSelectionCapability, type SelectionSelectionMenuProps } from "@embedpdf/plugin-selection/react";
 import { ThumbImg, ThumbnailsPane } from "@embedpdf/plugin-thumbnail/react";
 import { useZoom, ZoomMode } from "@embedpdf/plugin-zoom/react";
-import { ChevronDownIcon, ChevronUpIcon, CopyIcon, HighlighterIcon, ImageIcon, MessageSquareIcon, MinusIcon, MousePointer2Icon, PanelLeftIcon, PencilIcon, PlusIcon, PrinterIcon, Redo2Icon, SearchIcon, ShapesIcon, SignatureIcon, StrikethroughIcon, Trash2Icon, TypeIcon, UnderlineIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CopyIcon, HighlighterIcon, ImageIcon, MessageSquareIcon, MousePointer2Icon, PanelLeftIcon, PencilIcon, PrinterIcon, Redo2Icon, SearchIcon, ShapesIcon, SignatureIcon, StrikethroughIcon, Trash2Icon, TypeIcon, UnderlineIcon, Undo2Icon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useAssistant } from "@/components/assistant";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenuCheckboxItem, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import type { PdfState } from "@/lib/live/pdf";
 import type { Editable } from "@/lib/live/session";
 import { anyId } from "@/lib/line";
@@ -20,7 +20,7 @@ import { asPicture, pickFiles } from "@/lib/pictures";
 import { cn } from "@/lib/utils";
 import { isMark } from "./pdf-session";
 import { SignDialog } from "./pdf-sign";
-import { keys, Tool, ToolGap, ToolMenu, Toolbar } from "./toolbar";
+import { FindBar, keys, Tool, ToolGap, ToolMenu, Toolbar, ZoomMenu } from "./toolbar";
 
 export type Panel = "pages" | "notes" | "find" | undefined;
 const inks = ["#ffcd45", "#86efac", "#93c5fd", "#fda4af", "#1f2937", "#e11d48"];
@@ -46,16 +46,12 @@ export function PdfTools({ id, open, mayChange, narrow, panel, setPanel }: { id:
   const tool = state.activeToolId, use = (name: string) => () => marks?.setActiveTool(tool === name ? null : name), notes = Object.values(state.byUid).filter(({ object }) => isMark(object) && noted(object)).length;
   if (panel === "find") return <Find id={id} onClose={() => setPanel(undefined)} />;
   const flip = (name: Panel) => () => setPanel(panel === name ? undefined : name);
-  return <Toolbar label="PDF tools">
+  return <Toolbar label="PDF tools" end={<>
+    {mayChange && <Button type="button" variant="ghost" className="gap-1.5 px-2 font-normal text-muted-foreground max-md:h-9" onClick={() => setSigning(true)}><SignatureIcon />Sign</Button>}
+    <Tool label="Find" keys={keys("Mod+F")} onClick={() => setPanel("find")}><SearchIcon /></Tool>
+  </>}>
     <Tool label="Pages" on={panel === "pages"} onClick={flip("pages")}><PanelLeftIcon /></Tool>
     <PageNumber id={id} />
-    <ToolGap />
-    {!narrow && <Tool label="Smaller" onClick={() => zoomer?.zoomOut()}><MinusIcon /></Tool>}
-    <ToolMenu label="Zoom" shown={<span className="tabular-nums">{Math.round(zoom.currentZoomLevel * 100)}%</span>}>
-      <DropdownMenuItem onClick={() => zoomer?.requestZoom(ZoomMode.FitWidth)}>Fit width</DropdownMenuItem><DropdownMenuItem onClick={() => zoomer?.requestZoom(ZoomMode.FitPage)}>Fit page</DropdownMenuItem>
-      {[0.5, 0.75, 1, 1.25, 1.5, 2, 4].map(level => <DropdownMenuItem key={level} onClick={() => zoomer?.requestZoom(level)}>{level * 100}%</DropdownMenuItem>)}
-    </ToolMenu>
-    {!narrow && <Tool label="Bigger" onClick={() => zoomer?.zoomIn()}><PlusIcon /></Tool>}
     {mayChange && <>
       <ToolGap />
       <Tool label="Undo" keys={keys("Mod+Z")} disabled={!open.canUndo} onClick={() => open.undo()}><Undo2Icon /></Tool>
@@ -68,15 +64,15 @@ export function PdfTools({ id, open, mayChange, narrow, panel, setPanel }: { id:
       <Tool label="Draw" on={tool === "ink"} onClick={use("ink")}><PencilIcon /></Tool>
       <Tool label="Text" on={tool === "freeText"} onClick={use("freeText")}><TypeIcon /></Tool>
       <Tool label="Note" on={tool === "textComment"} onClick={use("textComment")}><MessageSquareIcon /></Tool>
-      <ToolMenu label="Shapes" shown={<ShapesIcon />} className={cn(shapes.some(([, name]) => name === tool) && "bg-muted text-foreground")}>{shapes.map(([label, name]) => <DropdownMenuItem key={name} onClick={() => marks?.setActiveTool(name)}>{label}</DropdownMenuItem>)}</ToolMenu>
+      <ToolMenu label="Shapes" shown={<ShapesIcon />} on={shapes.some(([, name]) => name === tool)}>{shapes.map(([label, name]) => <DropdownMenuItem key={name} onClick={() => marks?.setActiveTool(name)}>{label}</DropdownMenuItem>)}</ToolMenu>
       <Tool label="Picture" onClick={() => void pickFiles("image/*").then(([file]) => file && put(file, 200))}><ImageIcon /></Tool>
-      {/* Where the row is too narrow for all of it, this one stays in sight. */}
-      <Button type="button" variant="ghost" className="sticky right-0 z-10 gap-1.5 bg-background px-2 font-normal text-muted-foreground shadow-[-0.75rem_0_0.75rem_-0.25rem_var(--background),0.75rem_0_0_var(--background)] max-md:h-9" onClick={() => setSigning(true)}><SignatureIcon />Sign</Button>
     </>}
     <span className="flex-1" />
     {notes > 0 && <Button type="button" variant="ghost" data-on={panel === "notes" || undefined} className="gap-1.5 px-2 font-normal text-muted-foreground data-on:bg-muted data-on:text-foreground max-md:h-9" onClick={flip("notes")}><MessageSquareIcon /><span className="tabular-nums">{notes}</span><span className="sr-only">notes</span></Button>}
     <Tool label="Print" onClick={() => print?.print()}><PrinterIcon /></Tool>
-    <Tool label="Find" keys={keys("Mod+F")} onClick={() => setPanel("find")}><SearchIcon /></Tool>
+    <ZoomMenu zoom={zoom.currentZoomLevel} fits={typeof zoom.zoomLevel === "string"} onPick={level => zoomer?.requestZoom(level)}>
+      <DropdownMenuCheckboxItem closeOnClick checked={zoom.zoomLevel === ZoomMode.FitWidth} onClick={() => zoomer?.requestZoom(ZoomMode.FitWidth)}>Fit width</DropdownMenuCheckboxItem><DropdownMenuCheckboxItem closeOnClick checked={zoom.zoomLevel === ZoomMode.FitPage} onClick={() => zoomer?.requestZoom(ZoomMode.FitPage)}>Fit page</DropdownMenuCheckboxItem>
+    </ZoomMenu>
     {signing && <SignDialog onClose={() => setSigning(false)} onSign={file => { setSigning(false); void put(file, 160); }} />}
   </Toolbar>;
 }
@@ -97,14 +93,7 @@ function Find({ id, onClose }: { id: string; onClose: () => void }) {
   useEffect(() => { const timer = setTimeout(() => now.current.search?.searchAllPages(text.trim()), 200); return () => clearTimeout(timer); }, [text]);
   const found = results[activeResultIndex];
   useEffect(() => { const place = found?.rects[0]?.origin; if (found && place) now.current.scroll?.scrollToPage({ pageNumber: found.pageIndex + 1, pageCoordinates: { x: place.x, y: place.y }, alignY: 40, behavior: "smooth" }); }, [found]);
-  return <div className="flex h-11 shrink-0 items-center gap-1 border-b bg-background pr-1 pl-3 text-sm">
-    <SearchIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-    <input autoFocus aria-label="Find" placeholder="Find in this PDF" value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === "Escape") onClose(); if (event.key === "Enter" && !event.nativeEvent.isComposing) if (event.shiftKey) search?.previousResult(); else search?.nextResult(); }} className="h-full min-w-0 flex-1 bg-transparent px-2 outline-none" />
-    {text.trim() && !loading && <span className="px-1 text-xs text-muted-foreground tabular-nums">{total ? `${activeResultIndex + 1} of ${total}` : "Not found"}</span>}
-    <Button type="button" variant="ghost" size="icon" aria-label="Before" onClick={() => search?.previousResult()} disabled={!total}><ChevronUpIcon /></Button>
-    <Button type="button" variant="ghost" size="icon" aria-label="Next" onClick={() => search?.nextResult()} disabled={!total}><ChevronDownIcon /></Button>
-    <Button type="button" variant="ghost" size="icon" aria-label="Close" onClick={onClose}><XIcon /></Button>
-  </div>;
+  return <FindBar place="this PDF" text={text} count={total} at={activeResultIndex} busy={loading} onText={setText} onStep={step => step < 0 ? search?.previousResult() : search?.nextResult()} onClose={onClose} />;
 }
 
 /** The pages as small pictures. */

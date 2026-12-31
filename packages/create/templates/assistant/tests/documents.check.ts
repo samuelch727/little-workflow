@@ -147,6 +147,28 @@ test("what somebody writes while the line is cut is there when it comes back", a
   a.cut(); b.cut();
 });
 
+test("somebody who left while the app was still busy is not shown in the document", async () => {
+  const { whileClosed } = await import("../lib/rooms.ts");
+  const listen = (page: string, signal: AbortSignal) => call("GET", `/api/groups/live?page=${page}`, { cookie: ada, signal });
+  const open = async (page: string, { id }: Document) => (await call("POST", `/api/documents/${id}/live`, { cookie: ada, body: { do: "open", page, visit: page } })).status;
+  const [quick, slow] = [await make(ada, { name: "Quick", markdown: "# Quick\n" }), await make(ada, { name: "Slow", markdown: "# Slow\n" })];
+
+  const early = new AbortController(), line = listen("left-at-once", early.signal);
+  early.abort();
+  await line;
+  assert.equal(await open("left-at-once", quick), 409);
+
+  const late = new AbortController();
+  await listen("left-while-it-opened", late.signal);
+  let read = () => {};
+  const held = whileClosed(slow.id, () => new Promise<void>(resolve => { read = resolve; })), opened = open("left-while-it-opened", slow);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  late.abort();
+  read();
+  assert.equal(await held, true);
+  assert.equal(await opened, 409);
+});
+
 test("a Word document keeps what each of them changed in it", async () => {
   const word = await make(ada, { name: "Letter", word: { markdown: "# Letter\n\nDear all,\n\nWe open on Monday.\n" } });
   await change(ada, word, { sharing: "team", open: true });

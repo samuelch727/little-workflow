@@ -117,6 +117,27 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.51] - 2026-12-31
+
+### LittleDB client
+
+- **Fixed:** `littledb model-connections --help` lists `add`, `key`, `test`, `models` and `remove`, where it showed
+  only `list` and `presets`.
+
+### Little Stack Create
+
+- **Changed:** the Word, Excel, PowerPoint, PDF and Markdown editors of the Team assistant look like the rest of the app.
+  Each has one row of tools with the same parts in the same order, and the app's own menus, dialogs, words and colors.
+  A page stays white in the dark.
+- **Changed:** what the Team assistant makes looks like the app too: black titles, tables with thin lines, Arial, and
+  charts in the colors of the app's own charts. Documents that exist already stay as they are.
+- **Fixed:** the Team assistant's Word editor shows charts, where it had an empty box, and people can add one.
+- **Fixed:** in a document of the Team assistant, the cursor of somebody who left right after opening the page no longer
+  stays there.
+- **Changed:** the Team assistant's apps (MCP servers) have a page of their own, Apps, in the menu below Skills. The
+  Skills page keeps only skills. Who can use an app and whose sign-in it runs on stay the same.
+- **Changed:** an app's sign-in in the Team assistant goes back to `/apps`. The old address `/skills?failed=…` is gone.
+
 ## [0.2.0-alpha.50] - 2026-12-31
 
 ### Little Harness

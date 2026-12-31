@@ -1,6 +1,6 @@
 "use client";
 
-import { BookmarkIcon, BookOpenIcon, ChevronsUpDownIcon, EyeIcon, FileTextIcon, LayoutGridIcon, LockIcon, LogOutIcon, MessagesSquareIcon, PlusIcon, SettingsIcon, SignpostIcon, UsersIcon, WorkflowIcon } from "lucide-react";
+import { BookmarkIcon, BookOpenIcon, ChevronsUpDownIcon, EyeIcon, FileTextIcon, LayoutGridIcon, LockIcon, LogOutIcon, MessagesSquareIcon, PlugIcon, PlusIcon, SettingsIcon, SignpostIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
@@ -63,6 +63,7 @@ function AppSidebar({ company }: { company: string }) {
     { href: "/watching", label: "Watching", icon: EyeIcon, count: state.watches.filter(({ status }) => status === "armed").length + state.wakes.filter(({ on }) => on).length + state.planned.filter(({ paused }) => !paused).length },
     { href: "/workflows", label: "Workflows", icon: WorkflowIcon },
     { href: "/skills", label: "Skills", icon: BookOpenIcon },
+    { href: "/apps", label: "Apps", icon: PlugIcon },
     { href: "/memory", label: "Memory", icon: BookmarkIcon },
     { href: "/documents", label: "Documents", icon: FileTextIcon },
     { href: "/pages", label: "Pages", icon: LayoutGridIcon },

@@ -10,13 +10,23 @@ import { commandHint } from "./messages.js";
 import { createProjectKey, gitWarning, listProjectKeys } from "./project-keys.js";
 
 export const workflowGraphUsage = "workflows graph <slug> <branch> --version <id> [--project <slug>] [--json]";
+const scope = "[--org | --project <slug>]";
+/** What model-connections.ts runs. */
+export const modelConnectionChanges = {
+  add: `<provider> [--key-file <path>] [--location <place>] [--name <name>] [--label <text>] [--address <url>] [--region <global|china>] [--skip-test] ${scope}`,
+  key: `<name> [--key-file <path>] [--location <place>] [--address <url>] [--region <global|china>] [--skip-test] ${scope}`,
+  test: `<name> ${scope}`,
+  models: `<name> (<model> ... | --none) ${scope}`,
+  remove: `<name> ${scope}`,
+};
 const usage = {
   orgs: ["orgs show", "orgs create <name> [--slug <slug>]", "orgs rename <name>"],
   projects: ["projects [list]", "projects show [--project <slug>]", "projects members [--project <slug>]",
     "projects create <name> --slug <slug>", "projects rename <name> [--project <slug>]"],
   keys: ["keys list [--project <slug>]", "keys create <name> [--project <slug>] [--save-to <path>]"],
   audit: ["audit [--project <slug>] [--about <group>] [--since <7d|YYYY-MM-DD>] [--limit <1-100>] [--cursor <cursor>]"],
-  "model-connections": ["model-connections list [--org | --project <slug>]", "model-connections presets [--org | --project <slug>]"],
+  "model-connections": ["model-connections list [--org | --project <slug>]", "model-connections presets [--org | --project <slug>]",
+    ...Object.entries(modelConnectionChanges).map(([action, takes]) => `model-connections ${action} ${takes}`)],
 };
 type Command = keyof typeof usage;
 export const administrationUsage = Object.values(usage).flat().map(line => line + " [--json]");

@@ -1,110 +1,60 @@
 "use client";
 
-import { BookOpenIcon, Building2Icon, ChevronRightIcon, LockIcon, PlugIcon, PlusIcon, RepeatIcon, SparklesIcon, UsersIcon } from "lucide-react";
+import { BookOpenIcon, ChevronRightIcon, PlusIcon, RepeatIcon, SparklesIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useOptimistic, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { useAssistant } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
+import { Choices } from "@/components/choices";
 import { Either } from "@/components/either";
 import { Markdown } from "@/components/markdown";
+import { PartList, partsOf, peopleOf, sameOwner, type For } from "@/components/parts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useInBrowser } from "@/hooks/use-in-browser";
+import type { Parts } from "@/lib/additions";
 import { assistant as pebble } from "@/lib/brand";
 import { dayWords, inSentence } from "@/lib/dates";
-import type { App } from "@/lib/apps";
 import type { Owner } from "@/lib/memory-access";
 import { send, useWork } from "@/lib/send";
-import type { Skill, SkillPart, Skills, Written } from "@/lib/skills";
-import { AddApp, AppRow, LookAtApp, type ForApp } from "./apps";
-import { Choices, type Choice } from "./choices";
+import type { Skill, SkillPart, Written } from "@/lib/skills";
 
-const words = new Intl.ListFormat("en");
-
-/** Who a skill is for, in words. */
-type For = Omit<Choice, "off"> & { owner: Owner; may: boolean; connect: boolean };
-/** What is open: a skill to read, or the form for a new one or a changed one. The same for an app. */
-type Open = { read: Skill; owner: Owner } | { write: Partial<Written>; owner: Owner; id?: string } | { app: App; owner: Owner; connect: boolean } | "add";
+/** What is open: a skill to read, or the form for a new one or a changed one. */
+type Open = { read: Skill; part: SkillPart } | { write: Partial<Written>; owner: Owner; id?: string };
 
 /** How a person, their team and the company want things done. */
-export function SkillsPage({ skills, failed }: { skills: Skills | null; failed?: string }) {
-  if (!skills) return <><PageHeader title="Skills" /><NotOn /></>;
-  return <Page skills={skills} failed={failed} />;
+export function SkillsPage({ skills }: { skills: Parts<SkillPart> | null }) {
+  return skills ? <Page skills={skills} /> : <><PageHeader title="Skills" /><NotOn /></>;
 }
 
-function Page({ skills, failed }: { skills: Skills; failed?: string }) {
-  const { yours, team, company, assistants, shown, choices, readers, offers } = skills;
-  const { me } = useAssistant();
+function Page({ skills }: { skills: Parts<SkillPart> }) {
   const router = useRouter();
-  const [turning, turn] = useTransition();
-  const [picked, pick] = useOptimistic(shown);
   const [open, setOpen] = useState(false);
   // Stays when the dialog closes, so its words are there until it has faded out.
   const [on, setOn] = useState<Open>();
   const show = (next: Open) => { setOn(next); setOpen(true); };
   const done = () => { setOpen(false); router.refresh(); };
 
-  const people: For[] = [
-    { owner: yours.owner, label: "Only me", who: "Nobody else gets it.", icon: <LockIcon />, may: yours.change, connect: yours.connect },
-    { owner: team.owner, label: shown, who: `Everyone in ${words.format(readers.length ? readers : [shown])}.`, icon: <UsersIcon />, may: team.change, connect: team.connect },
-    ...assistants.map(({ assistant: { name, stone }, owner, change, connect }) => (
-      { owner, label: `Everyone who has ${name}`, who: `Only when they talk to ${name}.`, icon: <AssistantMark stone={stone} />, may: change, connect }
-    )),
-    { owner: company.owner, label: "Everyone", who: "The whole company.", icon: <Building2Icon />, may: company.change, connect: company.connect },
-  ];
-  const parts = [yours, team, ...assistants, company];
-  const waiting = parts.flatMap(({ owner, change, skills }) => change ? skills.filter(skill => skill.waiting).map(skill => ({ skill, owner })) : []);
-  const none = !waiting.length && parts.every(({ skills, apps }) => skills.length + apps.length === 0);
-  // Where an app can be connected, from the list or at any address.
-  const forApps = people.map((each): ForApp => {
-    const mode = !each.connect ? "off" : each.owner.kind === "person" ? offers.mine : offers.others;
-    return { ...each, any: mode === "any", listed: mode !== "off" && offers.listed.length > 0 };
-  });
-  const canAdd = forApps.some(({ any, listed }) => any || listed);
-  const broken = failed && parts.flatMap(({ apps }) => apps).find(({ id }) => id === failed);
-  const start = (write: Partial<Written> = {}) => show({ write, owner: yours.owner });
-  const rows = ({ owner, skills, apps, connect }: SkillPart) => [
-    ...skills.filter(({ waiting }) => !waiting).map(skill => <Row key={skill.id} skill={skill} onOpen={() => show({ read: skill, owner })} />),
-    ...apps.map(app => <AppRow key={app.id} app={app} owner={owner} onOpen={() => show({ app, owner, connect })} />),
-  ];
+  const people = peopleOf(skills), parts = partsOf(skills);
+  const waiting = parts.flatMap(part => part.change ? part.skills.filter(skill => skill.waiting).map(skill => ({ skill, part })) : []);
+  const none = !waiting.length && parts.every(({ skills }) => skills.length === 0);
+  const start = (write: Partial<Written> = {}) => show({ write, owner: skills.yours.owner });
 
   return <>
-    <PageHeader title="Skills" actions={canAdd
-      ? <DropdownMenu>
-          <DropdownMenuTrigger render={<Button><PlusIcon data-icon="inline-start" />Add</Button>} />
-          <DropdownMenuContent align="end" className="w-52">
-            <DropdownMenuItem onClick={() => start()}><BookOpenIcon />Write a skill</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => show("add")}><PlugIcon />Connect an app</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      : <Button onClick={() => start()}><PlusIcon data-icon="inline-start" />Write one</Button>} />
-    {broken && <p role="alert" className="border-b bg-destructive/5 px-4 py-2.5 text-center text-sm text-destructive">Signing in to {broken.title} didn't work. Try again.</p>}
-    {none ? <Nothing onStart={start} onConnect={canAdd ? () => show("add") : undefined} /> : <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto grid w-full max-w-3xl gap-9 px-4 py-6">
-      {waiting.map(({ skill, owner }) => <Learned key={skill.id} skill={skill} owner={owner} who={people.find(each => each.owner === owner)!.label} onRead={() => show({ read: skill, owner })} onDone={done} />)}
-      <Section icon={<LockIcon />} title="Yours" detail="Not shown to anyone else" empty="Nothing here yet.">{rows(yours)}</Section>
-      <Section key={shown} busy={turning} icon={<UsersIcon />} title={shown} empty="Nothing here yet." detail={choices.length > 1
-        ? <Select value={picked} onValueChange={to => turn(() => { pick(to!); router.replace(`/skills?${new URLSearchParams({ team: to! })}`, { scroll: false }); })}>
-            <SelectTrigger size="sm" aria-label="Team"><SelectValue /></SelectTrigger>
-            <SelectContent>{choices.map(team => <SelectItem key={team} value={team}>{team}</SelectItem>)}</SelectContent>
-          </Select>
-        : readers.length > 1 ? `Shared by ${words.format(readers)}` : "For everyone in your team"}>{rows(team)}</Section>
-      {assistants.map(part => <Section key={part.assistant.id} icon={<AssistantMark stone={part.assistant.stone} className="-mx-1 size-6" />} title={part.assistant.name} empty="Nothing here yet."
-        detail={part.assistant.people.length > 1 ? `Shared by ${part.assistant.people.length}` : "Only you so far"}>{rows(part)}</Section>)}
-      <Section icon={<Building2Icon />} title="Company" detail={me.role === "admin" ? "For everyone" : "Only admins change these"} empty="Nothing here yet.">{rows(company)}</Section>
-    </div></div>}
+    <PageHeader title="Skills" actions={<Button onClick={() => start()}><PlusIcon data-icon="inline-start" />Write a skill</Button>} />
+    {none ? <Nothing onStart={start} /> : <PartList parts={skills} page="/skills"
+      rows={part => part.skills.filter(({ waiting }) => !waiting).map(skill => <Row key={skill.id} skill={skill} onOpen={() => show({ read: skill, part })} />)}>
+      {waiting.map(({ skill, part }) => <Learned key={skill.id} skill={skill} owner={part.owner} who={people.find(each => each.part === part)!.label} onRead={() => show({ read: skill, part })} onDone={done} />)}
+    </PartList>}
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
-      {on && (on === "add" ? <AddApp people={forApps} offers={offers} onDone={done} />
-        : "app" in on ? <LookAtApp key={on.app.id} {...on} onDone={done} />
-        : "read" in on
-        ? <Look key={on.read.id} {...on} may={!on.read.fixed && people.find(each => each.owner === on.owner)!.may} onChange={write => show({ write, owner: on.owner, id: on.read.id })} onDone={done} />
+      {on && ("read" in on
+        ? <Look key={on.read.id} read={on.read} owner={on.part.owner} may={!on.read.fixed && on.part.change} onChange={write => show({ write, owner: on.part.owner, id: on.read.id })} onDone={done} />
         : <Form key={on.id ?? "new"} {...on} people={people} onDone={done} />)}
     </DialogContent></Dialog>
   </>;
@@ -124,22 +74,6 @@ function Learned({ skill, owner, who, onRead, onDone }: { skill: Skill; owner: O
         <Button variant="ghost" disabled={busy} onClick={() => void run(async () => { await send("DELETE", address(skill.id), { owner }); onDone(); })}>No, thanks</Button>
       </div>
     </div>
-  </section>;
-}
-
-type SectionProps = { icon: ReactNode; title: string; detail: ReactNode; empty: string; busy?: boolean; children: ReactNode[] };
-
-/** The skills of one owner. While `busy`, its rows are about to make way for others. */
-function Section({ icon, title, detail, empty, busy = false, children }: SectionProps) {
-  const id = useId();
-  return <section aria-labelledby={id} aria-busy={busy} className="group/part grid gap-1">
-    <div className="flex min-h-8 items-center gap-2 [&>svg:not([data-stone])]:size-4 [&>svg:not([data-stone])]:text-muted-foreground">
-      {icon}<h2 id={id} className="font-medium">{title}</h2>
-      <div className="ml-auto flex min-w-0 items-center gap-2 text-sm text-muted-foreground">{detail}</div>
-    </div>
-    {children.length === 0
-      ? <p className="border-t py-4 text-sm text-muted-foreground transition-opacity group-aria-busy/part:opacity-50">{empty}</p>
-      : <ul className="divide-y border-t transition-opacity group-aria-busy/part:opacity-50">{children}</ul>}
   </section>;
 }
 
@@ -194,21 +128,19 @@ function Look({ read: skill, owner, may, onChange, onDone }: { read: Skill; owne
   </>;
 }
 
-const sameOwner = (a: Owner, b: Owner) => a.kind === b.kind && ("id" in a ? a.id : "") === ("id" in b ? b.id : "");
-
 /** Writes a new skill, or changes one. */
-function Form({ write, owner, id, people, onDone }: { write: Partial<Written>; owner: Owner; id?: string; people: For[]; onDone: () => void }) {
+function Form({ write, owner, id, people, onDone }: { write: Partial<Written>; owner: Owner; id?: string; people: For<SkillPart>[]; onDone: () => void }) {
   const [title, setTitle] = useState(write.title ?? "");
   const [always, setAlways] = useState(!!write.what && write.when === undefined);
   const [when, setWhen] = useState(write.when ?? "");
   const [what, setWhat] = useState(write.what ?? "");
-  const [to, setTo] = useState(people.findIndex(each => sameOwner(each.owner, owner)));
+  const [to, setTo] = useState(people.findIndex(({ part }) => sameOwner(part.owner, owner)));
   const { busy, error, run } = useWork();
   const ready = title.trim() && what.trim() && (always || when.trim());
 
   async function save() {
     const written = { title, what, ...!always && { when } };
-    const chosen = people[to]!.owner;
+    const chosen = people[to]!.part.owner;
     if (id) await send("PATCH", address(id), { owner, to: chosen, ...written });
     else await send("POST", "/api/skills", { owner: chosen, ...written });
     onDone();
@@ -225,8 +157,8 @@ function Form({ write, owner, id, people, onDone }: { write: Partial<Written>; o
       <Field><FieldLabel htmlFor="skill-what">What should it do?</FieldLabel><Textarea id="skill-what" required rows={4} className="max-h-72" placeholder={"Look up the last order first.\nAsk before you order more than ten."} value={what} onChange={event => setWhat(event.target.value)} /></Field>
       <FieldSet className="gap-2">
         <FieldLegend variant="label">Who gets it?</FieldLegend>
-        <Choices label="Who gets it?" value={to} onChange={setTo} choices={people.map(({ may, ...each }, index) => (
-          { ...each, off: may ? undefined : index === people.length - 1 ? "Only an admin can do this." : "Only who can update its memory can do this." }
+        <Choices label="Who gets it?" value={to} onChange={setTo} choices={people.map(({ part, ...each }, index) => (
+          { ...each, off: part.change ? undefined : index === people.length - 1 ? "Only an admin can do this." : "Only who can update its memory can do this." }
         ))} />
       </FieldSet>
     </FieldGroup>
@@ -240,7 +172,7 @@ const examples: Written[] = [
   { title: "Order more tyres", when: "Somebody says that a tyre runs low", what: "Look up the last order first.\nAsk before you order more than ten." },
 ];
 
-function Nothing({ onStart, onConnect }: { onStart: (written: Written) => void; onConnect?: () => void }) {
+function Nothing({ onStart }: { onStart: (written: Written) => void }) {
   return <Empty>
     <EmptyHeader>
       <EmptyMedia><AssistantMark presence="idle" className="size-20" /></EmptyMedia>
@@ -251,9 +183,6 @@ function Nothing({ onStart, onConnect }: { onStart: (written: Written) => void; 
       {examples.map(example => <Button key={example.title} variant="outline" className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" onClick={() => onStart(example)}>
         {example.when === undefined ? <RepeatIcon className="text-muted-foreground" /> : <BookOpenIcon className="text-muted-foreground" />}{example.title}
       </Button>)}
-      {onConnect && <Button variant="outline" className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left whitespace-normal" onClick={onConnect}>
-        <PlugIcon className="text-muted-foreground" />Connect an app, such as your calendar
-      </Button>}
     </EmptyContent>
   </Empty>;
 }

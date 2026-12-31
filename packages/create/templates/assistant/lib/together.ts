@@ -20,11 +20,12 @@ function mayOpen(person: Person, id: string) {
 export async function join(person: Person, id: string, { page, visit, room: key, at }: { page: string; visit: string; room?: string; at?: number }) {
   const { name, mayChange } = mayOpen(person, id);
   if (!kindOfRoom(name)) throw new Refused(400, "This kind of file has one person at a time.");
-  if (!hasPage(person.id, page)) throw new Refused(409, "This page does not listen yet.");
   const room = await openRoom(id, {
     async load() { const { document, data } = await fileOf(person, id); return { name: document.name, data, version: document.version }; },
     save: async (by, data, from, again) => (await saveDocument(by, id, data, { from, again })).version,
   });
+  // Asked last, because a page may leave while its document is opened.
+  if (!hasPage(person.id, page)) throw new Refused(409, "This page does not listen yet.");
   return { ...room.join({ id: person.id, team: person.team, name: person.name }, page, { visit, key, at }), mayChange };
 }
 

@@ -38,7 +38,13 @@ export {
   type WorkflowMemory,
 } from "./memory.js";
 export type {
-  MemoryCopyInfo, MemoryKeyValues, MemoryLayerInfo, MemoryManageOptions, MemoryManager, MemoryNote, PersonMemoryNotes,
+  Additions, Addition, AdditionBy, AdditionCreate, AdditionDetail, AdditionList, AdditionReceipt, AdditionUpdate, AdditionWho,
+  AdditionSignIns,
+} from "./additions.js";
+export type { MemoryGroups } from "./memory-groups.js";
+export type { AdditionServerContent, AdditionServerPolicy, AdditionServerTest } from "./addition-server.js";
+export type {
+  MemoryCopyInfo, MemoryLayerInfo, MemoryManageOptions, MemoryManager, MemoryNote, PersonMemoryNotes,
 } from "./memory-manage.js";
 export type {
   MemoryForPersonOptions, PersonNotes, SaveResult, SharedLayer, SharedNote, SharedNoteSummary,

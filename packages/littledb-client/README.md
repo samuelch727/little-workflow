@@ -260,13 +260,21 @@ The explicit `environment` overrides `LITTLEDB_MEMORY_ENV` read by
 when the layers are declared, respectively. The trace environment tag and
 hosted agent branch assignments remain independent.
 
+## Select a memory copy
+
+Use a server that supports memory groups. Pass `groups` from your backend to
+`db.memory.manage()` methods `notes`, `personNotes` and `saveNote`, to
+`db.memory.forgetUser` and in the handler's `authorize` result. Copy metadata
+uses `groups` too. Include every group that keeps the copy apart. Use `{}`
+only when there are none. A layer's `keys` still describe the layer.
+
 ## Work with memory documents from the CLI
 
 On a server with memory document routes, use `littledb memory documents list <layer>`
 to find document IDs and `littledb memory documents show <file>` for the current
-metadata. `<file>` is the memory file ID (`mfile_…`). For a keyed copy, repeat
-`--key name=value` on `list` or `pull` and use `--key org=<org>` to choose the
-memory organization. The document commands accept `--env <name>` and `--project <slug>`.
+metadata. `<file>` is the memory file ID (`mfile_…`). For a specific copy, repeat
+`--group name=value` on `list`, `pull` and `add`, for example
+`--group customer=acme --group team=sales`. The document commands accept `--env <name>` and `--project <slug>`.
 The default environment is production.
 
 `littledb memory documents get <file> --out <path>` saves one verified original.
@@ -287,7 +295,7 @@ shared copy. The default memory path matches the web app's naming rule.
 For example, `Rate sheet Dec 2026.pdf` becomes `rate-sheet-dec-2026.md`, and
 `價目表 2026.xlsx` becomes `價目表-2026.md`. An empty normalized stem becomes `document.md`.
 Use `--memory-path <path>` for a different relative path and `--summary <text>`
-for a one-line description. Select a keyed copy with `--key` as for `list`.
+for a one-line description. Select a copy with `--group` as for `list`.
 `littledb memory documents replace <file> <path>` keeps the memory path and text
 and replaces its original. LittleDB binds the current revision when the request
 starts, or uses the exact ID passed through `--revision <id>`.
@@ -336,6 +344,10 @@ Admins can use `littledb groups add <name>`, `littledb groups set <name>` and
 --keeps-apart --inside customer` describes a team within a customer. These
 settings don't change memory, spending or access. A terminal sign-in can't
 run `littledb groups delete <name>` successfully. Delete in the browser.
+`littledb groups open customer our-own` asks an owner in the browser to let
+reviews of the shared agent read your own company's chats. `close` ends it.
+`littledb groups adopt company acme` gives what an app saved before it signed
+`company` to that one company, after an admin says yes in the browser.
 Use `--project <slug>` to select a project, `--json` for the original response
 and `littledb groups --help` for all options.
 
@@ -355,7 +367,7 @@ const spend = await db.spend({ by: ["org", "user"], from: "2026-12-01", to: "202
 
 ## Share memory with coding agents
 
-`db.memory.forPerson({ subject, person, roles, keys })` opens an agent's memory layers for one
+`db.memory.forPerson({ subject, person, roles, groups })` opens an agent's memory layers for one
 signed-in person of your app: `list`, `read`, `save` and `remove`. A save is refused when somebody
 else changed the note in between. `addMemoryTools(server, notes)` from `@little-stack/littledb/mcp`
 puts them on your own MCP server, so people's own coding agents, such as Claude Code and Codex, share
@@ -905,6 +917,9 @@ Run `littledb login` first. Project commands use the saved LittleDB origin and t
 | --- | --- |
 | `littledb queue --subject harness:desk` | Inspect bundles, trial, waiting, combining, rebasing and conflict details. |
 | `littledb queue --proposal <id>` or `littledb proposals comments <id>` | Show bundle membership or just the proposal comments. |
+| `littledb reviews start desk [--group customer=acme \| --shared] [--focus <text>] [--max-cost <usd>]` | Start a review, which costs money. Where groups keep things apart, it reads the chats of one group, or none for the shared agent. |
+| `littledb reviews list [desk]`, `reviews show <id>` or `reviews stop <id>` | List reviews, read what one found, or stop it. |
+| `littledb settings set personal-additions live\|ask` | Use a rule or skill that a review writes for one person at once, or wait for a yes. |
 | `littledb reviews coverage` or `littledb reviews traces --subject harness:desk --limit 10` | Inspect reviewer coverage or search reviewer-visible traces. Search defaults to production. Use `--environment any` for all environments and `--offset` set to `nextOffset` to continue. |
 | `littledb org memory requests [--json]` | List waiting requests visible to the approver across the saved organization. Decisions stay in the browser. |
 | `littledb guardrails draft "Keep the greeting." --subject harness:desk` | Ask the reviewer model for an unsaved draft. Model charges can apply. |
@@ -1101,6 +1116,45 @@ littledb fix review 42 --project shop
 The first command uses your saved sign-in and follows the Ask reply. Add `--no-wait` for the session and link right away. Open the link to answer questions. When Ask shows a fix card, mark replies and start the fix in the browser.
 
 Use the issue number or ID for `status`, `check` and `review`. Omit `--agent` from `list` to see all agents. With `LITTLEDB_API_KEY`, omit `--project`. Status and list need project `read` access. Check and review need `write` access. Check tries the eval on the same marks again. If a review broke off, was stopped or found nothing, `review` starts the review again. All five commands accept `--json` for the full response.
+
+### Choose who gets a rule or skill
+
+Use `littledb additions` for live additions, `--proposed` for proposals, and
+`littledb additions --help` for all commands. Each `--for` narrows the audience.
+An addition created without one is for everyone. Pass each `nextCursor` unchanged
+to `--cursor` with the same credential, project and filters, even for an empty page.
+Use `--title <text>` on add or set and `set <id> --clear-title` to remove the title.
+
+```bash
+littledb additions add rule receipts --file ./receipts.md --for customer=acme
+littledb additions add skill ./quote --for customer=acme --for team=sales
+littledb additions preview --for customer=acme --for team=sales --person u1
+```
+
+On your backend, `db.additions.list`, `get`, `create`, `update`, `approve`, `restore`
+and `remove` need a project key and `by: { user, groups, roles? }` from your
+verified session. Use `groups: {}` for an app without groups. The server decides
+which groups a person needs. `list` collects all pages and only `get` reads content.
+Pass `title` to create or update, or `title: null` to clear it on update. A title-only
+edit keeps the content version. Summaries may include a private title and the
+latest version writer's app ID in `by.person`. Never use it to identify the caller.
+Changes to existing additions return a summary or, with a write-only key,
+an `AdditionReceipt` containing just `{ ok: true, id }`. See the
+[team skill example](https://little-stack.dev/docs/littledb/cli/additions)
+for scope and permission checks.
+
+### Connect MCP servers for a group or a person
+
+```bash
+littledb additions add server handbook --url https://mcp.example.com/mcp --sign-in shared --for customer=acme
+littledb additions sign-in <id>
+littledb additions servers allow calendar --url https://calendar.example.com/mcp --sign-in person
+```
+
+`sign-in` opens the server's own page in your browser. With `--key` it asks for a key.
+LittleDB keeps the sign-in sealed and never shows it again. On your backend,
+`db.additions.servers`, `create`, `signIn`, `finishSignIn`, `signOut` and `test` let people
+connect the servers that you allow. See [the two routes your app needs](https://little-stack.dev/docs/littledb/cli/additions#connect-from-your-app).
 
 ### Manage organization skills
 

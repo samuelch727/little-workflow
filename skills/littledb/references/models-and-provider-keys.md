@@ -183,6 +183,11 @@ are monetary; the third bounds calls per minute. A checkout link is not a
 completed payment. Automatic top-up changes account behavior and needs its
 own authorization; do not enable it to make a smoke pass.
 
+Hosted LittleDB also charges credits for the chat files it keeps, by size and
+exact time, for projects on their own model key too. `credits` lists them as
+`stored files`. Out of credit, new files are refused with
+`insufficient_credits` and stored ones stay readable.
+
 Accepted compute syntax does not prove a billing mode is enabled: service
 policy can reject `credits`. Do not infer charges, prices, free allocations
 or balance from the parser. Inspect model usage in the app for the selected

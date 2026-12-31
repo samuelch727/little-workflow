@@ -280,7 +280,7 @@ test("LittleDB sees a group as a user of its own, and hears who took back what a
   assert.equal(wordsOf(await page.answer(id)), "Finance: Mostly.");
   const [{ user, body }] = asked as [typeof asked[number]];
   const claims = JSON.parse(Buffer.from(user.split(".")[1]!, "base64url").toString()) as { sub: string; keys: object; roles: string[]; name?: string };
-  assert.deepEqual([claims.sub, claims.keys, claims.roles], [`group-${id}`, { team: `assistant-${finance}` }, []], "nobody's own memory, and no right to change the shared one for Eva");
+  assert.deepEqual([claims.sub, claims.keys, claims.roles], [`group-${id}`, { company: "main", team: `assistant-${finance}` }, []], "nobody's own memory, and no right to change the shared one for Eva");
   assert.deepEqual([body.implements, body.tools], [["add_order_note"], []], "no pages: nobody's own list is right for them");
   assert.match(body.chatId, new RegExp(`^with-${finance}-chat-`, "u"));
   assert.match(body.message.parts[0]!.text, /^Eva asks you, .+:\n\n"@Finance do they pay on time\?"$/u);

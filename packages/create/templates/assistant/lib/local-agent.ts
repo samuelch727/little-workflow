@@ -9,7 +9,7 @@ import { read } from "./guard.ts";
 import { connection } from "./littledb.ts";
 import { LiveAnswer } from "./live-answer.ts";
 import { fileLimits, giveFile, readUpTo, refusal, takeFile } from "./local-files.ts";
-import { answerTool, listChats, loadChat, nameChat, saveMessage } from "./local.ts";
+import { answerTool, listChats, loadChat, markStopped, nameChat, saveMessage } from "./local.ts";
 import type { Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 
@@ -42,9 +42,10 @@ export async function localAgent(request: Request, person: User, [part, id, acti
     return Response.json({ delivered: true });
   }
   if (call === "POST /chats/id/stop") {
-    const { messageId, now } = await read(request, z.object({ messageId: z.string().optional(), now: z.boolean().optional() }));
+    const { messageId, now, steer } = await read(request, z.object({ messageId: z.string().optional(), now: z.boolean().optional(), steer: z.boolean().optional() }));
     // Without both, a page only stopped reading an answer that it did not ask for. Here that one goes on.
     if (messageId ? live.get(session)?.answer.message === messageId : now) await stop(session);
+    if (messageId && now && !steer) markStopped(session, messageId);
     return new Response(null, { status: 204 });
   }
   if (call === "GET /chats/id/stream") {

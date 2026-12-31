@@ -85,7 +85,7 @@ function setup(
     turnOptions: desk.turnOptions,
     memory: server.db.memory.layers<Desk>({
       ...(subject === undefined ? {} : { subject }),
-      keys: ({ extraBody }) => ({ org: extraBody?.bankId, person: extraBody?.userId, unused: "future-key" }),
+      keys: ({ extraBody }) => ({ org: extraBody?.bankId, person: extraBody?.userId }),
       name: ({ extraBody }) => extraBody?.name,
       canWrite: ({ extraBody }) => extraBody?.role === "underwriter",
       onStore: (receipt) => { receipts.push(receipt); },
@@ -523,7 +523,7 @@ describe("db.memory.layers", () => {
   it("lets a person see and forget their own memory through your app", async () => {
     const { server, turn } = setup();
     await turn("PREFER", "carol-1", { ...carol, role: "underwriter" });
-    const handler = server.db.memory.handler({ authorize: (request) => (request.headers.get("x-user") === "carol" ? { user: "u_carol", org: "bank_17" } : null) });
+    const handler = server.db.memory.handler({ authorize: (request) => (request.headers.get("x-user") === "carol" ? { user: "u_carol", groups: { org: "bank_17" } } : null) });
     expect((await handler(new Request("http://app/api/memory"))).status).toBe(401);
     const mine = await handler(new Request("http://app/api/memory", { headers: { "x-user": "carol" } }));
     expect(await mine.json()).toEqual({ spaces: [{ space: "me", files: [{ path: "style.md", summary: null, content: expect.stringContaining("numbers first"), updatedAt: null }] }] });
@@ -533,11 +533,11 @@ describe("db.memory.layers", () => {
     expect(server.memory.files("me", { org: "bank_17", person: "u_carol" })).toEqual({});
 
     await turn("PREFER", "carol-2", { ...carol, role: "underwriter" });
-    expect(await server.db.memory.forgetUser({ user: "u_carol", org: "bank_17" })).toEqual({ files: 1 });
+    expect(await server.db.memory.forgetUser({ user: "u_carol", groups: { org: "bank_17" } })).toEqual({ files: 1 });
   });
 
   it.each([true, false])("preserves forgetUser and self-service forget-all purge receipts (pending: %s)", async pending => {
-    const who = { user: "u_fixture", org: "fixture-org" };
+    const who = { user: "u_fixture", groups: { org: "fixture-org" } };
     const receipt = { files: 17, ...(pending ? { purgePending: true } : {}) };
     const status = pending ? 202 : 200;
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json(receipt, { status }));
@@ -552,8 +552,8 @@ describe("db.memory.layers", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({ forgotten: "all", ...receipt });
     expect(fetch.mock.calls.map(([url, init]) => [String(url), init?.method])).toEqual([
-      ["https://littledb.example/v1/memory/person?user=u_fixture&org=fixture-org", "DELETE"],
-      ["https://littledb.example/v1/memory/person?user=u_fixture&org=fixture-org", "DELETE"],
+      ["https://littledb.example/v1/memory/person?user=u_fixture&groups=%7B%22org%22%3A%22fixture-org%22%7D", "DELETE"],
+      ["https://littledb.example/v1/memory/person?user=u_fixture&groups=%7B%22org%22%3A%22fixture-org%22%7D", "DELETE"],
     ]);
   });
 
@@ -660,6 +660,7 @@ describe("layer selection", () => {
     const server = testLittleDB();
     server.memory.defineLayer({ slug: "shared" });
     server.memory.put("shared", "shared.md", "Shared synthetic note.");
+    server.memory.put("shared", "shared.md", "Project synthetic note.", { project: "test-project" });
     server.memory.attach("loan-desk", "shared");
     const { model, systems } = deskModel();
     const harness = createHarness({

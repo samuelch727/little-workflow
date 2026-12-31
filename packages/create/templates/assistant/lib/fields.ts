@@ -33,3 +33,19 @@ export const timeZone = z.string().refine(name => {
     return false;
   }
 }, "That is not a time zone.");
+/** Who something in the assistant's memory, or a skill, is for. `lib/memory-access.ts` says who may change it. */
+export const owner = z.discriminatedUnion("kind", [z.object({ kind: z.enum(["person", "team", "assistant"]), id: z.string() }), z.object({ kind: z.literal("company") })]);
+/** An app to connect: one of the list, or an MCP server at an address of its own. LittleDB says which addresses it takes. */
+export const appForm = z.union([
+  z.object({ owner, listed: z.string() }),
+  z.object({
+    owner, title: z.string().trim().min(1, "Give it a name.").max(200, "This name is too long.").regex(/^\P{Cc}*$/u, "A name is one line."),
+    address: z.string().trim().pipe(z.url("This is not an address.")), signIn: z.enum(["none", "shared", "person"]),
+  }),
+]);
+/** How somebody wants a thing done. Without `when` it holds in every chat. */
+export const skillForm = z.object({
+  title: z.string().trim().min(1, "Give it a name.").max(200, "This name is too long.").regex(/^\P{Cc}*$/u, "A name is one line."),
+  when: z.string().trim().min(1, "Say when.").max(800, "Say when in fewer words.").optional(),
+  what: z.string().trim().min(1, "Say what it should do."),
+});

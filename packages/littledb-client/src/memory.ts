@@ -6,6 +6,7 @@ import { LittleDBError, type Transport } from "./http.js";
 import { createMemoryManager, type MemoryManageOptions, type MemoryManager } from "./memory-manage.js";
 import { createPersonNotes, type MemoryForPersonOptions, type PersonNotes } from "./memory-person.js";
 import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "./memory-environment.js";
+import { attachedCachePartition, copyGroups, invalidMemoryResponse, memoryRequest, readMemory, rejectCopySelectors, groupsAgree, selectedCopy, type MemoryGroups } from "./memory-groups.js";
 import { parseMemoryRoles } from "./memory-roles.js";
 import { clipText, memoryTurnKey, sha256Hex } from "./util.js";
 
@@ -76,7 +77,7 @@ export type ManagedMemoryIdentity = {
 export type AttachedMemoryOptions = {
   readonly subject: string;
   readonly session: string;
-  /** The authorized values from your backend, including person and org when applicable. */
+  /** The authorized values from your backend, including person and every supplied group. */
   readonly keys: Readonly<Record<string, string>>;
   /** Verified backend roles for this turn. Managed loads also require a runner proof. */
   readonly roles?: readonly string[];
@@ -131,9 +132,21 @@ export type AttachedMemoryResult = {
   readonly completeScanTurn?: (traceId: string, signal?: AbortSignal, stillCurrent?: () => boolean) => Promise<"accepted" | "pending" | "refused">;
 };
 
+type MemoryPerson = { readonly user: string; readonly groups?: MemoryGroups | undefined };
+const forgetReceipt = z.object({ files: z.int().nonnegative(), purgePending: z.literal(true).optional() })
+  .transform(({ files, purgePending }): MemoryForgetResult => purgePending ? { files, purgePending } : { files });
+const personAnswer = z.object({
+  user: z.string(),
+  spaces: z.array(z.object({
+    space: z.object({ slug: z.string() }),
+    copy: selectedCopy.extend({ user: z.string() }),
+    files: z.array(z.object({ path: z.string(), summary: z.string().nullable(), content: z.string(), updatedAt: z.string().nullable() })),
+  })),
+});
+
 export type MemoryHandlerOptions = {
   /** Your session check: the person asking, or `null` to refuse with 401. */
-  readonly authorize: (request: Request) => { readonly user: string; readonly org?: string | undefined } | null | undefined | Promise<{ readonly user: string; readonly org?: string | undefined } | null | undefined>;
+  readonly authorize: (request: Request) => MemoryPerson | null | undefined | Promise<MemoryPerson | null | undefined>;
 };
 
 export type MemoryPurgeStatus = { purgePending?: true };
@@ -177,15 +190,15 @@ export type ManagedMemory = {
   attached(options: AttachedMemoryOptions): Promise<AttachedMemoryResult>;
   /**
    * A Fetch handler for your backend, so a person sees and forgets their own memory without the
-   * key: `GET` lists it, `DELETE ?space=&path=` forgets a file, `DELETE ?all=true` forgets everything.
+   * key: `GET` lists it, `DELETE ?space=&path=` forgets a file, `DELETE ?all=true` forgets the selected memory.
    * Forget-all returns `202` with `purgePending: true` while history is still being removed.
    */
   handler(options: MemoryHandlerOptions): (request: Request) => Promise<Response>;
   /**
-   * Forget everything a person's memory holds, in every person space (when they delete their account).
+   * Forget this person's memory in the selected groups, across personal spaces.
    * `purgePending` means its history is still being removed.
    */
-  forgetUser(options: { readonly user: string; readonly org?: string | undefined }): Promise<MemoryForgetResult>;
+  forgetUser(options: MemoryPerson): Promise<MemoryForgetResult>;
   /**
    * Every memory layer, for a page your app builds: list layers, read, save and remove notes, people's
    * own notes included. Server only. The project key needs the `memory` permission.
@@ -487,13 +500,6 @@ type StoreSpec = {
   readonly onStore: AttachedMemoryOptions["onStore"];
 };
 
-function attachedCachePartition(scope: string, keys: Record<string, string>) {
-  // Before a response arrives, the SDK only knows the input. Keep snapshot offers
-  // partitioned by every supplied key and by the implicit org.
-  const values = [...new Set([...Object.keys(keys), "org"])].sort().map((key) => [key, keys[key] ?? "default"]);
-  return sha256Hex(JSON.stringify([scope, values]));
-}
-
 function attachedGuide(layer: AttachedLoad["layer"]): string {
   const guidance = [layer.belongs && `For: ${layer.belongs}`, layer.notFor && `Not for: ${layer.notFor}`].filter(Boolean);
   const examples = (layer.examples ?? []).slice(0, 12).map(({ text, belongs }) => `- ${belongs ? "Belongs" : "Does not belong"}: ${text}`);
@@ -548,7 +554,7 @@ function attemptedFiles(changes: StoreOptionsLike<unknown>["changes"]): MemorySt
 }
 
 function checkKey(value: string, what: string): string {
-  if (value.length === 0 || value.length > 200 || value.includes("/") || /[\u0000-\u001f\u007f]/u.test(value)) {
+  if (typeof value !== "string" || !value.trim() || value.length > 200 || value.includes("/") || /[\u0000-\u001f\u007f]/u.test(value)) {
     throw new TypeError(`db.memory: ${what} must be 1 to 200 characters with no "/" or control characters.`);
   }
   return value;
@@ -997,6 +1003,7 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     attached,
     handler(options) {
       if (typeof options?.authorize !== "function") throw new TypeError("db.memory.handler needs an authorize(request) function.");
+      rejectCopySelectors(options);
       const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
       const problem = (status: number, code: string, message: string) => reply(status, { error: { code, message } });
       return async (request) => {
@@ -1004,13 +1011,17 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
           if (request.method !== "GET" && request.method !== "DELETE") return problem(405, "method_not_allowed", "GET lists your memory; DELETE forgets it.");
           const who = await options.authorize(request);
           if (who === null || who === undefined || typeof who.user !== "string" || who.user.length === 0) return problem(401, "unauthorized", "Sign in to see your memory.");
-          const query = new URLSearchParams({ user: who.user, ...(who.org === undefined ? {} : { org: who.org }) });
+          const groups = copyGroups(who);
+          const query = new URLSearchParams({ user: checkKey(who.user, "user"), groups: JSON.stringify(groups) });
           const url = new URL(request.url, "http://localhost");
+          // Only the app's session check can select a copy. Ambiguous file requests must never become forget-all.
+          if (["org", "key", "keys", "keyValues", "group", "groups", "user", "agent", "scope", "person"].some(name => url.searchParams.has(name))) {
+            return problem(400, "bad_request", "The signed-in session selects your memory.");
+          }
           if (request.method === "GET") {
-            const raw = await deps.transport.request<{ spaces: { space: { slug: string }; files: { path: string; summary: string | null; content: string; updatedAt: string | null }[] }[] }>(
-              "GET",
-              `/memory/person?${query}`,
-            );
+            const raw = readMemory(personAnswer, await memoryRequest(deps.transport, "GET", `/memory/person?${query}`));
+            if (raw.user !== who.user || raw.spaces.some(({ copy }) =>
+              copy.user !== who.user || !groupsAgree(copy.groups, groups))) invalidMemoryResponse();
             const out: PersonMemory = {
               spaces: raw.spaces.map((s) => ({
                 space: s.space.slug,
@@ -1021,14 +1032,18 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
           }
           const path = url.searchParams.get("path");
           const space = url.searchParams.get("space");
+          if (["space", "path", "all"].some(key => url.searchParams.getAll(key).length > 1) ||
+            ((path !== null || space !== null) && (!path || !space || url.searchParams.has("all")))) {
+            return problem(400, "bad_request", "Select one file or all memory.");
+          }
           if (path !== null && space !== null) {
             query.set("space", space);
             query.set("path", path);
-            await deps.transport.request("DELETE", `/memory/person/files?${query}`);
+            readMemory(z.object({ ok: z.literal(true) }), await memoryRequest(deps.transport, "DELETE", `/memory/person/files?${query}`));
             return reply(200, { forgotten: path });
           }
           if (url.searchParams.get("all") !== "true") return problem(400, "bad_request", "Say what to forget: ?space=&path= for one file, or ?all=true for everything.");
-          const result = await deps.transport.request<MemoryForgetResult>("DELETE", `/memory/person?${query}`);
+          const result = readMemory(forgetReceipt, await memoryRequest(deps.transport, "DELETE", `/memory/person?${query}`));
           const purgePending = result.purgePending === true;
           return reply(purgePending ? 202 : 200, {
             forgotten: "all", files: result.files, ...(purgePending ? { purgePending: true } : {}),
@@ -1042,11 +1057,15 @@ export function createManagedMemory(deps: ManagedMemoryDependencies): ManagedMem
     },
 
     async forgetUser(options) {
-      const query = new URLSearchParams({ user: checkKey(options.user, "user"), ...(options.org === undefined ? {} : { org: options.org }) });
-      return await deps.transport.request<MemoryForgetResult>("DELETE", `/memory/person?${query}`);
+      const query = new URLSearchParams({ user: checkKey(options.user, "user"), groups: JSON.stringify(copyGroups(options)) });
+      return readMemory(forgetReceipt, await memoryRequest(deps.transport, "DELETE", `/memory/person?${query}`));
     },
 
-    manage: ({ by, environment = deps.memoryEnvironment } = {}) => createMemoryManager(deps.transport, { by, environment }),
+    manage(options = {}) {
+      rejectCopySelectors(options);
+      const { by, environment = deps.memoryEnvironment } = options;
+      return createMemoryManager(deps.transport, { by, environment }, deps.offline);
+    },
 
     forPerson: (options) => createPersonNotes(deps.transport, options, deps),
   };

@@ -1,0 +1,215 @@
+---
+title: Rules and skills for a group
+description: Choose who gets an addition, preview the result, and manage its versions.
+---
+
+An **addition** is a rule or skill with an audience. Omit `--for` when adding one
+for everyone. Repeat `--for` to require every value. Use your app's group names.
+If a team is inside a school, include both groups. Values can contain 1–200
+characters, including `/`. Use `--agent` to limit the addition to one agent.
+
+For one person, use `--for person=u1` and include any groups the server requires.
+In a project without groups, use `--for person=u1` alone and preview with
+`littledb additions preview --person u1`.
+
+## List and preview
+
+On a server with addition routes, use the same project sign-in as for
+[memory](/docs/littledb/cli/memory). A terminal sign-in needs a current project
+admin. For an explicit credential, set `LITTLEDB_URL`. A project API key selects
+its own project. With a terminal or organization sign-in you can select a
+project with `--project`. The server checks the credential on each request.
+
+```bash
+npx @little-stack/littledb@alpha additions
+npx @little-stack/littledb@alpha additions --for customer=acme --for team=sales --agent desk --json
+npx @little-stack/littledb@alpha additions --proposed
+npx @little-stack/littledb@alpha additions preview --for customer=acme --for team=sales --person u1 --agent desk
+```
+
+The list filters live additions by what the author specified. When `nextCursor`
+is a string, pass it unchanged with `--cursor <token>` and repeat the same project,
+credential and filters. Continue even through empty pages until `nextCursor` is null.
+
+Preview also considers rules and skills for a wider audience. It shows what
+matches and which IDs replaced others with the same kind and name. A fixed addition wins over a more specific one.
+Preview runs no skills and starts no chat.
+
+Listing, preview and show need read access. `--json` prints recognized fields
+and omits unknown ones. An authorized developer can see a `problem` explaining
+why a saved audience is no longer valid. Delegated reads skip those rows.
+Only `show` returns rule text or files. Use a private terminal, since titles and
+author IDs in summaries can also contain private information.
+
+## Write and review
+
+```bash
+npx @little-stack/littledb@alpha additions add rule receipts --file ./receipts.md --for customer=acme
+npx @little-stack/littledb@alpha additions add rule units --text "Use metric units." --fixed
+npx @little-stack/littledb@alpha additions add skill ./quote --for customer=acme --for team=sales
+```
+
+Use a rule file for private text to keep it out of shell history. A skill
+folder needs a root `SKILL.md` with `name` and a one-line `description` in its
+front matter. The CLI reads the folder with the same private-file exclusions
+and size limits as `skills upload`. Check the folder before sending it.
+
+| Command | Result |
+| --- | --- |
+| `littledb additions show <id> [--version <n>]` | Reads the selected content and version history. |
+| `littledb additions set <id> --title "Order more gloves"` | Changes the display title without creating a content version. |
+| `littledb additions set <id> --clear-title` | Removes the title. |
+| `littledb additions set <id> --file <path>` | Saves another rule version. You can also use `--text <text>`. |
+| `littledb additions set <id> <folder>` | Saves another skill version. |
+| `littledb additions tries <id>` | Shows a proposal on the chats that led to it: each answer before, and with it. |
+| `littledb additions try <id>` | Tries it again on the chats that have no answer yet. |
+| `littledb additions approve <id>` | Makes the reviewed proposal live. |
+| `littledb additions remove <id>` | Removes the addition and keeps its history. |
+| `littledb additions restore <id> [--version <n>]` | Copies the requested version, or the latest, into a new live version. |
+
+Add `--title "補購手套"` to a rule or skill when you add it or change its content.
+The list displays this optional title after the name. Keep it to one line of
+up to 200 characters. Shell history can retain command arguments, so keep
+sensitive titles out of shared shells.
+
+Changes need write access. Creation returns a summary. When a write-only key
+changes an existing addition, the CLI prints just the ID. With `--json`, it
+returns `{ "ok": true, "id": "…" }`. No extra read is needed.
+
+Adding with `--fixed` also needs project admin access.
+Writes can go live immediately. Review a proposal before explicitly approving it.
+The audience stays the same across versions. To reach a different audience,
+create a separate addition.
+
+`littledb settings group-admin-roles` shows which roles your app uses for group
+admins. The default is `admin`. Project admins can replace the list with
+`littledb settings group-admin-roles --set owner,lead` or set an empty list with
+`--clear`. These project settings are separate from a connection's memory roles.
+
+## Let a person add a skill from your app
+
+Your server verifies the signed-in person, their customer, team and roles
+from its own membership records. It then uses a project key with write access.
+The server supplies every field in `by`. Never accept identity or roles from
+a browser request. Use the app's own user ID. In an app without groups,
+send `groups: {}` in `by` and use `who: { person: by.user }` for a personal rule.
+Keep the key and request URLs out of client code and logs.
+
+```ts
+import { littleDBFromEnv } from "@little-stack/littledb"
+
+const db = littleDBFromEnv()
+// Example values from a verified session.
+const groups = { customer: "acme", team: "sales" }
+const by = { user: "u1", groups, roles: ["member"] }
+
+const skill = await db.additions.create({
+  by,
+  kind: "skill",
+  name: "quote",
+  who: groups,
+  description: "Prepare a quote for the sales team.",
+  files: { "SKILL.md": "Include the quantity and the unit price." },
+})
+```
+
+`db.additions.list({ by })` follows every page with the same identity and filters.
+When available, the summary's `from` field says `developer`, `people` or `reviewer`.
+A summary can include `title` and, when authorized, the latest version writer’s
+app ID in `by.person`. That field is absent for a forgotten author. Never use it as the
+verified request identity. Set `title` on create or update. A title-only update
+such as `db.additions.update(skill.id, { by, title: null })` clears the title
+without sending content. Only include a version note when changing content.
+
+Listing and reading require read access. `get(skill.id, { by })` returns
+the selected content and version history. Use `update`, `approve`, `restore`
+and `remove` with the ID and an options object containing `by`. These methods
+return an `Addition` summary or an `AdditionReceipt` with just `ok` and `id`.
+Check `"ok" in result` before accessing summary fields. LittleDB checks
+what that person may read or change. An audience filter never grants access.
+
+## Connect an MCP server
+
+A server is an addition too. It goes to the groups or the person it is for,
+and only their chats get its tools. `--sign-in` says who signs in:
+
+- `none`: the server needs no sign-in.
+- `shared`: one sign-in serves everybody the server is for.
+- `person`: each person signs in for themselves, in your app.
+
+```bash
+npx @little-stack/littledb@alpha additions add server handbook --url https://mcp.example.com/mcp --sign-in shared --for customer=acme
+npx @little-stack/littledb@alpha additions sign-in <id> # opens the server's own page in your browser
+npx @little-stack/littledb@alpha additions sign-in <id> --key # for a server that takes a key, typed or piped in
+npx @little-stack/littledb@alpha additions test <id> # asks the server for its tools
+npx @little-stack/littledb@alpha additions sign-out <id>
+```
+
+`littledb additions` says `connected`, `not connected` or `sign in again`.
+The last one means that the server ended the sign-in. LittleDB keeps every
+sign-in sealed, uses it only for the address it was made for, and never shows
+it again. When you move the server with `set <id> --url`, everybody signs in anew.
+Use `--header <name>` when the server reads its key from another header than
+`Authorization`.
+
+To sign out one person, name them with their groups:
+`littledb additions sign-out <id> --person u1 --for customer=acme`.
+
+### Let people connect their own
+
+People who use your app may pick from the project's list. Project admins keep it:
+
+```bash
+npx @little-stack/littledb@alpha additions servers
+npx @little-stack/littledb@alpha additions servers allow calendar --title Calendar --url https://calendar.example.com/mcp --sign-in person
+npx @little-stack/littledb@alpha additions servers disallow calendar
+npx @little-stack/littledb@alpha additions servers set --people listed --admins any
+```
+
+`--people` and `--admins` take `off`, `listed` or `any`. A person may pick from the
+list and an admin of a group may add any server, unless you change it.
+Some sign-ins only take apps that they know. Register yours there, and pass
+`--client-id`. With `--client-secret` the command asks for the secret.
+
+### Connect from your app
+
+Your app shows the list, adds the picked server for the person, and sends
+them to the server's sign-in page. They come back to `returnTo` with
+`littledb_sign_in` in the address, or with `littledb_sign_in_error`.
+
+```ts
+import { littleDBFromEnv, type AdditionBy } from "@little-stack/littledb"
+
+const db = littleDBFromEnv()
+
+// Both routes take `by` from the session, never from the request.
+export async function connect(by: AdditionBy, name: string) {
+  const { list } = await db.additions.servers({ by })
+  const picked = list.find((server) => server.name === name)
+  if (!picked) throw new Error("This server is not in the list.")
+  const server = await db.additions.create({
+    by, kind: "server", name, title: picked.title ?? name, listed: name,
+    who: { ...by.groups, person: by.user },
+  })
+  if (picked.signIn === "none") return
+  const { url } = await db.additions.signIn(server.id, {
+    by, returnTo: `https://app.example.com/connected?id=${server.id}`,
+  })
+  return Response.redirect(url)
+}
+
+export async function connected(by: AdditionBy, request: Request) {
+  const query = new URL(request.url).searchParams
+  const id = query.get("id")
+  const code = query.get("littledb_sign_in")
+  if (id && code) await db.additions.finishSignIn(id, { by, code })
+}
+```
+
+Only the person who started a sign-in can finish it. For a server that takes
+a key, use `signIn(id, { by, key })`.
+
+When a chat could use a server that each person signs in to, and this person
+hasn't yet, the assistant can offer it. The tool's answer then has the type
+`little.mcp.connect`, with the server's `title` and its ID as `ref`. Show a
+button for it that starts the same sign-in.

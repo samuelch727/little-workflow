@@ -44,6 +44,7 @@ import {
   type ManagedWorkflowOptions,
   type DefaultOverrides,
 } from "./managed.js";
+import { createAdditions, type Additions } from "./additions.js";
 import { createManagedMemory, createMemoryLinks, type ManagedMemory } from "./memory.js";
 import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "./memory-environment.js";
 import { createResolver, type CodeChange, type Content, type Resolution, type ResolveInput } from "./resolve.js";
@@ -158,6 +159,8 @@ export type LittleDB = {
   managedWorkflow<C extends Content, TExtraBody = unknown>(options: ManagedWorkflowOptions<C, TExtraBody>): ManagedWorkflow<C, TExtraBody>;
   /** LittleDB layers attached to agents, with their write and review rules. */
   readonly memory: ManagedMemory;
+  /** Manage rules and skills from your server, with a project key and a verified app identity. */
+  readonly additions: Additions;
   /** Resolve a version and trace replies from your own AI SDK calls. */
   aiSDK<C extends Content>(options: AISDKOptions<C>): AISDKAgent<C>;
   /** A harness `onEvent` hook that sends each turn as a trace. */
@@ -395,6 +398,7 @@ function createLittleDBClient(options: LittleDBOptions, offline: boolean, memory
     managedHarness: (managedOptions) => createManagedHarness(managedOptions, managedDeps),
     managedWorkflow: (managedOptions) => createManagedWorkflow(managedOptions, managedDeps),
     memory,
+    additions: createAdditions(transport, options.apiKey),
     aiSDK: (agent) => createAISDK(agent, {
       resolve: managedDeps.resolve, exporter, evalWorker, onError, captureContent: options.captureContent !== false,
     }),

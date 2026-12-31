@@ -225,7 +225,7 @@ test("the token names the person, their team and their memory role, whatever the
     return JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as Record<string, unknown> & { exp: number; iat: number };
   };
   const his = await claims(max.cookie);
-  assert.deepEqual([his.sub, his.aud, his.keys, his.roles, his.name], [max.id, "lc_test", { team: "Field" }, ["staff"], "Max"]);
+  assert.deepEqual([his.sub, his.aud, his.keys, his.roles, his.name], [max.id, "lc_test", { company: "main", team: "Field" }, ["staff"], "Max"]);
   assert.equal(his.exp - his.iat, 3600);
   assert.deepEqual((await claims(admin)).roles, ["executive"]);
 
@@ -243,7 +243,7 @@ test("the token names the person, their team and their memory role, whatever the
   const { teamNotes } = await import("../lib/schema.ts");
   db().insert(teamNotes).values({ team: "Field", notes: "Sales" }).run();
   t.after(() => { db().delete(teamNotes).run(); });
-  assert.deepEqual((await claims(max.cookie)).keys, { team: "Sales" });
+  assert.deepEqual((await claims(max.cookie)).keys, { company: "main", team: "Sales" });
 
   // Other notes start a new conversation, once. A new team that reads the same notes doesn't.
   const { chat, since } = open("Field");

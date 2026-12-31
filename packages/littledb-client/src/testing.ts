@@ -1,3 +1,4 @@
+import { attachedCachePartition, memoryGroups } from "./memory-groups.js";
 import { createTestShapeStore } from "./testing-shapes.js";
 import { createTestOutcomeStore, type TestOutcome } from "./testing-outcomes.js";
 import { createTestPlanStore } from "./testing-plans.js";
@@ -274,15 +275,19 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
     if (space === undefined) throw new Error(`testLittleDB: unknown memory layer ${slug}`);
     return space;
   };
+  // The fake has no project grouping rules. Isolate every supplied group, even
+  // when the layer itself only declares team or person.
+  const copyKeys = (space: TestMemorySpace, keys: TestMemoryKeys) =>
+    Object.fromEntries(Object.entries(keys).filter(([name]) => name !== "person" || space.keys.includes("person")));
   const partition = (space: TestMemorySpace, keys: TestMemoryKeys) =>
-    JSON.stringify(space.keys.map((key) => keys[key]));
+    attachedCachePartition(space.id, copyKeys(space, keys));
   const copyOf = (space: TestMemorySpace, keys: TestMemoryKeys) => {
     const key = partition(space, keys);
     let copy = space.copies.get(key);
     if (copy === undefined) {
       copy = {
         id: nextId("mcopy"),
-        keys: Object.fromEntries(space.keys.map((name) => [name, keys[name]!])),
+        keys: copyKeys(space, keys),
         files: new Map(), snapshots: new Map(),
       };
       space.copies.set(key, copy);
@@ -308,7 +313,7 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
       return json(400, { error: { code: "bad_request", message: "Invalid memory note budget." } });
     }
     const keys = Object.fromEntries(Object.entries(isPlainRecord(body.keys) ? body.keys : {}).flatMap(
-      ([name, value]) => memoryKeys.has(name) && typeof value === "string" ? [[name, value] as const] : [],
+      ([name, value]) => typeof value === "string" ? [[name, value] as const] : [],
     ));
     const attachments = memoryAttachments.get(normalizedSubject(String(body.subject))) ?? [];
     const layers = attachments.map(spaceOf).filter((space) => space.keys.every((key) => Object.hasOwn(keys, key)))
@@ -411,15 +416,26 @@ export function testLittleDB(options: TestLittleDBOptions = {}): TestLittleDB {
   }
 
   function memoryPerson(method: string, url: URL): Response {
-    const org = url.searchParams.get("org") || "default";
+    const invalid = () => json(400, { error: { code: "bad_request", message: "Invalid memory groups." } });
+    if (url.searchParams.has("org") || url.searchParams.has("keys") || url.searchParams.getAll("groups").length !== 1) return invalid();
+    let supplied: unknown;
+    try { supplied = JSON.parse(url.searchParams.get("groups")!); } catch { return invalid(); }
+    const parsed = memoryGroups.safeParse(supplied);
+    if (!parsed.success) return invalid();
+    const groups = parsed.data;
     const user = url.searchParams.get("user") ?? "";
     const matches = [...memorySpaces.values()].flatMap((space) => [...space.copies.entries()]
-      .filter(([, copy]) => copy.keys.person === user && (copy.keys.org ?? "default") === org)
+      .filter(([, copy]) => {
+        const { person, ...values } = copy.keys;
+        // As the server does: a chat with more groups than a layer needs still finds its copy.
+        return person === user && Object.entries(values).every(([name, value]) => groups[name] === value);
+      })
       .map(([key, copy]) => ({ space, key, copy })));
     if (method === "GET") {
-      return json(200, { org, user, spaces: matches.map(({ space, copy }) => ({
+      return json(200, { user, spaces: matches.map(({ space, copy: { keys: { person: _, ...groups }, files } }) => ({
+        copy: { user, groups },
         space: { slug: space.slug },
-        files: [...copy.files].map(([path, f]) => ({ path, summary: null, content: f.content, updatedAt: null })),
+        files: [...files].map(([path, f]) => ({ path, summary: null, content: f.content, updatedAt: null })),
       })) });
     }
     if (url.pathname.endsWith("/files")) {

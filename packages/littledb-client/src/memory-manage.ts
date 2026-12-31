@@ -1,4 +1,6 @@
 // Every memory layer for pages the developer builds: what `db.memory.manage()` returns.
+import { z } from "zod";
+import { copyGroups, invalidMemoryResponse, memoryRequest, readMemory, rejectCopySelectors, groupsAgree, selectedCopy, type MemoryGroups } from "./memory-groups.js";
 import { LittleDBError, type Transport } from "./http.js";
 import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "./memory-environment.js";
 
@@ -12,20 +14,19 @@ export type MemoryManageOptions = {
   readonly environment?: string | undefined;
 };
 
-/** Key values that pick one copy of a layer, such as `{ team: "sales" }`. `org` can be one of them. */
-export type MemoryKeyValues = Readonly<Record<string, string>>;
-
 export type MemoryLayerInfo = {
   readonly id: string;
   readonly name: string;
   /** True when each person has their own copy of the layer. */
   readonly personal: boolean;
-  /** The keys that pick a copy. Empty when everyone in an organization shares one. */
+  /** The keys that pick a copy. Other project groups may also keep copies apart. */
   readonly keys: readonly string[];
+  /** Groups that keep things apart, and that this layer is shared across all the same. */
+  readonly across: readonly string[];
 };
 
 export type MemoryCopyInfo = {
-  readonly keys: MemoryKeyValues;
+  readonly groups: MemoryGroups;
   /** The person this copy belongs to, in a personal layer. */
   readonly user?: string;
   /** How many notes it holds. */
@@ -55,7 +56,7 @@ export type PersonMemoryNotes = {
   readonly layer: { readonly id: string; readonly name: string };
   /** The hosted agent that keeps these notes. Null for an agent that runs on your own server. */
   readonly agent: string | null;
-  readonly keys: MemoryKeyValues;
+  readonly groups: MemoryGroups;
   readonly notes: readonly MemoryNote[];
 };
 
@@ -65,18 +66,18 @@ export type MemoryManager = {
   /** One layer and each copy that has notes: which team has how many, and when one last changed. */
   layer(id: string): Promise<MemoryLayerInfo & { readonly copies: readonly MemoryCopyInfo[] }>;
   /** The notes in one copy of a shared layer. */
-  notes(layer: string, options?: { readonly keys?: MemoryKeyValues | undefined }): Promise<readonly MemoryNote[]>;
+  notes(layer: string, options?: { readonly groups?: MemoryGroups | undefined }): Promise<readonly MemoryNote[]>;
   /** One person's own notes, by the user ID your app signs for them. Opening another person's is in the audit log. */
   personNotes(options: {
     readonly user: string;
     /** Only the notes this hosted agent keeps, by its name. */
     readonly agent?: string | undefined;
-    readonly org?: string | undefined;
+    readonly groups?: MemoryGroups | undefined;
   }): Promise<readonly PersonMemoryNotes[]>;
   /** Add a note to a shared layer, or replace the one at this path. */
   saveNote(note: {
     readonly layer: string;
-    readonly keys?: MemoryKeyValues | undefined;
+    readonly groups?: MemoryGroups | undefined;
     readonly path: string;
     readonly content: string;
   }): Promise<void>;
@@ -84,19 +85,29 @@ export type MemoryManager = {
   removeNote(id: string, options?: { readonly user?: string | undefined }): Promise<void>;
 };
 
-type Origin = { kind: string; by: { id: string; label: string | null } | null; actorName?: string | null; note?: string | null; traceId?: string | null };
-type File = { id: string; path: string; summary: string | null; content: string; updatedAt: string; origin: Origin | null };
-type Layer = { id: string; name: string; personal: boolean; keys: string[]; state: string };
-type Copy = { org: string; user: string | null; keyValues?: Record<string, string>; files: number; lastWriteAt: string | null };
+const origin = z.object({
+  kind: z.string(), by: z.object({ id: z.string(), label: z.string().nullable() }).nullable(),
+  actorName: z.string().nullish(), note: z.string().nullish(), traceId: z.string().nullish(),
+});
+const file = z.object({
+  id: z.string(), path: z.string(), summary: z.string().nullable(), content: z.string(),
+  updatedAt: z.string(), origin: origin.nullable(),
+});
+const layerSchema = z.object({ id: z.string(), name: z.string(), personal: z.boolean(), keys: z.array(z.string()), across: z.array(z.string()).default([]), state: z.string() });
+const copySchema = selectedCopy.extend({
+  user: z.string().nullable(), files: z.int().nonnegative(), lastWriteAt: z.string().nullable(),
+});
+const personalLayer = selectedCopy.extend({
+  layer: layerSchema.pick({ id: true, name: true }),
+  agent: z.object({ id: z.string(), slug: z.string().nullable() }).nullable(), notes: z.array(file),
+});
 
-const DEFAULT_ORG = "default";
-
-const layerInfo = ({ id, name, personal, keys }: Layer): MemoryLayerInfo => ({ id, name, personal, keys });
+const layerInfo = ({ id, name, personal, keys, across }: z.infer<typeof layerSchema>): MemoryLayerInfo => ({ id, name, personal, keys, across });
 
 /** A hosted agent names a signed-in person `u:<user ID>`. */
 const appUser = (id: string) => id.replace(/^u:/, "");
 
-function noteOf({ id, path, summary, content, updatedAt, origin }: File): MemoryNote {
+function noteOf({ id, path, summary, content, updatedAt, origin }: z.infer<typeof file>): MemoryNote {
   const kind = origin?.kind === "agent" || origin?.kind === "code" ? origin.kind
     : origin?.kind === "person" || origin?.kind === "restore" ? "person" : "littledb";
   const name = origin?.by ? origin.by.label : origin?.actorName;
@@ -108,20 +119,17 @@ function noteOf({ id, path, summary, content, updatedAt, origin }: File): Memory
   };
 }
 
-function copyInfo({ org, user, keyValues, files, lastWriteAt }: Copy): MemoryCopyInfo {
-  const { agent, scope: _scope, ...keys } = keyValues ?? {};
+function copyInfo({ groups: all, user, files, lastWriteAt }: z.infer<typeof copySchema>): MemoryCopyInfo {
+  const { agent, scope: _scope, ...groups } = all;
   return {
-    keys: { ...keys, ...(org === DEFAULT_ORG ? {} : { org }) },
+    groups,
     ...(user === null ? {} : { user: agent === undefined ? user : appUser(user) }),
     notes: files,
     updatedAt: lastWriteAt,
   };
 }
 
-/** LittleDB takes the organization beside the layer's own keys. */
-const copyOf = ({ org, ...keys }: MemoryKeyValues = {}) => ({ ...(org === undefined ? {} : { org }), keys });
-
-export function createMemoryManager(transport: Transport, { by, environment }: MemoryManageOptions): MemoryManager {
+export function createMemoryManager(transport: Transport, { by, environment }: MemoryManageOptions, offline = false): MemoryManager {
   if (environment !== undefined && !isMemoryEnvironmentName(environment)) {
     throw new TypeError(`db.memory.manage environment must match ${MEMORY_ENVIRONMENT_PATTERN}.`);
   }
@@ -129,45 +137,62 @@ export function createMemoryManager(transport: Transport, { by, environment }: M
     "x-littledb-by": encodeURIComponent(by.id),
     ...(by.name === undefined ? {} : { "x-littledb-by-name": encodeURIComponent(by.name) }),
   };
-  const request = <T>(method: "GET" | "PUT" | "DELETE", path: string, query: Record<string, string | undefined> = {}, body?: unknown) => {
+  const request = (method: "GET" | "PUT" | "DELETE", path: string, query: Record<string, string | undefined> = {}, body?: unknown) => {
     const params = new URLSearchParams();
     for (const [name, value] of Object.entries({ ...query, env: environment })) if (value !== undefined) params.set(name, value);
-    return transport.request<T>(method, `/memory/${path}${params.size ? `?${params}` : ""}`, body, { headers });
+    return memoryRequest(transport, method, `/memory/${path}${params.size ? `?${params}` : ""}`, body, headers);
   };
   const space = (layer: string) => `spaces/${encodeURIComponent(layer)}`;
 
   return {
     async layers() {
-      const { layers = [] } = await request<{ layers?: Layer[] }>("GET", "layers");
+      if (offline) return [];
+      const { layers } = readMemory(z.object({ layers: z.array(layerSchema) }), await request("GET", "layers"));
       return layers.filter(({ state }) => state === "live").map(layerInfo);
     },
     async layer(id) {
-      const [{ layer }, { copies }] = await Promise.all([
-        request<{ layer: Layer }>("GET", `layers/${encodeURIComponent(id)}`),
-        request<{ copies: Copy[] }>("GET", space(id)),
+      const [detail, list] = await Promise.all([
+        request("GET", `layers/${encodeURIComponent(id)}`),
+        request("GET", space(id)),
       ]);
+      const { layer } = readMemory(z.object({ layer: layerSchema }), detail);
+      const { copies } = readMemory(z.object({ copies: z.array(copySchema) }), list);
+      if (layer.id !== id) invalidMemoryResponse();
       return { ...layerInfo(layer), copies: copies.filter(({ files }) => files > 0).map(copyInfo) };
     },
-    async notes(layer, { keys: values } = {}) {
-      const { org, keys } = copyOf(values);
-      const { files = [] } = await request<{ files?: File[] }>("GET", `${space(layer)}/files`, { org, keys: JSON.stringify(keys) });
-      return files.map(noteOf);
+    async notes(layer, options = {}) {
+      const groups = copyGroups(options);
+      if (offline) return [];
+      const answer = await request("GET", `${space(layer)}/files`, { groups: JSON.stringify(groups) });
+      const result = readMemory(selectedCopy.extend({ files: z.array(file) }), answer);
+      if (!groupsAgree(result.groups, groups)) invalidMemoryResponse();
+      return result.files.map(noteOf);
     },
-    async personNotes({ user, agent, org }) {
-      const { layers = [] } = await request<{
-        layers?: { layer: { id: string; name: string }; agent: { id: string; slug: string | null } | null; keys: Record<string, string>; notes: File[] }[];
-      }>("GET", "people/notes", { user, org });
+    async personNotes(options) {
+      const { user, agent } = options;
+      if (typeof user !== "string" || !user.trim() || (agent !== undefined && (typeof agent !== "string" || !agent.trim()))) {
+        throw new TypeError("Supply a person and, if selected, a hosted agent.");
+      }
+      const groups = copyGroups(options, "agent");
+      if (offline) return [];
+      const answer = await request("GET", "people/notes", { user, groups: JSON.stringify(groups) });
+      const { layers } = readMemory(z.object({ layers: z.array(personalLayer) }), answer);
+      if (layers.some(copy => !groupsAgree(copy.groups, groups))) invalidMemoryResponse();
       if (agent !== undefined && layers.some((copy) => copy.agent?.slug === null)) {
         throw new LittleDBError("LittleDB couldn't name this person's agents, so it can't pick the notes of one. Try again.", 503, "unavailable");
       }
-      return layers.filter((copy) => agent === undefined || copy.agent?.slug === agent).map(({ layer, agent: owner, keys, notes }) => ({
-        layer, agent: owner && (owner.slug ?? owner.id), keys, notes: notes.map(noteOf),
+      return layers.filter((copy) => agent === undefined || copy.agent?.slug === agent).map(({ layer, agent: owner, groups, notes }) => ({
+        layer, agent: owner && (owner.slug ?? owner.id), groups, notes: notes.map(noteOf),
       }));
     },
-    async saveNote({ layer, keys, path, content }) {
-      await request("PUT", `${space(layer)}/files`, {}, { ...copyOf(keys), path, content });
+    async saveNote(note) {
+      const { layer, path, content } = note;
+      const result = await request("PUT", `${space(layer)}/files`, {}, { groups: copyGroups(note), path, content });
+      readMemory(z.object({ revision: z.string().min(1) }), result);
     },
-    async removeNote(id, { user } = {}) {
+    async removeNote(id, options = {}) {
+      rejectCopySelectors(options);
+      const { user } = options;
       await request("DELETE", `files/${encodeURIComponent(id)}`, { user });
     },
   };

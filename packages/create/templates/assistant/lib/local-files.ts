@@ -63,6 +63,9 @@ export function refusal(session: string, message: UIMessage) {
   }
 }
 
+/** LittleDB says the same to a deployed assistant, or it would still answer that message, together with the next one. */
+const stoppedNote = "[The user stopped your answer to this message. Leave it, unless they come back to it.]";
+
 /**
  * A conversation as the assistant reads it, up to the message that it answers now. There is only room for some of the
  * files, so it gets the newest ones. What an answer began and didn't finish is left out, because a model doesn't take a
@@ -86,7 +89,9 @@ export function readUpTo(session: string, answers: string): UIMessage[] {
     return kind === "seen" ? [{ type: "text", text: `${name}:` }, whole] : [whole];
   });
   const messages = messagesIn(session);
+  const stopped = ({ metadata }: UIMessage) => (metadata as { littledb?: { stopped?: boolean } } | undefined)?.littledb?.stopped;
   // The newest first, so they get the room.
-  return messages.slice(0, messages.findIndex(({ id }) => id === answers) + 1).reverse().map(message => ({ ...message, parts: read(message) }))
+  return messages.slice(0, messages.findIndex(({ id }) => id === answers) + 1).reverse()
+    .map(message => ({ ...message, parts: [...read(message), ...stopped(message) ? [{ type: "text" as const, text: stoppedNote }] : []] }))
     .filter(({ parts }) => parts.some(({ type }) => type !== "step-start")).reverse();
 }

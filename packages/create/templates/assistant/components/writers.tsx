@@ -1,6 +1,7 @@
 "use client";
 
 import { useAssistant } from "@/components/assistant";
+import { Either } from "@/components/either";
 import { PeoplePicker } from "@/components/people-picker";
 import type { Colleague } from "@/lib/assistants";
 import { namesOf } from "@/lib/names";
@@ -18,12 +19,7 @@ type Props = {
 /** Says who can update a shared memory: everyone who reads it, or only some of them. */
 export function Writers({ readers, first, writers, onChange }: Props) {
   return <>
-    <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
-      {([["Everyone", null], ["Only these people", writers ?? []]] as const).map(([words, to]) => <label key={words}
-        className="grid h-8 cursor-pointer place-items-center rounded-md text-sm text-muted-foreground transition-colors has-checked:bg-background has-checked:font-medium has-checked:text-foreground has-checked:shadow-raised has-focus-visible:ring-3 has-focus-visible:ring-ring/50 max-md:h-10">
-        <input type="radio" name="writers" className="sr-only" checked={(writers === null) === (to === null)} onChange={() => onChange(to && [...to])} />{words}
-      </label>)}
-    </div>
+    <Either name="writers" value={writers === null} options={[["Everyone", true], ["Only these people", false]]} onChange={everyone => onChange(everyone ? null : writers ?? [])} />
     {writers && <PeoplePicker label="Who can update the memory" from={readers} people={writers} whole={false} first={first} onPick={({ people }) => onChange(people)} />}
   </>;
 }

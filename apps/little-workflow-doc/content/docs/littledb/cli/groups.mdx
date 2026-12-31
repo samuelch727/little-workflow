@@ -47,12 +47,45 @@ npx @little-stack/littledb@alpha groups order customer team
 | `littledb groups add <name>` | Adds a group before a chat sends it. Accepts the same options as `set`. |
 | `littledb groups set <name>` | Updates the options you supply. |
 | `littledb groups order <name> <name> ...` | Sets the order. Give every name exactly once. |
+| `littledb groups open <name> <value> ...` and `close` | Asks an owner to let reviews of the shared agent read those chats, or to stop it. |
+| `littledb groups adopt <name> <value>` | Asks an admin to give what was saved before the group existed to one value. |
 | `littledb groups delete <name>` | Requests deletion. A terminal sign-in is refused. Delete the group in LittleDB in your browser. |
 
 For `add` and `set`, choose at most one of `--keeps-apart` and `--only-sorts`.
 Use `--inside <group>` to name a parent or `--not-inside` to remove it.
 A group that only sorts can't be inside another group or have groups inside it.
 Use `--label <text>` and `--note <text>` to describe the group.
+
+## Open your own chats
+
+[A review of the shared agent](/docs/littledb/reviews#when-your-customers-share-one-agent) reads no
+customer's chats. You can open those of your own company, or of one that you made up:
+
+```bash
+npx @little-stack/littledb@alpha groups open customer our-own
+npx @little-stack/littledb@alpha groups close customer our-own
+```
+
+What was said there can then end up in what every customer gets, so never open a real customer's. The command
+prints a link, and an owner says yes in the browser. An admin can close them the same way. Only a group that
+keeps things apart and is inside no other group has chats to open.
+
+## Keep what was saved before a group
+
+When an app starts to sign a new group that keeps things apart, its chats get a memory of their own.
+What was saved before belongs to nobody in that group, so those chats don't find it. If it was all one
+customer's, say so once:
+
+```bash
+npx @little-stack/littledb@alpha groups adopt customer our-own
+```
+
+The command prints a link. An admin says yes in the browser, and LittleDB moves the memory and the shared
+workflows over with their history. If a chat has already saved newer notes in the same place, those stay and the
+old ones are left where they were. The command says how many. It can't be taken back, so don't use it for an app
+that already had several customers.
+
+## Names and output
 
 Names start with a lowercase letter and can contain up to 32 lowercase letters,
 digits, underscores or hyphens in total. LittleDB reserves `person`, `user`,

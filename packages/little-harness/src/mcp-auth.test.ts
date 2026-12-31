@@ -409,6 +409,75 @@ it("lists and calls a local connect tool without opening that server or exposing
   await gateway.close();
 });
 
+it("gives the app's own reference back with a request to connect", async () => {
+  const onConnect = vi.fn();
+  const answer = async (ref: string) => {
+    const gateway = await resolveHarnessMcpGateway({ servers: [tasks], auth: () => ({ status: "connect", connect: { title: "Tasks", ref } }) }, { turn, onConnect });
+    return execute(gateway, "connect_tasks", {});
+  };
+  const request = { server: "tasks", title: "Tasks", host: "mcp.example.test" };
+  expect(await answer("add_7")).toEqual({ type: "little.mcp.connect", ...request, ref: "add_7" });
+  expect(await answer("")).toEqual({ type: "little.mcp.connect", ...request });
+  expect(onConnect.mock.calls).toEqual([[{ ...request, ref: "add_7" }], [request]]);
+});
+
+it("asks every server at once, and goes on without one that hangs", async () => {
+  vi.useFakeTimers();
+  try {
+    const asked: string[] = [];
+    const closed: string[] = [];
+    let open: (() => void) | undefined;
+    const onUnavailable = vi.fn();
+    const opening = resolveHarnessMcpGateway({ servers: ["slow-start", "slow-list", "quick"].map(id => ({ ...publicServer, id })) }, {
+      onUnavailable,
+      createClient: async ({ id }) => {
+        asked.push(id);
+        if (id === "slow-start") await new Promise<void>(resolve => { open = resolve; });
+        return {
+          tools: () => id === "slow-list" ? new Promise(() => {}) : Promise.resolve({ look: { inputSchema: { type: "object" } } }),
+          close: async () => { closed.push(id); if (id === "slow-list") await new Promise(() => {}); },
+        };
+      },
+    });
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(asked).toEqual(["slow-start", "slow-list", "quick"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const gateway = await opening;
+    expect(gateway.manifest.servers.map(({ id, state, tools }) => [id, state, tools.length])).toEqual([
+      ["slow-start", "unavailable", 0], ["slow-list", "unavailable", 0], ["quick", undefined, 1],
+    ]);
+    const reason = "The MCP server did not list its tools within 30 seconds.";
+    expect(onUnavailable.mock.calls).toEqual([[{ server: "slow-start", reason }], [{ server: "slow-list", reason }]]);
+    // It opens after all, and nobody needs it any more.
+    open!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(closed).toEqual(["slow-list", "slow-start"]);
+    await gateway.close();
+    expect(closed).toEqual(["slow-list", "slow-start", "quick"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("calls a tool whose name no model can use by the closest one that it can", async () => {
+  const called: string[] = [];
+  const named = (name: string) => ({ inputSchema: { type: "object" }, execute: async () => { called.push(name); return name; } });
+  const long = `${"a".repeat(70)}`;
+  const names = ["issues.search", "issues_search", "issues/search", "9lives", "bash", long, `${long}b`];
+  const gateway = await resolveHarnessMcpGateway({ servers: [publicServer], gateway: { aliases: {} } }, {
+    createClient: async () => ({ tools: async () => Object.fromEntries(names.map(name => [name, named(name)])), close: async () => {} }),
+  });
+  const visible = gateway.manifest.servers[0]!.tools.map(({ name }) => name);
+  expect(visible).toEqual(["issues_search_2", "issues_search", "issues_search_3", "_9lives", "bash_2", "a".repeat(64), `${"a".repeat(62)}_2`].sort((a, b) =>
+    visible.indexOf(a) - visible.indexOf(b)));
+  for (const tool of visible) await execute(gateway, "mcp_call_tool", { server: "public", tool });
+  expect(called.sort()).toEqual([...names].sort());
+  // An alias has the server's name in front, so it is cut once more.
+  const aliases = Object.keys(gateway.tools).filter(name => name.startsWith("public_"));
+  expect(aliases).toHaveLength(names.length);
+  expect(aliases.every(name => /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name))).toBe(true);
+});
+
 it("passes transport fetch through for initialize and discovery and uses the ready override only for its turn", async () => {
   const baseline: Parameters<typeof scriptedFetch>[0] = [];
   const override: Parameters<typeof scriptedFetch>[0] = [];

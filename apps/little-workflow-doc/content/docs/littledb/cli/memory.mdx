@@ -15,16 +15,32 @@ use the ID.
 | Command | Result |
 | --- | --- |
 | `littledb memory people [--layer <layer>] [--q <text>] [--env <name>]` | Lists people with personal memory. You can select a layer and search by person ID or name. |
-| `littledb memory people open <user> [--org <org>] [--layer <layer>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]` | Records the open in the audit log, then prints the person's memory. For a managed person, use their agent slug or public ID. |
-| `littledb memory people forget <user> [--org <org>] [--env <name>] --yes` | Forgets the person's app memory. With `--env`, use a signed-in project admin session via `LITTLEDB_SESSION_TOKEN` and select the project. |
-| `littledb memory people forget <user> --agent <slug> [--scope <scope>] [--org <org>] [--env <name>] --yes` | Forgets the person's managed memory for that agent, scope and memory organization. |
-| `littledb memory list <layer> [--key name=value ...] [--env <name>]` | Lists one shared-layer copy. Pass each custom key separately. Use `--key org=<org>` for a specific app organization. |
+| `littledb memory people open <user> [--group name=value ...] [--layer <layer>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]` | Records the open in the audit log, then prints the person's memory. For a managed person, use their agent slug or public ID. |
+| `littledb memory people forget <user> [--group name=value ...] [--env <name>] --yes` | Forgets the person's app memory. With `--env`, use a signed-in project admin session via `LITTLEDB_SESSION_TOKEN` and select the project. |
+| `littledb memory people forget <user> --agent <slug> [--scope <scope>] [--group name=value ...] [--env <name>] --yes` | Forgets the person's managed memory for that agent, scope and groups. |
+| `littledb memory list <layer> [--group name=value ...] [--env <name>]` | Lists one shared-layer copy. Pass one flag per group, including each layer key. |
+
+Use a server that supports memory groups. For example, these commands select
+one customer's sales team, even when another customer has the same team name
+and user ID.
+
+```bash
+npx @little-stack/littledb@alpha memory list team --group customer=acme --group team=sales
+npx @little-stack/littledb@alpha memory people open sam --group customer=acme --group team=sales
+```
+
+Use each group name once. For an existing org-only copy, pass `--group org=acme`.
+Omit groups only for a copy with no separating groups. If the server names a
+missing group, supply it before trying again. The CLI never retries with a
+wider selection. People rows keep the server's `org` display text, such as
+`customer=acme&region=eu` or `default`. Pass the individual names and values
+when you open a copy.
 
 People list and open require project admin access. Set `LITTLEDB_URL` and supply a project admin API key through `LITTLEDB_API_KEY` or an organization manage key through `LITTLEDB_MANAGEMENT_KEY`. With an organization key, select the project with `--project` or `LITTLEDB_PROJECT`. The terminal login's default read and deploy key can list shared copies that members may open.
 
 For managed People Open and Forget, `--env <name>` selects the memory environment and `--scope branch:<name>` is the older spelling for the same environment.
 
-Managed Forget uses the agent slug and exact person ID. Omit `--yes` to preview the target. The memory organization defaults to `default`; pass `--org` for a different memory organization. A confirmed Forget requires an organization management key with `manage` scope or a signed-in admin session, and LittleDB records the action in the audit log. For a management key, set `LITTLEDB_MANAGEMENT_KEY` and `LITTLEDB_URL` and select the project with `--project` or `LITTLEDB_PROJECT`.
+Managed Forget uses the agent slug and exact person ID. Omit `--yes` to preview the target. Check the groups, agent, scope and environment in the preview before confirming. A confirmed Forget requires an organization management key with `manage` scope or a signed-in admin session, and LittleDB records the action in the audit log. For a management key, set `LITTLEDB_MANAGEMENT_KEY` and `LITTLEDB_URL` and select the project with `--project` or `LITTLEDB_PROJECT`.
 
 ### Work with shared memory documents
 
@@ -33,15 +49,14 @@ file ID (`mfile_…`) shown by `list` for `<file>`.
 
 | Command | Result |
 | --- | --- |
-| `littledb memory documents list <layer> [--key name=value ...] [--env <name>]` | Prints `{documents}` with current metadata for one shared copy. |
+| `littledb memory documents list <layer> [--group name=value ...] [--env <name>]` | Prints `{documents}` with current metadata for one shared copy. |
 | `littledb memory documents show <file> [--env <name>]` | Prints `{document}` with metadata for the current live revision. |
 | `littledb memory documents get <file> [--out <path>] [--env <name>]` | Saves the original to a new file and prints its path as JSON. |
-| `littledb memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--key name=value ...] [--env <name>] [--no-wait]` | Asks the browser to approve adding one local file to the selected shared copy. |
+| `littledb memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--group name=value ...] [--env <name>] [--no-wait]` | Asks the browser to approve adding one local file to the selected shared copy. |
 | `littledb memory documents replace <file> <path> [--revision <id>] [--env <name>] [--no-wait]` | Asks the browser to approve replacing one original while preserving its memory path and text. |
-| `littledb memory documents pull <layer> --out <folder> [--key name=value ...] [--env <name>]` | Saves the selected copy's originals in a new folder and prints the count and manifest path as JSON. |
+| `littledb memory documents pull <layer> --out <folder> [--group name=value ...] [--env <name>]` | Saves the selected copy's originals in a new folder and prints the count and manifest path as JSON. |
 
-Repeat `--key` for distinct copy keys and use `--key org=<org>` to select a memory
-organization. The commands accept `--project <slug>`. Production is the default
+Repeat `--group name=value` on `list`, `pull` and `add` for the same copy. The commands accept `--project <slug>`. Production is the default
 environment. For a test copy, pass the same `--env` to `show` or `get` that you used
 to list it.
 
@@ -163,15 +178,14 @@ rule, requesting a tidy and undoing changes require project admin access.
 | Command | Result |
 | --- | --- |
 | `littledb memory layer set <layer> --tidy off\|weekly` | Sets the production schedule for a shared or personal layer. |
-| `littledb memory tidy <layer> [--person <user>] [--key name=value ...] [--env <name>]` | Requests a tidy of one exact copy and returns its tidy ID. Use `--person` for a personal copy. |
-| `littledb memory tidy list <layer> [--key name=value ...] [--env <name>]` | Lists one shared copy's tidies, newest first. |
+| `littledb memory tidy <layer> [--person <user>] [--group name=value ...] [--env <name>]` | Requests a tidy of one exact copy and returns its tidy ID. Use `--person` for a personal copy. |
+| `littledb memory tidy list <layer> [--group name=value ...] [--env <name>]` | Lists one shared copy's tidies, newest first. |
 | `littledb memory tidy show <tidy> [--env <name>]` | Shows the tidy and its undo status. Shared tidies can include before and after revisions. Personal tidies show counts. |
 | `littledb memory tidy show <round> --round` | Shows a weekly round's counts and undo status while it is the layer's latest round. Find the round ID in layer settings or in a tidy that ran in that round. |
 | `littledb memory tidy undo <tidy> [--env <name>]` | Undoes one tidy, with restored and left counts. |
 | `littledb memory tidy undo <round> --round` | Undoes every copy in a production round, with copies, restored and left counts. |
 
-Pass one `--key` per layer key and use `--key org=<org>` for a memory organization
-other than `default`. Omit `--env` for production. Round commands use `--round`
+Pass one `--group` per group that selects the copy. Omit `--env` for production. Round commands use `--round`
 and take no `--env`. By-ID commands take the tidy or round ID alone as the target.
 
 Undo can return before it finishes. Its result contains counts at the time of

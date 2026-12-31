@@ -87,6 +87,9 @@ read access. Changes need project admin access.
   `--keeps-apart` or `--only-sorts`, `--inside <group>` or `--not-inside`,
   `--label <text>` and `--note <text>`. A group that only sorts can't be nested.
 - `littledb groups order <name> <name> ...` takes every name exactly once.
+- `littledb groups open <name> <value> ...` asks an owner in the browser to let reviews of the
+  shared agent read those chats. What was said there can reach every other customer, so use it only for
+  the developer's own or a made-up company. `littledb groups close` takes them out again.
 - `littledb groups delete <name>` is refused for a terminal sign-in. Use LittleDB in the browser.
 
 Select the project with `--project <slug>`. Use `--json` for the original response.
@@ -198,6 +201,47 @@ Create and edit take `WorkflowContent` JSON. Leave out `plan` because LittleDB
 supplies it. Edit, try, and publish use the current draft when you omit
 `--version`. If the draft changes, review the current version before retrying.
 Invoke create, edit, try, or publish only as explicitly requested.
+
+On a server that supports additions, `littledb additions [--proposed]` lists summaries.
+Use `--agent <slug>` and repeated `--for group=value` filters. For one person, use
+`--for person=<id>` and any required groups. In an app without groups, use
+`littledb additions preview --person u1`. Use `littledb additions preview --for
+customer=acme --for team=sales --person u1` to check matches and replacements.
+Pass `nextCursor` unchanged to `--cursor` with the same credential, project and filters,
+even after an empty page, until null. `--json` prints recognized response fields.
+A developer may see a `problem` explaining an invalid audience.
+Only `littledb additions show <id> [--version <n>]` reads the selected private content.
+
+`littledb additions add rule <name> --file <path>` also accepts `--text <text>`
+in place of a file. `littledb additions add skill <folder>` reads a checked folder with
+a root SKILL.md. Adding without `--for` is for everyone. Use `set <id>` with the same
+file, text or folder options to write a new version for the same audience.
+Use `--title <text>` on add or set, or `set <id> --clear-title`. Title-only edits
+keep the content version. Treat titles and optional `by.person` writer IDs as
+private. Never use a returned writer ID as a request credential. Run
+`approve <id>`, `restore <id> [--version <n>]` or `remove <id>` only on explicit request.
+A terminal sign-in needs a current project admin. A refusal ends the command.
+Project admins can use `--fixed` on add and `littledb settings group-admin-roles
+[--set <a,b> | --clear]` to configure group admin roles. Supply SDK `by`
+from verified server-side app membership with a project key, using `groups: {}`
+for an app without groups. SDK lists follow all pages. A write-only receipt for a
+change to an existing addition contains only `ok` and `id`. Never retry it with a
+different credential.
+
+An MCP server is an addition too: `littledb additions add server <name> --url <url>
+[--sign-in none|shared|person] [--header <name>] [--for group=value]`, or
+`--listed <name>` for one of the project's list. With `shared`, one sign-in serves
+everybody the server is for. With `person`, each person signs in, in the app.
+`additions sign-in <id>` opens the server's page in the browser of the person at the
+terminal and waits for them. `--key` reads a key from the keyboard or a pipe: never
+ask for a key in the chat or put one into a command. `additions test <id>` lists the
+server's tools, `additions sign-out <id>` ends the sign-in (`--person <id>` with
+`--for` for one person). `sign in again` means that the server ended it.
+`additions servers` shows what people of the app may pick from. Project admins change
+it with `servers allow <name> --url <url>`, `servers disallow <name>` and
+`servers set [--people|--admins off|listed|any]`. Sign in, sign out and change the
+list only on explicit request. In the app's code use `db.additions.servers`, `create`,
+`signIn`, `finishSignIn`, `signOut` and `test` with the verified `by`.
 
 Use `littledb memory pin <file>` and `littledb memory unpin <file>` with the memory file ID from `memory list`. Pass `--env <name>` for a test copy.
 
@@ -322,8 +366,10 @@ selects the memory environment and `--scope branch:<name>` is the older
 spelling for the same environment.
 
 Use `littledb memory documents list <layer>` for live document metadata in a shared
-copy. Repeat `--key name=value`, including `--key org=<org>` when selecting a memory
-organization. Use the memory file ID with `documents show <file>` for current metadata
+copy. On list, pull, add, Tidy, People Open and Forget, select the exact copy
+with repeated `--group name=value` flags, including all layer keys. For example,
+use `--group customer=acme --group team=sales`. Keep the same groups across
+commands. Never retry a refusal with fewer groups. Use the memory file ID with `documents show <file>` for current metadata
 and `documents get <file> [--out <path>]` to save one original. Use `documents pull
 <layer> --out <folder>` to save a whole copy in a new folder with `manifest.json`.
 Carry the selected `--env` and `--project` across commands. LittleDB checks the same
@@ -529,6 +575,8 @@ agent. Checks and practice files stay out of deployed agent source and bundles.
 Use the saved `littledb login` for these commands. The approving person's current role applies. Pass `--project <slug>` to project commands. The saved organization determines the memory request list. Treat notes, trace excerpts and knowledge metadata as private.
 
 - `littledb queue --subject harness:desk` shows the subject's queue. Use `littledb queue --proposal <id>` for bundle membership and `littledb proposals comments <id>` for comments.
+- `littledb reviews start <agent> [--focus <text>] [--max-cost <usd>]` starts a review, which costs money. Where a group keeps things apart, add `--group customer=acme` for the chats of one customer (repeat it for each group that keeps things apart, or for `person=<id>`), or `--shared` for the agent they all use. `littledb reviews list [<agent>]`, `reviews show <id>` and `reviews stop <id>` go with it.
+- `littledb settings set personal-additions live|ask` says whether a rule or skill that a review writes for one person is used at once or waits for a yes.
 - `littledb reviews coverage` reads scheduling and coverage. `littledb reviews traces --subject harness:desk [--environment production|trial|experiment|any]` searches reviewer-visible traces and defaults to production. Use `nextOffset` to continue. See `--help` for score, version and feedback filters.
 - `littledb org memory requests [--json]` follows cursors through visible waiting requests. Keep decisions in the browser.
 - `littledb installations show <subject>` reads the verified descriptor. Only use `littledb installations revoke <subject> <installation-id>` for a requested revocation with settings write permission. Never infer registration or new capabilities.

@@ -321,12 +321,13 @@ export function openBrowser(url: string) {
       process.platform === "darwin"
         ? "open"
         : process.platform === "win32"
-          ? "cmd"
+          ? "rundll32"
           : "xdg-open";
     const child = spawn(
       command,
       process.platform === "win32"
-        ? ["/c", "start", "", url]
+        // Not through a shell: another service can have written this address.
+        ? ["url.dll,FileProtocolHandler", url]
         : [url],
       { stdio: "ignore" },
     );

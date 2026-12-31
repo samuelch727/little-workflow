@@ -91,9 +91,8 @@ export async function localAssistant({ dataDir, company, model, answers, onTaugh
   };
   return createHarness({
     host: localHost({ dataDir }),
-    model: wrapLanguageModel({ model, middleware: offered(forThePage) }),
-    // Here the person and the assistant share one computer, so also one clock.
-    system: [instructions, ...company ? [workplace(company)] : [], addressInstructions(), clockOf(Intl.DateTimeFormat().resolvedOptions().timeZone)].join("\n\n"),
+    model: wrapLanguageModel({ model, middleware: [offered(forThePage), today] }),
+    system: [instructions, ...company ? [workplace(company)] : [], addressInstructions()].join("\n\n"),
     ...addresses.length > 0 && { runtime: { network: network() } },
     tools,
     skills: agent.config.skills,
@@ -161,6 +160,15 @@ function offered(forThePage: string[]): LanguageModelMiddleware {
     },
   };
 }
+
+/** Says what day it is. `system` can't, because it stays the same until the app starts again. Here the person and the assistant share one computer, so also one clock. */
+const today: LanguageModelMiddleware = {
+  specificationVersion: "v3",
+  transformParams: async ({ params }) => {
+    const clock = { role: "system" as const, content: clockOf(Intl.DateTimeFormat().resolvedOptions().timeZone) };
+    return { ...params, prompt: params.prompt.toSpliced(params.prompt.findIndex(({ role }) => role !== "system"), 0, clock) };
+  },
+};
 
 /** Passes on the last thing the assistant wrote in a turn that a trigger started. */
 function triggerAnswers(onAnswer: Options["onAnswer"]): HarnessEventHandler {

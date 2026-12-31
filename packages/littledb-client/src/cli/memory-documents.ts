@@ -4,33 +4,34 @@ import { link, mkdir, open, realpath, rmdir, unlink, type FileHandle } from "nod
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
-import { apiUrl, fetchApi } from "./api.js";
+import { groupsAgree, selectedCopy, type MemoryGroups } from "../memory-groups.js";
+import { apiUrl, documentGroupError, fetchApi } from "./api.js";
 import { CliError, savedApiConnection } from "./auth.js";
 import { resolveLayer } from "./memory-layer.js";
 import { requestDocumentUploadApproval } from "./approvals.js";
 
 export const memoryDocumentUsage = [
-  "memory documents list <layer> [--key name=value ...] [--env <name>] [--project <slug>]",
+  "memory documents list <layer> [--group name=value ...] [--env <name>] [--project <slug>]",
   "memory documents show <file> [--env <name>] [--project <slug>]",
   "memory documents get <file> [--out <path>] [--env <name>] [--project <slug>]",
-  "memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--key name=value ...] [--content-type <type>] [--env <name>] [--project <slug>] [--no-wait]",
+  "memory documents add <layer> <path> [--memory-path <path>] [--summary <text>] [--group name=value ...] [--content-type <type>] [--env <name>] [--project <slug>] [--no-wait]",
   "memory documents replace <file> <path> [--revision <id>] [--content-type <type>] [--env <name>] [--project <slug>] [--no-wait]",
-  "memory documents pull <layer> --out <folder> [--key name=value ...] [--env <name>] [--project <slug>]",
+  "memory documents pull <layer> --out <folder> [--group name=value ...] [--env <name>] [--project <slug>]",
 ];
 export const reviewDocumentUsage = "memory changes document <change> --path <path> [--suggestion <id>] [--out <path>] [--env <name>] [--project <slug>]";
 
 export const memoryFileId = /^mfile_[A-Za-z0-9_-]+(?![\s\S])/;
 
 export type MemoryDocumentCommand =
-  | { action: "list"; path: string }
+  | { action: "list"; groups: MemoryGroups; path: string }
   | { action: "show"; id: string; env: string | undefined }
   | { action: "get"; id: string; env: string | undefined; out: string | undefined }
   | { action: "review"; id: string; path: string; suggestion: string | undefined; env: string | undefined; out: string | undefined }
   | MemoryDocumentUpload
-  | { action: "pull"; path: string; env: string | undefined; out: string };
+  | { action: "pull"; groups: MemoryGroups; path: string; env: string | undefined; out: string };
 
 export type MemoryDocumentUpload = { id: string; env: string | undefined; localPath: string; contentType: string | undefined; noWait: boolean } & (
-  | { action: "add"; memoryPath: string | undefined; org: string | undefined; keys: Record<string, string> | undefined; summary: string | undefined }
+  | { action: "add"; memoryPath: string | undefined; groups: MemoryGroups; summary: string | undefined }
   | { action: "replace"; revision: string | undefined }
 );
 
@@ -45,7 +46,7 @@ const documentSchema = z.object({
   hasText: z.boolean(),
 });
 const documentDetail = z.object({ document: documentSchema });
-const documentList = z.object({ documents: z.array(documentSchema) }).refine(
+const documentList = selectedCopy.partial().extend({ documents: z.array(documentSchema) }).refine(
   ({ documents }) => new Set(documents.map(({ id }) => id)).size === documents.length,
 );
 const openTicket = z.object({ ticket: z.string().min(1).max(100), expiresAt: z.iso.datetime() });
@@ -92,9 +93,11 @@ function validMemoryDocumentPath(path: string) {
 }
 
 async function documentRequest(connection: Connection, path: string, body?: object, original = false) {
-  const response = await fetchApi(connection, body === undefined ? "GET" : "POST", apiUrl(connection.url, path),
+  const target = apiUrl(connection.url, path);
+  const response = await fetchApi(connection, body === undefined ? "GET" : "POST", target,
     body === undefined ? undefined : JSON.stringify(body), original ? originalType : "application/json");
   if (response.status === 200) return response;
+  if (response.status === 400 && path.includes("/spaces/")) await documentGroupError(response, connection.key, target.searchParams);
 
   await response.body?.cancel().catch(() => undefined);
   const status = `LittleDB API returned HTTP ${response.status}.`;
@@ -195,7 +198,7 @@ export async function uploadDocument(connection: Awaited<ReturnType<typeof saved
   }
   const data = await readUploadFile(command.localPath);
   const target = command.action === "add"
-    ? { kind: "add", spaceId: await resolveLayer(connection, command.id), path: expectedPath, org: command.org, keys: command.keys, env, summary: command.summary }
+    ? { kind: "add", spaceId: await resolveLayer(connection, command.id), path: expectedPath, groups: command.groups, env, summary: command.summary }
     : { kind: "replace", fileId: command.id, revision: command.revision, env };
   const sha256 = createHash("sha256").update(data).digest("hex");
   const id = await requestDocumentUploadApproval(connection, { target, filename, bytes: data.byteLength, sha256, mediaType }, command.noWait, notice);
@@ -350,6 +353,9 @@ export async function runMemoryDocuments(connection: Connection, command: Exclud
   if (command.action === "review") return write(JSON.stringify(await saveReviewDocument(connection, command)));
   if (command.action === "list" || command.action === "pull") {
     const result = await readDocumentJson(await documentRequest(connection, command.path), documentList);
+    if (result.groups && !groupsAgree(result.groups, command.groups)) {
+      throw new CliError("LittleDB did not confirm the selected memory copy.");
+    }
     return write(JSON.stringify(command.action === "list" ? result : await pullOriginals(connection, result.documents, command.env, command.out)));
   }
   const { id, env } = command;

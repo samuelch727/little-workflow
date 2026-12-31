@@ -71,8 +71,16 @@ export const helperInstructions = `# You are a helper
 
 The assistant gave you one part of a larger job, in the first message here. Do that part with your tools, and nothing beside it. You have no helpers of your own. Your last message goes back to the assistant, so end with what it asked for: the facts with their numbers and days, in a few lines, with no greeting and no offer to do more. The person can read along and write to you. What they tell you counts more than the task.`;
 
-/** Added for a person whose time zone is known. Without it, "tomorrow at 9" would mean 9:00 in UTC. */
-export const clockOf = (timeZone: string) => `This person's time zone is ${timeZone}. The times they give you are in it. Write yours in it too.`;
+/**
+ * What day it is, on every turn. Only the day, so that the start of the prompt stays the same all day and costs little.
+ * Without the time zone, "tomorrow at 9" would mean 9:00 in UTC. A turn that a trigger starts doesn't know it.
+ */
+export function clockOf(timeZone?: string, now = new Date()) {
+  const today = new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeZone: timeZone ?? "UTC" }).format(now);
+  return timeZone
+    ? `Today is ${today}. This person's time zone is ${timeZone}. The times they give you are in it. Write yours in it too.`
+    : `Today is ${today} in UTC. This person's time zone isn't known here.`;
+}
 
 /** Added when the app says where the person works. The name is in `lib/brand.ts`. */
 export const workplace = (company: string) => `This person works at ${company}.`;

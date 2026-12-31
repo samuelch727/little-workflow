@@ -14,6 +14,7 @@ import type { Note } from "./notes.ts";
 import { activePerson, listPeople, notesOf, type Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 import { assistantPerson, sharedAssistant, talk } from "./schema.ts";
+import { forgetSkills } from "./skills.ts";
 import { removeTriggers } from "./triggers.ts";
 
 /**
@@ -230,7 +231,7 @@ export async function deleteAssistant(person: Person, id: string) {
     await forgetInGroups(id);
     // A team's memory stays with the team.
     if (assistant.team === undefined) {
-      await forgetNotes(person, notesOfAssistant(assistant));
+      await Promise.all([forgetNotes(person, notesOfAssistant(assistant)), forgetSkills(person, assistant)]);
       setWriters(notesOfAssistant(assistant), null);
     }
   } catch (error) {

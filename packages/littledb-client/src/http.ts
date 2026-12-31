@@ -39,10 +39,13 @@ function retryableStatus(status: number): boolean {
   return status === 0 || status === 408 || status === 429 || status >= 500;
 }
 
+export function isLittleDBProblem(body: unknown): body is { error: { code: string; message: string } } {
+  return isRecord(body) && isRecord(body.error) && typeof body.error.code === "string" && typeof body.error.message === "string";
+}
+
 /** LittleDB answers with a JSON object, and refuses with its own error code. A sign-in or block page in between does neither. */
 export function isLittleDBAnswer(status: number, body: unknown): boolean {
-  if (!isRecord(body)) return false;
-  return (status >= 200 && status < 300) || (isRecord(body.error) && typeof body.error.code === "string" && typeof body.error.message === "string");
+  return status >= 200 && status < 300 ? isRecord(body) : isLittleDBProblem(body);
 }
 
 /** For a request that is sent again until LittleDB itself takes or refuses it. A 413 is about the request, whoever says it. */
@@ -59,6 +62,8 @@ export function isAway(error: unknown): boolean {
 export type RequestOptions = {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  /** Keep calls carrying a signed-in person's identity on the configured origin. */
+  readonly redirect?: "manual";
   /** Sent beside the key and the content type, which they can't replace. */
   readonly headers?: Readonly<Record<string, string>>;
 };
@@ -171,6 +176,7 @@ export function createTransport(options: {
         signal.throwIfAborted();
         response = await doFetch(`${baseUrl}${path}`, {
           method,
+          ...(requestOptions.redirect ? { redirect: requestOptions.redirect } : {}),
           headers: {
             ...requestOptions.headers,
             authorization,

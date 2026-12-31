@@ -5,7 +5,7 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.48`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.49`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
 
@@ -41,6 +41,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 | Declare input and output shapes | connect-and-trace | Harness input-type outputs and Workflow outputs give LittleDB the schema of the parsed answer. Trace spans carry shape hashes. `littledb deploy` includes local declarations in the manifest. `littledb check [folder] [--name <agent>] [--fail-on-breaking]` compares them with production and prints field differences and affected tests and evals. |
 | Work with a hosted workflow | [cli.md](references/cli.md) | `workflows create`, `workflows draft`, `workflows edit`, `workflows try`, `workflows publish`, `workflows approve`, `workflows reject`, `pull <slug> --workflow` |
 | Read shape history | [cli.md](references/cli.md) | `littledb shapes <agent>` or `littledb shapes workflow:<slug>` with project `read` access. Add `--json` for the full API response. |
+| Manage rules and skills by audience | [cli.md](references/cli.md) | `littledb additions`, `add rule`, `add skill`, `show`, `set`, `preview`, `approve`, `restore`, `remove`. Include the groups required by the project for a team or person. |
 | Mask what is sent | connect-and-trace | `trace: { redaction: { metadataKeys } }` on the harness. Mask outgoing client content with `createLittleDB({ redact })` in TypeScript or `LittleDB.from_env(redact=...)` in Python. |
 | Sign in and inspect | [cli.md](references/cli.md) | `login --project <slug>` (browser approval on hosted LittleDB, `https://app.littledb.dev`; add `--url <origin>` for another one; `--key` or `LITTLEDB_MANAGEMENT_KEY` + `LITTLEDB_PROJECT` for CI), `whoami`, `logout` |
 | Deploy and operate an agent | cli, [managed-agents.md](references/managed-agents.md) | `deploy agents --all --branch dev`, `agents`, `status <agent>`, `versions`, `history`, `promote <agent> <branch\|vN>`, `rollback`, `production <agent> <branch>`, `url`, `chat <agent> --branch dev` |
@@ -55,7 +56,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 
 Use `littledb memory --help` for People, shared-layer copies, and test environments. With project admin access, use `littledb memory layer set <layer> --learn off|daily|weekly` to set a shared layer’s learning cadence. Add `--finds save` to let its finds save themselves and correct wrong memories. `littledb memory learn list <layer>` shows each run, and `memory learn undo <layer> <run>` takes one back. Pass `--env <name>` to select the memory environment. For managed People Open and Forget, `--scope branch:<name>` is the older spelling of the same choice. Preview managed Forget with its agent slug and the intended `--env`. Confirm with `--yes` using an authorized management key or signed-in admin session. For your own SDK backend, `db.memory.layers({ environment })` overrides `LITTLEDB_MEMORY_ENV` from `littleDBFromEnv()`. Omitting both selects production. See the CLI reference for environment commands and credential requirements.
 
-Where Tidy is available, admins set `littledb memory layer set <layer> --tidy off|weekly` or request `littledb memory tidy <layer>` for one exact copy. Pass repeated `--key name=value` selectors, `--key org=<org>` for a specific memory organization, and `--person <user>` for a personal copy. Tidy history lists shared copies only. Show and undo a single tidy by ID and same environment. Use `--round` with a weekly round ID. Round commands use production. Check `undo.running` before treating undo counts as final.
+Where Tidy is available, admins set `littledb memory layer set <layer> --tidy off|weekly` or request `littledb memory tidy <layer>` for one exact copy. Pass repeated `--group name=value` selectors, including every separating group and layer value, and `--person <user>` for a personal copy. Tidy history lists shared copies only. Show and undo a single tidy by ID and same environment. Use `--round` with a weekly round ID. Round commands use production. Check `undo.running` before treating undo counts as final.
 
 When a managed chat and its server support documents, a person can ask the agent to keep a chat file in a memory layer. Layer roles govern access and edits awaiting review are suggestions. A successful SDK write check only verifies the proposed edit. See `littledb/memory.mdx#keeping-a-file`.
 

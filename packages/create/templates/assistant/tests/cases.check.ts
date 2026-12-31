@@ -136,7 +136,7 @@ test("the commands in the README are commands LittleDB has", () => {
   const commands = [...readme.matchAll(/^npx littledb (.+)$/gmu)].map(([, command]) => command!);
   assert(commands.length > 10);
   for (const command of commands) {
-    const name = command.split(/ (?=assistant\b|agents\/|<|--)/u)[0]!;
+    const name = command.split(/ (?=(?:assistant|company|team|calendar)\b|agents\/|<|--)/u)[0]!;
     assert.match(usage, new RegExp(`(?<![\\w-])${name}(?![\\w-])`, "u"), command);
     for (const [flag] of command.matchAll(/--[a-z-]+/gu)) assert(usage.includes(flag), command);
   }

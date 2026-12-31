@@ -29,18 +29,22 @@ You define the layers. LittleDB has no fixed list of them. A layer has four part
 | Part | What it is |
 | --- | --- |
 | A name | Such as "Project notes". The agent sees the layer as a folder. |
-| Keys | The values that pick a copy. They decide who shares a memory. |
+| Keys | The names a layer requires. Project groups can also keep its copies apart. |
 | What belongs, and what does not | Two short descriptions, with examples if you like. The agent reads them to choose a layer when it saves something. |
 | Three rules | What a chat can do with the layer, when a memory goes live (at once, at once and listed for a check, or after a person approves), and who can open it in LittleDB. |
 
-The keys are what make a layer yours:
+A copy belongs to a set of groups. For example, two customers can both have a
+team called `sales`. Select one team's notes with
+`{ customer: "acme", team: "sales" }`. Include the layer's own key values and
+every group that separates this copy from others. Within a customer, the
+layer's keys determine who shares it.
 
 | Keys | Copies | Who shares a memory |
 | --- | --- | --- |
 | `person` | One for each person | Only that person, in every chat they have |
 | `project` | One for each project | Everyone who chats about the same project |
 | `customer` | One for each customer | Everyone who chats about the same customer |
-| none | One for the whole LittleDB project | Everyone who chats with an agent that uses the layer |
+| none | One for each group that keeps things apart, such as each customer | Everyone in that group who chats with an agent that uses the layer |
 
 `person` is built in. Every other key is one of your own groups, with a name you
 choose, and LittleDB finds a new one with its first chat. Your backend sends each key's value with the chat, taken from your own
@@ -73,6 +77,10 @@ npx @little-stack/littledb@alpha api PATCH /v1/memory/layers/msp_company --data 
 Once you say that a group keeps things apart, a chat that doesn't carry it no
 longer gets a shared layer that needs it. That way a sign-in that forgets the
 customer gets no memory of any customer.
+
+An app that starts to send a group begins with empty memory, because what it had
+belongs to no value of that group. If all of it was one customer's,
+[give it to that customer](/docs/littledb/cli/groups#keep-what-was-saved-before-a-group).
 
 ## Roles and layer access
 
@@ -109,7 +117,7 @@ Review their rules before publishing and attaching them.
 | --- | --- | --- | --- | --- | --- |
 | Personal | `person` | write | write | write | write |
 | Team | `team` | write | write | read | read |
-| Company | `org` | write | read | read | read |
+| Company | none | write | read | read | read |
 
 Keep rules that every agent must follow in a skill. Company memory holds
 what the company's chats learn.
@@ -265,7 +273,7 @@ who taught a memory. When omitted, LittleDB displays the raw `person` value.
 Each layer uses its configured name, and the agent is identified by its slug.
 
 Pass every key your backend has verified the caller may use, including keys no
-layer uses yet. LittleDB ignores keys that the project has yet to define. When
+layer uses yet. The SDK partitions cached snapshots by every supplied group. When
 you add a layer that uses one of those keys and attach it to the agent, the
 next new turn loads it without a code change or deploy. Null, undefined and
 blank values are omitted. A turn with no keys gets the layers that need none.
@@ -334,7 +342,7 @@ The optional `listBytes` sets the shared note listing budget (default 8,000). Th
 
 Each mounted layer can include a `copy` reference issued by LittleDB. Use it only for equality comparisons. LittleDB selects and authorizes the copy on every load.
 
-The SDK can complete a fresh authorized response with cached files when LittleDB confirms the offered snapshot and returns the same `copy` reference. Older servers omit `copy`. Their snapshots stay scoped to the subject, agent, scope, layer, and all supplied keys and still need fresh confirmation. If a delta cannot be matched safely, the SDK requests a full load. During an outage, the turn gets no attached layers. A failed attached load or store reports a `LittleDBError` through `onError`, with the HTTP `status` when available and a bounded `code`.
+The SDK can complete a fresh authorized response with cached files when LittleDB confirms the offered snapshot and returns the same `copy` reference. Older servers omit `copy`. Their snapshots stay scoped to the subject, agent, scope, layer, and all supplied keys and still need fresh confirmation. An old org-only partition is reused only for the same explicit org. An empty or different selection never searches that partition. If a delta cannot be matched safely, the SDK requests a full load. During an outage, the turn gets no attached layers. A failed attached load or store reports a `LittleDBError` through `onError`, with the HTTP `status` when available and a bounded `code`.
 
 Hosts using a standalone tracer can pass the same `createMemoryLinks()` result to `createManagedMemory` and `createHarnessTracer` from `@little-stack/littledb/harness`. The host passes its `turnId` to the memory backend's load and store.
 
@@ -429,7 +437,7 @@ If you used `db.memory.org()` or `db.memory.user()`, switch to one
 | Previous option | Move it to |
 | --- | --- |
 | `user` | `keys.person`. Put a visible display name in `name` if needed. |
-| `org` | `keys.org`. |
+| `org` | Supply `keys.org` only if your app uses that group. |
 | `space` | A layer attached to the agent in LittleDB. |
 | `canWrite` and `review` | The layer's write and review rules in LittleDB. |
 | `seed` | Add files in LittleDB. Keep company-wide instructions in a skill. |
@@ -525,7 +533,7 @@ apply automatically. Pinned memories stay as they are.
 
 Choose **Tidy now** on a shared copy to run it on demand. The
 [memory CLI](/docs/littledb/cli/memory#tidy-memory) can also request a tidy of one
-personal copy using its exact person, organization, layer keys and environment.
+personal copy using its exact person, groups and environment.
 Shared-copy history shows what changed, with before and after revisions.
 Personal tidies show counts. To read a person's memories, use the audited
 **Open** in People.
@@ -584,26 +592,31 @@ hosted agent, or a page that also shows shared layers, see
 [Show memory in your app](#show-memory-in-your-app). For an agent on your own
 backend, use `db.memory.handler()`, a Fetch handler: `GET` lists the signed-in
 person's memory, `DELETE ?space=me&path=prefs.md` forgets a file, and
-`DELETE ?all=true` forgets everything. Call `db.memory.forgetUser()` when someone
+`DELETE ?all=true` forgets that person’s memory in the authorized groups. Call `db.memory.forgetUser()` when someone
 deletes their account:
 
 ```ts
 const memoryRoute = db.memory.handler({
   authorize: async (request) => {
     const session = await auth.api.getSession({ headers: request.headers });
-    return session ? { user: session.user.id, org: session.user.bankId } : null;
+    return session ? { user: session.user.id, groups: { customer: session.user.bankId } } : null;
   },
 });
 app.all("/api/my-memory", (c) => memoryRoute(c.req.raw));
 
 // When an account is deleted:
-await db.memory.forgetUser({ user: userId, org: bankId });
+await db.memory.forgetUser({ user: userId, groups: { customer: bankId } });
 ```
+
+Select groups from the verified session. The handler never takes a group or
+person from the browser query. The same selection applies to listing, forgetting
+one file and forgetting all of that person's memory in those groups.
 
 ## Show memory in your app
 
 <Callout title="Requires server support" type="info">
-  Needs a LittleDB whose project keys offer the **Memory** permission.
+  Use a LittleDB server that accepts `groups` for memory copies and offers
+  the **Memory** permission. Update the server before using these calls.
 </Callout>
 
 `db.memory.manage()` opens every layer to your server, so you can build your own
@@ -620,14 +633,14 @@ import { littleDBFromEnv } from "@little-stack/littledb";
 
 const db = littleDBFromEnv();
 
-export async function memoryFor(user: { id: string; name: string; team: string }) {
+export async function memoryFor(user: { id: string; name: string; customer: string; team: string }) {
   const memory = db.memory.manage({ by: user }); // Named in the history and the audit log.
   const layers = await memory.layers();
   const team = layers.find((layer) => layer.keys.join() === "team");
   return {
     // The user ID your server signs for a hosted agent's chats.
-    yours: await memory.personNotes({ user: user.id, agent: "assistant" }),
-    team: team ? await memory.notes(team.id, { keys: { team: user.team } }) : [],
+    yours: await memory.personNotes({ user: user.id, agent: "assistant", groups: { customer: user.customer } }),
+    team: team ? await memory.notes(team.id, { groups: { customer: user.customer, team: user.team } }) : [],
   };
 }
 
@@ -639,11 +652,17 @@ export const forgetOwnNote = (user: { id: string; name: string }, noteId: string
 | Call | What it does |
 | --- | --- |
 | `layers()` | Every published layer, with its keys and whether each person has their own copy. |
-| `layer(id)` | One layer and each copy that has notes: its keys, how many notes it holds and when one last changed. |
-| `notes(layer, { keys })` | The notes in one copy of a shared layer, with who changed each one and why. Give every key of the layer. `org` can be one of them. |
-| `personNotes({ user, agent, org })` | One person's own notes. Add `agent` for one hosted agent. Every opening is in the audit log. |
-| `saveNote({ layer, keys, path, content })` | Adds a note to a shared layer, or replaces the one at that path. A person's own notes can be removed, not written. |
+| `layer(id)` | One layer and each copy that has notes: its `groups`, how many notes it holds and when one last changed. |
+| `notes(layer, { groups })` | The notes in one copy of a shared layer, with who changed each one and why. Pass every group for this copy. |
+| `personNotes({ user, agent, groups })` | One person's own notes. Add `agent` for one hosted agent. Every opening is in the audit log. |
+| `saveNote({ layer, groups, path, content })` | Adds a note to a shared layer, or replaces the one at that path. A person's own notes can be removed, not written. |
 | `removeNote(id, { user })` | Removes a note from any layer. Give `user` when people remove their own. |
+
+`MemoryGroups` is a record of names and string values. Use `{}` only for a
+copy with no separating groups. The SDK sends an object in a request body
+and URL-encodes the JSON once in a query. A layer definition still lists
+`keys`. For a chat, `layers()` and `attached()` still take the authorized chat
+`keys`, including `person`. A shared layer still has `layer: "org"`.
 
 A note's `changedBy.kind` is `agent` for a chat, `person`, `code` for your
 backend, or `littledb`. Add `environment` to `manage()` for test memory.
@@ -686,7 +705,7 @@ export async function POST(request: Request) {
     subject: "harness:site-editor",
     person: { id: person.id, name: person.name },
     roles: person.roles,
-    keys: { site: person.site },
+    groups: { site: person.site },
   });
   const server = new McpServer(
     { name: "team-notes", version: "1.0.0" },

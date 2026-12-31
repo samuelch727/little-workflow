@@ -12,12 +12,18 @@ import { localAnswer, localFile, localMessage, localName } from "./schema.ts";
 
 export const assistantFolder = join(dataFolder, "assistant");
 
-/** A message a trigger caused says which one, so the page can show why it is there. */
-type LocalMessage = UIMessage<{ trigger?: { id: string; label?: string } }>;
+/** A message a trigger caused says which one, so the page can show why it is there. One whose answer the person stopped says that, as on LittleDB. */
+type LocalMessage = UIMessage<{ trigger?: { id: string; label?: string }; littledb?: { stopped: true } } | undefined>;
 
 export function saveMessage(session: string, message: UIMessage) {
   db().insert(localMessage).values({ id: message.id, session, message, at: new Date() })
     .onConflictDoUpdate({ target: localMessage.id, set: { message }, setWhere: eq(localMessage.session, session) }).run();
+}
+
+/** The person stopped the answer to this message, and gave it up. When they send it again, it has no such mark. */
+export function markStopped(session: string, id: string) {
+  const message = messagesIn(session).find(message => message.id === id);
+  if (message) saveMessage(session, { ...message, metadata: { littledb: { stopped: true } } });
 }
 
 /** Saves what the assistant wrote on its own, after a trigger. */
@@ -36,7 +42,7 @@ export function saveTriggerAnswer({ session, trigger, label, text }: { session: 
 export function loadChat(session: string): UIMessage[] {
   return messagesOf(session).all().flatMap(({ message, at }) => {
     const { metadata, ...answer } = message as LocalMessage;
-    if (!metadata?.trigger) return answer;
+    if (!metadata?.trigger) return message;
     const startedBy = { kind: "trigger", id: `${metadata.trigger.id}.${chatOf(session)}`, at: at.toISOString() };
     return [{ id: `${answer.id}-start`, role: "user", parts: [], metadata: { littledb: { startedBy } } }, answer];
   });

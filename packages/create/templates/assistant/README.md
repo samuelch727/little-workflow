@@ -147,7 +147,16 @@ An assistant for a whole team has that team's memory, so what a team tells it, e
 
 Nobody else sees a person's own memory in this app, an admin included. `lib/memory-access.ts` is the one place that decides this. In LittleDB an admin of your project can open it, and LittleDB records that.
 
-An admin can let a team share another team's memory, on the Teams tab. LittleDB keeps a conversation on the memory it began with, so everyone in that team then gets a new conversation with their assistant. They can still read the old one.
+**Skills** say how somebody wants a thing done. A person writes one on the Skills page for themselves, their team or a shared assistant, and an admin for the whole company. It says when the assistant needs it, or holds in every chat, such as "answer in two sentences". Who may change one is the same as in the table above. LittleDB gives each chat only the skills of its person, team and company, so the page works once LittleDB runs the assistant. What LittleDB's reviewer learns for one team waits at the top of the page until somebody of that team says yes. Skills in `agents/assistant/skills/` are for everyone, and only you change them.
+
+**Apps** are what the assistant can look things up in, such as a calendar or a project board. Each is an [MCP server](https://modelcontextprotocol.io). A person connects one for themselves on the Skills page, and an admin for a team or the whole company. With an app for others, either each person signs in for themselves, or the admin signs in once for all, who then see what the admin can see there. An app that a person hasn't signed in to yet asks for it in the chat. LittleDB keeps the sign-ins and this app never sees one. Admins can connect any app and everybody else only those from your list, which is empty at first. Put one on it, or change who may connect what:
+
+```sh
+npx littledb additions servers allow calendar --url https://calendar.example.com/mcp --sign-in person --title Calendar
+npx littledb additions servers set --people any
+```
+
+An admin can let a team share another team's memory and skills, on the Teams tab. LittleDB keeps a conversation on the memory it began with, so everyone in that team then gets a new conversation with their assistant. They can still read the old one.
 
 **One agent plays every assistant.** You deploy one, and `agents/assistant/shared.ts` tells it in each turn which one it is. That is why a shared assistant has the same tools and skills as Pebble, and why LittleDB shows and improves all of them together. `lib/assistants.ts` holds who has which. A person who is taken off a list can't open the assistant any more, and the key their page still holds ends within an hour.
 
@@ -270,7 +279,33 @@ npx littledb chat assistant
 
 The assistant uses the model your project uses by default. LittleDB credits or a model provider of your own pay for it.
 
-**2. Give it a memory.** The first command makes the three layers, Personal, Team and Company, and prints their IDs. Then publish each one and attach it to the assistant.
+**2. Keep teams apart, and give it a memory.** The app signs two groups with every chat, `company` and `team` (`groupsOf` in `lib/littledb.ts`). Everybody who uses the app is in the same `company`, so a skill for all of them has a place of its own. These two commands say that nothing of one team reaches another.
+
+```sh
+npx littledb groups add company --keeps-apart
+npx littledb groups add team --keeps-apart --inside company
+```
+
+LittleDB learns from each team on its own, and a fix from one team's chats stays with that team.
+
+A version of this app from before it signed `company` saved its memory without it, so the new one doesn't find that memory. `npm run deploy` sees this and asks an admin in the browser to give it to this company. By hand it is:
+
+```sh
+npx littledb groups adopt company main
+```
+
+<!-- sample -->
+Everybody in Pebble Bikes is made up, so their chats may improve the assistant for everyone too. This command asks for that in your browser. `npm start` has done it already in a project it made.
+
+```sh
+npx littledb groups open company main
+```
+
+Once real people use the app, `npx littledb groups close company main` makes sure that no words of one team reach another. `npm run own` does that for you.
+
+<!-- /sample -->
+
+The next command makes the three layers, Personal, Team and Company, and prints their IDs. Then publish each one and attach it to the assistant.
 
 ```sh
 npx littledb memory layers starter
@@ -288,7 +323,7 @@ npx littledb url assistant
 npx littledb user-secret assistant
 ```
 
-Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page and the thumbs under an answer need a key. With `npm start` or `npm run connect` your approval makes it. By hand, an owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's memory, so keep it on your server. Without it, the app also can't show what a shared assistant remembers, and its reminders and watches can't look there. Then start the app again.
+Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page, the Skills page and the thumbs under an answer need a key. With `npm start` or `npm run connect` your approval makes it. By hand, an owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's memory and skills and connects apps for them, so keep it on your server. Without it, the app also can't show what a shared assistant remembers, and its reminders and watches can't look there. Then start the app again.
 
 **4. Add the checks.** They are the questions with known answers in `agents/assistant/cases/`, if there are any, the evals and the guardrails. Your sign-in from step 1 is enough for this.
 

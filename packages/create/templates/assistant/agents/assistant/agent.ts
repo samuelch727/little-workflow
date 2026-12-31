@@ -89,7 +89,7 @@ export default createHarness<{}, Context>({
     const { company, timeZone, shared, writers } = extraBody?.params ?? {};
     if (company) system.push(workplace(company));
     system.push(addressInstructions());
-    if (timeZone) system.push(clockOf(timeZone));
+    system.push(clockOf(timeZone));
     if (shared) system.push(sharedInstructions(shared, writers));
     else if (writers) system.push(readOnlyInstructions(writers));
     if (isHelper(sessionId)) system.push(helperInstructions);

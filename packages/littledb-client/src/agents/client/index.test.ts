@@ -380,7 +380,7 @@ describe("telling the service about Stop", () => {
     chat.stop();
     await sending;
     await vi.waitFor(() => expect(stops(calls)).toEqual([
-      { method: "POST", path: "/chats/chat%3Aone/stop", user: "token-2", keepalive: true, body: { messageId: chat.messages[0]!.id, now: true } },
+      { method: "POST", path: "/chats/chat%3Aone/stop", user: "token-2", keepalive: true, body: { messageId: chat.messages[0]!.id, now: true, shown: 3 } },
     ]));
   });
 
@@ -388,9 +388,11 @@ describe("telling the service about Stop", () => {
     const { agent, calls } = openReply();
     await agent.stopChat("chat:one", "message-1");
     await agent.stopChat("chat:one");
+    await agent.stopChat("chat:one", "message-2", { shown: 12, steer: true });
     expect(calls).toMatchObject([
       { method: "POST", path: "/chats/chat%3Aone/stop", keepalive: true, body: { messageId: "message-1", now: true } },
       { path: "/chats/chat%3Aone/stop", body: { now: true } },
+      { path: "/chats/chat%3Aone/stop", body: { messageId: "message-2", now: true, shown: 12, steer: true } },
     ]);
     await expect(openReply(() => Response.json({ error: "Try again later." }, { status: 503 })).agent.stopChat("chat:one")).rejects.toMatchObject({ status: 503 });
   });

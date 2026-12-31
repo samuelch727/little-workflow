@@ -90,10 +90,10 @@ test("lists the document commands in help and refuses unsupported lifecycle comm
 test("lists one exact shared copy and shows current metadata without requesting originals", async () => {
   request.mockResolvedValueOnce(Response.json({ documents: [{ ...document, original: "synthetic ignored field" }] }));
   request.mockResolvedValueOnce(Response.json({ document }));
-  await run("list", "msp_fixture", "--key", "org=team & qa", "--key", "group=alpha/beta", "--env", "qa");
+  await run("list", "msp_fixture", "--group", "org=team & qa", "--group", "group=alpha/beta", "--env", "qa");
   await run("show", document.id, "--env", "qa");
 
-  const query = new URLSearchParams({ org: "team & qa", keys: JSON.stringify({ group: "alpha/beta" }), env: "qa" });
+  const query = new URLSearchParams({ groups: JSON.stringify({ org: "team & qa", group: "alpha/beta" }), env: "qa" });
   expectRequest(1, `${layerPath}?${query}`);
   expectRequest(2, `${documentPath}?env=qa`);
   expect(request).toHaveBeenCalledTimes(2);
@@ -132,9 +132,9 @@ test("pull uses safe local filenames, preserves original names in the manifest, 
     .mockResolvedValueOnce(opened()).mockResolvedValueOnce(original())
     .mockResolvedValueOnce(opened()).mockResolvedValueOnce(original());
   const out = join(folder, "copy");
-  await run("pull", "msp_fixture", "--out", out, "--key", "org=demo", "--env", "qa");
+  await run("pull", "msp_fixture", "--out", out, "--group", "org=demo", "--env", "qa");
 
-  expectRequest(1, `${layerPath}?org=demo&env=qa`);
+  expectRequest(1, `${layerPath}?groups=%7B%22org%22%3A%22demo%22%7D&env=qa`);
   expectRequest(2, `${documentPath}/open?env=qa`, "POST", {});
   expectRequest(3, `${documentPath}/download?env=qa`, "POST", { ticket }, "application/octet-stream");
   expectRequest(4, "/v1/memory/documents/mfile_second/open?env=qa", "POST", {});
@@ -286,10 +286,21 @@ test.each([
   request.mockResolvedValueOnce(Response.json(saved, { status: 201 }));
   await run("add", "msp_fixture", local);
 
-  expectIntent(1, { target: { kind: "add", spaceId: "msp_fixture", path, env: "production" },
+  expectIntent(1, { target: { kind: "add", spaceId: "msp_fixture", path, groups: {}, env: "production" },
     filename, bytes: bytes.length, sha256: document.sha256, mediaType });
   expectRedemption(3, bytes, mediaType);
   expect(output).toHaveBeenCalledExactlyOnceWith(`${JSON.stringify(saved)}\n`);
+});
+
+test("add shows a missing-group refusal without retrying the approval", async () => {
+  await savedTerminal();
+  const local = join(folder, "document.pdf");
+  await writeFile(local, bytes);
+  const message = "Missing groups: customer, team.";
+  request.mockResolvedValueOnce(Response.json({ error: { code: "bad_request", message } }, { status: 400 }));
+  await expect(run("add", "msp_fixture", local, "--no-wait")).rejects.toThrow(message);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(output).not.toHaveBeenCalled();
 });
 
 test("add may exit with a pending approval and resume it from the same sign-in", async () => {
@@ -301,8 +312,8 @@ test("add may exit with a pending approval and resume it from the same sign-in",
   const mediaType = "application/pdf";
   const saved = { ...document, filename, path, mediaType, hasText: false };
   await writeFile(local, bytes);
-  const args = ["add", "msp_fixture", local, "--memory-path", path, "--summary", summary, "--key", "org=owner & team",
-    "--key", "group=sample/one", "--content-type", "Application/PDF", "--env", "qa", "--project", project];
+  const args = ["add", "msp_fixture", local, "--memory-path", path, "--summary", summary, "--group", "org=owner & team",
+    "--group", "group=sample/one", "--content-type", "Application/PDF", "--env", "qa", "--project", project];
   documentApproval("pending");
   await run(...args, "--no-wait");
   expect(openBrowser).not.toHaveBeenCalled();
@@ -312,7 +323,7 @@ test("add may exit with a pending approval and resume it from the same sign-in",
   documentApproval();
   request.mockResolvedValueOnce(Response.json({ ...saved, original: "ignored response data" }, { status: 201 }));
   await run(...args);
-  const intent = { target: { kind: "add", spaceId: "msp_fixture", path, org: "owner & team", keys: { group: "sample/one" }, env: "qa", summary },
+  const intent = { target: { kind: "add", spaceId: "msp_fixture", path, groups: { org: "owner & team", group: "sample/one" }, env: "qa", summary },
     filename, bytes: bytes.length, sha256: document.sha256, mediaType };
   expectIntent(1, intent);
   expectIntent(3, intent);
@@ -333,7 +344,7 @@ test("add checks the local file first, then resolves the slug with the saved app
     method: "GET", headers: expect.objectContaining({ authorization: "Bearer " + terminalKey,
       "x-littledb-org": organization, "x-littledb-project": project }),
   }));
-  expectIntent(2, { target: { kind: "add", spaceId: "msp_fixture", path: "document.md", env: "production" },
+  expectIntent(2, { target: { kind: "add", spaceId: "msp_fixture", path: "document.md", groups: {}, env: "production" },
     filename: "document.pdf", bytes: bytes.length, sha256: document.sha256, mediaType: "application/pdf" });
   expect(request).toHaveBeenCalledTimes(3);
 });
@@ -348,7 +359,7 @@ test.each(["ready", "approved"])("--no-wait redeems an exact %s approval from th
 
   await run("add", "msp_fixture", local, "--no-wait");
 
-  expectIntent(1, { target: { kind: "add", spaceId: "msp_fixture", path: saved.path, env: "production" },
+  expectIntent(1, { target: { kind: "add", spaceId: "msp_fixture", path: saved.path, groups: {}, env: "production" },
     filename: saved.filename, bytes: bytes.length, sha256: document.sha256, mediaType: "application/pdf" });
   expectRedemption(3, bytes, saved.mediaType);
   expect(request).toHaveBeenCalledTimes(3);

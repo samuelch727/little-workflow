@@ -42,6 +42,26 @@ if you like.
 
 These rules are for reviews. The agent itself knows only what you give it.
 
+## When your customers share one agent
+
+Where a [group](/docs/littledb/cli/groups) keeps things apart, no review reads the chats of two
+customers. What was said at one of them can't reach another. There are two kinds of review:
+
+- **A review of one group** reads the chats of, say, `customer=acme`. It writes
+  [rules and skills](/docs/littledb/cli/additions) for that customer, a team in it or one person.
+  A fix for one person is used at once, if you don't choose otherwise. One for more people waits for
+  a yes. The agent itself stays as it is.
+- **A review of the shared agent** improves it for everyone. It reads none of your customers' chats.
+  It learns how many of them have the same problem, or gave the same answer to a question with fixed
+  answers, and only once three of them do.
+
+A schedule gives each agent one review at a time, for the group with the most new runs.
+[Start one yourself](/docs/littledb/cli/improve#start-a-review-and-read-what-it-found) for a group or for the
+shared agent.
+
+You can open the chats of your own company, or of one that you made up, to the review of the shared agent.
+[See how](/docs/littledb/cli/groups#open-your-own-chats).
+
 ## Limits that it asks you about
 
 Sometimes the right answer needs more than the agent may use. Then the review puts the higher limit in the

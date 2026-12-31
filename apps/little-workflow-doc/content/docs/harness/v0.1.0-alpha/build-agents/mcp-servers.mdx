@@ -88,14 +88,16 @@ const harness = createHarness({
 The resolver returns one of three results.
 
 - `ready` opens the server for the turn. Resolver headers override matching transport headers. A resolver `fetch` replaces `transport.fetch` for that server and turn. Both HTTP and SSE accept a transport `fetch` for their MCP requests.
-- `connect` offers `connect_<server id>` in place of the server's tools and guide. The tool returns `{ type: "little.mcp.connect", server, title, host }`, emits `harness.mcp.connect_requested`, and stops the turn after the current step. `mcp_list_tools` lists the connect tool and `mcp_call_tool` can invoke it. Other configured servers remain available.
+- `connect` offers `connect_<server id>` in place of the server's tools and guide. The tool returns `{ type: "little.mcp.connect", server, title, host, ref? }`, emits `harness.mcp.connect_requested`, and stops the turn after the current step. `mcp_list_tools` lists the connect tool and `mcp_call_tool` can invoke it. Other configured servers remain available.
 - `unavailable` leaves the server out and records a warning and `harness.mcp.server_unavailable`. Use public text in the `reason` and any optional connect `title` or `host`. A resolver failure or an HTTP 401 or 403 after `ready` uses a generic sign-in refusal.
 
-The app owns sign-in and the token store. After a user connects through the app, a later turn resolves the server again.
+The app owns sign-in and the token store. `ref` in `connect` is the app's own name for the connection, and comes back in the tool's answer, so that the app knows which sign-in to start. After a user connects through the app, a later turn resolves the server again.
 
 ## When a server is down
 
-Little Harness asks each server for its tools when a turn starts. A server that can't answer is left out of that turn, with or without `auth`: it is down, the network fails, or it answers with an HTTP error. The turn goes on with the other servers and gets the warning `mcp_server_unavailable` and the event `harness.mcp.server_unavailable`. The reason says `The MCP server answered HTTP 403 when asked for its tools.` or `The MCP server could not be reached.` A server that refuses a declared sign-in with 401 or 403 gets `The MCP server refused the sign-in.` instead. Only a stopped turn or a mistake in the configuration fails the turn.
+Little Harness asks all servers at once for their tools when a turn starts. A server that can't answer is left out of that turn, with or without `auth`: it is down, the network fails, it answers with an HTTP error, or an HTTP or SSE server takes more than 30 seconds. The turn goes on with the other servers and gets the warning `mcp_server_unavailable` and the event `harness.mcp.server_unavailable`. The reason says `The MCP server answered HTTP 403 when asked for its tools.` or `The MCP server could not be reached.` A server that refuses a declared sign-in with 401 or 403 gets `The MCP server refused the sign-in.` instead. Only a stopped turn or a mistake in the configuration fails the turn.
+
+A server can also name a tool in a way that no model can call, such as `issues.search`, or with more than 64 characters. The model gets the closest name that works, here `issues_search`. `include`, `exclude`, `effects` and `rename` still use the server's own name.
 
 ## What gets recorded
 

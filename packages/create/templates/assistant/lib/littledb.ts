@@ -85,7 +85,7 @@ export async function groupAgent(group: string, { by, notes, shared, writers, ti
   const user = groupUser(group);
   if (!agent) return agentHere({ id: user });
   return littleAgent(agent.url, { user: () => signed({
-    user, groups: { team: notes }, name: nameFor(by), roles: writers ? [] : memoryRoles("member"), params: { company, timeZone, shared, writers }, expiresInSeconds: 3600,
+    user, groups: groupsOf(notes), name: nameFor(by), roles: writers ? [] : memoryRoles("member"), params: { company, timeZone, shared, writers }, expiresInSeconds: 3600,
   }) });
 }
 
@@ -106,12 +106,17 @@ function agentHere(user: Person | { id: string }) {
 
 const nameFor = ({ name }: Person) => name.replace(/\p{Cc}/gu, " ").slice(0, 200) || undefined;
 
+/** Everybody who uses this app, as one group in LittleDB. What is for the whole company belongs to it, and only an admin changes that. */
+export const everyone = { company: "main" };
+/** Where a conversation belongs in LittleDB. A team keeps its notes and skills to itself, and it is always inside the company. */
+export const groupsOf = (team: string) => ({ ...everyone, team });
+
 /**
- * The person as LittleDB knows them. Everyone with the same `team` shares its notes, and the workflows given to it.
- * With a shared assistant, `team` is the name of that assistant's notes.
+ * The person as LittleDB knows them. Everyone with the same `team` shares its notes and skills, and the workflows given
+ * to it. With a shared assistant, `team` is the name of that assistant's notes.
  */
 const whoIs = (person: Person, assistant?: SharedAssistant) => ({
-  user: person.id, groups: { team: assistant ? notesOfAssistant(assistant) : notesOf(person.team) }, name: nameFor(person),
+  user: person.id, groups: groupsOf(assistant ? notesOfAssistant(assistant) : notesOf(person.team)), name: nameFor(person),
 });
 
 /** Lets others run a person's workflow as it is now, or nobody else again. LittleDB refuses one that is not theirs. */

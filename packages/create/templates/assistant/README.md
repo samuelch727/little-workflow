@@ -48,13 +48,21 @@ import { anthropic } from "@ai-sdk/anthropic";
 export const model: Model | undefined = anthropic("claude-sonnet-5-6");
 ```
 
+Any other provider works the same way, for example:
+
+| Provider | Package | In `.env.local` | In `model.ts` |
+| --- | --- | --- | --- |
+| Google Gemini | `@ai-sdk/google` | `GOOGLE_GENERATIVE_AI_API_KEY` | `google("gemini-3.8-flash")` |
+| Google Vertex AI | `@ai-sdk/google-vertex` | `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION` such as `global`, and `GOOGLE_APPLICATION_CREDENTIALS`, the path of a service account's JSON key | `vertex("gemini-3.8-flash")` |
+| Fireworks AI | `@ai-sdk/fireworks` | `FIREWORKS_API_KEY` | `fireworks("accounts/fireworks/models/glm-5p4")` |
+
 **With LittleDB.** LittleDB runs the assistant for you, tests changes to it and makes it better. You need a LittleDB account, and for now you get one only by invitation. With an account, run:
 
 ```sh
 npm start
 ```
 
-The first `npm start` connects the app to LittleDB. You approve it once in your browser. That signs the terminal in, makes a project and gives this app its key. The terminal then deploys the assistant, gives it a memory and brings its questions with known answers, which takes a few minutes. After that `npm start` only starts the app. While it runs, the assistant can also ask the app itself, with no tunnel: LittleDB's calls come over a connection that your computer opened, and the terminal shows each one. You need no model key: LittleDB credits, or a model provider you add in LittleDB, pay for the answers.
+The first `npm start` connects the app to LittleDB. You approve it once in your browser. That signs the terminal in, makes a project and gives this app its key. The terminal then deploys the assistant, gives it a memory and brings its questions with known answers, which takes a few minutes. After that `npm start` only starts the app. While it runs, the assistant can also ask the app itself, with no tunnel: LittleDB's calls come over a connection that your computer opened, and the terminal shows each one. You need no model key: LittleDB credits, or a model provider you add in LittleDB such as Google Gemini, Vertex AI or Fireworks AI, pay for the answers.
 
 <!-- sample -->
 **The guide.** Your approval also begins a guide of 12 steps. It takes you through LittleDB and this app in turns: the assistant answers one question wrong, you say so, and LittleDB finds the cause, tests a fix and asks you about it. In step 9, six made-up colleagues ask 26 questions. With the review and the test after them, that takes about 10 minutes and uses about $0.70 of your credit. Skip the guide whenever you like. "Go on with the setup" in the menu under your name brings it back. It is there only for an admin, and only while the app runs on your computer. `lib/guide.ts` says how to leave it out.
@@ -108,7 +116,7 @@ In a group, an assistant knows the chat and its own memory, and nobody's own mem
 
 Everyone in a group chat can change its name, people and assistants, and leave. Only the person who made it can delete it. What somebody wrote stays when they leave.
 
-**Thinking.** While the assistant works, the page shows what the model thinks, as it comes. Then it folds into "Thought for 5s", and a click opens all of it. GPT and Claude send a summary of their thoughts, and DeepSeek sends them all. They can repeat what a tool found or what the assistant remembers, and in a group chat everyone sees them. To leave them out everywhere, remove `sendReasoning` in `agents/assistant/agent.ts`. To leave them out of group chats only, see `slim` in `lib/group-answers.ts`.
+**Thinking.** While the assistant works, the page shows what the model thinks, as it comes. Then it folds into "Thought for 5s", and a click opens all of it. GPT, Claude and Gemini send a summary of their thoughts, and DeepSeek and other open models send them all. They can repeat what a tool found or what the assistant remembers, and in a group chat everyone sees them. To leave them out everywhere, remove `sendReasoning` in `agents/assistant/agent.ts`. To leave them out of group chats only, see `slim` in `lib/group-answers.ts`.
 
 **To-do list.** For a longer job, the assistant writes down its steps first. The list stands in the conversation and changes in place: what is done gets a tick and a line through it, and what it does now has a turning circle. A list of more than six shows the five around the current one, and "Show 4 more" opens the rest. A short question gets no list. The model decides that, and keeps the list up to date itself. The tool `agents/assistant/tools/write_todos.ts` tells it how.
 

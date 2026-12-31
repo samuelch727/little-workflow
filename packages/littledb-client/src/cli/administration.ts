@@ -60,7 +60,7 @@ const workflowGraph = z.discriminatedUnion("status", [
   z.object({ status: z.enum(["planning", "unavailable"]) }),
 ]);
 const modelId = graphLabel.min(1).max(200).regex(/^[^\u0000-\u0020\u007f]+$/u);
-const connectionSummary = z.object({
+export const connectionSummary = z.object({
   id: z.string().regex(/^mc_[A-Za-z0-9_-]+$/), name: graphLabel.min(1), provider: slug,
   level: z.enum(["org", "project"]), status: z.enum(["connected", "untested", "failing"]), overridden: z.boolean(),
   models: z.object({ listed: z.array(modelId).nullable(), enabled: z.array(modelId), truncated: z.boolean() }),

@@ -5,6 +5,7 @@ import type { HarnessHost, HarnessOrchestrationServices } from "../types.js";
 import { budgetUncertain, checkModelAdmission } from "../local-host/turn-budget-ledger.js";
 import { isKnownBudgetUsage } from "./turn-budget.js";
 import type { HarnessTurnBudgetLedger, HarnessTurnBudgetRef } from "./turn-budget.js";
+import { geminiSchemas } from "./gemini-schema.js";
 import { combineToolSignals } from "./tool-budget.js";
 import type { HarnessTurnLimits } from "./turn-limits.js";
 
@@ -166,6 +167,7 @@ export async function logicalTurnBudget(input: {
     const metered = wrapLanguageModel({
       model: model as Parameters<typeof wrapLanguageModel>[0]["model"],
       middleware: {
+        ...geminiSchemas(model as { modelId: string }),
         async wrapGenerate({ doGenerate, model: provider, params }) {
           const signal = combineToolSignals(input.signal, params.abortSignal);
           const { occurrenceId, billing, result } = await dispatch(model, provider, doGenerate, signal);
@@ -293,6 +295,7 @@ export function modelInvocationGuard(input: { readonly signal?: AbortSignal; rea
     }
     const cached = wrapped.get(model); if (cached) return cached;
     const guarded = wrapLanguageModel({ model: model as Parameters<typeof wrapLanguageModel>[0]["model"], middleware: {
+      ...geminiSchemas(model as { modelId: string }),
       wrapGenerate: async ({ doGenerate }) => { await guard(); return doGenerate(); },
       wrapStream: async ({ doStream }) => { await guard(); return doStream(); },
     } });

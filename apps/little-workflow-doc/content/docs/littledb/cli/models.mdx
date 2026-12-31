@@ -5,13 +5,46 @@ description: Choose models, set how long chats are shortened, and set credits an
 
 Use these commands to choose which models your agents run on and what they may spend. Sign in first with [`littledb login`](/docs/littledb/cli#sign-in).
 
+## Add a model provider
+
+LittleDB can call models with your own key. Add the provider in the browser under **Settings** → **Model providers**, or from a terminal:
+
+```bash
+export LITTLEDB_MANAGEMENT_KEY="<a management key with manage scope>"
+npx @little-stack/littledb@alpha model-connections add google < gemini-key.txt
+npx @little-stack/littledb@alpha model-connections add vertex --key-file service-account.json --location global
+npx @little-stack/littledb@alpha model-connections add fireworks < fireworks-key.txt
+npx @little-stack/littledb@alpha model-connections models vertex google/gemini-3.8-flash
+```
+
+Whoever saves a provider decides where every prompt goes. So a sign-in with `littledb login` can list providers but not change them. Use a management key with the `manage` scope, or a project key with `admin`.
+
+| Provider | Key | A model's name |
+| --- | --- | --- |
+| Google Gemini, `google` | A key from Google AI Studio. | `google/gemini-3.8-flash` |
+| Google Vertex AI, `vertex` | The JSON key of a service account with the role `roles/aiplatform.user` (Agent Platform User, before that Vertex AI User), and a location: `global`, `us`, `eu` or a region such as `us-central1`. | `vertex/google/gemini-3.8-flash` |
+| Fireworks AI, `fireworks` | A Fireworks API key. | `fireworks/accounts/fireworks/models/glm-5p4` |
+
+`model-connections presets` lists the other providers. LittleDB keeps the service account's key encrypted and sends Google only a token that lasts an hour.
+
+| Syntax | What you get |
+| --- | --- |
+| `model-connections list [--org or --project <slug>]` | Lists providers, their status and their models. |
+| `model-connections add <provider> [--key-file <path>] [--location <place>] [--name <name>] [--label <text>] [--address <url>] [--region <global\|china>] [--skip-test]` | Tests the key, saves it and lists the provider's models. Without `--key-file`, the command reads the key from stdin or hidden input. A `custom` provider needs `--name` and `--address`. |
+| `model-connections models <name> <model> ...` | Replaces the list of models that LittleDB offers from this provider. Use `--none` to clear it. |
+| `model-connections key <name> [--key-file <path>] [--location <place>] [--address <url>] [--skip-test]` | Replaces the key. A new address or location needs the key again. |
+| `model-connections test <name>` | Tests the saved key again. Exits with status `1` when it fails. |
+| `model-connections remove <name>` | Removes the provider. |
+
+Add `--org` to any of them for the whole organization. A project's own key is used before the organization's.
+
 ## Choose a model
 
 Set `MODEL_ID` to a model in the `provider/model` format. The list marks the default with `*` and shows where each agent’s model comes from.
 
 With a terminal sign-in, you approve each `models add`, `models rm`, or `models limit` in your browser, and you need to be an owner or admin. The command opens a page that shows the change. The list stays as it is until you approve it there. See [Request browser approval](/docs/littledb/cli/approvals#request-browser-approval) for `--reason` and `--no-wait`. An organization key that may change settings saves the list at once.
 
-To add a new model with `--own-key`, first set up a provider connection with a project or organization key under **Settings** → **Model providers**. LittleDB also needs a price for the model. If it has none, add one under **Settings** → **Model prices**. If either prerequisite is missing, the command exits with status `1` and reports what to add.
+To add a new model with `--own-key`, first [add its provider](#add-a-model-provider). LittleDB also needs a price for the model. If it has none, add one under **Settings** → **Model prices**. If either prerequisite is missing, the command exits with status `1` and reports what to add.
 
 ```bash
 npx @little-stack/littledb@alpha models list

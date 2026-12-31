@@ -5,6 +5,7 @@ import { commandHint, littledbPackageVersion, privateAgentOpening } from "./mess
 import { cliFetch as fetch, formatCliError } from "./network.js";
 import { withEnvironmentProxy } from "./proxy.js";
 import { approvalUsage, isApprovalCommand, runApprovalCommand } from "./approvals.js";
+import { changesModelConnections, modelConnectionChangeUsage, runModelConnections } from "./model-connections.js";
 import { administrationUsage, isAdministrationCommand, runAdministration, runWorkflowGraph } from "./administration.js";
 import { apiUsage, runApi } from "./api.js";
 import { gatewayKeysUsage, runGatewayKeys } from "./gateway-keys.js";
@@ -156,6 +157,7 @@ Sign-in, organization and projects
   login --guide pebble --project <slug> --name <project name> --app <address> --save-to <path>
   logout | whoami
   ${administrationUsage.join("\n  ")}
+  ${modelConnectionChangeUsage.join("\n  ")}
 
 Connect a project
   ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}
@@ -476,7 +478,7 @@ async function showAgentSubjectVersions(command: "status" | "versions", name: st
 
 async function directProjectConnection(
   flags: Flags,
-  { projectKeyAcceptsSelector = true, managementOnly = false, projectKeyOnly = false } = {},
+  { projectKeyAcceptsSelector = true, managementOnly = false, projectKeyOnly = false, needsProject = true } = {},
 ): Promise<Config> {
   const saved = await savedLogin();
   const target = flags["littledb-url"] ?? flags.url ?? process.env.LITTLEDB_URL ?? saved?.url;
@@ -516,6 +518,7 @@ async function directProjectConnection(
   }
   const project = flags.project ?? process.env.LITTLEDB_PROJECT ??
     (key.startsWith("ldbm_") && key === saved?.key ? saved.project?.slug : undefined);
+  if (!needsProject) return { url: origin, key };
   if ((project === undefined && key.startsWith("ldbm_")) ||
       (project !== undefined && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(project))) {
     throw new CliError("Choose a valid project slug with --project or LITTLEDB_PROJECT.");
@@ -948,6 +951,10 @@ async function runMain(
   if (argv[0] === "--version") return out(littledbPackageVersion);
   if (isApprovalCommand(argv[0], argv[1])) {
     return runApprovalCommand(argv, out);
+  }
+  if (changesModelConnections(argv)) {
+    return runModelConnections(argv.slice(1), ({ org, project }) => directProjectConnection({ ...(project ? { project } : {}) }, { needsProject: !org }),
+      line => { process.stdout.write(`${line}\n`); });
   }
   if (isAdministrationCommand(argv[0])) {
     return runAdministration(argv[0], argv.slice(1), line => { process.stdout.write(`${line}\n`); });

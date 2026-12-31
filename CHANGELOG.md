@@ -117,6 +117,68 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.49] - 2026-12-31
+
+### Little Harness
+
+- **Changed:** a turn asks all its MCP servers at once for their tools, instead of one after the
+  other. An HTTP or SSE server that takes more than 30 seconds is left out of that turn.
+- **Fixed:** an MCP tool whose name no model can call, such as `issues.search`, or one with more
+  than 64 characters, no longer fails the turn. The model gets the closest usable name.
+- **Added:** an `mcp.auth` resolver can put a `ref` into `connect`. It comes back in the answer of
+  `connect_<server id>`, so that the app knows which sign-in to start.
+
+### LittleDB client
+
+- **Breaking:** a user deletion's `operation` has no `legacyDeleteTokensClosedAt` any more, and a refusal is never
+  `legacy_delete_tokens_closed`. LittleDB takes only delete tokens that name their operation.
+- **Breaking:** select memory copies with `groups` (`MemoryGroups`) and repeat
+  `--group name=value` in the CLI. Replace the old `org` and `keys` selectors
+  in management, person, handler and forget calls. A copy with no groups uses
+  `{}`. This needs a LittleDB from 31 December 2026 or later.
+- **Added:** `additions` gives rules, skills and MCP servers to chats by their groups or
+  person: `list`, `get`, `create`, `update`, `approve`, `remove` and, for MCP
+  servers, `servers`, `signIn`, `finishSignIn`, `signOut` and `test`. The same is
+  in `littledb additions`. LittleDB keeps the sign-ins, and the client never
+  returns one.
+- **Added:** `memory.manage().layers()` also says which groups a layer is shared `across`.
+- **Changed:** cached snapshots use every supplied group. An existing org-only partition
+  still opens for that exact org. Chat layer loads keep their signed keys.
+- **Added:** `agent.stopChat(chatId, messageId, { shown, steer })`. With `shown`, the number of characters that the page
+  shows, the chat keeps no more of a stopped reply; `stop()` of `agent.chat()` sends it by itself. With `steer` the user
+  writes more to their question. Without it the agent hears that they gave the question up, and leaves it. Both need a
+  LittleDB from 31 December 2026 or later.
+- **Added:** `littledb groups adopt <name> <value>` gives everything that an app saved before it signed a group to one
+  value of it: memory with its history, and shared workflows. An admin says yes in the browser, once.
+- **Added:** `littledb reviews start <agent>` starts a review of the chats of one customer, team or person, such as
+  `--group customer=acme`, or of the agent they all use with `--shared`, with `--focus` and `--max-cost` as in the app.
+  `littledb reviews list`, `show` and `stop` follow it. `show` lists the rules and skills that a review wrote, what goes
+  wrong, what only these people want, and for whom a narrower review is worth it, with the command that starts it.
+- **Added:** `littledb additions tries` and `try` show a proposed rule or skill on the chats that led to it: each answer
+  before, and with it. `littledb groups open` and `close` ask an owner, in the browser, to let reviews of the shared
+  agent read the developer's own or a made-up company's chats. `littledb settings set personal-additions live|ask` says
+  whether a rule for one person works at once or waits for a yes. These need a LittleDB from 31 December 2026 or later.
+
+### Little Stack Create
+
+- **Added:** a Skills page in the Team assistant. A person writes how they want something done, for themselves, their
+  team or a shared assistant, and an admin for the whole company. What LittleDB's reviewer learned for a team waits there
+  for a yes. The app signs `company` with every chat, one group for everybody who uses it, and `team`.
+  In an app that exists already, `npm run deploy` asks an admin in the browser to give the memory from before to this
+  company. It needs the new `connect.ts`. Do it before anyone uses the new version, because what they save there stays.
+- **Fixed:** the Team assistant (`--template assistant`) keeps a message when Stop comes right after it. Before, it could
+  be gone after a reload.
+- **Fixed:** the Team assistant leaves a stopped question alone, and a reload shows the answer as it was at the Stop. "While
+  you were away" no longer stands above it. An app that exists already needs the changes in `lib/assistant.ts`,
+  `lib/local.ts`, `lib/local-agent.ts` and `lib/local-files.ts`.
+- **Fixed:** the Team assistant (`--template assistant`) knows what day it is, in the person's time zone. It took the
+  day from an older answer in the chat, and could write yesterday's date into a letter.
+- **Fixed:** `npm run own` in a Team assistant also works when `tsconfig.json` has one entry on each line, as Next.js
+  writes it.
+- **Changed:** `npm run own`, and the first `npm start` of a Team assistant without the made-up bike shop, tell
+  LittleDB to stop learning for everyone from that app's chats. If LittleDB can't be reached, the app prints the
+  command for it.
+
 ## [0.2.0-alpha.48] - 2026-12-30
 
 ### Little Harness

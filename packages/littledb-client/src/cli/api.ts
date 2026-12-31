@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { missingGroups, type MemoryDiagnosticInput } from "../memory-groups.js";
 import { CliError, savedApiConnection } from "./auth.js";
 import { apiApprovalUsage, approvalRoute, parseApprovalJson, requestApproval } from "./approvals.js";
 import { commandHint } from "./messages.js";
@@ -134,7 +135,7 @@ const publicErrors: readonly { status: number; code: string; message: string; co
   },
   {
     status: 400, code: "bad_request", message: "This layer has one copy for each set of key values. Say which one with keys.",
-    copy: "This layer has one copy for each set of key values. Pass --key name=value for each of its keys.",
+    copy: "This layer has one copy for each set of key values. Pass --group name=value for each of its groups.",
   },
   {
     status: 400, code: "bad_request", message: "Say what belongs in the layer and what does not before publishing it.",
@@ -149,13 +150,13 @@ const publicErrors: readonly { status: number; code: string; message: string; co
   })),
 ];
 
-type PublicProblem = (status: number, code: string, message: string) => boolean;
+type PublicProblem = (status: number, body: unknown) => { code: string; message: string | undefined } | undefined;
 
-async function readPublicDiagnostic(publicProblem: PublicProblem | undefined, response: Response, showTidyConflict: boolean) {
+async function readPublicDiagnostic(publicProblem: PublicProblem | undefined, response: Response, showTidyConflict: boolean, memory?: MemoryDiagnosticInput & { key: string }) {
   const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   const tidyConflict = showTidyConflict && response.status === 409;
   if (!response.body) return;
-  if (mediaType !== "application/json" || (!tidyConflict && !publicErrors.some(({ status }) => status === response.status))) {
+  if (mediaType !== "application/json" || (!publicProblem && !tidyConflict && !publicErrors.some(({ status }) => status === response.status))) {
     await response.body.cancel().catch(() => undefined);
     return;
   }
@@ -173,8 +174,12 @@ async function readPublicDiagnostic(publicProblem: PublicProblem | undefined, re
     }
     const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
     const body = JSON.parse(json) as { error?: { code?: unknown; message?: unknown } } | null;
+    if (publicProblem) {
+      const problem = publicProblem(response.status, body);
+      return problem?.message ? { code: problem.code, message: problem.message, copy: undefined } : undefined;
+    }
     const { code, message } = body?.error ?? {};
-    if (typeof code === "string" && typeof message === "string" && publicProblem?.(response.status, code, message)) {
+    if (memory && response.status === 400 && code === "bad_request" && missingGroups(message, [memory.key], memory)) {
       return { code, message, copy: undefined };
     }
     // The Tidy now contract supplies a store-authored reason for this refusal.
@@ -192,6 +197,11 @@ async function readPublicDiagnostic(publicProblem: PublicProblem | undefined, re
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
+}
+
+export async function documentGroupError(response: Response, key: string, query: URLSearchParams) {
+  const problem = await readPublicDiagnostic(undefined, response, false, { key, query });
+  if (problem && missingGroups(problem.message, [key], { query })) throw new CliError(`LittleDB API returned HTTP 400. ${problem.message}`);
 }
 
 export async function runApi(argv: string[], write: (line: string) => void) {
@@ -254,7 +264,8 @@ export async function requestApi(
       await response.body?.cancel().catch(() => undefined);
       throw new CliError(`${status}. Redirects are disabled.`);
     }
-    const diagnostic = await publicDiagnostic(response, showTidyConflict);
+    const diagnostic = await readPublicDiagnostic(publicProblem, response, showTidyConflict,
+      !usingSavedLogin && target.pathname.startsWith("/v1/memory/") ? { key: connection.key, query: target.searchParams, body } : undefined);
     if (missingSubject.some(entry => entry === diagnostic)) throw new SubjectNotFoundError(`${status}.`);
     const message = diagnostic ? `${status} (${diagnostic.code}). ${diagnostic.copy ?? diagnostic.message}` : `${status}.`;
     let hint = "";

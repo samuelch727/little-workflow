@@ -571,7 +571,9 @@ function metadataSchemaFor(type: HarnessTraceEventType): z.ZodTypeAny {
         z.object({ outcome: z.literal("unavailable") }).strict(),
       ]);
     case "harness.mcp.connect_requested":
-      return z.object({ server: z.string().min(1), title: z.string().min(1), host: z.string().min(1) }).strict();
+      return z.object({
+        server: z.string().min(1), title: z.string().min(1), host: z.string().min(1), ref: z.string().min(1).optional(),
+      }).strict();
     case "harness.mcp.server_unavailable":
       return z.object({ server: z.string().min(1), reason: z.string().min(1) }).strict();
     case "harness.execute_step.started":

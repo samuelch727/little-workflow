@@ -1,4 +1,6 @@
 import { parseArgs } from "node:util";
+import { z } from "zod";
+import { memoryGroups, groupsAgree, selectedCopy, type MemoryGroups } from "../memory-groups.js";
 import { NAME_PATTERN } from "../agents/protocol.js";
 import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "../memory-environment.js";
 import type { MemoryPurgeStatus } from "../memory.js";
@@ -9,15 +11,15 @@ import { accessEdits, layerAccess, waitingChanges, type LayerAccessCommand } fro
 import { attachmentsPath, changeLayerAttachment, type LayerAttachmentCommand } from "./memory-attachments.js";
 import { memoryDocumentUsage, memoryFileId, reviewDocumentUsage, runMemoryDocuments, uploadDocument, type MemoryDocumentCommand, type MemoryDocumentUpload } from "./memory-documents.js";
 import { checkLayer, resolveLayer } from "./memory-layer.js";
-import { showTidy, showTidyRound, tidyClaimReceipt, tidyUndoReceipt } from "./memory-tidy.js";
+import { showTidy, showTidyRound, tidyClaimReceipt, tidyList, tidyUndoReceipt } from "./memory-tidy.js";
 
 const layerHelp = "For <layer> and --layer, use an ID or the exact slug from littledb memory layers in this project.";
 export const memoryUsage = [
   "memory people [--layer <layer>] [--q <text>] [--env <name>]",
-  "memory people open <user> [--org <org>] [--layer <layer>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]",
-  "memory people forget <user> [--org <org>] [--env <name>] --yes",
-  "memory people forget <user> --agent <slug> [--scope <scope>] [--org <org>] [--env <name>] --yes",
-  "memory list <layer> [--key name=value ...] [--env <name>]",
+  "memory people open <user> [--group name=value ...] [--layer <layer>] [--agent <slug-or-id> [--scope <scope>]] [--env <name>]",
+  "memory people forget <user> [--group name=value ...] [--env <name>] --yes",
+  "memory people forget <user> --agent <slug> [--scope <scope>] [--group name=value ...] [--env <name>] --yes",
+  "memory list <layer> [--group name=value ...] [--env <name>]",
   ...memoryDocumentUsage,
   "memory pin <file> [--env <name>]",
   "memory unpin <file> [--env <name>]",
@@ -36,8 +38,8 @@ export const memoryUsage = [
   "memory layer set <layer> --tidy off|weekly",
   "memory learn list <layer>",
   "memory learn undo <layer> <run>",
-  "memory tidy <layer> [--person <user>] [--key name=value ...] [--env <name>]",
-  "memory tidy list <layer> [--key name=value ...] [--env <name>]",
+  "memory tidy <layer> [--person <user>] [--group name=value ...] [--env <name>]",
+  "memory tidy list <layer> [--group name=value ...] [--env <name>]",
   "memory tidy show <tidy> [--env <name>]",
   "memory tidy show <round> --round",
   "memory tidy undo <tidy> [--env <name>]",
@@ -51,14 +53,15 @@ export const memoryUsage = [
 ];
 
 type MemoryRequest = {
-  method: string; path: string; body?: object; audited?: boolean;
+  method: string; path: string; body?: object;
+  open?: { user: string; groups: MemoryGroups };
   agentLookup?: { slug: string; scope: string };
   showTidyConflict?: boolean;
   formatResult?: (json: string) => string;
   notice?: string;
   purge?: keyof typeof purgeMessages;
 };
-type ManagedForget = { org: string; user: string; keys: { agent: string; scope: string }; env: string };
+type ManagedForget = { groups: MemoryGroups; user: string; keys: { agent: string; scope: string }; env: string };
 type MemorySelection = { project?: string | undefined };
 type MemoryOperation =
   | { request: MemoryRequest }
@@ -115,25 +118,49 @@ function withQuery(path: string, values: Record<string, string | undefined>): st
   return query.size ? `${path}?${query}` : path;
 }
 
-function copyKeys(entries: string[]) {
-  const keys = new Map<string, string>();
+function parseGroups(entries: string[], personalTidy: boolean): MemoryGroups {
+  const pairs = new Map<string, string>();
+  const invalid = () => new CliError("Use one --group name=value per distinct memory group.");
   for (const entry of entries) {
     const equals = entry.indexOf("=");
     const name = entry.slice(0, equals);
-    const value = entry.slice(equals + 1);
-    if (equals < 1 || !/^[a-z][a-z0-9_-]{0,31}$/.test(name) || !value || keys.has(name)) {
-      throw new CliError("Use one --key name=value per distinct copy key.");
-    }
-    keys.set(name, value);
+    if (equals < 1 || pairs.has(name)) throw invalid();
+    pairs.set(name, entry.slice(equals + 1));
   }
-  return keys;
+  const parsed = memoryGroups.safeParse(Object.fromEntries(pairs));
+  if (!parsed.success || parsed.data.org === "default") throw invalid();
+  const { agent, scope } = parsed.data;
+  if ((agent !== undefined || scope !== undefined) && !(personalTidy && agent && scope)) throw invalid();
+  return parsed.data;
 }
 
-function copySelector(entries: string[]) {
-  const keys = copyKeys(entries);
-  const org = keys.get("org");
-  keys.delete("org");
-  return { org, keys: keys.size ? Object.fromEntries(keys) : undefined };
+const listAnswer = selectedCopy.extend({ files: z.array(z.object({ path: z.string() })) });
+const openAnswer = z.object({
+  user: z.string(),
+  spaces: z.array(z.object({ copy: selectedCopy.extend({ user: z.string() }), files: z.array(z.object({ path: z.string() })) })),
+});
+const invalidCopy = () => new CliError("LittleDB did not confirm the selected memory copy.");
+
+function listResult(json: string, groups: MemoryGroups) {
+  const result = listAnswer.safeParse(JSON.parse(json));
+  if (!result.success || !groupsAgree(result.data.groups, groups)) throw invalidCopy();
+  return json;
+}
+
+function openResult(json: string, user: string, groups: MemoryGroups, owner?: { agent: string; scope: string }) {
+  const result = openAnswer.safeParse(JSON.parse(json));
+  if (!result.success || result.data.user !== user) throw invalidCopy();
+  for (const { copy } of result.data.spaces) {
+    const { agent, scope, ...values } = copy.groups;
+    if (copy.user !== user || !groupsAgree(values, groups) || agent !== owner?.agent || scope !== owner?.scope) throw invalidCopy();
+  }
+  return json;
+}
+
+function forgetResult(json: string) {
+  const result = z.object({ files: z.int().nonnegative(), purgePending: z.literal(true).optional() }).safeParse(JSON.parse(json));
+  if (!result.success) throw new CliError("LittleDB did not confirm the memory forget.");
+  return JSON.stringify(result.data);
 }
 
 function checkTidyId(id: string): string {
@@ -151,12 +178,12 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     parsed = parseArgs({
       args: argv, allowPositionals: true, tokens: true,
       options: {
-        layer: { type: "string" }, q: { type: "string" }, org: { type: "string" },
+        layer: { type: "string" }, q: { type: "string" },
         agent: { type: "string" }, scope: { type: "string" }, project: { type: "string" },
         env: { type: "string" }, branch: { type: "string" }, learn: { type: "string" }, finds: { type: "string" },
         tidy: { type: "string" }, person: { type: "string" }, round: { type: "boolean" },
         own: { type: "boolean" }, "reads-production": { type: "boolean" },
-        key: { type: "string", multiple: true }, yes: { type: "boolean" },
+        group: { type: "string", multiple: true }, yes: { type: "boolean" },
         role: { type: "string", multiple: true }, "remove-role": { type: "string", multiple: true },
         "signed-in": { type: "string" }, anyone: { type: "string" }, waiting: { type: "boolean" },
         out: { type: "string" }, summary: { type: "string" }, "memory-path": { type: "string" },
@@ -173,12 +200,14 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
   if (values.help) return;
   const singular = new Set<string>();
   for (const token of tokens) {
-    if (token.kind !== "option" || ["key", "role", "remove-role"].includes(token.name)) continue;
+    if (token.kind !== "option" || ["group", "role", "remove-role"].includes(token.name)) continue;
     if (singular.has(token.name)) throw usage();
     singular.add(token.name);
   }
   const [command, action, ...operands] = positionals;
-  const { layer, q, org, agent, scope, key, yes, project, env, branch } = values;
+  const { layer, q, agent, scope, group, yes, project, env, branch } = values;
+  const groups = parseGroups(group ?? [], command === "tidy" && !!values.person);
+  const groupQuery = JSON.stringify(groups);
   // Validate the whole command locally. Only bind the layer ID once we have its connection.
   const forLayer = (value: string, build: (id: string) => MemoryOperation): MemoryCommand =>
     ({ project, layer: checkLayer(value), build });
@@ -264,9 +293,8 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     const [id, localPath] = operands;
     const { out, summary, revision, "memory-path": memoryPath, "content-type": contentType, "no-wait": noWait = false } = values;
     if (id && localPath && operands.length === 2) {
-      if (action === "add" && accepts(["memory-path", "summary", "key", "env", "content-type", "no-wait"])) {
-        const { org, keys } = copySelector(key ?? []);
-        return { project, upload: { action, id: checkLayer(id), org, keys, env, summary, localPath, memoryPath, contentType, noWait } };
+      if (action === "add" && accepts(["memory-path", "summary", "group", "env", "content-type", "no-wait"])) {
+        return { project, upload: { action, id: checkLayer(id), groups, env, summary, localPath, memoryPath, contentType, noWait } };
       }
       if (action === "replace" && accepts(["revision", "env", "content-type", "no-wait"])) {
         if (!memoryFileId.test(id)) throw new CliError("Supply a memory file ID from LittleDB.");
@@ -275,14 +303,13 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     }
     if (!id || operands.length !== 1 || out === "") throw usage();
     if (action === "list" || action === "pull") {
-      if (!accepts(action === "pull" ? ["key", "env", "out"] : ["key", "env"])) throw usage();
-      const { org, keys } = copySelector(key ?? []);
+      if (!accepts(action === "pull" ? ["group", "env", "out"] : ["group", "env"])) throw usage();
       const path = (layerId: string) => withQuery(`/v1/memory/spaces/${layerId}/documents`, {
-        org, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
+        groups: groupQuery, env,
       });
-      if (action === "list") return forLayer(id, layerId => ({ documents: { action, path: path(layerId) } }));
+      if (action === "list") return forLayer(id, layerId => ({ documents: { action, groups, path: path(layerId) } }));
       if (out === undefined) throw usage();
-      return forLayer(id, layerId => ({ documents: { action, path: path(layerId), env, out } }));
+      return forLayer(id, layerId => ({ documents: { action, groups, path: path(layerId), env, out } }));
     }
     if ((action === "show" && accepts(["env"])) || (action === "get" && accepts(["env", "out"]))) {
       if (!memoryFileId.test(id)) throw new CliError("Supply a memory file ID from LittleDB.");
@@ -320,13 +347,11 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
   if (command === "tidy") {
     const [operand] = operands;
     const { person, round } = values;
-    if (action === "list" && operand && operands.length === 1 && accepts(["key", "env"])) {
-      const { org, keys } = copySelector(key ?? []);
-      if (keys?.person !== undefined) throw new CliError("Tidy list is available for shared copies only.");
+    if (action === "list" && operand && operands.length === 1 && accepts(["group", "env"])) {
       return forLayer(operand, id => ({ request: {
         method: "GET", path: withQuery(`/v1/memory/spaces/${id}/tidies`, {
-          org, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
-        }),
+          groups: groupQuery, env,
+        }), formatResult: json => tidyList(json, groups),
       } }));
     }
     if ((action === "show" || action === "undo") && operand && operands.length === 1 && accepts(round ? ["round"] : ["env"])) {
@@ -344,12 +369,12 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
         notice: `Undo counts may be interim. Use ${show} to check progress.`,
       } };
     }
-    if (action && operands.length === 0 && accepts(["person", "key", "env"])) {
-      const { org, keys } = copySelector(key ?? []);
-      if (person === "" || keys?.person !== undefined) throw new CliError("Use --person <user> to select a person's copy.");
+    if (action && operands.length === 0 && accepts(["person", "group", "env"])) {
+      if (groups.scope !== undefined) resolveManagedMemorySelection(groups.scope, env ?? "production");
+      if (person?.trim() === "") throw new CliError("Use --person <user> to select a person's copy.");
       return forLayer(action, id => ({ request: {
         method: "POST", path: withQuery(`/v1/memory/spaces/${id}/tidy`, { env }),
-        body: { org: org ?? "default", user: person, keys }, showTidyConflict: true, formatResult: tidyClaimReceipt,
+        body: { groups, user: person }, showTidyConflict: true, formatResult: tidyClaimReceipt,
       } }));
     }
     throw usage();
@@ -362,20 +387,19 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
     const path = withQuery(`/v1/memory/files/${action}/pin`, { env });
     return { project, request: { method: "POST", path, body: { pinned: command === "pin" } } };
   }
-  if (command === "list" && action && positionals.length === 2 && accepts(["key", "env"])) {
-    const { org: copyOrg, keys } = copySelector(key ?? []);
+  if (command === "list" && action && positionals.length === 2 && accepts(["group", "env"])) {
     return forLayer(action, id => ({ request: {
       method: "GET", path: withQuery(`/v1/memory/spaces/${id}/files`, {
-        org: copyOrg, keys: keys === undefined ? undefined : JSON.stringify(keys), env,
-      }),
+        groups: groupQuery, env,
+      }), formatResult: json => listResult(json, groups),
     } }));
   }
   const [user] = operands;
-  if (command !== "people" || !user || operands.length !== 1) throw usage();
-  if (action === "open" && accepts(["org", "layer", "agent", "scope", "env"])) {
-    const request = { method: "POST", path: "/v1/memory/people/open", audited: true };
+  if (command !== "people" || !user?.trim() || operands.length !== 1) throw usage();
+  if (action === "open" && accepts(["group", "layer", "agent", "scope", "env"])) {
+    const request = { method: "POST", path: "/v1/memory/people/open", open: { user, groups } };
     if (agent === undefined && scope === undefined) {
-      return forPeople(layer => ({ ...request, body: { user, org, layer, env } }));
+      return forPeople(layer => ({ ...request, body: { user, groups, layer, env } }));
     }
     if (!agent) throw new CliError("Supply --agent for managed People Open.");
     const managed = resolveManagedMemorySelection(scope, env);
@@ -384,31 +408,30 @@ function parseMemory(argv: string[]): MemoryCommand | undefined {
       ? { slug: agent, scope: managed.scope }
       : undefined;
     return forPeople(layer => ({
-      ...request, body: { user, org, layer, keys: { agent, scope: managed.scope }, env: managed.env },
+      ...request, body: { user, groups, layer, keys: { agent, scope: managed.scope }, env: managed.env },
       ...(agentLookup === undefined ? {} : { agentLookup }),
     }));
   }
-  if (action === "forget" && accepts(["org", "agent", "scope", "yes", "env"])) {
+  if (action === "forget" && accepts(["group", "agent", "scope", "yes", "env"])) {
     if (agent !== undefined) {
       if (!NAME_PATTERN.test(agent)) throw new CliError("Supply a managed agent slug with --agent.");
       const managed = resolveManagedMemorySelection(scope, env);
-      const memoryOrg = org ?? "default";
-      if (user.length > 256 || !memoryOrg || memoryOrg.length > 200 || /[\p{Cc}/]/u.test(user + memoryOrg)) {
-        throw new CliError("Supply a valid person ID and memory organization.");
+      if (user.length > 256 || /[\p{Cc}/]/u.test(user) || Object.values(groups).some(value => value.includes("/"))) {
+        throw new CliError("Supply a valid person ID and memory groups.");
       }
       return {
         project, confirmed: yes === true,
-        forget: { org: memoryOrg, user, keys: { agent, scope: managed.scope }, env: managed.env },
+        forget: { groups, user, keys: { agent, scope: managed.scope }, env: managed.env },
       };
     }
     if (scope !== undefined) throw new CliError("Supply --agent when using --scope.");
     if (yes !== true) throw new CliError("Add --yes to confirm forgetting this person's memory.");
     if (env !== undefined) {
       return { project, request: {
-        method: "POST", path: "/v1/memory/people/forget", body: { org: org ?? "default", user, env }, purge: "forget",
+        method: "POST", path: "/v1/memory/people/forget", body: { groups, user, env }, purge: "forget",
       } };
     }
-    return { project, request: { method: "DELETE", path: withQuery("/v1/memory/person", { user, org }), purge: "forget" } };
+    return { project, request: { method: "DELETE", path: withQuery("/v1/memory/person", { user, groups: groupQuery }), purge: "forget" } };
   }
   throw usage();
 }
@@ -440,7 +463,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
       ...memoryDocumentUsage.map(line => `littledb ${line}`),
       "",
       layerHelp,
-      "Shared copies only. Use --key org=<org> for a specific memory organization. Production is the default.",
+      "Shared copies only. Repeat --group name=value for each group that selects the copy. Production is the default.",
       "Use a credential with project read access to the layer. Admins-only layer opens are audited.",
       "List and show print metadata. Get and pull save originals to disk using short-lived tickets.",
       "Get uses the memory file ID and original extension by default. Pull needs a new folder and writes manifest.json.",
@@ -463,7 +486,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
       "Use memory roles for names seen in production and memory changes for waiting items. Decide them in Memory → Review.",
       "Setting --learn or --finds on a shared layer, and learn undo, require project admin access.",
       "Finds wait for approval unless you set --finds save. Then learning also corrects and removes wrong memories. Undo the newest run first.",
-      "Tidy settings, manual tidy and undo require project admin access. Use --key org=<org> for a specific memory organization.",
+      "Tidy settings, manual tidy and undo require project admin access. Repeat --group name=value for each group that selects the copy.",
       "Tidy list is for shared copies. Use --round for production round IDs. Show can read the latest round of each layer.",
       "For scoped app-memory Forget, use a signed-in project admin session.",
       "For managed People Open and Forget, --env <name> selects the environment and --scope branch:<name> is the older spelling.",
@@ -475,7 +498,7 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
     const { forget, project } = parsed;
     if (!parsed.confirmed) {
       const selectedProject = project ?? (process.env.LITTLEDB_PROJECT || (await memoryApiConnection(undefined).catch(() => undefined))?.project);
-      const target = { project: selectedProject ?? "(select a project)", user: forget.user, agent: forget.keys.agent, scope: forget.keys.scope, org: forget.org, env: forget.env };
+      const target = { project: selectedProject ?? "(select a project)", user: forget.user, agent: forget.keys.agent, scope: forget.keys.scope, groups: forget.groups, env: forget.env };
       return write(`Would forget managed personal memory for ${JSON.stringify(target)}. Add --yes to confirm.`);
     }
     const connection = await memoryApiConnection(project);
@@ -484,8 +507,9 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
     const target = apiUrl(connection.url, "/v1/memory/people/forget");
     const json = await requestApi(connection, "POST", target, JSON.stringify({ ...forget, keys: { ...forget.keys, agent: agentId } }));
     if (json === undefined) throw new CliError("LittleDB API returned no memory response.");
+    const receipt = forgetResult(json);
     write("This managed memory forget is recorded in the audit log.");
-    write(json);
+    write(receipt);
     return reportPendingPurge(json, "forget", notice);
   }
   const { project } = parsed;
@@ -509,8 +533,11 @@ export async function runMemory(argv: string[], write: (line: string) => void, n
     showTidyConflict: request.showTidyConflict ?? false,
   });
   if (json === undefined) throw new CliError("LittleDB API returned no memory response.");
-  if (request.audited) write("This memory open is recorded in the audit log.");
-  write(request.formatResult ? request.formatResult(json) : json);
+  const output = request.open ? openResult(json, request.open.user, request.open.groups, (body as { keys?: ManagedForget["keys"] }).keys)
+    : request.purge === "forget" ? forgetResult(json)
+    : request.formatResult ? request.formatResult(json) : json;
+  if (request.open) write("This memory open is recorded in the audit log.");
+  write(output);
   if (request.purge) reportPendingPurge(json, request.purge, notice);
   if (request.notice) notice(request.notice);
 }

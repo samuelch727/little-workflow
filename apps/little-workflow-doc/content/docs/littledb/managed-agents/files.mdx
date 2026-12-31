@@ -82,6 +82,21 @@ files in the message. GIF, PDF, and all other uploads keep their original bytes.
 Set `resizeImages: false` in the `littleAgent` options or in an individual
 `uploadFile` call to send the original bytes and disable both kinds of fitting.
 
+## What stored files cost
+
+LittleDB charges the project's credits for the files it keeps, at $0.04625 for a GB kept for a
+month. Time counts to the millisecond, from the upload until the file is deleted. That is 30 days
+after the last chat that holds it is deleted. A file that several chats of a project hold counts once.
+
+`npx @little-stack/littledb@alpha credits` shows how much is stored and what it cost this month.
+
+When the credits run out, new files are refused with `insufficient_credits` until you add credit.
+Files that are stored already stay readable, nothing is deleted, and their charge goes on. With
+[auto top-up](/docs/littledb/cli/models#read-or-adjust-credits-and-limits) on, new files are still
+taken. A project that pays for its models with its own key needs some credit for its files too.
+
+A LittleDB on your own server charges nothing.
+
 ## Show a file again
 
 For a stored image part, use the same chat ID and client to read the attachment
@@ -111,6 +126,7 @@ the chat's model changes.
 | Code | Meaning |
 | --- | --- |
 | `unsupported_attachment_type` | An older service rejected the file format. |
+| `insufficient_credits` | The project is out of LittleDB credits. [Add credit](/docs/littledb/cli/models#read-or-adjust-credits-and-limits) to take new files again. |
 | `attachment_too_large` | A file or the combined files in a message exceed the service's size limit. |
 | `attachment_hash_mismatch` | The received bytes did not match the declared hash or length. Try again. |
 | `invalid_attachment` | The file reference is invalid for this chat. |

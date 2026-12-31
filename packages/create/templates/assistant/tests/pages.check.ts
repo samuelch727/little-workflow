@@ -65,6 +65,18 @@ test("a thought is the same line from before its first word until the answer beg
     [["thought", line, undefined], ["did", did[1], did[2]], ["assistant", "a-3", undefined]]);
 });
 
+test("an app that the person is not signed in to is a card in the conversation, and a group gets none", async () => {
+  const output = { type: "little.mcp.connect", server: "calendar", title: "Calendar", host: "calendar.example", ref: "add_1" };
+  const drawn = (output: object) => entriesOf([{ id: "a", role: "assistant", parts: [{ type: "tool-connect_calendar", toolCallId: "c1", state: "output-available", input: {}, output }] }] as UIMessage[], { asked: () => false });
+  assert.deepEqual(drawn(output), [{ id: "a-0", kind: "connect", app: "add_1", title: "Calendar" }]);
+  assert.deepEqual(drawn({ ...output, ref: undefined }), [], "one that this app can't sign in to");
+  const ends = (output: object) => cutOff([{ id: "q", role: "user", parts: [] }, { id: "a", role: "assistant", parts: [{ type: "tool-connect_calendar", toolCallId: "c1", state: "output-available", input: {}, output }] }] as never);
+  assert.deepEqual([ends(output), ends({})], [false, true], "the answer is not cut off, it waits for the person");
+  const { groupGate } = await import("../agents/assistant/group.ts");
+  const gate = (name: string) => (groupGate as (call: { name: string }) => { action: string })({ name }).action;
+  assert.deepEqual(["connect_calendar", "set_trigger", "find_orders"].map(gate), ["stub", "stub", "run"]);
+});
+
 test("each assistant has one conversation, and one from before can only be read", async () => {
   const page = await open(una);
   assert(isClosed(page.state, "chat-spring"));
@@ -387,13 +399,13 @@ test("a deployed assistant's notes come from LittleDB, with the name of the pers
   const file = (id: string, line: string, origin: object) => ({ id, path: `${id}.md`, summary: line, content: `---\ndescription: ${line}\n---\n\nMore about it.`, updatedAt: "2026-12-24T09:00:00.000Z", origin });
   const answers: Record<string, object> = {
     "GET /v1/memory/layers": { layers: [
-      { id: "l_me", name: "Personal", personal: true, keys: [], state: "live" }, { id: "l_team", name: "Team", personal: false, keys: ["team"], state: "live" },
-      { id: "l_all", name: "Company", personal: false, keys: [], state: "live" }] },
+      { id: "l_me", name: "Personal", personal: true, keys: ["person"], across: ["team"], state: "live" }, { id: "l_team", name: "Team", personal: false, keys: ["team"], across: [], state: "live" },
+      { id: "l_all", name: "Company", personal: false, keys: [], across: ["team"], state: "live" }] },
     "GET /v1/memory/layers/l_team": { layer: { id: "l_team", name: "Team", personal: false, keys: ["team"], state: "live" } },
-    "GET /v1/memory/spaces/l_team": { copies: [{ org: "default", user: null, keyValues: { team: "Field" }, files: 1, lastWriteAt: null }] },
-    "GET /v1/memory/people/notes": { layers: [{ layer: { id: "l_me", name: "Personal" }, agent: { id: "a", slug: "assistant" }, keys: {}, notes: [file("own", "Short answers", { kind: "agent", by: null, traceId: "trace-1" })] }] },
-    "GET /v1/memory/spaces/l_team/files": { files: [file("by-me", "Mine", { kind: "agent", by: { id: `u:${me.id}`, label: "Una" } }), file("by-tao", "Tao's", { kind: "agent", by: { id: "u:tao", label: "Tao" } })] },
-    "GET /v1/memory/spaces/l_all/files": { files: [file("checked", "Checked", { kind: "tidy", by: null, note: "A later chat says 10:00." })] },
+    "GET /v1/memory/spaces/l_team": { copies: ["Field"].map(team => ({ groups: { company: "main", team }, user: null, files: 1, lastWriteAt: "2026-12-24T09:00:00.000Z" })) },
+    "GET /v1/memory/people/notes": { layers: [{ layer: { id: "l_me", name: "Personal" }, agent: { id: "a", slug: "assistant" }, groups: { company: "main" }, notes: [file("own", "Short answers", { kind: "agent", by: null, traceId: "trace-1" })] }] },
+    "GET /v1/memory/spaces/l_team/files": { groups: { company: "main", team: "Office" }, files: [file("by-me", "Mine", { kind: "agent", by: { id: `u:${me.id}`, label: "Una" } }), file("by-tao", "Tao's", { kind: "agent", by: { id: "u:tao", label: "Tao" } })] },
+    "GET /v1/memory/spaces/l_all/files": { groups: { company: "main" }, files: [file("checked", "Checked", { kind: "tidy", by: null, note: "A later chat says 10:00." })] },
     "DELETE /v1/memory/files/own": { ok: true },
     "POST /v1/feedback": { traceId: "trace-1", scores: [] },
   };
@@ -411,9 +423,10 @@ test("a deployed assistant's notes come from LittleDB, with the name of the pers
   const { yours, team, company, choices } = (await memoryPage(me))!;
   assert.deepEqual(yours.notes.map(({ line, text, by }) => [line, text, by]), [["Short answers", "More about it.", undefined]]);
   assert.deepEqual(team.notes.map(({ by, corrected }) => [by, corrected]), [["You", false], ["Tao", false]]);
-  assert.deepEqual(company.notes.map(({ corrected, why }) => [corrected, why]), [[true, "A later chat says 10:00."]]);
+  assert.deepEqual(company.notes.map(({ corrected, why, by }) => [corrected, why, by]), [[true, "A later chat says 10:00.", undefined]]);
   assert.deepEqual(choices, ["Office"], "a member does not hear about other teams' notes");
   assert(asked.some(each => each.startsWith("GET /v1/memory/people/notes") && each.includes(`user=${me.id}`)));
+  assert(asked.filter(each => /notes|files/u.test(each)).every(each => new URLSearchParams(each.split("?")[1]).get("groups") === JSON.stringify({ company: "main", team: "Office" })), "every call names the groups");
   assert(!asked.includes("GET /v1/memory/spaces/l_team"), "nor does the app ask for them");
   who = (await personFrom(new Headers({ cookie: ada })))!;
   assert.deepEqual((await memoryPage(who))!.choices, ["Field", "Office"], "an admin can pick another team");

@@ -3,7 +3,7 @@ import { getToolName, isToolUIPart, type FileUIPart, type UIMessage } from "ai";
 import { helperChat, isTask, taskMessage } from "../agents/assistant/helper-chat.ts";
 import { isWoken, wokenBy } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
-import { isDoing, startedBy, type Held } from "./assistant.ts";
+import { asksToConnect, isDoing, startedBy, type Held } from "./assistant.ts";
 import { asks, tools } from "./company.ts";
 import { documentKind, titleOf, type DocumentKind } from "./document-kinds.ts";
 import { documentIn, documentsIn, type Named } from "./document-links.ts";
@@ -44,6 +44,8 @@ export type Entry = { id: string } & (
   | { kind: "workflow"; name: string; title: string; text: string }
   /** `once` is a reminder that comes a single time. */
   | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"]; once: boolean }
+  /** An app that the assistant can use once the person is signed in to it. */
+  | { kind: "connect"; app: string; title: string }
   /** The assistant asks before it writes. `call` is the question's name in `State.questions`, for as long as `answer` is `waiting`. */
   | { kind: "ask"; call: string; tool: string; input: Record<string, unknown>; title: string; text: string; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
 );
@@ -247,6 +249,7 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
     const unfinished = open ? "waiting" : now && state === "input-available" ? "saving" : "none";
     return { kind: "ask", call, tool: name, input, ...asks[name](input), answer: !done ? unfinished : output.saved ? "allowed" : "declined" };
   }
+  if (done && asksToConnect(output)) return output.ref ? { kind: "connect", app: output.ref, title: output.title } : undefined;
   if (name === "ask_helper") {
     const { name: called, helper } = input as { name?: string; helper?: string };
     // A call without a conversation is one that a helper made, and it got none.

@@ -86,9 +86,13 @@ server with a key that has the `memory` permission: `layers`, `layer`, `notes`,
 `personNotes`, `saveNote` (shared layers) and `removeNote`. The key opens every
 person's notes, so check on the server who may see and change what, and pass
 `user` to `removeNote` when people remove their own.
+Use `groups` from authenticated backend state to select copies on `notes`,
+`personNotes` and `saveNote`, in `handler` authorization and on `forgetUser`.
+Include every separating group and layer key. A copy's `groups` is `{}` when
+nothing keeps it apart. A chat's `layers` and `attached` still take `keys`.
 To share an agent's layers with people's own coding agents, such as Claude Code
 and Codex, serve an MCP server from the app: check who is calling, then
-`addMemoryTools(server, db.memory.forPerson({ subject, person, roles, keys }))`,
+`addMemoryTools(server, db.memory.forPerson({ subject, person, roles, groups }))`,
 with `addMemoryTools` and `memoryInstructions` from `@little-stack/littledb/mcp`.
 The key needs `ingest` and never leaves the server.
 Failed attached loads and stores report a `LittleDBError` through `onError` with

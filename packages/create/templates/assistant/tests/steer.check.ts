@@ -17,7 +17,10 @@ const goOn = () => { hold?.go(); hold = undefined; };
 
 const model = standInModel();
 const stream = model.doStream;
+/** What the model was asked last. */
+let prompt: Awaited<Parameters<typeof stream>[0]>["prompt"] = [];
 model.doStream = async options => {
+  prompt = options.prompt;
   const { stream: whole, ...rest } = await stream(options);
   let seen = 0;
   return { ...rest, stream: whole.pipeThrough(new TransformStream({
@@ -136,4 +139,63 @@ test("a person can write instead of pressing Allow, and nothing is saved then", 
   const asked = screen().find(({ kind }) => kind === "ask");
   assert(asked?.kind === "ask" && asked.answer === "declined");
   assert.deepEqual(screen().slice(-3).map(({ kind }) => kind), ["you", "did", "assistant"]);
+});
+
+test("Stop right after sending ends the answer, and what the person wrote stays in the conversation", async () => {
+  const page = await open(ada);
+  const id = page.main();
+  await page.show(id);
+  // Each time the message is a little further on its way: the page still asks whether an earlier answer goes on, or the app has it.
+  const waits = [undefined, 0, 5, 50];
+  for (const [at, wait] of waits.entries()) {
+    holdAt("text-delta");
+    const said = page.as(() => page.assistant.tell(id, `Question ${at}`));
+    if (wait !== undefined) await new Promise(resolve => setTimeout(resolve, wait));
+    page.as(() => page.assistant.stop(id));
+    await said;
+    assert.deepEqual(page.state.working, []);
+    await page.refresh();
+    assert(words(page.screen(id)).includes(`Question ${at}`), "it does not go away again");
+  }
+  const questions = waits.map((_, at) => `Question ${at}`);
+  const all = async () => {
+    const everything = await kept(id);
+    return everything.slice(everything.indexOf(questions[0]!));
+  };
+  await until(async () => (await all()).includes(questions.at(-1)!));
+  goOn();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual((await all()).filter(text => text.startsWith("Question")), questions);
+  assert((await all()).every(text => text.split(" ").length < 5), "nobody answers them");
+});
+
+test("an answer that the person stopped is no news to them", async () => {
+  holdAt("text-delta");
+  const { page, id, said, screen } = await begun("How did we sell this week?");
+  await until(() => screen().some(({ kind }) => kind === "assistant"));
+  page.as(() => page.assistant.stop(id));
+  await said;
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const other = await open(ada);
+  await other.show(id);
+  assert.equal(other.state.opened[id]!.away, undefined);
+});
+
+test("the assistant hears that the person gave a question up, and not when they write more to it", async () => {
+  for (const [next, stops] of [["Who is away?", true], ["And what is on the calendar?", false]] as const) {
+    holdAt("text-delta");
+    const { page, id, said, screen, tell } = await begun("How did we sell this week?");
+    await until(() => screen().some(({ kind }) => kind === "assistant"));
+    if (stops) {
+      page.as(() => page.assistant.stop(id));
+      // Nobody writes the next thing in the same moment.
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    const told = tell(next);
+    await until(() => JSON.stringify(prompt).includes(next));
+    goOn();
+    await Promise.all([said, told]);
+    const asked = prompt.filter(({ role }) => role === "user").at(-2)!;
+    assert.equal(JSON.stringify(asked.content).includes("The user stopped your answer to this message."), stops);
+  }
 });

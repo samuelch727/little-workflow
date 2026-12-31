@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { LittleDBError, type Transport } from "./http.js";
 import { isMemoryEnvironmentName, MEMORY_ENVIRONMENT_PATTERN } from "./memory-environment.js";
+import { copyGroups, type MemoryGroups } from "./memory-groups.js";
 import { parseMemoryRoles } from "./memory-roles.js";
 import { clipText, sha256Hex } from "./util.js";
 
@@ -12,8 +13,8 @@ export type MemoryForPersonOptions = {
   readonly person: { readonly id: string; readonly name?: string | undefined };
   /** The person's roles here. LittleDB gives them each layer's level for these. `[]` is no role. */
   readonly roles: readonly string[];
-  /** The other keys of this work, such as `{ site: "corner-shop" }`. */
-  readonly keys?: Readonly<Record<string, string>> | undefined;
+  /** The groups for this work, such as `{ site: "corner-shop" }`. */
+  readonly groups?: MemoryGroups | undefined;
   /** `false` leaves out the layers that nobody else reads. */
   readonly personal?: boolean | undefined;
   /** Overrides LITTLEDB_MEMORY_ENV. Omit both to use production. */
@@ -130,7 +131,7 @@ const withoutText = ({ content: _content, ...note }: SharedNote): SharedNoteSumm
 export function createPersonNotes(
   transport: Transport, options: MemoryForPersonOptions, { offline, memoryEnvironment }: { offline?: boolean | undefined; memoryEnvironment?: string | undefined },
 ): PersonNotes {
-  const { subject, person, keys, personal = true, environment = memoryEnvironment } = options;
+  const { subject, person, personal = true, environment = memoryEnvironment } = options;
   const roles = parseMemoryRoles(options);
   if (typeof subject !== "string" || !subject.trim()) throw new TypeError("db.memory.forPerson needs a subject.");
   if (typeof person?.id !== "string" || !person.id.trim()) throw new TypeError("db.memory.forPerson needs the ID of the signed-in person.");
@@ -139,7 +140,8 @@ export function createPersonNotes(
     throw new TypeError(`db.memory.forPerson environment must match ${MEMORY_ENVIRONMENT_PATTERN}.`);
   }
   const { id, name } = person;
-  const { person: _person, ...shared } = { ...keys };
+  // The authenticated layer load still takes chat keys, including the verified person.
+  const shared = copyGroups(options, "person");
   const request = {
     subject, roles, writable: true, notes: true,
     // LittleDB keeps a person's waiting changes by session, so two people never have the same one.

@@ -6,7 +6,7 @@ description: Turn "tell me when", "remind me" or "every Monday" into a trigger. 
 First choose the kind.
 
 - **A report on a server's numbers**, or on what a page keeps, comes from a page that wakes you at that time: read the live-pages skill, and set no trigger.
-- **Any other reminder or report** has a time and no check. Call `set_trigger` with `when` and a prompt. You are done. One that comes a single time has a moment, `{ "kind": "at", "at": "2026-12-25T09:00:00+01:00" }`, also for "in ten minutes": run `date '+%Y-%m-%dT%H:%M:%S%z'` first to see what time it is.
+- **Any other reminder or report** has a time and no check. Call `set_trigger` with `when` and a prompt. You are done. One that comes a single time has a moment, `{ "kind": "at", "at": "2026-12-25T09:00:00+01:00" }`, also for "in ten minutes": run `date '+%Y-%m-%dT%H:%M:%S%z'` first to see what time it is, and count from there yourself, because `date` can't add minutes here.
 - **Something on the web**, such as a page that changes, is a trigger with a time and no check, once a day unless the person said how often. Its prompt gives the address of the page in full, or what to search for, and what stands there today, so that you see what is new. It also says to write one short line when nothing is.
 - **"Tell me when…"** needs a check: a small script that looks, without waking you, and says whether to. A check can't open an address. To hear of something on a server you can read, make a page that wakes you, with the live-pages skill.
 - **Something that needs no thinking**, such as writing down a server's numbers every minute, is a page with a schedule, also with the live-pages skill. It costs nothing.

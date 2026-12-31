@@ -96,6 +96,35 @@ It exits with code 1 unless every rule holds, so a script can stop there. Pass
 `--json` for the whole answer. It uses `LITTLEDB_API_KEY` with project `read`, or
 your saved `littledb login`, and stores nothing.
 
+## Start a review and read what it found
+
+```bash
+npx @little-stack/littledb@alpha reviews start desk --focus "Refunds this week"
+npx @little-stack/littledb@alpha reviews list desk
+npx @little-stack/littledb@alpha reviews show "$REVIEW_ID"
+npx @little-stack/littledb@alpha reviews stop "$REVIEW_ID"
+```
+
+A review costs money, often about 50 cents. `--max-cost 3` sets the most it may spend, in US dollars.
+It stops before a step that could go over that, and a long step can cost up to a dollar. So with less than
+about 2 dollars it may stop before it writes anything. It needs project write permission.
+
+Where a [group](/docs/littledb/cli/groups) keeps things apart, say whose chats it reads. Name every group
+that keeps things apart and is inside no other. A group inside it, or a person, makes the review narrower:
+
+```bash
+npx @little-stack/littledb@alpha reviews start desk --group customer=acme
+npx @little-stack/littledb@alpha reviews start desk --group customer=acme --group person=u1
+npx @little-stack/littledb@alpha reviews start desk --shared
+```
+
+`--shared` is about the agent that all of them use. That review reads no customer's chats, only how many
+of them have the same problem.
+
+`reviews show` lists the rules and skills that a review wrote, what goes wrong there, and fewer people that
+it found something for, each with the command that starts their review. A rule or skill for one person is
+used at once. To see each one first, run `settings set personal-additions ask`. `live` turns that off again.
+
 ## Inspect the queue and reviewer
 
 Use a saved `littledb login`. The server checks the approving person's current role. Project commands accept `--project <slug>` and print JSON. Use a subject reference such as `harness:desk` or `workflow:orders`.

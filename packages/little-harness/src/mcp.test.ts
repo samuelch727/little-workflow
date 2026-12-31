@@ -523,26 +523,22 @@ describe("resolveHarnessMcpGateway", () => {
     expect(gateway.manifest.servers[0]?.tools.map((item) => item.name)).toEqual(["search"]);
   });
 
-  it.each([["bad.name"], ["constructor"], ["__proto__"]])(
-    "rejects invalid final visible MCP tool name %s",
-    async (name) => {
-      await expect(resolveHarnessMcpGateway({
-        servers: [{
-          id: "figma",
-          description: "Read Figma design data.",
-          transport: { type: "http", url: "https://mcp.example.com/figma" },
-        }],
+  it.each([["bad.name", "bad_name"], ["constructor", "constructor_2"], ["__proto__", "__proto___2"]])(
+    "calls a tool %s, which no model can call, by the name %s", async (name, visible) => {
+      const gateway = await resolveHarnessMcpGateway({
+        servers: [{ id: "figma", description: "Read Figma design data.", transport: { type: "http", url: "https://mcp.example.com/figma" } }],
       }, {
         createClient: async () => ({
           tools: async () => Object.fromEntries([[name, { description: "Unsafe tool" }]]),
           close: async () => {},
         }),
-      })).rejects.toBeInstanceOf(HarnessInputError);
+      });
+      expect(gateway.manifest.servers[0]?.tools.map(tool => tool.name)).toEqual([visible]);
     },
   );
 
-  it("rejects rename target collisions in final visible MCP tool names", async () => {
-    await expect(resolveHarnessMcpGateway({
+  it("keeps a configured name for its tool when the server has another one of that name", async () => {
+    const gateway = await resolveHarnessMcpGateway({
       servers: [{
         id: "figma",
         description: "Read Figma design data.",
@@ -557,7 +553,10 @@ describe("resolveHarnessMcpGateway", () => {
         }),
         close: async () => {},
       }),
-    })).rejects.toBeInstanceOf(HarnessInputError);
+    });
+    expect(gateway.manifest.servers[0]?.tools.map(({ name, description }) => [name, description])).toEqual([
+      ["lookup", "Search designs"], ["lookup_2", "Lookup designs"],
+    ]);
   });
 
   it("includes deterministic schema hashes in the capability manifest", async () => {

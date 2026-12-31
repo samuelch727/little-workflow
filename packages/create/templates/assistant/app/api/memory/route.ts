@@ -1,9 +1,7 @@
 import { z } from "zod";
-import { writers } from "../../../lib/fields.ts";
+import { owner, writers } from "../../../lib/fields.ts";
 import { read, signedIn } from "../../../lib/guard.ts";
 import { changeWriters, forgetNote } from "../../../lib/memory.ts";
-
-const owner = z.discriminatedUnion("kind", [z.object({ kind: z.enum(["person", "team", "assistant"]), id: z.string() }), z.object({ kind: z.literal("company") })]);
 
 /** Says who can update a team's memory. `lib/memory-access.ts` says who may. */
 export const PATCH = signedIn(async (request, person) => {

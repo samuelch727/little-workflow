@@ -1553,6 +1553,18 @@ test("the built CLI changes only the reviewer schedule with the saved project lo
   })));
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
 
+test("a rule or skill for one person is used at once or waits, and nothing else about the reviewer changes", async () => {
+  const { url, requests } = await service((_path, body) => ({ body: { ok: true, settings: { reviewer: { schedule: "runs", ...body.reviewer } } } }));
+  await saveParityLogin(url);
+  const print = output();
+  await main(["settings", "set", "personal-additions", "ask", "--project", "fixture-project"]);
+  await main(["settings", "set", "personal-additions", "live", "--project", "fixture-project"]);
+  expect(requests).toEqual(["ask", "live"].map(personalAdditions => ({ path: "/v1/settings", method: "PATCH", body: { reviewer: { personalAdditions } } })));
+  expect(print()).toBe("A rule or skill that a review writes for one person waits for a yes in fixture-project.\n" +
+    "A rule or skill that a review writes for one person is used at once in fixture-project.\n");
+  await expect(main(["settings", "set", "personal-additions", "off"])).rejects.toThrow("personal-additions live|ask");
+});
+
 test("reviewer schedule rejects ambiguous settings and does not shadow an agent's memory keys", async () => {
   const memoryKeys = { team: "fixture" };
   const { requests } = await service(() => ({ body: { memoryKeys } }));
@@ -3693,7 +3705,7 @@ test("workspace repair prints once after the final agent", async () => {
 test("pnpm dlx hints retain the installed package version", () => {
   vi.stubEnv("npm_command", "dlx");
   expect(commandHint("status support")).toBe(
-    "pnpm dlx @little-stack/littledb@0.2.0-alpha.48 status support",
+    "pnpm dlx @little-stack/littledb@0.2.0-alpha.49 status support",
   );
 });
 

@@ -22,7 +22,7 @@ function fixture({ layers = [entry()], store = { status: "saved", revisions: [] 
       return answer instanceof Response ? answer.clone() : Response.json(answer);
     },
   });
-  return { db, calls, answers, notes: db.memory.forPerson({ subject: "harness:site-editor", person: { id: "u1", name: "Mei" }, roles: ["editor"], keys: { site: "shop" }, ...person }) };
+  return { db, calls, answers, notes: db.memory.forPerson({ subject: "harness:site-editor", person: { id: "u1", name: "Mei" }, roles: ["editor"], groups: { site: "shop" }, ...person }) };
 }
 
 /** An MCP server as these tools see one: it checks the input before the tool gets it. */
@@ -69,14 +69,13 @@ describe("db.memory.forPerson", () => {
     expect(one[0]).not.toBe(two[0]);
   });
 
-  it("lets nothing in `keys` replace the person", async () => {
-    const { notes, calls } = fixture({ person: { keys: { site: "shop", person: "someone-else" } } });
-    await notes.list();
-    expect(calls[0]!.body.keys).toEqual({ site: "shop", person: "u1" });
+  it("refuses legacy keys and groups that would replace the signed-in person", () => {
+    expect(() => fixture({ person: { groups: { site: "shop", person: "someone-else" } } })).toThrow(TypeError);
+    expect(() => fixture({ person: { keys: { site: "shop" } } as unknown as MemoryForPersonOptions })).toThrow(TypeError);
   });
 
   it("leaves out the layers that nobody else reads, when told to", async () => {
-    const { notes, calls } = fixture({ person: { personal: false, keys: { site: "shop", person: "u1" } } });
+    const { notes, calls } = fixture({ person: { personal: false, groups: { site: "shop" } } });
     await notes.list();
     expect(calls[0]!.body).toMatchObject({ by: { id: "u1", label: "Mei" } });
     expect(calls[0]!.body.keys).toEqual({ site: "shop" });

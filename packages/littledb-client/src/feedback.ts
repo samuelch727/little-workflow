@@ -247,7 +247,7 @@ export type FeedbackReference = {
 export type FeedbackHandlerOptions = {
   /**
    * Who is sending: your session check. Return the user, or `null` to refuse with 401. The
-   * `userId` and `role` it returns are the ones stored; body values are ignored, and legacy
+   * `userId` and `role` it returns are the ones stored; body values are ignored, and
    * `metadata.role` and `metadata.correction` are removed from browser requests.
    */
   readonly authorize: (request: Request) => FeedbackUser | null | undefined | Promise<FeedbackUser | null | undefined>;
@@ -316,8 +316,8 @@ export function createFeedbackHandler(
       return reply(400, problem("bad_request", "Send a traceId or a sessionId; messageId needs resolveTrace on the server."));
     }
 
-    // Validate the selection before using it to scope an id. These legacy metadata fields
-    // must always be stripped: the engine's D8 fallback trusts direct server callers.
+    // Validate the selection before using it to scope an id. A browser may not send these two:
+    // LittleDB keeps the rule in `correction` with the test case when your server sends it.
     const safeMetadata = isRecord(metadata)
       ? Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== "role" && key !== "correction"))
       : metadata;

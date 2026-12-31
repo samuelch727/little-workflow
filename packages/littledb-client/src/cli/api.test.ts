@@ -298,11 +298,14 @@ test.each([
   { args: [], scope: "production", env: "production" },
   { args: ["--scope", "branch:dev"], scope: "branch:dev", env: "dev" },
 ])("opens managed memory in $env and prints the audit notice first", async ({ args, scope, env }) => {
-  const opened = { spaces: [{ files: [{ content: "Invented note" }] }] };
+  const opened = { user: "invented-person", spaces: [{
+    copy: { user: "invented-person", groups: { org: "invented-org", agent: "agt_demo", scope } },
+    files: [{ path: "note.md", content: "Invented note" }],
+  }] };
   request.mockResolvedValueOnce(Response.json(opened));
-  await main(["memory", "people", "open", "invented-person", "--org", "invented-org", "--layer", "msp_demo", "--agent", "agt_demo", ...args]);
+  await main(["memory", "people", "open", "invented-person", "--group", "org=invented-org", "--layer", "msp_demo", "--agent", "agt_demo", ...args]);
   expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/memory/people/open", origin), expect.objectContaining({
-    method: "POST", body: JSON.stringify({ user: "invented-person", org: "invented-org", layer: "msp_demo", keys: { agent: "agt_demo", scope }, env }),
+    method: "POST", body: JSON.stringify({ user: "invented-person", groups: { org: "invented-org" }, layer: "msp_demo", keys: { agent: "agt_demo", scope }, env }),
   }));
   expect(write.mock.calls).toEqual([
     ["This memory open is recorded in the audit log.\n"],
@@ -312,6 +315,7 @@ test.each([
 
 test("resolves a People Open slug inside the project with only --env", async () => {
   request.mockResolvedValueOnce(Response.json({ agent: { name: "support.desk", id: "agt_fixture" } }));
+  request.mockResolvedValueOnce(Response.json({ user: "invented-person", spaces: [] }));
   await main(["memory", "people", "open", "invented-person", "--agent", "support.desk",
     "--env", "demo.qa", "--project", "fixture-project"]);
   expect(request.mock.calls.map(([target]) => String(target))).toEqual([
@@ -320,7 +324,7 @@ test("resolves a People Open slug inside the project with only --env", async () 
   expect(request.mock.calls.every(([, init]) =>
     new Headers(init?.headers).get("x-littledb-project") === "fixture-project")).toBe(true);
   expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({
-    user: "invented-person", keys: { agent: "agt_fixture", scope: "branch:demo.qa" }, env: "demo.qa",
+    user: "invented-person", groups: {}, keys: { agent: "agt_fixture", scope: "branch:demo.qa" }, env: "demo.qa",
   });
   expect(write.mock.calls[0]).toEqual(["This memory open is recorded in the audit log.\n"]);
 });
@@ -334,8 +338,9 @@ test("refuses a mismatched People Open slug without opening any person", async (
 });
 
 test("keeps app forget on its existing route", async () => {
-  await main(["memory", "people", "forget", "invented-person", "--org", "invented-org", "--yes"]);
-  expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/memory/person?user=invented-person&org=invented-org", origin), expect.objectContaining({ method: "DELETE" }));
+  request.mockResolvedValueOnce(Response.json({ files: 1 }));
+  await main(["memory", "people", "forget", "invented-person", "--group", "org=invented-org", "--yes"]);
+  expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/memory/person?user=invented-person&groups=%7B%22org%22%3A%22invented-org%22%7D", origin), expect.objectContaining({ method: "DELETE" }));
 });
 
 const managedForget = ["memory", "people", "forget", "invented-person", "--agent", "demo-agent"];
@@ -346,7 +351,7 @@ const forgetPending = "Their memory can no longer be opened. The rest of its his
 describe.each([
   {
     operation: "app forget", args: ["memory", "people", "forget", "invented-person", "--yes"],
-    requests: [["DELETE", "/v1/memory/person?user=invented-person"]],
+    requests: [["DELETE", "/v1/memory/person?user=invented-person&groups=%7B%7D"]],
     result: { files: 12 }, pendingLine: forgetPending,
   },
   {
@@ -384,7 +389,7 @@ describe.each([
 test("previews scoped managed Forget without any network request", async () => {
   await main([...managedForget, "--env", "demo.qa", "--scope", "branch:demo.qa"]);
   expect(request).not.toHaveBeenCalled();
-  expect(write).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('"scope":"branch:demo.qa","org":"default","env":"demo.qa"'));
+  expect(write).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('"scope":"branch:demo.qa","groups":{},"env":"demo.qa"'));
 });
 
 test.each([
@@ -393,8 +398,8 @@ test.each([
 ])("uses $credential for confirmed, scoped managed Forget", async ({ credential, token }) => {
   vi.stubEnv("LITTLEDB_URL", origin);
   vi.stubEnv(credential, token);
-  request.mockResolvedValueOnce(Response.json(managedIdentity));
-  await main([...managedForget, "--scope", "branch:demo.qa", "--env", "demo.qa", "--org", "fixture-org", "--project", "fixture-project", "--yes"]);
+  request.mockResolvedValueOnce(Response.json(managedIdentity)).mockResolvedValueOnce(Response.json({ files: 1 }));
+  await main([...managedForget, "--scope", "branch:demo.qa", "--env", "demo.qa", "--group", "org=fixture-org", "--project", "fixture-project", "--yes"]);
   expect(request.mock.calls.map(([target]) => String(target))).toEqual([
     `${origin}/v1/agents/demo-agent`, `${origin}/v1/memory/people/forget`,
   ]);
@@ -403,7 +408,7 @@ test.each([
     return headers.get("authorization") === `Bearer ${token}` && headers.get("x-littledb-project") === "fixture-project";
   })).toBe(true);
   expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({
-    user: "invented-person", org: "fixture-org", keys: { agent: "agt_fixture", scope: "branch:demo.qa" }, env: "demo.qa",
+    user: "invented-person", groups: { org: "fixture-org" }, keys: { agent: "agt_fixture", scope: "branch:demo.qa" }, env: "demo.qa",
   });
   expect(write.mock.calls[0]).toEqual(["This managed memory forget is recorded in the audit log.\n"]);
 });
@@ -414,7 +419,7 @@ test.each([
   { args: ["--scope", "branch:dev"], scope: "branch:dev", env: "dev" },
   { args: ["--scope", "production"], scope: "production", env: "production" },
 ])("confirms managed Forget with the single selector $args", async ({ args, scope, env }) => {
-  request.mockResolvedValueOnce(Response.json(managedIdentity));
+  request.mockResolvedValueOnce(Response.json(managedIdentity)).mockResolvedValueOnce(Response.json({ files: 1 }));
   await main([...managedForget, ...args, "--yes"]);
   expect(request.mock.calls.map(([target]) => String(target))).toEqual(
     [
@@ -423,7 +428,7 @@ test.each([
     ],
   );
   expect(request).toHaveBeenLastCalledWith(new URL("/v1/memory/people/forget", origin), expect.objectContaining({
-    method: "POST", body: JSON.stringify({ org: "default", user: "invented-person", keys: { agent: "agt_fixture", scope }, env }),
+    method: "POST", body: JSON.stringify({ groups: {}, user: "invented-person", keys: { agent: "agt_fixture", scope }, env }),
   }));
 });
 
@@ -439,10 +444,10 @@ test.each([
 
 test("previews the exact managed selector without credentials or a request", async () => {
   await rm(config.home, { recursive: true, force: true });
-  await main([...managedForget, "--project", "demo-project", "--scope", "branch:dev", "--org", "invented-org"]);
+  await main([...managedForget, "--project", "demo-project", "--scope", "branch:dev", "--group", "org=invented-org"]);
   expect(request).not.toHaveBeenCalled();
   expect(write).toHaveBeenCalledExactlyOnceWith(
-    'Would forget managed personal memory for {"project":"demo-project","user":"invented-person","agent":"demo-agent","scope":"branch:dev","org":"invented-org","env":"dev"}. Add --yes to confirm.\n',
+    'Would forget managed personal memory for {"project":"demo-project","user":"invented-person","agent":"demo-agent","scope":"branch:dev","groups":{"org":"invented-org"},"env":"dev"}. Add --yes to confirm.\n',
   );
 });
 
@@ -450,7 +455,7 @@ test("previews the default scope and saved project without a request", async () 
   await main(managedForget);
   expect(request).not.toHaveBeenCalled();
   expect(write).toHaveBeenCalledExactlyOnceWith(
-    'Would forget managed personal memory for {"project":"saved-project","user":"invented-person","agent":"demo-agent","scope":"production","org":"default","env":"production"}. Add --yes to confirm.\n',
+    'Would forget managed personal memory for {"project":"saved-project","user":"invented-person","agent":"demo-agent","scope":"production","groups":{},"env":"production"}. Add --yes to confirm.\n',
   );
 });
 
@@ -464,7 +469,7 @@ test.each(["management key", "admin session"])("confirms managed forget with a %
   expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenNthCalledWith(1, new URL("/v1/agents/demo-agent", origin), expect.objectContaining({ method: "GET", headers }));
   expect(request).toHaveBeenNthCalledWith(2, new URL("/v1/memory/people/forget", origin), expect.objectContaining({
-    method: "POST", body: JSON.stringify({ org: "default", user: "invented-person", keys: { agent: "agt_fixture", scope: "production" }, env: "production" }), headers,
+    method: "POST", body: JSON.stringify({ groups: {}, user: "invented-person", keys: { agent: "agt_fixture", scope: "production" }, env: "production" }), headers,
   }));
   expect(write.mock.calls).toEqual([["This managed memory forget is recorded in the audit log.\n"], ['{"files":1}\n']]);
 });
@@ -472,11 +477,11 @@ test.each(["management key", "admin session"])("confirms managed forget with a %
 test("does not claim an audit on refusal and sends the exact branch and memory organization", async () => {
   request.mockResolvedValueOnce(Response.json(managedIdentity));
   request.mockResolvedValueOnce(Response.json({ error: { code: "forbidden", message: sample } }, { status: 403 }));
-  const failure = await main([...managedForget, "--scope", "branch:dev", "--org", "invented-org", "--yes"]).catch((error: unknown) => error);
+  const failure = await main([...managedForget, "--scope", "branch:dev", "--group", "org=invented-org", "--yes"]).catch((error: unknown) => error);
   expect(formatCliError(failure, { verbose: true })).toContain("HTTP 403");
   expect(formatCliError(failure, { verbose: true })).not.toContain(sample);
   expect(request).toHaveBeenNthCalledWith(2, new URL("/v1/memory/people/forget", origin), expect.objectContaining({
-    method: "POST", body: JSON.stringify({ org: "invented-org", user: "invented-person", keys: { agent: "agt_fixture", scope: "branch:dev" }, env: "dev" }),
+    method: "POST", body: JSON.stringify({ groups: { org: "invented-org" }, user: "invented-person", keys: { agent: "agt_fixture", scope: "branch:dev" }, env: "dev" }),
     headers: expect.objectContaining({ authorization: `Bearer ${key}`, "x-littledb-project": "saved-project" }),
   }));
   expect(write).not.toHaveBeenCalled();
@@ -508,11 +513,106 @@ test("lists managed forget in both help entry points", async () => {
   expect(request).not.toHaveBeenCalled();
 });
 
-test("lists one shared copy using its org and repeated keys", async () => {
-  await main(["memory", "list", "msp_demo", "--key", "org=invented-org", "--key", "customer=invented=value", "--key", "project=fixture"]);
+describe("explicit memory groups", () => {
+  const groups = { customer: "台北:%3A&one=two", team: "same" };
+  const flags = ["--group", "customer=" + groups.customer, "--group=team=same"];
+  const user = "same:user";
+  const other = { customer: "台北::&one=two", team: "same" };
+  const file = { path: "note.md", content: "only the first copy" };
+
+  test("lists, opens and simulates forgetting just one customer with a repeated team and user", async () => {
+    const copies = new Map([[groups.customer, file], [other.customer, { path: "note.md", content: sample }]]);
+    request.mockImplementation(async (target, init) => {
+      const url = new URL(String(target));
+      const body = init?.body && JSON.parse(String(init.body));
+      const selected = body ? body.groups : JSON.parse(url.searchParams.get("groups")!);
+      expect(selected).toEqual(groups);
+      expect(url.searchParams.has("org") || url.searchParams.has("keys")).toBe(false);
+      const files = [copies.get(selected.customer)];
+      if (url.pathname.endsWith("/open")) {
+        expect(body).toEqual({ user, groups });
+        return Response.json({ user, spaces: [{ copy: { user, groups }, files }] });
+      }
+      if (init?.method === "DELETE") {
+        expect(url.searchParams.get("user")).toBe(user);
+        copies.delete(selected.customer);
+        return Response.json({ files: 1 });
+      }
+      return Response.json({ groups, files });
+    });
+    await main(["memory", "list", "msp_demo", ...flags]);
+    await main(["memory", "people", "open", user, ...flags]);
+    await main(["memory", "people", "forget", user, ...flags, "--yes"]);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(String(request.mock.calls[0]![0])).toContain("?groups=%7B%22customer%22%3A%22%E5%8F%B0%E5%8C%97%3A%253A%26one%3Dtwo%22%2C%22team%22%3A%22same%22%7D");
+    expect([...copies.keys()]).toEqual([other.customer]);
+    expect(write.mock.calls.flat().join("")).toContain(JSON.stringify(groups));
+    expect(write.mock.calls.flat().join("")).not.toContain(sample);
+  });
+
+  test.each(["tidy", "documents"])("withholds a %s list for another customer", async command => {
+    request.mockResolvedValueOnce(Response.json({ groups: other, tidies: [], documents: [] }));
+    await expect(main(["memory", command, "list", "msp_demo", ...flags])).rejects.toThrow("did not confirm");
+    expect(write).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([undefined, other, { team: "other" }, { team: 3 }])("withholds answers for an unconfirmed copy (%j)", async bad => {
+    request.mockResolvedValueOnce(Response.json({ groups: bad, files: [file] }));
+    request.mockResolvedValueOnce(Response.json({ user, spaces: [{ copy: { user, groups: bad }, files: [file] }] }));
+    await expect(main(["memory", "list", "msp_demo", ...flags])).rejects.toThrow("did not confirm");
+    await expect(main(["memory", "people", "open", user, ...flags])).rejects.toThrow("did not confirm");
+    expect(write).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    ["list", "shop", "--key", "customer=" + sample],
+    ["people", "forget", user, "--org", sample, "--yes"],
+    ["people", "open", user, "--agent", "desk", "--group", "scope=production"],
+    ["people", "forget", user, "--agent", "desk", "--group", "agent=" + sample, "--yes"],
+    ["list", "shop", "--group", "org=default"],
+    ["people", "forget", user, "--group", "customer=", "--yes"],
+    ["people", "forget", user, "--group", "team=same", "--yes"],
+    ["documents", "add", "shop", "synthetic", "--group", "customer=" + sample],
+    ["tidy", "shop", "--group", "person=" + sample],
+    ["people"],
+  ])("rejects conflicting selectors before lookup or file access (%s)", async (...args) => {
+    const failure = await main(["memory", ...args, ...flags]).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(formatCliError(failure, { verbose: true })).not.toContain(sample);
+    expect(request).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["list", "msp_demo"], ["people", "open", user], ["people", "forget", user, "--yes"],
+    ["tidy", "msp_demo"], ["documents", "list", "msp_demo"],
+  ])("shows the server's missing group names once on %s", async (...args) => {
+    const message = "This layer has one copy for each customer and region. Say which one, such as customer=acme&region=acme.";
+    request.mockResolvedValueOnce(Response.json({ error: { code: "bad_request", message, details: { private: sample } } }, { status: 400 }));
+    const failure = await main(["memory", ...args, "--group", "team=" + sample]).catch((error: unknown) => error);
+    const diagnostic = formatCliError(failure, { verbose: true });
+    expect(diagnostic).toContain(message);
+    expect(diagnostic).not.toContain(sample);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test.each([`Missing groups: ${key}`, "Missing groups: same", `Missing groups: team=${sample}`, `Missing groups: team\n${sample}`])(
+    "redacts arbitrary 400 text", async message => {
+      request.mockResolvedValueOnce(Response.json({ error: { code: "bad_request", message } }, { status: 400 }));
+      await expect(main(["memory", "list", "msp_demo", ...flags])).rejects.toThrow(/^LittleDB API returned HTTP 400\.$/);
+      expect(write).not.toHaveBeenCalled();
+    });
+});
+
+test("lists one shared copy using repeated groups, including org", async () => {
+  const groups = { org: "invented-org", customer: "invented=value", project: "fixture" };
+  request.mockResolvedValueOnce(Response.json({ groups, files: [] }));
+  await main(["memory", "list", "msp_demo", "--group", "org=invented-org", "--group", "customer=invented=value", "--group", "project=fixture"]);
   const target = new URL("/v1/memory/spaces/msp_demo/files", origin);
-  target.searchParams.set("org", "invented-org");
-  target.searchParams.set("keys", JSON.stringify({ customer: "invented=value", project: "fixture" }));
+  target.searchParams.set("groups", JSON.stringify(groups));
   expect(request).toHaveBeenCalledExactlyOnceWith(target, expect.objectContaining({ method: "GET" }));
 });
 
@@ -537,14 +637,17 @@ test.each([
 
 test.each([
   { args: ["people", "--q", "demo person"], method: "GET", path: "/people?q=demo+person&env=demo.qa" },
-  { args: ["list", "msp_demo", "--key", "org=demo-org"], method: "GET", path: "/spaces/msp_demo/files?org=demo-org&env=demo.qa" },
+  { args: ["list", "msp_demo", "--group", "org=demo-org"], method: "GET", path: "/spaces/msp_demo/files?groups=%7B%22org%22%3A%22demo-org%22%7D&env=demo.qa" },
   { args: ["people", "open", "invented-person", "--agent", "agt_demo"],
-    method: "POST", path: "/people/open", body: { user: "invented-person", keys: { agent: "agt_demo", scope: "branch:demo.qa" }, env: "demo.qa" } },
+    method: "POST", path: "/people/open", body: { user: "invented-person", groups: {}, keys: { agent: "agt_demo", scope: "branch:demo.qa" }, env: "demo.qa" } },
   { args: ["people", "forget", "invented-person", "--yes"],
-    method: "POST", path: "/people/forget", body: { org: "default", user: "invented-person", env: "demo.qa" } },
+    method: "POST", path: "/people/forget", body: { groups: {}, user: "invented-person", env: "demo.qa" } },
 ])("scopes $args to the selected environment", async ({ args, method, path, body }) => {
   vi.stubEnv("LITTLEDB_URL", origin);
   vi.stubEnv("LITTLEDB_SESSION_TOKEN", "synthetic-session");
+  if (path.endsWith("/open")) request.mockResolvedValueOnce(Response.json({ user: "invented-person", spaces: [] }));
+  if (path.endsWith("/forget")) request.mockResolvedValueOnce(Response.json({ files: 1 }));
+  if (path.startsWith("/spaces")) request.mockResolvedValueOnce(Response.json({ groups: { org: "demo-org" }, files: [] }));
   await main(["memory", ...args, "--env", "demo.qa", "--project", "demo-project"]);
   const headers = expect.objectContaining({ authorization: "Bearer synthetic-session", "x-littledb-project": "demo-project" });
   expect(request).toHaveBeenCalledExactlyOnceWith(new URL(`/v1/memory${path}`, origin), expect.objectContaining({
@@ -577,17 +680,17 @@ describe("memory layer selectors", () => {
       replies: [{ layer }, { layer: { ...layer, access: { ...layer.access, anyone: "read" } } }] },
     { args: ["layer", "set", id, "--learn", "daily"], calls: ["PATCH /layers/msp_demo"] },
     { args: ["layer", "set", id, "--tidy", "weekly"], calls: ["PATCH /layers/msp_demo"] },
-    { args: ["list", id, "--key", "org=shop-notes"], calls: ["GET /spaces/msp_demo/files?org=shop-notes"] },
-    { args: ["documents", "list", id], calls: ["GET /spaces/msp_demo/documents"], replies: [{ documents: [] }] },
+    { args: ["list", id, "--group", "org=shop-notes"], calls: ["GET /spaces/msp_demo/files?groups=%7B%22org%22%3A%22shop-notes%22%7D"], replies: [{ groups: { org: "shop-notes" }, files: [] }] },
+    { args: ["documents", "list", id], calls: ["GET /spaces/msp_demo/documents?groups=%7B%7D"], replies: [{ documents: [] }] },
     { args: ["tidy", id], calls: ["POST /spaces/msp_demo/tidy"], replies: [{ tidy: "tidy_example" }] },
-    { args: ["tidy", "list", id], calls: ["GET /spaces/msp_demo/tidies"] },
+    { args: ["tidy", "list", id], calls: ["GET /spaces/msp_demo/tidies?groups=%7B%7D"], replies: [{ tidies: [] }] },
     { args: ["learn", "list", id], calls: ["GET /layers/msp_demo/rounds"] },
     { args: ["learn", "undo", id, "last"], calls: ["POST /layers/msp_demo/rounds/last/undo"] },
     { args: ["env", "layer", "shop-notes", id, "--own"], calls: ["PUT /environments/shop-notes/layers/msp_demo"] },
     { args: ["people", "--layer", id], calls: ["GET /people?layer=msp_demo"] },
-    { args: ["people", "open", slug, "--layer", id], calls: ["POST /people/open"], body: { user: slug, layer: id } },
-    { args: ["people", "open", slug, "--layer", id, "--agent", "agt_demo"], calls: ["POST /people/open"],
-      body: { user: slug, layer: id, keys: { agent: "agt_demo", scope: "production" }, env: "production" } },
+    { args: ["people", "open", slug, "--layer", id], calls: ["POST /people/open"], replies: [{ user: slug, spaces: [] }], body: { user: slug, groups: {}, layer: id } },
+    { args: ["people", "open", slug, "--layer", id, "--agent", "agt_demo"], calls: ["POST /people/open"], replies: [{ user: slug, spaces: [] }],
+      body: { user: slug, groups: {}, layer: id, keys: { agent: "agt_demo", scope: "production" }, env: "production" } },
   ];
   for (const selector of [slug, id]) {
     test.each(cases)(selector + " routes $args in the chosen project", async ({ args, calls, replies, body }) => {
@@ -774,7 +877,7 @@ describe("memory layer access", () => {
     { args: ["list", id], status: 403, code: "forbidden", message: "Open the person's memory to see its files.", shown: "memory people open <user> --layer <layer>" },
     { args: ["list", id], status: 403, code: "forbidden", message: "Only admins can open this layer.", shown: "Only admins can open this layer." },
     { args: ["list", id], status: 400, code: "bad_request",
-      message: "This layer has one copy for each set of key values. Say which one with keys.", shown: "Pass --key name=value for each of its keys." },
+      message: "This layer has one copy for each set of key values. Say which one with keys.", shown: "Pass --group name=value for each of its groups." },
     { args: ["layer", "publish", id], status: 403, code: "forbidden",
       message: "This needs the project:admin permission.", shown: "This needs a project admin, or an organization key with manage scope." },
     { args: ["layer", "publish", id], status: 409, code: "conflict", message: "Only a draft memory layer can be published.", shown: "Only a draft" },
@@ -926,11 +1029,11 @@ test.each(["off", "weekly"])("sets the layer tidy rule to %s independently of le
 });
 
 test.each([
-  { args: [], path: "/v1/memory/spaces/msp_demo/tidy", body: { org: "default" } },
-  { args: ["--key", "org=clinic", "--key", "team=demo=blue"], path: "/v1/memory/spaces/msp_demo/tidy",
-    body: { org: "clinic", keys: { team: "demo=blue" } } },
-  { args: ["--person", "fixture-user", "--key", "org=clinic", "--key", "agent=agt_fixture", "--key", "scope=branch:demo.qa", "--env", "demo.qa"],
-    path: "/v1/memory/spaces/msp_demo/tidy?env=demo.qa", body: { org: "clinic", user: "fixture-user", keys: { agent: "agt_fixture", scope: "branch:demo.qa" } } },
+  { args: [], path: "/v1/memory/spaces/msp_demo/tidy", body: { groups: {} } },
+  { args: ["--group", "org=clinic", "--group", "team=demo=blue"], path: "/v1/memory/spaces/msp_demo/tidy",
+    body: { groups: { org: "clinic", team: "demo=blue" } } },
+  { args: ["--person", "fixture-user", "--group", "org=clinic", "--group", "agent=agt_fixture", "--group", "scope=branch:demo.qa", "--env", "demo.qa"],
+    path: "/v1/memory/spaces/msp_demo/tidy?env=demo.qa", body: { groups: { org: "clinic", agent: "agt_fixture", scope: "branch:demo.qa" }, user: "fixture-user" } },
 ])("requests a tidy of the exact selected copy ($args)", async ({ args, path, body }) => {
   request.mockResolvedValueOnce(Response.json({ tidy: "tidy_fixture", user: sample, keys: { team: sample } }, { status: 202 }));
   await main(["memory", "tidy", "msp_demo", ...args, "--project", "fixture-project"]);
@@ -947,7 +1050,7 @@ test("shows the tidy refusal's 409 reason only for the dedicated command", async
   request.mockImplementation(async () => Response.json({ error: { code: "conflict", message, details: { user: sample } } }, { status: 409 }));
   for (const [args, expected] of [
     [["memory", "tidy", "msp_demo", "--person", sample], `HTTP 409 (conflict). ${message}`],
-    [["api", "POST", path, "--data", '{"org":"default"}'], "HTTP 409."],
+    [["api", "POST", path, "--data", '{"groups":{}}'], "HTTP 409."],
   ] as const) {
     const failure = await main([...args]).catch((error: unknown) => error);
     const diagnostic = formatCliError(failure, { verbose: true });
@@ -968,8 +1071,8 @@ const tidyUndo = { at: tidyEntry.at, by: "admin-fixture", restored: 0, left: 0, 
 
 test("lists tidy counts for one shared copy using the files-route selector", async () => {
   request.mockResolvedValueOnce(Response.json({ tidies: [tidyEntry] }));
-  await main(["memory", "tidy", "list", "msp_demo", "--key", "org=clinic", "--key", "team=demo & blue", "--env", "demo.qa"]);
-  const path = "/v1/memory/spaces/msp_demo/tidies?org=clinic&keys=%7B%22team%22%3A%22demo+%26+blue%22%7D&env=demo.qa";
+  await main(["memory", "tidy", "list", "msp_demo", "--group", "org=clinic", "--group", "team=demo & blue", "--env", "demo.qa"]);
+  const path = "/v1/memory/spaces/msp_demo/tidies?groups=%7B%22org%22%3A%22clinic%22%2C%22team%22%3A%22demo+%26+blue%22%7D&env=demo.qa";
   expect(request.mock.calls.map(([url, init]) => [String(url), init?.method, init?.body])).toEqual([
     [`${origin}${path}`, "GET", undefined],
   ]);
@@ -981,13 +1084,13 @@ test("does not fall back to an audited People Open when the shared list is refus
   const failure = await main(["memory", "tidy", "list", "msp_demo"]).catch((error: unknown) => error);
   expect(formatCliError(failure)).toContain("HTTP 403");
   expect(formatCliError(failure)).not.toContain(sample);
-  expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/memory/spaces/msp_demo/tidies", origin), expect.objectContaining({ method: "GET" }));
+  expect(request).toHaveBeenCalledExactlyOnceWith(new URL("/v1/memory/spaces/msp_demo/tidies?groups=%7B%7D", origin), expect.objectContaining({ method: "GET" }));
   expect(write).not.toHaveBeenCalled();
 });
 
 test("shows shared before and after revisions and the stopped-part-way counts", async () => {
   const detail = {
-    tidy: { ...tidyEntry, coveredFolders: ["rules"] }, space: { ...tidySpace, layer: "org" }, org: "clinic", keys: { team: "fixture" },
+    tidy: { ...tidyEntry, coveredFolders: ["rules"] }, space: { ...tidySpace, layer: "org" }, groups: { org: "clinic", team: "fixture" },
     changes: [{ kind: "describe", before: [{ file: "file_fixture", path: "demo.md", content: "Before" }], after: { file: "file_fixture", path: "demo.md", content: "After" } }],
     contradicted: [],
   };
@@ -1002,7 +1105,7 @@ test("shows personal tidy counts and pending undo without printing copy selector
   const space = { ...tidySpace, layer: "user" };
   request.mockResolvedValueOnce(Response.json({
     tidy: { ...tidy, coveredFolders: [sample], counts: { ...tidy.counts, content: sample }, user: sample },
-    space: { ...space, user: sample }, org: sample, keys: { team: sample }, changes: [{ before: [{ content: sample }] }],
+    space: { ...space, user: sample }, groups: { team: sample }, changes: [{ before: [{ content: sample }] }],
     contradicted: [{ pin: { path: sample } }],
   }));
   await main(["memory", "tidy", "show", "tidy_fixture", "--env", "demo.qa"]);
@@ -1056,10 +1159,10 @@ test.each([
   { args: ["layer", "set", "msp_demo", "--tidy", "weekly", "--learn", "weekly"] },
   { args: ["layer", "set", "msp_demo", "--tidy", "weekly", "--env", "demo.qa"] },
   { args: ["tidy", "msp_demo", "--person", sample, "--person", "other"] },
-  { args: ["tidy", "msp_demo", "--key", `person=${sample}`] },
+  { args: ["tidy", "msp_demo", "--group", `person=${sample}`] },
   { args: ["tidy", "list", "msp_demo", "--person", sample] },
-  { args: ["tidy", "list", "msp_demo", "--key", `person=${sample}`] },
-  { args: ["tidy", "show", "tidy_fixture", "--key", `org=${sample}`] },
+  { args: ["tidy", "list", "msp_demo", "--group", `person=${sample}`] },
+  { args: ["tidy", "show", "tidy_fixture", "--group", `org=${sample}`] },
   { args: ["tidy", "undo", "tidy_fixture", "--person", sample] },
   { args: ["tidy", "undo", "round_fixture", "--round", "--env", "production"] },
   { args: ["tidy", "show", "round_fixture", "--round", "--env", "demo.qa"] },
@@ -1088,13 +1191,13 @@ test.each([
   { args: ["people", "open", sample, "--scope", "production"], error: "Supply --agent" },
   { args: ["people", "open", sample, "--agent", "agt_demo", "--scope", "branch:production"], error: "--scope must match" },
   { args: ["people", "open", sample, "--layer"], error: "Use littledb memory --help" },
-  { args: ["list", "msp_demo", "--key", sample], error: "Use one --key name=value" },
-  { args: ["list", "msp_demo", "--key", "org=first", "--key", "org=second"], error: "Use one --key name=value" },
+  { args: ["list", "msp_demo", "--group", sample], error: "Use one --group name=value" },
+  { args: ["list", "msp_demo", "--group", "org=first", "--group", "org=second"], error: "Use one --group name=value" },
   { args: ["list", sample + " bad"], error: "Supply a layer's ID or name. Run littledb memory layers to see them." },
   { args: ["layer", "publish", sample + "a".repeat(64)], error: "Supply a layer's ID or name" },
   { args: ["people", "--layer", sample + "/bad"], error: "Supply a layer's ID or name" },
   { args: ["people", "open", sample, "--layer", "A"], error: "Supply a layer's ID or name" },
-  { args: ["list", sample, "--key", "invalid"], error: "Use one --key name=value" },
+  { args: ["list", sample, "--group", "invalid"], error: "Use one --group name=value" },
   { args: ["env", "layer", "Bad", sample, "--own"], error: "Memory environment must match" },
   { args: ["layer", "attach", sample], error: "Supply an agent slug" },
   { args: ["people", "--env", "Bad"], error: "Memory environment must match" },
@@ -1148,7 +1251,7 @@ describe("project groups", () => {
       write.mockClear();
       await main(args);
       const help = write.mock.calls.flat().join("");
-      for (const command of ["groups [", "groups add", "groups set", "groups order", "groups delete"]) {
+      for (const command of ["groups [", "groups add", "groups set", "groups order", "groups delete", "groups open", "groups close", "groups adopt"]) {
         expect(help).toContain(command);
       }
       expect(help).toContain("--keeps-apart | --only-sorts");
@@ -1168,6 +1271,12 @@ describe("project groups", () => {
       "customer · keeps things apart · last value acme",
       "plan · only sorts · no value yet",
     ]);
+  });
+
+  test("shows an admin whose chats a fix for everyone may use", async () => {
+    request.mockResolvedValueOnce(Response.json({ groups: [{ ...list[1], open: ["our-own", "a\nb"] }] }));
+    await run();
+    expect(write.mock.calls.flat().join("").trim()).toBe("customer · keeps things apart · open to fixes for everyone: our-own, a b · last value acme");
   });
 
   test("keeps a chat's last value on one line and strips terminal controls", async () => {

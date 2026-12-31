@@ -220,10 +220,21 @@ export class Assistant {
           sending = true;
           this.#halted.delete(id);
           begins();
-          await looking;
-          // So a new role or team counts from the next message.
-          this.#tokens.delete(whoseChat(id));
-          return writing.watch(await transport.sendMessages(options));
+          // Stop ends the answer and not the message. LittleDB gets that in any case, so `stopped` ends the call only after it.
+          const stopped = options.abortSignal!, call = new AbortController();
+          const before = this.#sending.get(id);
+          const sent = (async () => {
+            await looking;
+            await before;
+            // So a new role or team counts from the next message.
+            this.#tokens.delete(whoseChat(id));
+            return transport.sendMessages({ ...options, abortSignal: call.signal });
+          })();
+          const there = sent.then(() => whenStopped(stopped, () => call.abort(stopped.reason)), () => {}).then(() => {
+            if (this.#sending.get(id) === there) this.#sending.delete(id);
+          });
+          this.#sending.set(id, there);
+          return writing.watch(await Promise.race([sent, new Promise<never>((_, leave) => whenStopped(stopped, () => leave(stopped.reason)))]));
         },
         reconnectToStream: async options => {
           // The person asked for nothing here, so a call that fails is not theirs to see.
@@ -244,7 +255,8 @@ export class Assistant {
         this.#works(id, this.#leaving.has(id));
         // The new count comes with the list, and the person can be gone before that.
         if (!isAbort && !isError) this.#markSeen(id, turns + 1);
-        void this.refresh();
+        // After a Stop, `stop` asks once LittleDB has heard of it.
+        if (!isAbort) void this.refresh();
       },
       onError: error => {
         if (error instanceof LittleAgentError && error.status === 409) this.#change(id, { closed: true });
@@ -261,8 +273,8 @@ export class Assistant {
     const { chat } = this.#state.opened[id]!;
     if (this.#isHalted(id, chat.messages)) return;
     // It looks as if the answer goes on until LittleDB says that it does not. After one that failed on this page
-    // the person knows already, and can write their next message at once.
-    if (cutOff(chat.messages) && !chat.error) this.#works(id, true);
+    // the person knows already, and can write their next message at once. So they do after one that they stopped.
+    if (cutOff(chat.messages) && !chat.error && !isStopped(lastAsked(chat.messages)!)) this.#works(id, true);
     await chat.resumeStream();
   }
 
@@ -318,7 +330,7 @@ export class Assistant {
     if (works() && this.#state.held[id]) {
       // Until the words are sent, nothing here may go back to reading the answer that has to end.
       this.#leaving.add(id);
-      await this.halt(id).catch(() => {});
+      await this.halt(id, true).catch(() => {});
       this.#leaving.delete(id);
       if (!this.#state.held[id]) this.#works(id, false);
     }
@@ -350,23 +362,29 @@ export class Assistant {
   stop(id: string) {
     const held = this.#state.held[id];
     this.#hold(id);
-    void this.halt(id).catch(() => {});
+    void this.halt(id).catch(() => {}).then(() => this.refresh());
     return held;
   }
 
-  /** Stops an answer at once, and those of the helpers that it waits for. */
-  async halt(id: string) {
+  /** Stops an answer at once, and those of the helpers that it waits for. With `steer` the person writes more to what they asked, and didn't give it up. */
+  async halt(id: string, steer = false) {
     const { chat } = this.#state.opened[id]!;
     const asked = lastAsked(chat.messages);
     if (asked) this.#halted.set(id, asked.id);
     const helpers = helpersAtWork(id, chat.messages).filter(each => this.#state.opened[each]);
-    await Promise.all([
-      chat.stop(),
-      // The page only stops reading. LittleDB has to hear that the answer ends, and which one.
-      asked && this.#agentOf(id).stopChat(id, asked.id),
-      ...helpers.map(each => this.halt(each)),
-    ]);
+    const sending = this.#sending.get(id);
+    // From here on nothing is added to the answer on the page.
+    const stopped = chat.stop(), shown = textLength(chat.messages.at(-1));
+    // The page only stops reading. LittleDB has to hear that the answer ends, and which one.
+    const end = async () => asked && this.#agentOf(id).stopChat(id, asked.id, { shown, steer });
+    await Promise.all([stopped, end(), ...helpers.map(each => this.halt(each))]);
+    if (!sending) return;
+    // It heard that perhaps before it had the message.
+    await sending;
+    await end();
   }
+  /** Conversations where the person's message is on its way to LittleDB, until it is there. */
+  #sending = new Map<string, Promise<void>>();
 
   /**
    * The message whose answer the person stopped, by conversation. An older LittleDB takes some seconds to end the answer. A
@@ -519,7 +537,18 @@ export class Assistant {
   deleteWorkflow = (name: string) => this.#agent.workflows.remove(name);
 }
 
+function whenStopped(signal: AbortSignal, run: () => void) {
+  if (signal.aborted) run();
+  else signal.addEventListener("abort", run, { once: true });
+}
+
+/** How much of an answer the person sees. LittleDB keeps no more of it, though the assistant wrote on until it heard of the Stop. */
+const textLength = (answer?: UIMessage) => answer?.role === "assistant" ? answer.parts.reduce((length, part) => length + (part.type === "text" ? part.text.length : 0), 0) : 0;
+
 const lastAsked = (messages: UIMessage[]) => messages.findLast(({ role }) => role === "user");
+
+/** Such a call ends the answer: the person signs in to an app before the assistant goes on. The harness gives it in place of the app's tools. */
+export const asksToConnect = (output: unknown) => (output as { type?: string } | null | undefined)?.type === "little.mcp.connect";
 
 /** The calls of tools that are not over yet. The assistant writes them, or they run. */
 const callsNow = (messages: UIMessage[]) => messages.at(-1)?.role === "assistant"
@@ -532,22 +561,27 @@ export const isDoing = (messages: UIMessage[]) => callsNow(messages).length > 0;
 const helpersAtWork = (id: string, messages: UIMessage[]) => callsNow(messages).flatMap(call =>
   getToolName(call) === "ask_helper" && call.state === "input-available" ? helperChat(id, call.toolCallId, (call.input as { helper?: string }).helper) : []);
 
-/** True when the person's last message has no answer, or one that stopped halfway. A finished answer ends with words. */
+/** True when the person's last message has no answer, or one that stopped halfway. A finished answer ends with words, or asks for a sign-in. */
 export function cutOff(messages: UIMessage[]) {
   const asked = messages.findLast(({ role }) => role === "user");
   if (!asked || startedBy(asked) || isWoken(asked)) return false;
   const last = messages.at(-1)!;
   const end = last.parts.findLast(part => part.type === "text" || part.type === "step-start" || isToolUIPart(part));
+  if (end && isToolUIPart(end) && end.state === "output-available" && asksToConnect(end.output)) return false;
   return last === asked || end?.type !== "text" || end.state === "streaming";
 }
 
 /** Names one version of a page, for what stands beside the conversation. */
 export const pageAddress = (id: string, version: number) => `${id}@${version}`;
 
+/** What LittleDB says about a message. */
+const about = ({ metadata }: UIMessage) => (metadata as { littledb?: { startedBy?: { kind: "trigger" | "schedule"; id: string; at?: string }; stopped?: boolean } } | undefined)?.littledb;
+
 /** What made the assistant write when it was not the person. */
-export function startedBy({ metadata }: UIMessage) {
-  return (metadata as { littledb?: { startedBy?: { kind: "trigger" | "schedule"; id: string; at?: string } } } | undefined)?.littledb?.startedBy;
-}
+export const startedBy = (message: UIMessage) => about(message)?.startedBy;
+
+/** The person stopped the answer to this message, and gave it up. */
+export const isStopped = (message: UIMessage) => about(message)?.stopped === true;
 
 /** The id of the assistant a conversation is with. */
 export const whoseChat = (chat: string) => assistantIn(chat) ?? own;

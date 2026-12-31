@@ -40,9 +40,9 @@ function littledb(args: string[], { input = "", env = {} }: { input?: string; en
 }
 
 /** Shows the command's own words, for a sign-in that waits for the browser. */
-function show(args: string[]) {
+function show(args: string[], unfinished = "The sign-in did not finish. Run this again.") {
   return new Promise<void>((done, fail) => {
-    spawn(process.execPath, [cli, ...args], { env: signedIn(), stdio: "inherit" }).on("close", code => code === 0 ? done() : fail(new Problem("The sign-in did not finish. Run this again.")));
+    spawn(process.execPath, [cli, ...args], { env: signedIn(), stdio: "inherit" }).on("close", code => code === 0 ? done() : fail(new Problem(unfinished)));
   });
 }
 
@@ -77,14 +77,20 @@ async function signIn() {
   console.log("Sign in to LittleDB. An owner or admin of the organization approves it in the browser.\nNo LittleDB account? Press Ctrl+C and run npm run dev, which needs none.");
   const guide = ["--guide", "pebble", "--name", name, "--app", own, "--save-to", settingsFile, ...here];
   await show(["login", ...setting("LITTLEDB_API_KEY") ? here : guide]);
-  if (!sample) await leaveGuide();
+  if (!sample) await leaveSample();
   return signedIn();
 }
 
-/** The approval also begins the guide, which is about the sample company. */
-const leaveGuide = () => fetch(`${setting("LITTLEDB_URL")}/v1/guide`, {
-  method: "POST", headers: { authorization: `Bearer ${setting("LITTLEDB_API_KEY")}`, "content-type": "application/json" }, body: JSON.stringify({ ended: true }),
-}).catch(() => {}); // Then a person can still leave it on LittleDB's pages.
+/**
+ * The approval begins a guide about the sample company, and lets its chats improve the assistant for everyone, because
+ * nobody in it is real. An app of your own company has neither: what a team says stays in that team.
+ */
+export async function leaveSample() {
+  const left = await fetch(`${setting("LITTLEDB_URL")}/v1/guide`, {
+    method: "POST", headers: { authorization: `Bearer ${setting("LITTLEDB_API_KEY")}`, "content-type": "application/json" }, body: JSON.stringify({ own: true }),
+  }).then(answer => answer.ok, () => false);
+  if (!left) console.log(`\nLittleDB may still use what one team says to improve the assistant for the others. To stop that, run:\n  npx littledb groups close company main --project ${project}\n`);
+}
 
 async function ownProject() {
   const { projects } = JSON.parse(await littledb(["projects", "list", "--json"])) as { projects: { slug: string }[] };
@@ -95,7 +101,7 @@ async function ownProject() {
 const upload = (address?: string) => littledb(["deploy", "agents/assistant", "--branch", "dev", ...here], { env: address ? { APP_URL: address } : {} });
 const goLive = () => littledb(["promote", agent, "dev", ...here]);
 
-/** Deploys the assistant the first time, and again when LittleDB has a new address for this computer. Your later changes wait for `npm run deploy`. */
+/** Deploys the assistant the first time, and again when LittleDB has a new address for this computer. Your later changes wait for `npm run deploy`. Says whether people reached it already. */
 async function deployed() {
   // An earlier run may have stopped between the two commands, so only a version that people reach counts.
   const live = /\[serving: [^\]]*\bmain\b/u.test(await littledb(["versions", agent, ...here]).catch(() => ""));
@@ -104,6 +110,7 @@ async function deployed() {
   if (!live && !again) await goLive();
   // Every helper is a turn of the person who asked. LittleDB starts with ten a minute.
   if (!live) await littledb(["settings", "set", agent, "--limits", JSON.stringify({ turnsPerUserPerMinute: 60 }), ...here]);
+  return live;
 }
 
 /** Lets the assistant call this app, and says whether a new version went live for that. Without it the assistant has only its own tools. */
@@ -134,6 +141,36 @@ export const addressHere = () => littledb([...listen, "--print-address"]);
 export const passOn = () => spawn(process.execPath, [cli, ...listen, "--forward", `http://127.0.0.1:${port}`], { env: signedIn(), stdio: ["ignore", "inherit", "inherit"] });
 /** An app with an address of its own needs none of this. */
 export const passesOn = (address: string | undefined) => !address || /\/listen\/lst_\w+$/u.test(address);
+
+/** Nothing of a team reaches another one, and every team is inside the company. `groupsOf` in `lib/littledb.ts` signs both. */
+async function groups() {
+  const { groups } = JSON.parse(await littledb(["groups", "--json", ...here])) as { groups: { name: string; new?: boolean }[] };
+  const missing = (name: string) => groups.find(group => group.name === name)?.new ?? true; // What you chose in LittleDB stays.
+  if (!missing("company") && !missing("team")) return;
+  await step("Keep teams apart", async () => {
+    const set = (name: string, ...inside: string[]) => missing(name) && littledb(["groups", groups.some(group => group.name === name) ? "set" : "add", name, "--keeps-apart", ...inside, ...here]);
+    await set("company");
+    await set("team", "--inside", "company");
+  });
+}
+
+/**
+ * An app from before it signed the company saved its memory under the team alone, and nobody finds that any more.
+ * An admin says once, in the browser, that it is this company's. Whatever comes of it, the assistant runs.
+ */
+async function memoryFromBefore() {
+  const adopt = ["groups", "adopt", "company", "main", ...here];
+  try {
+    const before = JSON.parse(await littledb(["api", "GET", "/v1/groups/company/before", ...here])) as { layers: unknown[]; workflows: number; more: boolean; adopted: unknown };
+    if (before.adopted || !before.layers.length && !before.workflows && !before.more) return;
+    console.log("\nThe assistant has memory from before this version. An admin says in the browser that it is this company's.");
+    if (!process.stdin.isTTY) throw new Problem("Nobody is at this terminal to approve it.");
+    await show(adopt, "It was not approved.");
+  } catch (error) {
+    if (!(error instanceof Problem)) throw error;
+    console.log(`${error.message}\nThe assistant doesn't use that memory until you run:\n  npx littledb ${adopt.join(" ")}\n`);
+  }
+}
 
 type Layers = { layers: { id: string }[] };
 async function memory() {
@@ -183,7 +220,9 @@ const checks = () => step(existsSync("agents/assistant/cases") ? "Bring 35 quest
 export async function connect() {
   console.log(`LittleDB: ${await signIn()} / ${project}`);
   await ownProject();
-  await deployed();
+  const already = await deployed();
+  await groups();
+  if (already) await memoryFromBefore();
   await memory();
   await step("Let this app talk to it", async () => {
     const { allowedOrigins } = JSON.parse(await littledb(["settings", "show", agent, ...here])) as { allowedOrigins: string[] };
@@ -199,6 +238,8 @@ export async function connect() {
 async function deploy() {
   await step("Deploy the assistant", () => upload(setting("APP_URL")));
   await step("Give it to everyone", goLive);
+  await groups();
+  await memoryFromBefore();
 }
 
 export async function run(work = connect) {

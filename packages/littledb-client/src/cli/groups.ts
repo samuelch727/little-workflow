@@ -1,6 +1,8 @@
 import { parseArgs } from "node:util";
+import { additionProblem } from "../additions.js";
 import { apiUrl, requestApi } from "./api.js";
 import { CliError, memoryApiConnection, safeMessage } from "./auth.js";
+import { groupApprovalUsage } from "./approvals.js";
 import { commandHint } from "./messages.js";
 
 const edits = "[--keeps-apart | --only-sorts] [--inside <group> | --not-inside] [--label <text>] [--note <text>]";
@@ -10,7 +12,7 @@ export const groupsUsage = [
   `groups set <name> ${edits}`,
   "groups order <name> <name> ...",
   "groups delete <name>",
-].map(line => `${line} [--project <slug>] [--json]`);
+].map(line => `${line} [--project <slug>] [--json]`).concat(groupApprovalUsage);
 
 const namePattern = "[a-z][a-z0-9_-]{0,31}";
 const groupName = new RegExp(`^${namePattern}$`);
@@ -82,15 +84,6 @@ function parseGroups(argv: string[]) {
     : request({ method: "PATCH", path: `${path}/${name}`, body, confirmation: `Updated group ${name}.` });
 }
 
-// Only group names may vary in these public validation sentences.
-const problems = [
-  `There is no group called ${namePattern}\\.`,
-  `${namePattern} is already inside ${namePattern}\\.`,
-  `${namePattern} only sorts, so nothing can be inside it\\.`,
-  `${namePattern} only sorts, so it can't be inside another group\\.`,
-  `${namePattern}(?:, ${namePattern})* are inside ${namePattern}\\. Take them out first\\.`,
-].map(pattern => new RegExp(`^${pattern}$`));
-
 function showGroups(json: string | undefined, credential: string): string {
   const invalid = () => new CliError("LittleDB returned an invalid group list.");
   const groups = json === undefined ? undefined : JSON.parse(json)?.groups;
@@ -111,6 +104,7 @@ function showGroups(json: string | undefined, credential: string): string {
       : group.kind === "apart" ? "keeps things apart" : "only sorts";
     const parts = [group.name, kind];
     if (group.inside) parts.push(`inside ${group.inside}`);
+    if (Array.isArray(group.open) && group.open.length) parts.push(`open to fixes for everyone: ${group.open.map(String).join(", ").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")}`);
     parts.push(last == null ? "no value yet" : `last value ${last.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")}`);
     return safeMessage(parts.join(" · "), [credential]);
   }).join("\n");
@@ -123,14 +117,15 @@ export async function runGroups(argv: string[], write: (line: string) => void) {
     "",
     "A group keeps things apart (--keeps-apart) or only sorts (--only-sorts).",
     "List every group once when setting the order. Use --not-inside to remove a group from its parent.",
+    "Reviews of the shared agent count what goes wrong in a group and never read its chats. Use groups open for your own company's, or a made-up one's: what was said there can reach everyone. The owner says yes in the browser.",
+    "Memory from before a group has no value for it, so chats that sign one don't find it. Use groups adopt once to say whose it is. An admin says yes in the browser.",
     "Listing needs project read access. Changes need project admin access. A terminal sign-in can't delete a group. Use LittleDB in your browser.",
   ].join("\n"));
   const connection = await memoryApiConnection(command.project);
+  const body = command.body as { note?: string } | undefined;
   const response = await requestApi(connection, command.method, apiUrl(connection.url, command.path),
-    JSON.stringify(command.body), {
-      publicProblem: (status, code, message) =>
-        status === 400 && code === "bad_request" && problems.some(pattern => pattern.test(message)) &&
-        safeMessage(message, [connection.key]) === message,
+    JSON.stringify(body), {
+      publicProblem: (status, answer) => additionProblem(status, answer, connection.key, body?.note === undefined ? {} : { note: body.note }),
     });
   if (command.json) {
     if (response !== undefined) write(response);

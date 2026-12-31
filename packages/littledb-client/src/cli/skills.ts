@@ -75,7 +75,26 @@ async function readFileText(path: string) {
   }
 }
 
-async function uploadFiles(input: string): Promise<UploadFile[]> {
+/** Reuse the upload bounds and private-file exclusions without accepting stdin or a single file as a folder. */
+export async function skillFolder(input: string) {
+  return Object.fromEntries((await uploadFiles(input, true)).map(({ path, text }) => [path, text]));
+}
+
+export async function ruleFile(input: string) {
+  const path = resolve(input);
+  try {
+    if (privateSourceName(basename(path)) || !(await lstat(path)).isFile()) throw new CliError("Choose a regular rule file.");
+    return (await readFileText(path)).text;
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    throw new CliError("Could not read the rule file.");
+  }
+}
+
+async function uploadFiles(input: string, folderOnly = false): Promise<UploadFile[]> {
+  if (folderOnly && (!input || input === "-" || privateSourceName(basename(resolve(input))))) {
+    throw new CliError("Choose a skill directory.");
+  }
   if (input === "-") {
     if (process.stdin.isTTY) throw new CliError("Pipe Markdown to the command when using -.");
     return [{ path: "SKILL.md", text: (await readText(process.stdin)).text }];
@@ -105,8 +124,12 @@ async function uploadFiles(input: string): Promise<UploadFile[]> {
 
   try {
     const info = await lstat(root);
-    if (info.isDirectory()) await walk(root);
-    else if (info.isFile() && /\.md$/i.test(basename(root)) && !privateSourceName(basename(root))) await add(root, basename(root));
+    if (info.isDirectory()) {
+      if (folderOnly && !(await lstat(join(root, "SKILL.md")).catch(() => undefined))?.isFile()) {
+        throw new CliError("Choose a skill directory with a regular SKILL.md file.");
+      }
+      await walk(root);
+    } else if (!folderOnly && info.isFile() && /\.md$/i.test(basename(root)) && !privateSourceName(basename(root))) await add(root, basename(root));
     else throw new CliError("Choose a regular Markdown file or skill directory.");
   } catch (error) {
     if (error instanceof CliError) throw error;
@@ -188,8 +211,12 @@ async function skillRequest(
 }
 
 function render(result: unknown) {
+  return terminalJson(JSON.stringify(result, null, 2));
+}
+
+export function terminalJson(json: string) {
   // Keep terminal controls and directional overrides inert while preserving valid JSON.
-  return JSON.stringify(result, null, 2).replace(controls,
+  return json.replace(controls,
     character => character.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
 }
 

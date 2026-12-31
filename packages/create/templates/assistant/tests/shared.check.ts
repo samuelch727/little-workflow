@@ -314,8 +314,8 @@ test("LittleDB hears which assistant a person talks with, and only for one they 
   };
   const [his, hers] = [await claims(tao.cookie), await claims(una.cookie)];
   const shared = { name: "Signed", does: finance.does };
-  assert.deepEqual([his.sub, his.keys, his.roles, his.params.company, his.params.shared, his.params.writers], [tao.id, { team: `assistant-${id}` }, ["staff"], "Pebble Bikes", shared, undefined]);
-  assert.deepEqual([hers.sub, hers.keys, hers.roles, hers.params.shared, hers.params.writers], [una.id, { team: `assistant-${id}` }, [], shared, "Tao"], "without a role LittleDB lets nobody write shared memory");
+  assert.deepEqual([his.sub, his.keys, his.roles, his.params.company, his.params.shared, his.params.writers], [tao.id, { company: "main", team: `assistant-${id}` }, ["staff"], "Pebble Bikes", shared, undefined]);
+  assert.deepEqual([hers.sub, hers.keys, hers.roles, hers.params.shared, hers.params.writers], [una.id, { company: "main", team: `assistant-${id}` }, [], shared, "Tao"], "without a role LittleDB lets nobody write shared memory");
   assert.equal(await status("POST", "/api/agent-token", eva.cookie, { assistant: id }), 404);
 });
 
@@ -342,7 +342,7 @@ test("a watch in a shared assistant gets what it knows from the app", async t =>
     if (pathname === "/v1/memory/layers") return Response.json({ layers: [layer] });
     if (pathname === "/v1/memory/layers/l_team") return Response.json({ layer });
     assert.match(searchParams.toString(), new RegExp(`assistant-${id}`, "u"), "only its own memory");
-    return Response.json({ files: [{ id: "f", path: "f.md", summary: "We order at ten bikes", content: "---\ndescription: We order at ten bikes\n---\n\nTen, not five.", updatedAt: "2026-12-24T09:00:00.000Z", origin: { kind: "agent", by: null } }] });
+    return Response.json({ groups: { company: "main", team: `assistant-${id}` }, files: [{ id: "f", path: "f.md", summary: "We order at ten bikes", content: "---\ndescription: We order at ten bikes\n---\n\nTen, not five.", updatedAt: "2026-12-24T09:00:00.000Z", origin: { kind: "agent", by: null } }] });
   });
   assert.deepEqual(await ask(tao.id, chat, "turn-start"), { ...role, knows: ["Ten, not five."] });
   assert.deepEqual(await ask(tao.id, chat, "tool"), { ...role, tellsLater: true }, "a turn from the page opens the memory itself, and hears that a reminder is told");

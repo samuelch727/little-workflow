@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { CliError, openBrowser, safeMessage, savedApiConnection } from "./auth.js";
 import { guardrailRows, lockPath, unlockAction } from "./locks.js";
+import { missingGroups } from "../memory-groups.js";
 import { commandHint } from "./messages.js";
 
 const options = "[--reason <text>] [--no-wait] [--project <slug>]";
@@ -32,8 +33,15 @@ export function isApprovalCommand(group?: string, command?: string) {
     name === "guardrails request-edit" || name === "guardrails request-remove" || name === "guardrails unlock" ||
     name === "settings request-outcomes" ||
     name === "model-watch request-details" || name === "model-watch request-import" || name === "model-watch request-reassess" ||
-    name === "keys request-revoke" || Object.hasOwn(judgmentCommands, name);
+    name === "keys request-revoke" || name === "groups open" || name === "groups close" || name === "groups adopt" || Object.hasOwn(judgmentCommands, name);
 }
+
+/** What a person says about a group's values in the browser. Listed with the other group commands. */
+export const groupApprovalUsage = [
+  `groups open <name> <value> ... ${options}`,
+  `groups close <name> <value> ... ${options}`,
+  `groups adopt <name> <value> ${options}`,
+];
 
 export const approvalUsage = [
   `proposals approve <id> [--note <text>] ${options}`,
@@ -122,6 +130,8 @@ const agentModels = z.strictObject({ agentModels: z.strictObject({
     contextTokens: z.int().positive().nullable().optional(), outputTokens: z.int().positive().nullable().optional(),
   })).min(1),
 }) });
+const openValues = z.strictObject({ open: z.array(bounded(200)).max(100).refine(values => new Set(values).size === values.length) });
+const adoption = z.strictObject({ value: bounded(200) });
 const catalogEventId = z.string().regex(/^mce_[0-9a-hjkmnp-tv-z]{26}$/);
 const eventPrice = z.strictObject({
   input: z.number(), output: z.number(), cacheRead: z.number().optional(), cacheWrite: z.number().optional(),
@@ -172,6 +182,8 @@ const routes = [
   { kind: "guardrailRemove", method: "DELETE", path: guardrailPath, body: z.strictObject({}) },
   { kind: "outcomeDefinitions", method: "PATCH", path: settingsPath, body: outcomeDefinitions },
   { kind: "agentModels", method: "PATCH", path: settingsPath, body: agentModels },
+  { kind: "groupOpen", method: "PATCH", path: /^\/v1\/groups\/([a-z][a-z0-9_-]{0,31})$/, body: openValues },
+  { kind: "groupAdopt", method: "POST", path: /^\/v1\/groups\/([a-z][a-z0-9_-]{0,31})\/adopt$/, body: adoption },
   { kind: "modelWatchDetails", method: "POST", path: /^\/v1\/model-watch\/details$/, body: z.strictObject({}) },
   { kind: "modelWatchRetain", method: "POST", path: /^\/v1\/model-watch\/events$/, body: catalogEvent },
   { kind: "modelWatchReassess", method: "POST", path: /^\/v1\/model-watch\/reassess$/, body: reassessment },
@@ -206,6 +218,8 @@ const approvalErrorMessages = new Map([
     "Model watch does not follow this provider.",
     "A selected catalog event no longer exists.",
     unchangedModels,
+    "Those values are open already.",
+    "Open up to 100 different values of a group that keeps things apart and is inside no other group.",
     "Claude on LittleDB credits isn't open to this organization yet. Use your own Anthropic key.",
   ])],
   ["401:invalid_api_key", new Set(["Management key is invalid, expired or revoked.", "API key is invalid or revoked."])],
@@ -214,6 +228,7 @@ const approvalErrorMessages = new Map([
     terminalSignInRefusal,
     "This needs project write permission.",
     "This needs an admin.",
+    "This needs the project's owner.",
     "This needs the installation owner.",
     "A signed-in organization owner must approve this revocation.",
     "Revoke terminal sign-ins directly in the browser.",
@@ -243,7 +258,7 @@ function modelRefusals(actions: Action[]): string[] {
   ]);
 }
 
-async function safeApprovalError(response: Response, key: string, named: string[]): Promise<string | undefined> {
+async function safeApprovalError(response: Response, key: string, named: string[], document?: object): Promise<string | undefined> {
   const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (contentType !== "application/json" || ![400, 401, 403, 404, 409].includes(response.status)) {
     await response.body?.cancel().catch(() => undefined);
@@ -265,6 +280,7 @@ async function safeApprovalError(response: Response, key: string, named: string[
     const parsed = approvalErrorEnvelope.safeParse(body);
     if (!parsed.success) return;
     const { code, message } = parsed.data.error;
+    if (document && response.status === 400 && code === "bad_request" && missingGroups(message, [key], { body: document })) return message;
     // The list of settings that use a model can be long.
     if (message.length > 240 && !modelsInUse.test(message)) return;
     const allowlist = approvalErrorMessages.get(`${response.status}:${code}`);
@@ -281,7 +297,7 @@ async function safeApprovalError(response: Response, key: string, named: string[
 
 // Use the same saved sign-in for the deployment read, creation and every poll.
 // Only show fixed LittleDB error messages, even in verbose mode.
-async function exchange(connection: Connection, path: string, body?: string, named: string[] = []): Promise<unknown> {
+async function exchange(connection: Connection, path: string, body?: string, named: string[] = [], document?: object): Promise<unknown> {
   const { key, project, url, organization } = connection;
   const response = await fetch(url + path, {
     method: body === undefined ? "GET" : "POST", redirect: "error", credentials: "omit",
@@ -294,7 +310,7 @@ async function exchange(connection: Connection, path: string, body?: string, nam
     ...(body === undefined ? {} : { body }),
   }).catch(() => { throw new CliError("Could not confirm the LittleDB approval response. Do not resubmit automatically."); });
   if (response.status !== (body === undefined ? 200 : 201)) {
-    const message = await safeApprovalError(response, key, named);
+    const message = await safeApprovalError(response, key, named, document);
     const hint = response.status === 401 || message === terminalSignInRefusal
       ? " Check the requesting terminal sign-in and selected project. Ordinary keys cannot request approvals." : "";
     throw new CliError(`LittleDB approval request returned HTTP ${response.status}.${message ? ` ${message}` : ""}${hint}`);
@@ -373,7 +389,7 @@ async function status(connection: Connection, id: string, write: Write, requests
     const kind = target && approvalRoute(target.method, target.path, target.body)?.kind;
     if ("applied" in json && target && kind !== "datasetAttestation" && kind !== "evaluatorAttestation" &&
         kind !== "holdout" && kind !== "example" && kind !== "obligationLabel" &&
-        kind !== "humanScore" && kind !== "memoryDecide") throw invalid();
+        kind !== "humanScore" && kind !== "memoryDecide" && kind !== "groupOpen" && kind !== "groupAdopt") throw invalid();
     if ("change" in json && target && kind !== json.change) throw invalid();
   }
   write(safeMessage(JSON.stringify(result), [connection.key]));
@@ -407,7 +423,7 @@ function approvalEnvelope(connection: Connection, actions: Action[], reason?: st
 /** The cell finds a pending approval or a saved receipt by the exact intent and saved sign-in. */
 export async function requestDocumentUploadApproval(connection: Connection, intent: object, noWait: boolean, notice: Write) {
   const request = { method: "POST", path: "/v1/approvals/document-upload", body: intent };
-  const start = created.safeParse(await exchange(connection, "/v1/approvals", approvalEnvelope(connection, [request])));
+  const start = created.safeParse(await exchange(connection, "/v1/approvals", approvalEnvelope(connection, [request]), [], intent));
   if (!start.success) throw new CliError("Could not verify the document approval. Repeat the same command to resume it.");
   const { id, url, expiresAt, interval } = start.data;
   if (url !== `${connection.url}/approve/${id}`) throw new CliError("Could not verify the approval link against your signed-in LittleDB origin.");
@@ -516,8 +532,52 @@ function judgmentActions(name: JudgmentCommand, args: string[], batch: string | 
   return [action(ids, payload === undefined ? {} : parseApprovalJson(payload))];
 }
 
+/** Ask for one group's list with these values added or taken out. LittleDB takes the whole list, so read it first. */
+async function changeOpenValues(flags: Flags, opens: boolean, name: string, values: string[], reason?: string) {
+  const connection = await savedApiConnection(flags.project, { approval: true });
+  const page = z.object({ groups: z.array(z.object({ name: z.string(), open: z.array(z.string()).default([]) })) })
+    .safeParse(await exchange(connection, "/v1/groups"));
+  if (!page.success) throw new CliError("LittleDB returned an unexpected response.");
+  const group = page.data.groups.find(group => group.name === name);
+  if (!group) throw new CliError("There is no such group in this project. See them with " + commandHint("groups") + ".");
+  const left = opens ? values.filter(value => !group.open.includes(value)) : values.filter(value => group.open.includes(value));
+  if (!left.length) return flags.write(opens ? "Those chats are open already." : "Those chats aren't open.");
+  const open = opens ? [...group.open, ...left] : group.open.filter(value => !left.includes(value));
+  await requestApproval({ ...flags, receipt: () => flags.write(opens
+    ? "Reviews of the shared agent may read those chats from now on."
+    : "Reviews of the shared agent only count what goes wrong there from now on.") },
+  [{ method: "PATCH", path: `/v1/groups/${name}`, body: { open } }], reason, connection);
+}
+
+const beforeGroup = z.object({
+  layers: z.array(z.unknown()), workflows: z.number(), more: z.boolean(),
+  adopted: z.object({ value: z.string(), kept: z.number(), done: z.boolean() }).nullable(),
+});
+
+/** Say whose everything from before a group is. LittleDB moves it after the yes, so wait until it's done. */
+async function adoptGroup(flags: Flags, name: string, value: string, reason?: string) {
+  const connection = await savedApiConnection(flags.project, { approval: true });
+  const read = async () => {
+    const page = beforeGroup.safeParse(await exchange(connection, `/v1/groups/${name}/before`));
+    if (!page.success) throw new CliError("LittleDB returned an unexpected response.");
+    return page.data;
+  };
+  const { layers, workflows, more } = await read();
+  if (!layers.length && !workflows && !more) return flags.write(`Nothing is from before ${name}.`);
+  await requestApproval({ ...flags, receipt: () => {} }, [{ method: "POST", path: `/v1/groups/${name}/adopt`, body: { value } }], reason, connection);
+  if (flags.noWait) return;
+  let adopted = (await read()).adopted;
+  while (adopted?.value === value && !adopted.done) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    adopted = (await read()).adopted;
+  }
+  if (adopted?.value !== value) throw new CliError(`Somebody has given it to another ${name} meanwhile. See ${commandHint("groups")}.`);
+  flags.write(safeMessage(`What was there before belongs to ${value} now.${adopted.kept
+    ? ` ${adopted.kept === 1 ? "One memory stays where it was, because there is a newer one in its place or it" : `${adopted.kept} memories stay where they were, because there is a newer one in their place or they`} can't be opened.` : ""}`, [connection.key]));
+}
+
 export async function runApprovalCommand(argv: string[], write: Write) {
-  const usage = approvalUsage.filter(line => line.startsWith(argv[0] + " ")).map(line => `Usage: ${commandHint(line)}`).join("\n");
+  const usage = [...groupApprovalUsage, ...approvalUsage].filter(line => line.startsWith(argv[0] + " ")).map(line => `Usage: ${commandHint(line)}`).join("\n");
   const invalid = () => new CliError(usage);
   let parsed;
   try {
@@ -559,6 +619,14 @@ export async function runApprovalCommand(argv: string[], write: Write) {
     if ([reason, note, version, batch, noWait].some(value => value !== undefined)) throw invalid();
     await status(await savedApiConnection(project, { approval: true }), id, write);
     return;
+  }
+  if (command === "groups") {
+    const values = positionals.slice(3);
+    if (action === "adopt" && values.length !== 1) throw invalid();
+    if (!id || !values.length || new Set(values).size !== values.length || values.some(value => !value.trim()) ||
+        [note, version, batch].some(value => value !== undefined)) throw invalid();
+    if (action === "adopt") return adoptGroup(flags, id, values[0]!, reason);
+    return changeOpenValues(flags, action === "open", id, values, reason);
   }
   if (command === "proposals" && action === "approve" && id && positionals.length === 3 &&
       version === undefined && batch === undefined) {

@@ -42,6 +42,7 @@ import { runShapes, shapesUsage } from "./shapes.js";
 import { runTraceCompare, traceCompareUsage } from "./trace-compare.js";
 import { runTraceRerun, traceRerunUsage } from "./trace-rerun.js";
 import { improvementCommand, improvementUsage, runImprovement } from "./improvement.js";
+import { isReviewsCommand, reviewsUsage, runReviews } from "./reviews.js";
 import { agentAccessFlags, agentAccessPatch, agentAccessUsage, agentAccessView, agentSettingsRequest, confirmAgentAccess } from "./agent-access-settings.js";
 import { agentAttachmentFlags, agentAttachmentPatch, agentAttachmentUsage, confirmAgentAttachments, showAgentAttachments } from "./agent-attachment-settings.js";
 import { agentNetworkUsage, showAgentNetwork } from "./agent-network.js";
@@ -53,6 +54,8 @@ import { runSites, sitesUsage } from "./sites.js";
 import { alertsUsage, runAlerts } from "./alerts.js";
 import { gatesUsage, runGates } from "./gates.js";
 import { policyUsage, runPolicy } from "./policy.js";
+import { additionsUsage, groupAdminUsage, runAdditions, runGroupAdminRoles } from "./additions.js";
+import { readSecret } from "./read-secret.js";
 import { runSkills, skillUsage } from "./skills.js";
 import { migrationCheckUsage, runMigrationCheck, type MigrationDependencies } from "./migrate-check.js";
 import { localMigrationDependencies } from "./migrate-check-local.js";
@@ -126,6 +129,9 @@ const subAgentUsage = (command: SubAgentCommand) => `${command} ${subAgentComman
 const inspectionUsages = [...(Object.keys(subAgentCommands) as SubAgentCommand[]).map(subAgentUsage), traceFilesUsage, datasetFilesUsage, ...projectFileUsage];
 const reviewerSchedules = ["off", "runs", "daily", "weekly"];
 const reviewerScheduleUsage = `settings set reviewer-schedule ${reviewerSchedules.join("|")} [--project <slug>]`;
+/** A rule or skill that a review writes for one person from their own runs: used at once, or after a yes. */
+const personalAdditions = ["live", "ask"];
+const personalAdditionsUsage = `settings set personal-additions ${personalAdditions.join("|")} [--project <slug>]`;
 const connectionRolesUsage = "settings set <agent> --memory-roles <a,b> [--branch <b>]\n  settings set <agent> --clear-memory-roles [--branch <b>]";
 const paramsRefreshUrlUsage = "settings set <agent> --params-refresh-url <url> [--branch <b>]\n  settings set <agent> --clear-params-refresh-url [--branch <b>]";
 const turnCallbackUrlUsage = "settings set <agent> --turn-callback-url <url> [--branch <b>]\n  settings set <agent> --clear-turn-callback-url [--branch <b>]";
@@ -185,11 +191,13 @@ Agent and project settings
   settings set <agent> --memory-keys <json> [--branch <b>]
   ${agentAttachmentUsage}  (production only)
   ${connectionRolesUsage}
+  ${groupAdminUsage}
   ${paramsRefreshUrlUsage}
   ${turnCallbackUrlUsage}
   ${testParamsUsage}
   ${agentAccessUsage}  (production only)
   ${reviewerScheduleUsage}
+  ${personalAdditionsUsage}
   ${contextUsage}
   ${contextSetUsage}
 
@@ -210,6 +218,7 @@ Outcomes, checks and improvement
   ${policyUsage.join("\n  ")}
   ${gatesUsage.join("\n  ")}
   ${reviewUsage.join("\n  ")}
+  ${reviewsUsage.join("\n  ")}
   ${improvementUsage.join("\n  ")}
   ${fixUsage.join("\n  ")}
 
@@ -224,6 +233,7 @@ Groups, memory and skills
   ${groupsUsage.join("\n  ")}
   ${memoryUsage.join("\n  ")}
   ${organizationMemoryUsage.join("\n  ")}
+  ${additionsUsage.join("\n  ")}
   ${skillUsage.join("\n  ")}
 
 Your inbox, views, alerts and Ask LittleDB
@@ -886,16 +896,20 @@ function readTestParams(value: string | undefined, flag = "params"): Record<stri
   return testParamsObject(parsed, error);
 }
 
-async function setReviewerSchedule(schedule: string, project: string | undefined) {
+/** One choice about the project's reviews. The terminal route takes one at a time and preserves both reviewer limits. */
+async function setReviewerChoice(field: "schedule" | "personalAdditions", value: string, project: string | undefined) {
   const connection = await savedApiConnection(project);
-  // The terminal route accepts only the schedule and preserves both reviewer limits.
-  const reply = await littledbApi<{ ok?: boolean; settings?: { reviewer?: { schedule?: unknown } } }>(
-    {}, "PATCH", "/settings", { reviewer: { schedule } }, { scopedConnection: connection },
+  const reply = await littledbApi<{ ok?: boolean; settings?: { reviewer?: Record<string, unknown> } }>(
+    {}, "PATCH", "/settings", { reviewer: { [field]: value } }, { scopedConnection: connection },
   );
-  if (reply.ok !== true || reply.settings?.reviewer?.schedule !== schedule) {
-    throw new CliError("LittleDB did not confirm the requested reviewer schedule. Check that the server supports run-based reviews.");
+  const saved = reply.ok === true && reply.settings?.reviewer?.[field] === value;
+  if (field === "schedule") {
+    if (!saved) throw new CliError("LittleDB did not confirm the requested reviewer schedule. Check that the server supports run-based reviews.");
+    return out(`Reviewer schedule is ${value} for ${connection.project}.`);
   }
-  out(`Reviewer schedule is ${schedule} for ${connection.project}.`);
+  if (!saved) throw new CliError("LittleDB did not confirm the setting. Check that the server supports reviews of one group.");
+  out(value === "live" ? `A rule or skill that a review writes for one person is used at once in ${connection.project}.`
+    : `A rule or skill that a review writes for one person waits for a yes in ${connection.project}.`);
 }
 
 type CliDependencies = {
@@ -972,6 +986,12 @@ async function runMain(
   if (argv[0] === "inbox" || argv[0] === "views" || argv[0] === "ask") {
     return runPersonal(argv[0], argv.slice(1));
   }
+  if (argv[0] === "additions") {
+    return runAdditions(argv.slice(1), line => { process.stdout.write(`${line}\n`); });
+  }
+  if (argv[0] === "settings" && argv[1] === "group-admin-roles") {
+    return runGroupAdminRoles(argv.slice(2), line => { process.stdout.write(`${line}\n`); });
+  }
   if (argv[0] === "skills") {
     return runSkills(argv.slice(1), (line) => {
       process.stdout.write(`${line}\n`);
@@ -983,6 +1003,9 @@ async function runMain(
   }
   if (argv[0] === "traces" && argv[1] === "rerun") {
     return runTraceRerun(argv.slice(2), scopedLittleDbApi(), out, line => { process.stderr.write(`${line}\n`); });
+  }
+  if (isReviewsCommand(argv[0], argv[1])) {
+    return runReviews(argv.slice(1), scopedLittleDbApi(), line => process.stdout.write(`${line}\n`), line => process.stderr.write(`${line}\n`));
   }
   const improvement = improvementCommand(argv);
   if (improvement) {
@@ -1990,14 +2013,15 @@ async function runMain(
         confirmAgentAccess(reply, patch);
         return out("Production agent settings saved.");
       }
-      if (action === "set" && agent === "reviewer-schedule" &&
+      if (action === "set" && (agent === "reviewer-schedule" || agent === "personal-additions") &&
         (args.length !== 2 || (flags["memory-keys"] === undefined && !setsConnectionRoles && connectionUrl === undefined))) {
         const projectFlags = argv.filter((arg) => arg === "--project" || arg.startsWith("--project="));
-        if (args.length !== 3 || !value || !reviewerSchedules.includes(value) || projectFlags.length > 1 || missingValues.has("project") ||
+        const schedule = agent === "reviewer-schedule";
+        if (args.length !== 3 || !value || !(schedule ? reviewerSchedules : personalAdditions).includes(value) || projectFlags.length > 1 || missingValues.has("project") ||
           Object.keys(flags).some((flag) => flag !== "project")) {
-          throw new CliError(`Usage: littledb ${reviewerScheduleUsage}`);
+          throw new CliError(`Usage: littledb ${schedule ? reviewerScheduleUsage : personalAdditionsUsage}`);
         }
-        return setReviewerSchedule(value, flags.project);
+        return setReviewerChoice(schedule ? "schedule" : "personalAdditions", value, flags.project);
       }
       if (args.length !== 2 || !agent || (action !== "show" && action !== "set"))
         throw new CliError(`Usage: littledb settings show <agent> [--branch <b>] | settings set <agent> --memory-keys <json> [--branch <b>] | ${connectionRolesUsage} | ${paramsRefreshUrlUsage} | ${turnCallbackUrlUsage} | ${testParamsUsage}`);
@@ -3017,38 +3041,6 @@ async function projectSecrets(
     return out(deleted ? `Removed ${name}.` : `${name} was not set.`);
   }
   throw new CliError("Usage: littledb secrets set|list|rm [NAME] --all-agents");
-}
-
-async function readSecret(name: string): Promise<string> {
-  if (!process.stdin.isTTY) {
-    const chunks: Buffer[] = [];
-    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-    return Buffer.concat(chunks)
-      .toString("utf8")
-      .replace(/\r?\n$/, "");
-  }
-  process.stdout.write(`${name} (input hidden): `);
-  return new Promise((resolveValue) => {
-    let value = "";
-    process.stdin.setRawMode(true);
-    process.stdin.resume();
-    process.stdin.on("data", function onData(data: Buffer) {
-      const char = data.toString("utf8");
-      if (char === "\r" || char === "\n" || char === "\u0004") {
-        process.stdin.setRawMode(false);
-        process.stdin.pause();
-        process.stdin.off("data", onData);
-        process.stdout.write("\n");
-        resolveValue(value);
-      } else if (char === "\u0003") {
-        process.exit(130);
-      } else if (char === "\u007f") {
-        value = value.slice(0, -1);
-      } else {
-        value += char;
-      }
-    });
-  });
 }
 
 function need(value: string | undefined, usage: string): string {

@@ -250,6 +250,28 @@ describe("attached memory", () => {
     expect(errors).toHaveLength(6);
   });
 
+  it("offers cached files only for the same complete set of groups and person, regardless of order", async () => {
+    const { calls, pending, connection } = fixture();
+    const db = createLittleDB(connection);
+    const project = layer("project");
+    const customer = "台北:%3A&x=1";
+    const first = { person: "u:one", team: "shared", customer };
+    const load = async (keys: Record<string, string>, snapshot: string, since?: string) => {
+      pending.push({ layers: [{ ...project, snapshot, ...(since ? { files: {}, since } : {}) }] });
+      return db.memory.attached({ ...chat, keys });
+    };
+    await load(first, "msnap_first");
+    await load({ ...first, customer: "other" }, "msnap_other");
+    await load({ person: first.person, team: first.team }, "msnap_missing");
+    await load({ ...first, org: "default" }, "msnap_default");
+    await load({ ...first, extra: "one" }, "msnap_extra");
+    const same = await load({ customer, team: first.team, person: first.person }, "msnap_again", "msnap_first");
+    expect(calls.map(call => call.body.have)).toEqual([
+      undefined, undefined, undefined, undefined, undefined, { msp_project: "msnap_first" },
+    ]);
+    expect(await same.memory[0]!.backend.load(read())).toMatchObject({ files: project.files });
+  });
+
   it("completes legacy deltas within the same input partition and separates orgs and agent scopes", async () => {
     const { calls, pending, connection } = fixture();
     const db = createLittleDB(connection);

@@ -41,7 +41,7 @@ if (!company) throw new Error('Say what your company is called: npm run own -- "
 change("lib/brand.ts", [/"Pebble Bikes"/u, JSON.stringify(company)]);
 change("package.json", [/ *"practice": .*\n/u, ""], [/ *"own": .*\n/u, ""]);
 change("README.md", [/^# Pebble Bikes/u, `# ${company}`], [/<!-- sample -->[\s\S]*?<!-- \/sample -->\n*/gu, ""]);
-change("tsconfig.json", [/, "own"/u, ""]);
+change("tsconfig.json", [/,\s*"own"/u, ""]);
 change(".env.example", [/# Allows `npm run practice`.*\n# LITTLEDB_PRACTICE_URL=\n\n/u, ""]);
 for (const each of gone) rmSync(each, { recursive: true, force: true });
 cpSync("own", ".", { recursive: true });
@@ -56,5 +56,8 @@ console.log(`This is the app of ${company} now. What is yours to fill in:
   agents/assistant/policy.md    your rules, for LittleDB's reviewer
 `);
 if (existsSync("data")) console.log("The folder data still has the accounts and chats from before. Delete it to start with none.");
-if (existsSync(".env.local")) console.log("Run npm run deploy to bring the change to LittleDB. The new instructions wait there until you approve them.");
-else console.log("Run npm start to let LittleDB run the assistant. Without it, put a model into model.ts and run npm run dev.");
+if (existsSync(".env.local")) {
+  const { connected, leaveSample } = await import("./connect.ts");
+  if (connected()) await leaveSample();
+  console.log("Run npm run deploy to bring the change to LittleDB. The new instructions wait there until you approve them.");
+} else console.log("Run npm start to let LittleDB run the assistant. Without it, put a model into model.ts and run npm run dev.");

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { cpSync, globSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
@@ -18,8 +21,26 @@ test("npm run own leaves an app of your own company, with nothing of the sample"
   symlinkSync(join(root, "node_modules"), join(folder, "node_modules"));
   const node = (...args: string[]) => run(process.execPath, args, { cwd: folder, env: { ...process.env, DATA_FOLDER: undefined, NODE_TEST_CONTEXT: undefined } });
 
+  // LittleDB learns for everyone from the sample's chats. It hears that real people come now, or you get the command for it.
+  const asked: string[] = [];
+  const littledb = createServer((request, response) => {
+    request.on("data", body => asked.push(`${request.method} ${request.url} ${body}`)).on("end", () => response.end("{}"));
+  }).listen(0, "127.0.0.1");
+  t.after(() => { littledb.close(); });
+  await once(littledb, "listening");
+  const settings = join(folder, ".env.local");
+  const at = (url: string) => writeFileSync(settings, `LITTLEDB_URL=${url}\nLITTLEDB_API_KEY=key\nNEXT_PUBLIC_AGENT_URL=${url}/agent\n`);
+  at("http://127.0.0.1:1");
+  assert.match((await node("--input-type=module", "-e", 'await (await import("./connect.ts")).leaveSample()')).stdout, /littledb groups close company main --project own-/u);
+  at(`http://127.0.0.1:${(littledb.address() as AddressInfo).port}`);
+
   await assert.rejects(node("own.ts"), /npm run own -- "Acme"/u);
-  assert.match((await node("own.ts", "Fern & Co")).stdout, /This is the app of Fern & Co now\./u);
+  assert.deepEqual(asked, []);
+  const { stdout } = await node("own.ts", "Fern & Co");
+  assert.match(stdout, /This is the app of Fern & Co now\./u);
+  assert.doesNotMatch(stdout, /groups close/u);
+  assert.deepEqual(asked, ['POST /v1/guide {"own":true}']);
+  rmSync(settings);
   await assert.rejects(node("own.ts", "Acme"));
 
   const files = globSync("**/*", { cwd: folder, exclude: name => name === "node_modules" }).filter(file => statSync(join(folder, file)).isFile() && !file.startsWith("drizzle"));

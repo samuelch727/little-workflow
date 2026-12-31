@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { groupsAgree, selectedCopy, type MemoryGroups } from "../memory-groups.js";
 import { CliError } from "./auth.js";
 
 const count = z.number().int().nonnegative();
@@ -38,12 +39,20 @@ export function tidyClaimReceipt(json: string): string {
   return JSON.stringify(readTidyResult(claim, JSON.parse(json)));
 }
 
+export function tidyList(json: string, groups: MemoryGroups) {
+  const result = readTidyResult(selectedCopy.partial().extend({ tidies: z.array(entry) }), JSON.parse(json));
+  if (result.groups && !groupsAgree(result.groups, groups)) throw new CliError("LittleDB did not confirm the selected memory copy.");
+  return json;
+}
+
 export function showTidy(json: string): string {
   const result: unknown = JSON.parse(json);
   const detail = readTidyResult(z.object({ space }), result);
   // Only shared detail can include selectors and memory revisions. Project the personal view
   // onto the documented fields so extra response fields can't reach terminal output.
-  return detail.space.layer === "org" ? json : JSON.stringify(readTidyResult(personalDetail, result));
+  if (detail.space.layer === "user") return JSON.stringify(readTidyResult(personalDetail, result));
+  readTidyResult(selectedCopy.extend({ space, tidy: entry }), result);
+  return json;
 }
 
 export function showTidyRound(json: string, id: string): string {

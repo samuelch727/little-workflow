@@ -53,9 +53,10 @@ export const groupRules = ({ name, people }: GroupRole, own: string) => [
   "You can't watch something, set a reminder or make a workflow here, and you can't keep a page or open a document. Say that a person can ask their own assistant for that. Under everything you show with show_ui there is a button to keep it.",
 ];
 
-/** Nobody would see what these do for a group, so they are for a conversation with one person. */
+/** Nobody would see what these do for a group, so they are for a conversation with one person. A group can't sign in to an app either. */
 export const notInGroups = ["set_trigger", "test_trigger", "remove_trigger", "define_workflow", "write_function", "read_function", "find_documents", "read_document", "make_document", "change_document", "keep_file"];
 
-export const groupGate: ToolGate = ({ name }) => notInGroups.includes(name)
-  ? { action: "stub", result: { error: "This doesn't work in a group chat. A person can ask their own assistant for it." }, reason: "group chat" }
+export const groupGate: ToolGate = ({ name }) => name.startsWith("connect_")
+  ? { action: "stub", result: { error: "Each person signs in to this app for themselves, so it works only in a chat with one person. They can ask their own assistant." }, reason: "group chat" }
+  : notInGroups.includes(name) ? { action: "stub", result: { error: "This doesn't work in a group chat. A person can ask their own assistant for it." }, reason: "group chat" }
   : { action: "run" };

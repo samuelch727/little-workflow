@@ -165,14 +165,18 @@ test("the folder builds for LittleDB, without the parts that only run here", asy
   assert.equal(fileURLToPath(new URL("../agents/assistant/", import.meta.url)), agentFolder);
 });
 
-test("the deployed assistant knows the person's clock, on top of what LittleDB says", async () => {
+test("the deployed assistant knows the day and the person's clock, on top of what LittleDB says", async () => {
   const { default: deployed } = await import("../agents/assistant/agent.ts");
   const { addressInstructions } = await import("../agents/assistant/network.ts");
+  const { clockOf } = await import("../agents/assistant/instructions.ts");
   const { turnOptions } = deployed.config;
   const told = async (extraBody: object) => (await (turnOptions as (context: { extraBody: object }) => { system: string } | Promise<{ system: string }>)({ extraBody })).system;
   const littledb = { content: { instructions: "Better instructions." } };
-  assert.equal(await told({ littledb }), `Better instructions.\n\n${addressInstructions()}`);
-  assert.match(await told({ littledb, params: { timeZone: "Asia/Taipei" } }), /^Better instructions\.\n\n[\s\S]+\n\nThis person's time zone is Asia\/Taipei\./u);
+  const day = (timeZone: string) => new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeZone }).format(new Date());
+  assert.equal(await told({ littledb }), `Better instructions.\n\n${addressInstructions()}\n\nToday is ${day("UTC")} in UTC. This person's time zone isn't known here.`);
+  assert.match(await told({ littledb, params: { timeZone: "Asia/Taipei" } }), new RegExp(`^Better instructions\\.\n\n[\\s\\S]+\n\nToday is ${day("Asia/Taipei")}\\. This person's time zone is Asia/Taipei\\.`, "u"));
+  assert.match(clockOf("Asia/Taipei", new Date("2026-12-30T16:30:00Z")), /^Today is Thursday,? 31 December 2026\./u);
+  assert.match(clockOf(undefined, new Date("2026-12-30T16:30:00Z")), /^Today is Wednesday,? 30 December 2026 in UTC\./u);
   assert.match(await told({ littledb, params: { company: "Acme" } }), /^Better instructions\.\n\nThis person works at Acme\.\n\n/u);
 });
 

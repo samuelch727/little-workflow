@@ -272,8 +272,9 @@ client uploads them before the message and sends chat-scoped references.
 AI SDK's `useChat` can pass a file picker's `FileList` directly to
 `sendMessage({ text, files })` when using `agent.transport()`. For a separate
 uploader or preview, use `agent.uploadFile(chatId, file)` or
-`agent.readFile(chatId, part)`. Supported formats are PNG, JPEG, WebP, GIF, and
-PDF. Before its first upload to a chat, the client asks the service for that
+`agent.readFile(chatId, part)`. People can send any kind of file. Every file of
+the chat is in the agent's bash under the read-only folder `/attachments`;
+images, PDFs and text also go to the model in the message. Before its first upload to a chat, the client asks the service for that
 chat's limits. When the service offers a larger upload with a SHA-256, the
 client hashes the bytes it sends if the upload needs the higher limit. It can
 retry once when the offer first arrives in a refusal.
@@ -294,7 +295,9 @@ byte limits. Read `maxBytes` for the limit as sent, `maxBytesWithSha256` for a
 larger file limit with a hash, and `maxMessageBytes` for all files together.
 Older services report only `maxBytes`. `littledb chat --file` uploads
 the original bytes and prints the limit on a size refusal when the service
-reports it. The client also offers `transport()` for AI SDK chat hooks and
+reports it. `insufficient_credits` on an upload means that the project is out
+of LittleDB credits: stored files stay readable, new ones wait for a top-up.
+The client also offers `transport()` for AI SDK chat hooks and
 history/chat-list methods.
 Assistant metadata can carry `littledb.traceId` for feedback.
 

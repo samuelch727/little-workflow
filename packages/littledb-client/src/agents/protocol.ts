@@ -220,8 +220,6 @@ export type EndUserDeletionOperation = {
   readonly generation: number;
   /** When the receiver first accepted this operation. */
   readonly acceptedAt: string;
-  /** When this agent stopped accepting delete tokens without an operation, if it has. */
-  readonly legacyDeleteTokensClosedAt: string | null;
 };
 
 /**
@@ -229,7 +227,7 @@ export type EndUserDeletionOperation = {
  * effect. Sent with 409.
  */
 export type EndUserDeletionRefusal = {
-  readonly refused: "busy" | "legacy_delete_tokens_closed" | "operation_target_mismatch" | "operation_lifetime_ended";
+  readonly refused: "busy" | "operation_target_mismatch" | "operation_lifetime_ended";
   readonly message: string;
   readonly operation?: { readonly op: string };
 };
@@ -592,6 +590,17 @@ export type StopBody = {
    * its last reader has left, because a page's framework can also end its request without a Stop.
    */
   readonly now?: boolean | undefined;
+} & StopChatOptions;
+
+/** What a page can say about the reply that ends. */
+export type StopChatOptions = {
+  /** How many characters of the reply's text the page shows. The chat keeps no more of it. */
+  readonly shown?: number | undefined;
+  /**
+   * The user writes more to what they asked, and the next message comes right after this. Otherwise
+   * they gave the question up: the model hears that with the next message, and leaves it.
+   */
+  readonly steer?: boolean | undefined;
 };
 
 /** `POST <connection>/chats/<chatId>/tool-results`: what the browser's tool returned. */

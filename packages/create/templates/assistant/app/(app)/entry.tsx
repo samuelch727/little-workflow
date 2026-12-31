@@ -23,6 +23,7 @@ import { logAction, send, useWork } from "@/lib/send";
 import { traceOf } from "@/lib/trace";
 import { cn } from "@/lib/utils";
 import { workflowPage } from "@/lib/workflows";
+import { ConnectCard } from "./connect";
 import { DocumentCard } from "./document-panel";
 import { SentDocuments, SentFiles } from "./files";
 import { Interface, PageCard } from "./interface";
@@ -137,6 +138,7 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
       </ItemContent>
       {onAsk && <ItemActions className="relative"><Button size="sm" variant="outline" onClick={() => onAsk(`Run my workflow "${entry.title}"`)}><PlayIcon />Run</Button></ItemActions>}
     </Item>;
+    case "connect": return <ConnectCard app={entry.app} title={entry.title} chat={chat} onAsk={onAsk} />;
     case "ask": {
       const { call, tool, input } = entry;
       return <Ask entry={entry} onDecide={async allow => state.questions[call]?.answer(allow ? await send("POST", "/api/allow", { tool, input }) : { saved: false })} onAsk={onAsk} />;

@@ -23,7 +23,7 @@ import type { ChatTransport, JSONValue, UIMessage, UIMessageChunk as AIUIMessage
 import {
   PARAMS_REFRESH_CHUNK_TYPE, type ChatRequestBody, type ChatSummary as StoredChatSummary,
   type ConnectionInfo, type JsonSchema, type PageToolSpec, type ParamsRefreshBody, type ParamsRefreshResponse,
-  type StopBody, type UploadFileResponse, type WireFilePart, type WireUIMessage,
+  type StopBody, type StopChatOptions, type UploadFileResponse, type WireFilePart, type WireUIMessage,
 } from "../protocol.js";
 import {
   attachmentHash, decodeFileDataUrl, fitAttachment, isAttachmentUrl, messageBytes, prepareAttachment, prepareMessageAttachments, uploadBlob,
@@ -36,7 +36,7 @@ import { MAX_TOOL_INPUT_PREVIEW_LENGTH, parsePartialJson } from "./partial-json.
 
 export type { AgentUploadFile, ResizeImages, UploadFileOptions } from "./attachments.js";
 export type { UploadFileResponse, WireFilePart } from "../protocol.js";
-export type { AgentLimitError, AgentLimitErrorCode, ConnectionInfo, GitHubPullRequestContext } from "../protocol.js";
+export type { AgentLimitError, AgentLimitErrorCode, ConnectionInfo, GitHubPullRequestContext, StopChatOptions } from "../protocol.js";
 
 /** An HTTP error from the service, including limit details a page can use to offer a retry. */
 export class LittleAgentError extends Error {
@@ -312,8 +312,11 @@ export type LittleAgent = {
    *
    * With `useChat`, call it beside `stop()`. That alone only ends the page's reading: the agent works
    * on for ten seconds, because `useChat` does the same when a page is only drawn again.
+   *
+   * What the agent wrote until it hears of the Stop is a little more than the page shows. With `shown`
+   * the chat keeps only that. With `steer` the user writes more to their question, and didn't give it up.
    */
-  stopChat(chatId: string, messageId?: string): Promise<void>;
+  stopChat(chatId: string, messageId?: string, options?: StopChatOptions): Promise<void>;
   /** What the agent watches for this user: list, pause, resume and remove. */
   readonly triggers: AgentTriggers;
   /** The workflows this user can run: list, open and remove. */
@@ -572,10 +575,11 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
    * Tells the service when the page stops a reply. A page that is only closed doesn't abort its
    * signal, and its reply goes on. Returns what ends the listening.
    */
-  function tellStop(chatId: string, signal: AbortSignal | undefined, owner: Session, body: StopBody): () => void {
+  function tellStop(chatId: string, signal: AbortSignal | undefined, owner: Session, body: () => StopBody): () => void {
     const stop = async () => {
+      const stopped = body();
       const { user } = await session().catch(() => owner);
-      const response = await fetchResponse(...stopRequest(chatId, body), user, false);
+      const response = await fetchResponse(...stopRequest(chatId, stopped), user, false);
       await response.body?.cancel();
     };
     // A service without this route ends the reply by itself, because its last reader has left.
@@ -585,7 +589,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
   }
 
   /** Posts one turn and returns its chunks, running the page's tools as their calls arrive. */
-  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: Session, stopsNow = false): Promise<ReadableStream<UIMessageChunk>> => {
+  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: Session, shown?: () => number): Promise<ReadableStream<UIMessageChunk>> => {
     const tools = chatOptions.tools ?? {};
     const context = typeof chatOptions.context === "function" ? chatOptions.context() : chatOptions.context;
     const body: ChatRequestBody = {
@@ -601,7 +605,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     const init: RequestInit = { method: "POST", body: JSON.stringify(body), ...(signal === undefined ? {} : { signal }) };
     if (attachmentUser !== undefined) init.redirect = "error";
     const owner = attachmentUser ?? await session();
-    const ended = tellStop(chatId, signal, owner, { messageId: message.id, ...(stopsNow ? { now: true } : {}) });
+    const ended = tellStop(chatId, signal, owner, () => ({ messageId: message.id, ...(shown ? { now: true, shown: shown() } : {}) }));
     const response = await requestForSession("/chat", init, owner, attachmentUser !== undefined, { chatId, source: "turn" });
     const runTool = async (chunk: UIMessageChunk) => {
       const toolName = String(chunk.toolName);
@@ -651,8 +655,8 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     deleteChat: async (chatId) => {
       await request(`/chats/${encodeURIComponent(chatId)}`, { method: "DELETE" });
     },
-    stopChat: async (chatId, messageId) => {
-      await request(...stopRequest(chatId, { messageId, now: true }));
+    stopChat: async (chatId, messageId, { shown, steer } = {}) => {
+      await request(...stopRequest(chatId, { messageId, now: true, shown, steer }));
     },
     triggers: {
       list: async ({ cursor } = {}) =>
@@ -705,7 +709,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
         const path = `/chats/${encodeURIComponent(chatId)}/stream?cursor=0`;
         const owner = await session();
         // A page that came back doesn't know which message the reply answers.
-        const ended = tellStop(chatId, abortSignal, owner, {});
+        const ended = tellStop(chatId, abortSignal, owner, () => ({}));
         const response = await requestForSession(path, { method: "GET", signal: abortSignal ?? null }, owner, false);
         if (response.status === 204) {
           ended();
@@ -799,7 +803,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
               changed();
             }
             // Only the user's `stop` ends this signal, and never a framework.
-            const chunks = await turn(id, user, chatOptions, signal, attachmentUser, true);
+            const chunks = await turn(id, user, chatOptions, signal, attachmentUser, () => textLength(assistant.message));
             const reader = chunks.getReader();
             for (;;) {
               const { done, value } = await reader.read();
@@ -827,6 +831,13 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     },
   };
   return agent;
+}
+
+function textLength({ parts }: WireUIMessage): number {
+  return parts.reduce<number>((length, part) => {
+    const { type, text } = part as { type?: unknown; text?: unknown };
+    return type === "text" && typeof text === "string" ? length + text.length : length;
+  }, 0);
 }
 
 function attachmentTooLargeMessage(maxBytes: number | undefined): string {

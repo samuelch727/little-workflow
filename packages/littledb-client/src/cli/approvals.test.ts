@@ -152,6 +152,76 @@ test.each([
   expect(calls()).toEqual([["GET", `${origin}/v1/guardrails?runs=false`]]);
 });
 
+const openGroups = async (args: string[], groups: unknown[], ...replies: Response[]) => {
+  fetchMock.mockReset().mockResolvedValueOnce(Response.json({ groups }));
+  for (const reply of replies) fetchMock.mockResolvedValueOnce(reply);
+  await main(["groups", ...args]);
+  return calls().length === 1 ? [] : envelope(1).requests.map(({ method, path, bodyJson }: Record<"method" | "path" | "bodyJson", string>) => ({ method, path, body: JSON.parse(bodyJson) }));
+};
+
+test("groups open and close ask for the whole list with only the named values changed", async () => {
+  const list = [{ name: "customer", open: ["our-own", "Ada's shop"] }, { name: "plan" }];
+  expect(await openGroups(["open", "customer", "demo", "our-own", "--no-wait"], list, started()))
+    .toEqual([{ method: "PATCH", path: "/v1/groups/customer", body: { open: ["our-own", "Ada's shop", "demo"] } }]);
+  expect(calls()).toEqual([["GET", `${origin}/v1/groups`], ["POST", create]]);
+  expect(await openGroups(["close", "customer", "Ada's shop", "--no-wait"], list, started()))
+    .toEqual([{ method: "PATCH", path: "/v1/groups/customer", body: { open: ["our-own"] } }]);
+  expect(await openGroups(["open", "plan", "pro", "--no-wait"], list, started()))
+    .toEqual([{ method: "PATCH", path: "/v1/groups/plan", body: { open: ["pro"] } }]);
+});
+
+test("groups open asks nobody about values that are open, an unknown group or a wrong command", async () => {
+  const list = [{ name: "customer", open: ["our-own"] }];
+  expect(await openGroups(["open", "customer", "our-own"], list)).toEqual([]);
+  expect(await openGroups(["close", "customer", "demo"], list)).toEqual([]);
+  expect(output).toBe("Those chats are open already.\nThose chats aren't open.\n");
+  await expect(openGroups(["open", "team", "red"], list)).rejects.toThrow("no such group");
+  fetchMock.mockReset();
+  for (const args of [["open"], ["open", "customer"], ["open", "customer", " "], ["close", "customer", "a", "a"], ["open", "customer", "a", "--note", "x"]]) {
+    await expect(main(["groups", ...args])).rejects.toThrow("groups open <name> <value>");
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test("groups open says in words what the yes did, and shows who has to say it", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ groups: [{ name: "customer" }] })).mockResolvedValueOnce(started())
+    .mockResolvedValueOnce(Response.json({ status: "approved", results: [{ index: 0, status: 200, json: { applied: true } }] }));
+  const { done } = await waiting(["groups", "open", "customer", "demo"]);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await done).toBe("ok");
+  expect(output).toBe(`Approve this in your browser: ${url}\nApproval ID: ${id}\nReviews of the shared agent may read those chats from now on.\n`);
+  await expect(openGroups(["open", "customer", "demo"], [{ name: "customer" }],
+    Response.json({ error: { code: "forbidden", message: "This needs the project's owner." } }, { status: 403 })))
+    .rejects.toThrow("This needs the project's owner.");
+});
+
+const before = (over = {}) => Response.json({ layers: [{ name: "personal", copies: 2 }], workflows: 0, more: false, adopted: null, ...over });
+
+test("groups adopt asks once, waits until everything has moved and says what stayed", async () => {
+  fetchMock.mockResolvedValueOnce(before()).mockResolvedValueOnce(started())
+    .mockResolvedValueOnce(Response.json({ status: "approved", results: [{ index: 0, status: 200, json: { applied: true } }] }))
+    .mockResolvedValueOnce(before({ adopted: { value: "main", moved: 1, kept: 0, done: false } }))
+    .mockResolvedValueOnce(before({ layers: [], adopted: { value: "main", moved: 1, kept: 1, done: true } }));
+  const { done } = await waiting(["groups", "adopt", "company", "main"]);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(await done).toBe("ok");
+  expect(calls()[0]).toEqual(["GET", `${origin}/v1/groups/company/before`]);
+  expect(envelope(1).requests[0]).toMatchObject({ method: "POST", path: "/v1/groups/company/adopt", bodyJson: '{"value":"main"}' });
+  expect(output).toBe(`Approve this in your browser: ${url}\nApproval ID: ${id}\nWhat was there before belongs to main now. ` +
+    "One memory stays where it was, because there is a newer one in its place or it can't be opened.\n");
+});
+
+test("groups adopt asks nobody when nothing is from before, or with a wrong command", async () => {
+  fetchMock.mockResolvedValueOnce(before({ layers: [] }));
+  await main(["groups", "adopt", "company", "main"]);
+  expect(output).toBe("Nothing is from before company.\n");
+  expect(calls()).toHaveLength(1);
+  for (const args of [["adopt"], ["adopt", "company"], ["adopt", "company", " "], ["adopt", "company", "a", "b"]]) {
+    await expect(main(["groups", ...args])).rejects.toThrow("groups adopt <name> <value>");
+  }
+  expect(calls()).toHaveLength(1);
+});
+
 test("dispatches only exact approval subcommands and leaves proposal comments to their own handler", async () => {
   const dispatch = vi.spyOn(approvals, "runApprovalCommand");
   for (const args of [["proposals", "comments", proposal], ["proposals", "approve-all"], ["labels", "list"],

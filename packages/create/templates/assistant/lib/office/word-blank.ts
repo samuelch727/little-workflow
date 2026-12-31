@@ -3,7 +3,7 @@ import { strToU8, zipSync } from "fflate";
 // The Word document that a new one begins from. Its styles are also given to a document that lacks one of them.
 
 const word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", head = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n`;
-const ink = "1F2937", quiet = "595959", accent = "1F4E79";
+const ink = "18181B", quiet = "6B6B74", thin = "E4E4E7";
 
 type Look = { based?: string; next?: string; type?: "paragraph" | "character" | "table"; first?: boolean; paragraph?: string; run?: string; more?: string };
 const style = (name: string, { based = "Normal", next, type = "paragraph", first = true, paragraph = "", run = "", more = "" }: Look = {}) => {
@@ -17,21 +17,21 @@ const line = (side: string, size: number, color: string) => `<w:${side} w:val="s
 
 /** The styles, for a new document and for one without a style that somebody asks for. */
 export const wordStyles = () => `${head}<w:styles xmlns:w="${word}">
-<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri" w:eastAsia="Microsoft JhengHei"/><w:color w:val="${ink}"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US" w:eastAsia="zh-TW" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial" w:eastAsia="Microsoft JhengHei"/><w:color w:val="${ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/><w:lang w:val="en-US" w:eastAsia="zh-TW" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
 <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
 <w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>
 <w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>
-${style("Title", { next: "Normal", paragraph: `<w:keepNext/><w:spacing w:before="0" w:after="200" w:line="240" w:lineRule="auto"/><w:contextualSpacing/>`, run: `<w:b/><w:bCs/><w:color w:val="${accent}"/><w:sz w:val="48"/><w:szCs w:val="48"/>` })}
-${style("Subtitle", { next: "Normal", paragraph: `<w:spacing w:before="0" w:after="280"/>`, run: `<w:color w:val="${quiet}"/><w:sz w:val="26"/><w:szCs w:val="26"/>` })}
-${heading(1, 32, 360, 120, accent)}${heading(2, 26, 280, 80, accent)}${heading(3, 23, 220, 60, ink)}${heading(4, 22, 180, 40, quiet)}
+${style("Title", { next: "Normal", paragraph: `<w:keepNext/><w:spacing w:before="0" w:after="200" w:line="240" w:lineRule="auto"/><w:contextualSpacing/>`, run: `<w:b/><w:bCs/><w:color w:val="${ink}"/><w:spacing w:val="-12"/><w:sz w:val="48"/><w:szCs w:val="48"/>` })}
+${style("Subtitle", { next: "Normal", paragraph: `<w:spacing w:before="0" w:after="280"/>`, run: `<w:color w:val="${quiet}"/><w:sz w:val="24"/><w:szCs w:val="24"/>` })}
+${heading(1, 30, 360, 120, ink)}${heading(2, 25, 280, 80, ink)}${heading(3, 22, 220, 60, ink)}${heading(4, 21, 180, 40, quiet)}
 ${style("List Paragraph", { paragraph: `<w:spacing w:after="60"/><w:ind w:left="425"/>` })}
 ${style("No Spacing", { paragraph: `<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>` })}
-${style("Quote", { paragraph: `<w:pBdr><w:left w:val="single" w:sz="18" w:space="12" w:color="BFC8D4"/></w:pBdr><w:ind w:left="284"/>`, run: `<w:color w:val="${quiet}"/>` })}
+${style("Quote", { paragraph: `<w:pBdr><w:left w:val="single" w:sz="18" w:space="12" w:color="${thin}"/></w:pBdr><w:ind w:left="284"/>`, run: `<w:color w:val="${quiet}"/>` })}
 ${style("Caption", { paragraph: `<w:spacing w:before="60" w:after="200"/>`, run: `<w:color w:val="${quiet}"/><w:sz w:val="18"/><w:szCs w:val="18"/>`, first: false })}
-${style("Hyperlink", { type: "character", based: "DefaultParagraphFont", run: `<w:color w:val="0B5CAD"/><w:u w:val="single"/>`, first: false })}
-${style("Table Grid", { type: "table", based: "TableNormal", first: false, more: `<w:tblPr><w:tblBorders>${["top", "left", "bottom", "right", "insideH", "insideV"].map(side => line(side, 4, "BFBFBF")).join("")}</w:tblBorders></w:tblPr>` })}
+${style("Hyperlink", { type: "character", based: "DefaultParagraphFont", run: `<w:color w:val="2958E8"/><w:u w:val="single"/>`, first: false })}
+${style("Table Grid", { type: "table", based: "TableNormal", first: false, more: `<w:tblPr><w:tblBorders>${["top", "left", "bottom", "right", "insideH", "insideV"].map(side => line(side, 4, "D4D4D8")).join("")}</w:tblBorders></w:tblPr>` })}
 ${style("Simple Table", { type: "table", based: "TableNormal", first: false, paragraph: `<w:spacing w:before="0" w:after="0" w:line="252" w:lineRule="auto"/>`,
-  more: `<w:tblPr><w:tblStyleRowBandSize w:val="1"/><w:tblBorders>${line("top", 8, accent)}${line("bottom", 8, accent)}${line("insideH", 4, "D5DBE3")}</w:tblBorders><w:tblCellMar><w:top w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:bCs/><w:color w:val="${accent}"/></w:rPr><w:tcPr><w:tcBorders>${line("bottom", 8, accent)}</w:tcBorders><w:shd w:val="clear" w:color="auto" w:fill="EEF3F8"/></w:tcPr></w:tblStylePr>` })}
+  more: `<w:tblPr><w:tblStyleRowBandSize w:val="1"/><w:tblBorders>${line("bottom", 4, thin)}${line("insideH", 4, thin)}</w:tblBorders><w:tblCellMar><w:top w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:bCs/></w:rPr><w:tcPr><w:tcBorders>${line("bottom", 8, ink)}</w:tcBorders></w:tcPr></w:tblStylePr>` })}
 </w:styles>`;
 
 const types = (parts: Record<string, string>) => `${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${Object.entries(parts).map(([path, type]) => `<Override PartName="/${path}" ContentType="${type}"/>`).join("")}</Types>`;

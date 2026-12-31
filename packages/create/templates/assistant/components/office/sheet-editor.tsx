@@ -42,7 +42,7 @@ export function SheetEditor({ document: open, status, mayChange }: Props) {
   // After a click on a button or in a menu, the keys belong to the cells again.
   const back = (event: React.MouseEvent) => { if (event.detail > 0) setTimeout(() => { const { activeElement: now } = document; if (now === document.body || now?.matches("button:not([aria-expanded=true])") && box.current?.contains(now)) box.current?.querySelector<HTMLElement>("[role=grid]")?.focus({ preventScroll: true }); }, 60); };
   return <div ref={box} className="flex min-h-0 flex-1 flex-col" onClick={back} onCut={event => { if (mayChange && inGrid(event.target) && grid.cut(event.clipboardData)) event.preventDefault(); }} onKeyDownCapture={event => { if (mayChange && inGrid(event.target)) keyIn(event, grid); else stepOn(event, grid); }}>
-    {mayChange && <SheetTools {...{ grid, controller: shown, narrow }} />}
+    <SheetTools {...{ grid, controller: shown, mayChange }} />
     <FormulaBar {...{ grid, controller: shown, mayChange }} />
     {problem && <p role="alert" className="flex items-start gap-2 border-b px-4 py-2 text-sm text-destructive"><span className="flex-1">{problem}</span><button type="button" aria-label="Close" onClick={() => setProblem(undefined)}><XIcon className="size-4" /></button></p>}
     <style>{people.map(({ name, color }, at) => `[data-xlsx-range-highlight="${at}"]{--who:${color}}[data-xlsx-range-highlight="${at}"]::after{content:${JSON.stringify(name)}}`).join("")}</style>
@@ -55,7 +55,7 @@ export function SheetEditor({ document: open, status, mayChange }: Props) {
 }
 
 /** A sheet stays light, as the page of a Word document does: the colors in it were chosen for that. The grid is painted, so it can't use the names of the app's colors. */
-const colors = { selectionColor: "#18181b", selectionFillColor: "rgb(24 24 27 / 6%)", selectionHeaderColor: "#e4e4e7", headerBackgroundColor: "#fafafa", headerTextColor: "#71717a" };
+const colors = { selectionColor: "#2958e8", selectionFillColor: "rgb(41 88 232 / 8%)", selectionHeaderColor: "#e4e4e7", headerBackgroundColor: "#fafafa", headerTextColor: "#71717a" };
 
 const Waiting = () => <div role="status" aria-label="Loading" className="size-full bg-background" />;
 /** The grid itself, and not the text of a cell that is written right now. */

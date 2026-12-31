@@ -106,7 +106,7 @@ function Pages({ open, status, mayChange, session }: Inside & { session: PdfSess
             <TilingLayer documentId={id} pageIndex={pageIndex} className="pointer-events-none" />
             <SearchLayer documentId={id} pageIndex={pageIndex} highlightColor="#fde68a" activeHighlightColor="#fb923c" className="pointer-events-none" />
             <SelectionLayer documentId={id} pageIndex={pageIndex} textStyle={{ background: "rgb(59 130 246 / 30%)" }} selectionMenu={props => <TextMenu {...props} {...{ id, mayChange }} />} />
-            <AnnotationLayer documentId={id} pageIndex={pageIndex} annotationRenderers={fields} selectionOutline={{ color: "#3b82f6", style: "solid", width: 1, offset: 2 }} resizeUI={{ size: 10, color: "#3b82f6" }} vertexUI={{ size: 10, color: "#3b82f6" }} selectionMenu={props => <PdfMenu {...props} {...{ id, mayChange }} />} />
+            <AnnotationLayer documentId={id} pageIndex={pageIndex} annotationRenderers={fields} selectionOutline={{ color: "#2958e8", style: "solid", width: 1, offset: 2 }} resizeUI={{ size: 10, color: "#2958e8" }} vertexUI={{ size: 10, color: "#2958e8" }} selectionMenu={props => <PdfMenu {...props} {...{ id, mayChange }} />} />
             <Others people={people.flatMap(({ mark, ...person }) => { const at = marked.byUid[mark]?.object; return at?.pageIndex === pageIndex ? [{ ...person, rect: at.rect }] : []; })} scale={scale} />
           </PagePointerProvider>} />
         </ZoomGestureWrapper>

@@ -2,23 +2,14 @@ import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { safeMessage } from "../network-diagnostics.js";
-import { connectionSummary } from "./administration.js";
+import { connectionSummary, modelConnectionChanges as usage } from "./administration.js";
 import { requestApi } from "./api.js";
 import { CliError } from "./auth.js";
 import { commandHint } from "./messages.js";
 import { readSecret } from "./read-secret.js";
 
-const scope = "[--org | --project <slug>]";
-const usage = {
-  add: `<provider> [--key-file <path>] [--location <place>] [--name <name>] [--label <text>] [--address <url>] [--region <global|china>] [--skip-test] ${scope}`,
-  key: `<name> [--key-file <path>] [--location <place>] [--address <url>] [--region <global|china>] [--skip-test] ${scope}`,
-  test: `<name> ${scope}`,
-  models: `<name> (<model> ... | --none) ${scope}`,
-  remove: `<name> ${scope}`,
-};
 type Action = keyof typeof usage;
 const line = (action: Action) => `model-connections ${action} ${usage[action]} [--json]`;
-export const modelConnectionChangeUsage = (Object.keys(usage) as Action[]).map(line);
 export const changesModelConnections = (argv: string[]): boolean =>
   argv[0] === "model-connections" && argv[1] !== undefined && Object.hasOwn(usage, argv[1]);
 

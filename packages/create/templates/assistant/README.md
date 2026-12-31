@@ -157,7 +157,7 @@ Nobody else sees a person's own memory in this app, an admin included. `lib/memo
 
 **Skills** say how somebody wants a thing done. A person writes one on the Skills page for themselves, their team or a shared assistant, and an admin for the whole company. It says when the assistant needs it, or holds in every chat, such as "answer in two sentences". Who may change one is the same as in the table above. LittleDB gives each chat only the skills of its person, team and company, so the page works once LittleDB runs the assistant. What LittleDB's reviewer learns for one team waits at the top of the page until somebody of that team says yes. Skills in `agents/assistant/skills/` are for everyone, and only you change them.
 
-**Apps** are what the assistant can look things up in, such as a calendar or a project board. Each is an [MCP server](https://modelcontextprotocol.io). A person connects one for themselves on the Skills page, and an admin for a team or the whole company. With an app for others, either each person signs in for themselves, or the admin signs in once for all, who then see what the admin can see there. An app that a person hasn't signed in to yet asks for it in the chat. LittleDB keeps the sign-ins and this app never sees one. Admins can connect any app and everybody else only those from your list, which is empty at first. Put one on it, or change who may connect what:
+**Apps** are what the assistant can look things up in, such as a calendar or a project board. Each is an [MCP server](https://modelcontextprotocol.io). A person connects one for themselves on the Apps page, and an admin for a team or the whole company. With an app for others, either each person signs in for themselves, or the admin signs in once for all, who then see what the admin can see there. An app that a person hasn't signed in to yet asks for it in the chat. LittleDB keeps the sign-ins and this app never sees one. Admins can connect any app and everybody else only those from your list, which is empty at first. Put one on it, or change who may connect what:
 
 ```sh
 npx littledb additions servers allow calendar --url https://calendar.example.com/mcp --sign-in person --title Calendar
@@ -222,7 +222,7 @@ A view only reads. For something that changes data, let the assistant ask first.
 
 | | People can | The assistant can |
 | --- | --- | --- |
-| Word | Write with styles, lists, tables, pictures, links, headers and footers, and print | The same, and charts |
+| Word | Write with styles, lists, tables, charts, pictures, links, headers and footers, and print | The same |
 | Excel | Fill in cells and formulas, formats, sort, filter, charts, pictures, sheets | The same |
 | PowerPoint | Write, move and add shapes, tables, charts and pictures, order slides, notes, present | The same |
 | PDF | Fill in forms, highlight, draw, write, add notes, sign, turn, order and remove pages | The same except draw and sign, and put several files together |
@@ -331,7 +331,7 @@ npx littledb url assistant
 npx littledb user-secret assistant
 ```
 
-Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory page, the Skills page and the thumbs under an answer need a key. With `npm start` or `npm run connect` your approval makes it. By hand, an owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's memory and skills and connects apps for them, so keep it on your server. Without it, the app also can't show what a shared assistant remembers, and its reminders and watches can't look there. Then start the app again.
+Copy `.env.example` to `.env.local` and fill in the last two answers. The Memory, Skills and Apps pages and the thumbs under an answer need a key. With `npm start` or `npm run connect` your approval makes it. By hand, an owner or admin of your organization creates it under **Settings → API keys** in LittleDB, with **Memory** and **Feedback** ticked. Put it in `.env.local` as `LITTLEDB_API_KEY`, with LittleDB's address in `LITTLEDB_URL`. This key opens every person's memory and skills and connects apps for them, so keep it on your server. Without it, the app also can't show what a shared assistant remembers, and its reminders and watches can't look there. Then start the app again.
 
 **4. Add the checks.** They are the questions with known answers in `agents/assistant/cases/`, if there are any, the evals and the guardrails. Your sign-in from step 1 is enough for this.
 

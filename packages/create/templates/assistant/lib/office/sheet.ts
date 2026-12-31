@@ -334,11 +334,11 @@ export class Sheet {
   fitRows({ from, to }: Range) {
     const { styles } = this.book, merged = kids(kid(this.root, "x:mergeCells") ?? this.root, "x:mergeCell").map(each => rangeAt(each.getAttribute("ref")!)!);
     const widths = this.#columns().map(each => ({ min: Number(each.getAttribute("min")), max: Number(each.getAttribute("max")), width: Number(each.getAttribute("width") ?? 9.14) }));
-    const needs = new Map<number, number>();
+    const needs = new Map<number, number>(), usual = styles.letters(0).size;
     for (const { element, ...cell } of this.cells({ from: { row: from.row, column: 1 }, to: { row: to.row, column: lastColumn } })) {
       const { size, wrap, bold } = styles.letters(Number(element.getAttribute("s") ?? 0));
       if (size <= 11 && !wrap && to.row === lastRow) continue;
-      const wide = Math.max(1, (widths.find(({ min, max }) => cell.column >= min && cell.column <= max)?.width ?? 9.14) - 0.7) * 11 / size / (bold ? 1.1 : 1);
+      const wide = Math.max(1, (widths.find(({ min, max }) => cell.column >= min && cell.column <= max)?.width ?? 9.14) - 0.7) * usual / size / (bold ? 1.1 : 1);
       const value = this.value(element), lines = value === null || value === undefined ? 0 : !wrap ? 1 : merged.some(each => isInside(cell, each)) || typeof value !== "string" ? 1 : value.split("\n").reduce((sum, line) => sum + linesOf(line, wide), 0);
       needs.set(cell.row, Math.max(needs.get(cell.row) ?? 0, Math.max(1, lines) * size * 1.364));
     }
@@ -669,7 +669,7 @@ class Styles {
       const own = kids(kid(root, "x:borders")!)[Number(look.getAttribute("borderId") ?? 0)]!.cloneNode(true) as Element;
       for (const side of ["left", "right", "top", "bottom"] as const) {
         const on = border === "all" || border === side || sides?.[side];
-        if (on || border === "none") putIn(own, make(root, `x:${side}`, on ? { style: "thin" } : {}, on && make(root, "x:color", { rgb: "FFBFBFBF" })), ["left", "right", "top", "bottom", "diagonal"]);
+        if (on || border === "none") putIn(own, make(root, `x:${side}`, on ? { style: "thin" } : {}, on && make(root, "x:color", { rgb: "FFD4D4D8" })), ["left", "right", "top", "bottom", "diagonal"]);
       }
       setAll(look, { borderId: put("x:borders", own), applyBorder: 1 });
     }
@@ -770,7 +770,7 @@ export function makeWorkbook(sheets: NewSheet[], changes: SheetChange[] = []): U
     const wide = Math.max(0, ...rows.map(row => row.length));
     // A line above the table, such as its title, is no head.
     if (!plain && rows.length > 1 && wide && rows[0]!.every(each => each === null || typeof each === "string") && rows[0]!.filter(Boolean).length >= Math.max(1, wide - 1)) {
-      sheet.format({ from: { row: 1, column: 1 }, to: { row: 1, column: wide } }, { bold: true, fill: "#EEF3F8", color: "#1F4E79", border: "bottom" });
+      sheet.format({ from: { row: 1, column: 1 }, to: { row: 1, column: wide } }, { bold: true, fill: "#F4F4F3", border: "bottom" });
       // The name of a column of numbers stands above them.
       for (let column = 1; column <= wide; column++) if (typeof rows[1]![column - 1] === "number" || String(rows[1]![column - 1] ?? "").startsWith("=")) sheet.format({ from: { row: 1, column }, to: { row: 1, column } }, { align: "right" });
       sheet.freeze({ row: 2, column: 1 });

@@ -344,3 +344,6 @@ const pieceFill = (drawing: Drawing, series: Series, at: number) => drawing.fill
 
 /** Once for the whole app, before a deck is opened. */
 export const drawCharts = () => installDrawingRenderers({ chart: draw });
+/** The same drawing for the Word editor. */
+export const chartShapes = (input: { frame: object; chart: ChartRenderInput["chart"] }) => draw(input as ChartRenderInput) as Shape[] | null;
+export type { Element as ChartElement, Shape as ChartShape };

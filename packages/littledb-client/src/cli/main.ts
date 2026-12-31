@@ -5,7 +5,7 @@ import { commandHint, littledbPackageVersion, privateAgentOpening } from "./mess
 import { cliFetch as fetch, formatCliError } from "./network.js";
 import { withEnvironmentProxy } from "./proxy.js";
 import { approvalUsage, isApprovalCommand, runApprovalCommand } from "./approvals.js";
-import { changesModelConnections, modelConnectionChangeUsage, runModelConnections } from "./model-connections.js";
+import { changesModelConnections, runModelConnections } from "./model-connections.js";
 import { administrationUsage, isAdministrationCommand, runAdministration, runWorkflowGraph } from "./administration.js";
 import { apiUsage, runApi } from "./api.js";
 import { gatewayKeysUsage, runGatewayKeys } from "./gateway-keys.js";
@@ -157,7 +157,6 @@ Sign-in, organization and projects
   login --guide pebble --project <slug> --name <project name> --app <address> --save-to <path>
   logout | whoami
   ${administrationUsage.join("\n  ")}
-  ${modelConnectionChangeUsage.join("\n  ")}
 
 Connect a project
   ${[...migrationUsage, ...migrationCheckUsage].join("\n  ")}

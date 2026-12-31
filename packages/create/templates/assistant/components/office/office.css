@@ -1,24 +1,84 @@
-/* The Word and the slides editor in the colors of the app. Inside, both use some of the app's own names for other things. */
-.office-frame { --app-background: var(--background); --app-foreground: var(--foreground); --app-muted: var(--muted); --app-quiet: var(--muted-foreground); --app-border: var(--border); --app-ring: var(--ring); --app-popover: var(--popover); }
-.office-editor.docx-editor, .office-editor .docx-editor, .office-editor.pptx-editor {
-  --doc-surface: var(--app-background); --doc-popover-bg: var(--app-popover); --doc-card: var(--app-background); --doc-bg: color-mix(in srgb, var(--app-muted) 60%, var(--app-background)); --doc-bg-hover: var(--app-muted); --doc-bg-input: transparent;
-  --doc-text: var(--app-foreground); --doc-text-muted: var(--app-quiet); --doc-border: var(--app-border); --doc-border-light: var(--app-border); --doc-border-input: var(--app-border);
-  --doc-primary: var(--app-ring); --doc-toggle-active-bg: var(--app-muted); --doc-toggle-active-fg: var(--app-foreground);
+/* The Word and the slides editor bring their own menus, dialogs and marks. Here these get the look of the rest of the app. Inside, both use some of the app's own names for other things, so the app's colors pass under names of their own. */
+:root { --app-background: var(--background); --app-foreground: var(--foreground); --app-muted: var(--muted); --app-quiet: var(--muted-foreground); --app-border: var(--border); --app-input: var(--input); --app-ring: var(--ring); --app-popover: var(--popover); --app-primary: var(--primary); --app-on-primary: var(--primary-foreground); --app-destructive: var(--destructive); }
+:root :is(.docx-editor, .pptx-editor) {
+  --doc-font-ui: var(--font-sans); font-family: var(--font-sans);
+  --doc-surface: var(--app-background); --doc-card: var(--app-background); --doc-popover-bg: var(--app-popover); --doc-popover-fg: var(--app-foreground); --doc-bg: color-mix(in srgb, var(--app-muted) 60%, var(--app-background)); --doc-bg-subtle: var(--app-muted); --doc-bg-hover: var(--app-muted); --doc-bg-input: transparent;
+  --doc-text: var(--app-foreground); --doc-text-muted: var(--app-quiet); --doc-text-subtle: var(--app-quiet); --doc-text-placeholder: var(--app-quiet);
+  --doc-border: var(--app-border); --doc-border-light: var(--app-border); --doc-border-dark: var(--app-input); --doc-border-input: var(--app-input);
+  --doc-primary: var(--app-ring); --doc-primary-hover: var(--app-ring); --doc-primary-light: var(--app-muted); --doc-accent: var(--app-ring); --doc-accent-bg: var(--app-muted); --doc-focus-ring: var(--app-ring); --doc-link: var(--app-ring); --doc-error: var(--app-destructive); --doc-error-bg: color-mix(in srgb, var(--app-destructive) 10%, var(--app-background));
+  --doc-toggle-active-bg: var(--app-muted); --doc-toggle-active-fg: var(--app-foreground); --doc-tooltip-bg: var(--app-primary); --doc-tooltip-text: var(--app-on-primary);
+  --doc-warning: var(--app-border); --doc-warning-bg: var(--app-popover); --doc-warning-text: var(--app-foreground);
+  --doc-radius-control: 0.5rem; --doc-radius-surface: 0.625rem; --doc-dialog-radius: 0.75rem; --doc-dialog-control-radius: 0.5rem; --doc-dialog-padding: 1rem;
+  --doc-shadow-lg: var(--shadow-floating); --doc-card-shadow: 0 1px 2px rgb(0 0 0 / 5%); --doc-slide-edge: rgb(0 0 0 / 5%); --doc-overlay: rgb(0 0 0 / 10%);
+  /* What is marked in a document has the app's blue, in every editor. */
+  --doc-selection: color-mix(in srgb, #2958e8 22%, transparent); --doc-selection-mark: #2958e8; --doc-cell-selection: color-mix(in srgb, #2958e8 14%, transparent); --doc-cell-selection-edge: #2958e8; --doc-smart-guide: #b93a72;
 }
-.office-editor .docx-toolbar { margin: 0; padding: 0.25rem 0.5rem; min-height: 2.75rem; background: none; border-radius: 0; font-family: var(--font-sans); }
-.office-editor .docx-menubar { font-family: var(--font-sans); }
 
-/* The slides editor lets everything float in boxes. Here the tools stand in one row under the header, and the panes along the edges. */
-.office-editor.pptx-default { background: var(--doc-bg); font-family: var(--font-sans); }
-.office-editor .pptx-default__dock { justify-content: flex-start; align-items: center; min-height: 2.75rem; padding: 0 0.5rem; background: var(--doc-surface); border-bottom: 1px solid var(--doc-border); }
-.office-editor .pptx-default__dock .pptx-toolbar { flex: 1; width: auto; min-width: 0; background: none; border-radius: 0; box-shadow: none; }
-.office-editor .pptx-default__workspace { padding: 0; }
-.office-editor .pptx-rail { border-radius: 0; box-shadow: none; border-inline-end: 1px solid var(--doc-border); }
-.office-editor .pptx-notes { margin: 0; border-radius: 0; box-shadow: none; border-top: 1px solid var(--doc-border); }
-.office-editor .pptx-zoom { box-shadow: none; border: 1px solid var(--doc-border); }
-/* In a narrow place the slides go below the big one. */
-.office-narrow .pptx-default__workspace { flex-direction: column-reverse; }
-.office-narrow .pptx-rail { border-inline-end: 0; border-top: 1px solid var(--doc-border); }
-.office-narrow .pptx-menubar { display: none; }
-.office-narrow .pptx-view-switch { display: none; }
-.office-narrow .pptx-statusbar { bottom: 7rem; }
+/* The place around the pages, as in a PDF. */
+.office-frame .docx-editor-one-surface__viewport { background: var(--doc-bg); }
+.office-stage { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; background: var(--doc-bg); }
+
+/* Menus of a right click, and the ones that a table opens: as `components/ui/dropdown-menu.tsx`. */
+:root :is(.docx-contextmenu, .docx-toolbar__menu, .docx-table-handle-menu, .docx-hf-chrome__menu, .pptx-menu) { padding: 0.25rem; border: 0; border-radius: 0.625rem; background: var(--doc-popover-bg); color: var(--doc-text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-foreground) 10%, transparent), 0 4px 6px -1px rgb(0 0 0 / 10%), 0 2px 4px -2px rgb(0 0 0 / 10%); }
+:root :is(.docx-contextmenu, .docx-table-handle-menu, .pptx-menu) { min-width: 13rem; }
+:root :is(.docx-toolbar__menu-item, .docx-table-handle-menu__item, .docx-hf-chrome__menu-item, .pptx-menu__item) { min-height: 0; padding: 0.25rem 0.375rem; border-radius: 0.5rem; font-size: 0.875rem; line-height: 1.25rem; }
+:root :is(.docx-toolbar__menu-item, .docx-table-handle-menu__item, .pptx-menu__item):is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) { background: var(--app-muted); outline: none; }
+:root :is(.docx-toolbar__menu-separator, .docx-table-handle-menu__separator, .docx-hf-chrome__menu-separator, .pptx-menu__sep) { margin: 0.25rem -0.25rem; }
+/* The names are enough. A mark that something is on stays. */
+:root :is(.docx-contextmenu .docx-menubar__item-icon, .docx-table-handle-menu__item > svg, .pptx-contextmenu .pptx-menu__item > .pptx-menu__icon, .pptx-menu--submenu .pptx-menu__item > .pptx-menu__icon:not(:only-child)) { display: none; }
+:root :is(.docx-menubar__item-shortcut, .pptx-menu__shortcut) { font-size: 0.75rem; }
+@media (width < 48rem) { :root :is(.docx-toolbar__menu-item, .docx-table-handle-menu__item, .pptx-menu__item) { padding-block: 0.5rem; } :root :is(.docx-menubar__item-shortcut, .pptx-menu__shortcut) { display: none; } }
+
+/* Dialogs and the little window of a link: as `components/ui/dialog.tsx`. */
+:root :is(.docx-dialog, .pptx-dialog) { border: 0; border-radius: 0.75rem; background: var(--doc-popover-bg); font-size: 0.875rem; box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-foreground) 10%, transparent); }
+:root :is(.docx-dialog, .pptx-dialog)::backdrop { background: rgb(0 0 0 / 10%); backdrop-filter: blur(4px); }
+:root :is(.docx-dialog__header, .pptx-dialog__header) { padding: 1rem 1rem 0.25rem; }
+:root :is(.docx-dialog__title, .pptx-dialog__title) { font-size: 1rem; font-weight: 500; line-height: 1.25; }
+:root :is(.docx-dialog__section-label, .docx-chart-pane__title, .docx-chart-pane__label, .pptx-dialog__label, .pptx-panel__title) { font-size: 0.75rem; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--doc-text-muted); }
+:root :is(.docx-dialog__footer, .pptx-dialog__footer) { padding: 0.75rem 1rem 1rem; }
+:root :is(.docx-dialog__button, .pptx-button, .docx-hyperlink-popup__apply, .docx-hyperlink-popup__cancel) { height: 2rem; min-width: 0; padding: 0 0.625rem; border: 1px solid var(--app-border); border-radius: 0.625rem; background: var(--app-background); font-size: 0.875rem; font-weight: 500; }
+:root .pptx-equation-gallery__item { height: auto; padding: 0.375rem 0.625rem; }
+:root :is(.docx-dialog__footer > .docx-dialog__apply, .docx-dialog__footer > .docx-dialog__button--primary, .docx-hyperlink-popup__apply) { order: 1; }
+:root :is(.docx-dialog__apply, .docx-dialog__button--primary, .pptx-button--primary, .docx-hyperlink-popup__apply) { border-color: transparent; background: var(--app-primary); color: var(--app-on-primary); }
+:root :is(.docx-dialog__apply, .docx-dialog__button--primary, .pptx-button--primary, .docx-hyperlink-popup__apply):hover { background: color-mix(in srgb, var(--app-primary) 80%, transparent); }
+:root :is(.docx-dialog, .pptx-dialog) :is(input[type="checkbox"], input[type="radio"]) { accent-color: var(--app-primary); }
+/* The square with the color stays in its own column. */
+:root .pptx-color-field .pptx-field { flex: 1; min-width: 0; }
+:root :is(.docx-dialog__input, .docx-dialog__select, .docx-dialog__textarea):focus { border-color: var(--app-ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-ring) 50%, transparent); }
+:root .docx-hyperlink-popup { border: 0; border-radius: 0.625rem; background: var(--doc-popover-bg); font-size: 0.875rem; box-shadow: var(--shadow-floating); }
+:root .docx-hyperlink-popup__input { height: 2rem; padding: 0 0.625rem; border-radius: 0.5rem; }
+:root .docx-hyperlink-popup__action { border-radius: 0.5rem; }
+
+/* What the editors say, at the bottom or over the page: quiet, as the app's other notices. */
+:root :is(.pptx-edit-notice, .pptx-font-notice, .pptx-open-failure) { border: 0; background: var(--doc-popover-bg); color: var(--doc-text); font-size: 0.875rem; box-shadow: var(--shadow-floating); }
+:root :is(.pptx-edit-notice__action, .pptx-font-notice__action) { border: 0; background: var(--app-muted); color: var(--doc-text); font-weight: 500; }
+
+/* The marks around a shape. One look for all of them: white dots with a blue line. */
+:root :is(.pptx-surface__handle--rot, .pptx-surface__handle--adjust) { fill: #fff; stroke: var(--doc-selection-mark); }
+:root .pptx-surface__handle--adjust { fill: var(--doc-selection-mark); }
+:root .docx-image-selection-overlay__handle { border-radius: 999px; background: #fff; }
+
+/* The slides at the side, as the pages of a PDF. */
+.office-rail { display: flex; min-width: 0; min-height: 0; flex: 1; }
+:root .office-rail .pptx-rail { flex: 1; width: auto; border-radius: 0; background: none; box-shadow: none; }
+:root .office-rail .pptx-rail__actions:empty { display: none; }
+:root .office-rail .pptx-rail__list { padding: 0.75rem 0.75rem 0.25rem 0.25rem; }
+:root .office-rail .pptx-rail__thumb { border-radius: 0.25rem; box-shadow: 0 0 0 1px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 5%); }
+:root .office-rail .pptx-rail__item:is([aria-current="true"], [aria-selected="true"]) .pptx-rail__thumb { box-shadow: 0 0 0 2px var(--app-background), 0 0 0 4px var(--app-foreground); }
+:root .office-rail .pptx-rail__number { font-size: 0.75rem; font-weight: 400; }
+:root .office-rail .pptx-rail[data-orientation="horizontal"] .pptx-rail__list { padding: 0.75rem 0.75rem 0.5rem; }
+/* What somebody wants to say with a slide. Closed, there is only the button in the tools. */
+:root .office-stage .pptx-notes { margin: 0; border-top: 1px solid var(--app-border); border-radius: 0; box-shadow: none; }
+:root .office-stage .pptx-notes:not(:has(.pptx-notes__text)) { display: none; }
+:root .office-stage .pptx-notes__head { font-size: 0.75rem; font-weight: 500; }
+:root .office-stage .pptx-notes__text { margin: 0; padding: 0 1rem 1rem 0.875rem; border: 0; background: none; font-size: 0.875rem; }
+
+/* Beside the document: the numbers of a chart, the colors of a shape. */
+.office-details { display: contents; }
+:root .office-details :is(.pptx-panel, .docx-side-panel) { width: auto; border-radius: 0; background: none; box-shadow: none; overflow: visible; }
+:root .office-details .pptx-panel__head { display: none; }
+:root .office-word-details { padding: 0 1rem 1.5rem; }
+:root :is(.office-details, .office-word-details) :is(input[type="checkbox"], input[type="radio"]) { accent-color: var(--app-primary); }
+:root .office-word-details :is(.docx-dialog__input, .docx-dialog__select) { height: 2rem; font-size: 0.875rem; }
+:root .office-word-details :is(.docx-chart-pane__row > .docx-chart-pane__icon-button, .docx-chart-pane__color-button) { height: 2rem; }
+:root .office-details :is(.pptx-panel__body, .pptx-format-panel) { padding: 0 1rem 1.5rem; }

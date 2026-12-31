@@ -1,8 +1,8 @@
-import { LittleDBError, littleDBFromEnv, type AdditionBy, type AdditionWho } from "@little-stack/littledb";
-import { assistantOf, notesOfAssistant } from "./assistants.ts";
-import { everyone, groupsOf } from "./littledb.ts";
+import { LittleDBError, littleDBFromEnv, type Addition, type AdditionBy, type AdditionWho } from "@little-stack/littledb";
+import { assistantOf, assistantsOf, notesOfAssistant, type SharedAssistant } from "./assistants.ts";
+import { connection, everyone, groupsOf } from "./littledb.ts";
 import { access, type Owner } from "./memory-access.ts";
-import { notesOf, type Person } from "./people.ts";
+import { listPeople, listTeams, notesOf, type Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 
 // What `skills.ts` and `apps.ts` share. To LittleDB both are additions: things that only the chats of one person, a team
@@ -37,6 +37,50 @@ export async function ask<T>(work: () => Promise<T>, what = "skill") {
 export const additions = () => littleDBFromEnv().additions;
 /** What this person gets, and what waits for their yes. LittleDB lists one state at a time. */
 export const found = async (asker: AdditionBy) => (await Promise.all((["live", "proposed"] as const).map(state => additions().list({ by: asker, state })))).flat();
+
+/** The skills or the apps of a page, by who has them. */
+export type Parts<Part> = {
+  yours: Part; team: Part; company: Part;
+  /** For everyone who has a shared assistant, and only with that one. */
+  assistants: (Part & { assistant: SharedAssistant })[];
+  /** The team that is shown, every team this person may look at, and the teams that share these. */
+  shown: string; choices: string[]; readers: string[];
+};
+
+/** `given` is what the project itself gives everyone, or everyone with a language or a plan. It is shown with the company's. */
+type PartOf<Part> = (owner: Owner, theirs: Addition[], given: Addition[], names: Map<string, string>) => Part;
+
+/** Everything that this person's chats get, by who has it. `wanted` is the team to show, their own without it. */
+export async function partsFor<Part>(person: Person, wanted: string | undefined, partOf: PartOf<Part>): Promise<Parts<Part>> {
+  const may = (id: string) => access(person, { kind: "team", id }) !== "none";
+  const own = notesOf(person.team);
+  const shown = wanted && may(wanted) ? wanted : own;
+  const names = new Map(listPeople().map(({ id, name }) => [id, id === person.id ? "You" : name]));
+  const load = (team: string) => found(by(person, team));
+  const [mine, ...others] = await Promise.all([load(shown), ...assistantsOf(person).filter(({ team }) => team === undefined).map(async assistant => ({ assistant, theirs: await load(notesOfAssistant(assistant)) }))]);
+  const part = (owner: Owner, list: Addition[], given: Addition[] = []) => {
+    const who = whoIn(person, owner);
+    return partOf(owner, list.filter(each => same(each.who, who)), given, names);
+  };
+  return {
+    yours: part({ kind: "person", id: person.id }, mine), team: part({ kind: "team", id: shown }, mine),
+    company: part({ kind: "company" }, mine, mine.filter(({ who }) => !Object.hasOwn(who, "company"))),
+    assistants: others.map(({ assistant, theirs }) => ({ ...part({ kind: "assistant", id: assistant.id }, theirs), assistant })),
+    shown, choices: [...new Set([own, shown, ...listTeams().map(({ notes }) => notes)])].filter(may).sort(),
+    readers: listTeams().filter(({ notes }) => notes === shown).map(({ team }) => team),
+  };
+}
+
+/** Null while the assistant runs on this computer, or when the app's key can't open skills and apps. */
+export async function whenOn<T>(load: () => Promise<T>) {
+  if (!connection() || littleDBFromEnv().offline) return null;
+  try {
+    return await load();
+  } catch (error) {
+    if (error instanceof LittleDBError && (error.status === 401 || error.status === 403)) return null;
+    throw error;
+  }
+}
 
 /** One of this owner that the person may read. */
 export async function one(person: Person, owner: Owner, id: string) {

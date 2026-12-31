@@ -20,11 +20,11 @@ The person says which kind, or you take the one that fits. Don't ask first. Make
 - Look up what goes in first. Never leave a gap such as "[name]" without saying so in your answer.
 - `word` and `markdown`: begin with one `# Title`, then `##` for each part. Tables for what people compare, lists for what they tick off, sentences for the rest. `page` sets the paper: `{ "size": "A4", "margins": 2.5, "header": "…", "footer": "…", "pageNumbers": true }`, with margins in centimeters.
 - `sheets`: names of columns in the first row, one thing in each row, a real number as a number and a date as "2026-12-30". Work out every total and share with a formula, so that it stays right when somebody changes a number. Put what people may want to change, such as a price or a rate, into a cell of its own, and let the formulas read that cell. Set formats with `changes`.
-- `slides`: one thought on each. The title says it as a sentence, with up to four short lines under it. A `chart`, a `table` or a `picture` stands beside `body`, or alone with the title. The first slide gets the title layout by itself. Put what the speaker says into `notes`. `look` is `{ "accent": "#1F4E79", "dark": false, "font": "Aptos" }`.
+- `slides`: one thought on each. The title says it as a sentence, with up to four short lines under it. A `chart`, a `table` or a `picture` stands beside `body`, or alone with the title. The first slide gets the title layout by itself. Put what the speaker says into `notes`. `look` is `{ "accent": "#6C47D8", "dark": false, "font": "Georgia" }`. Leave it out unless they ask for colors or a font.
 - `pdf` puts other PDFs and pictures together. `copy` begins from another document, such as last month's letter: give `changes` with it.
 - To change something for good, change the document that is there. Don't make a second one.
 
-A chart is `{ "kind": "columns", "title": "…", "rows": [["", "2025", "2026"], ["Jan", 12, 15]] }`. Kinds: columns, bars, lines, area, pie, ring. Also `"stacked": true`, `"format": "0%"`, `"colors": ["#1F4E79"]`.
+A chart is `{ "kind": "columns", "title": "…", "rows": [["", "2025", "2026"], ["Jan", 12, 15]] }`. Kinds: columns, bars, lines, area, pie, ring. Also `"stacked": true`, `"format": "0%"`, `"colors": ["#6C47D8"]`, only when they ask for them.
 
 ## Change
 
@@ -53,8 +53,8 @@ PowerPoint. Places are in hundredths of the slide:
 - `{ "slide": 2, "shape": 4, "text": "…" }`, `{ "replace": "…", "with": "…" }`, `{ "slide": 2, "notes": "…" }`
 - `{ "addSlide": { "title": "…", "body": "- …", "chart": {…} }, "after": 3 }` takes what a slide in make_document has. `{ "slide": 2, "copySlide": true }`, removeSlide, `{ "slide": 5, "moveTo": 2 }`
 - `{ "slide": 2, "add": "text", "text": "…", "x": 5, "y": 80, "width": 40, "height": 10 }`. Also rectangle, rounded, ellipse, triangle, arrow, chevron, line. `{ "slide": 2, "picture": "id", "x": …, "width": … }`, and `table` and `chart` in the same way.
-- `{ "slide": 2, "shape": 4, "format": { "size": 20, "color": "#111827", "fill": "#EEF3F8", "align": "center" } }`, `{ "slide": 2, "shape": 4, "move": { "x": 10, "y": 20, "width": 50 } }`, `"order": "front"`, `"copy": true`, `"remove": true`.
-- `{ "slide": 2, "shape": 5, "row": 2, "column": 1, "text": "…" }`, addRow, deleteRow for a table. `{ "slide": 2, "background": "#FFFFFF" }`, `{ "theme": { "accent": "#1F4E79" } }`.
+- `{ "slide": 2, "shape": 4, "format": { "size": 20, "color": "#18181B", "fill": "#F4F4F3", "align": "center" } }`, `{ "slide": 2, "shape": 4, "move": { "x": 10, "y": 20, "width": 50 } }`, `"order": "front"`, `"copy": true`, `"remove": true`.
+- `{ "slide": 2, "shape": 5, "row": 2, "column": 1, "text": "…" }`, addRow, deleteRow for a table. `{ "slide": 2, "background": "#FFFFFF" }`, `{ "theme": { "accent": "#6C47D8" } }`.
 
 PDF. Places are in hundredths of the page, from its top left:
 - `{ "fill": { "Name": "Ada Wren", "Agree": true } }` with the names of the fields as you read them. `{ "flatten": true }` makes the values part of the page.

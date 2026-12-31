@@ -1,5 +1,5 @@
 import type { Addition, AdditionServerPolicy } from "@little-stack/littledb";
-import { additions, ask, by, nameOf, one, titled, whoIn } from "./additions.ts";
+import { additions, ask, by, nameOf, one, partsFor, titled, whenOn, whoIn, type Parts } from "./additions.ts";
 import { access, type Owner } from "./memory-access.ts";
 import type { Person } from "./people.ts";
 import { Refused } from "./refused.ts";
@@ -23,16 +23,21 @@ export type App = {
 /** An app that LittleDB's project lets people connect. */
 export type Offer = { name: string; title: string; about?: string; signIn: App["signIn"] };
 
+/** The apps of one owner, and whether this person may connect one for them. Whoever writes skills for others can't always do that. */
+export type AppPart = { owner: Owner; apps: App[]; connect: boolean };
+
 /** What can be connected: `any` address, only what is `listed`, or nothing. `mine` is for oneself, `others` for a team or everyone. */
 export type Offers = { listed: Offer[]; mine: AdditionServerPolicy["people"]; others: AdditionServerPolicy["admins"] };
+
+export type Apps = Parts<AppPart> & { offers: Offers };
 
 /** An app from the list, or one at an address of its own. */
 export type NewApp = { listed: string } | { address: string; title: string; signIn: App["signIn"] };
 
 /** An app for others opens somebody's account to all of them, so only an admin connects one. LittleDB checks it again. */
-export const mayConnect = (person: Person, owner: Owner) => access(person, owner) === "forget" && (owner.kind === "person" || person.role === "admin");
+const mayConnect = (person: Person, owner: Owner) => access(person, owner) === "forget" && (owner.kind === "person" || person.role === "admin");
 
-export async function offersFor(person: Person): Promise<Offers> {
+async function offersFor(person: Person): Promise<Offers> {
   const { list, people, admins } = await additions().servers({ by: by(person) });
   return {
     listed: list.map(({ name, title, description, signIn }) => ({ name, title: title ?? titled(name), ...description && { about: description }, signIn })),
@@ -40,7 +45,24 @@ export async function offersFor(person: Person): Promise<Offers> {
   };
 }
 
-export function appOf(each: Extract<Addition, { kind: "server" }>, names: Map<string, string>, manages: boolean): App {
+const isApp = (each: Addition) => each.kind === "server";
+
+/** Everything that this person's chats can use, and what can be connected. */
+export const appsPage = (person: Person, wanted?: string) => whenOn(async (): Promise<Apps> => {
+  const [offers, parts] = await Promise.all([offersFor(person), partsFor(person, wanted, (owner, theirs, given, names): AppPart => {
+    const connect = mayConnect(person, owner);
+    return {
+      owner, connect,
+      apps: [
+        ...theirs.filter(isApp).map(each => appOf(each, names, connect)).sort((a, b) => a.title.localeCompare(b.title)),
+        ...given.filter(isApp).map(each => ({ ...appOf(each, names, false), fixed: true })),
+      ],
+    };
+  })]);
+  return { ...parts, offers };
+});
+
+function appOf(each: Extract<Addition, { kind: "server" }>, names: Map<string, string>, manages: boolean): App {
   const { id, name, title, signIn, connected, problem, who, from } = each;
   return {
     id, title: title ?? titled(name), signIn: who.person && signIn === "shared" ? "person" : signIn,

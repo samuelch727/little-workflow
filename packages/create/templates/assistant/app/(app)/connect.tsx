@@ -9,7 +9,7 @@ import type { App } from "@/lib/apps";
 import type { Owner } from "@/lib/memory-access";
 import { send, useWork } from "@/lib/send";
 import { assistantIn } from "../../agents/assistant/shared";
-import { signInTo } from "./skills/apps";
+import { signInTo } from "./apps/apps";
 
 /**
  * The assistant needs an app that this person is not signed in to. The app's sign-in page sends them back to this

@@ -1,10 +1,9 @@
-import { LittleDBError, littleDBFromEnv, type Addition } from "@little-stack/littledb";
-import { additions, ask, by, found, mayChange, nameOf, one, same, titled, whoIn } from "./additions.ts";
-import { appOf, mayConnect, offersFor, type App, type Offers } from "./apps.ts";
-import { assistantsOf, isAssistantNotes, notesOfAssistant, type SharedAssistant } from "./assistants.ts";
+import { littleDBFromEnv, type Addition } from "@little-stack/littledb";
+import { additions, ask, by, found, mayChange, nameOf, one, partsFor, same, titled, whenOn, whoIn } from "./additions.ts";
+import { isAssistantNotes, notesOfAssistant, type SharedAssistant } from "./assistants.ts";
 import { connection } from "./littledb.ts";
 import { access, type Owner } from "./memory-access.ts";
-import { listPeople, listTeams, notesOf, type Person } from "./people.ts";
+import type { Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 
 /** How a person, a team or the company wants something done. The assistant reads it when it fits, or keeps to it in every chat. */
@@ -18,60 +17,20 @@ export type Skill = {
   fixed?: boolean;
 };
 
-/** Some skills and apps, and whether this person may change them. Whoever writes skills for others can't always connect an app for them. */
-export type SkillPart = { owner: Owner; skills: Skill[]; change: boolean; apps: App[]; connect: boolean };
-
-export type Skills = {
-  yours: SkillPart; team: SkillPart; company: SkillPart;
-  /** For everyone who has a shared assistant, and only with that one. */
-  assistants: (SkillPart & { assistant: SharedAssistant })[];
-  /** The team that is shown, every team this person may look at, and the teams that share these. */
-  shown: string; choices: string[]; readers: string[];
-  /** The apps that can be connected. */
-  offers: Offers;
-};
+/** The skills of one owner, and whether this person may change them. */
+export type SkillPart = { owner: Owner; skills: Skill[]; change: boolean };
 
 /** What a person writes. Without `when` it holds in every chat. */
 export type Written = { title: string; when?: string; what: string };
 
-/** Null while the assistant runs on this computer, or when the app's key can't open skills. */
-export async function skillsPage(person: Person, wanted?: string): Promise<Skills | null> {
-  if (!connection() || littleDBFromEnv().offline) return null;
-  const may = (id: string) => access(person, { kind: "team", id }) !== "none";
-  const own = notesOf(person.team);
-  const shown = wanted && may(wanted) ? wanted : own;
-  const shared = assistantsOf(person);
-  const names = new Map(listPeople().map(({ id, name }) => [id, id === person.id ? "You" : name]));
-  // Everything that a chat of this person with these groups would get, and what waits for a yes.
-  const load = (team: string) => found(by(person, team));
-  try {
-    const [offers, mine, ...others] = await Promise.all([offersFor(person), load(shown), ...shared.filter(({ team }) => team === undefined).map(async assistant => ({ assistant, theirs: await load(notesOfAssistant(assistant)) }))]);
-    const part = (owner: Owner, list: Addition[], who = whoIn(person, owner)): SkillPart => {
-      const theirs = list.filter(each => same(each.who, who)), connect = mayConnect(person, owner);
-      return {
-        owner, change: access(person, owner) === "forget", connect,
-        skills: theirs.filter(isSkill).map(each => skillOf(each, names)).sort((a, b) => b.changedAt.localeCompare(a.changedAt)),
-        apps: theirs.flatMap(each => each.kind === "server" ? appOf(each, names, connect) : []).sort((a, b) => a.title.localeCompare(b.title)),
-      };
-    };
-    const company = part({ kind: "company" }, mine);
-    // What the project itself gives everyone, or everyone with a language or a plan.
-    const given = mine.filter(({ who }) => !Object.hasOwn(who, "company"));
-    const all = {
-      skills: [...company.skills, ...given.filter(isSkill).map(each => ({ ...skillOf(each, names), fixed: true }))],
-      apps: [...company.apps, ...given.flatMap(each => each.kind === "server" ? { ...appOf(each, names, false), fixed: true } : [])],
-    };
-    return {
-      yours: part({ kind: "person", id: person.id }, mine), team: part({ kind: "team", id: shown }, mine), company: { ...company, ...all }, offers,
-      assistants: others.map(({ assistant, theirs }) => ({ ...part({ kind: "assistant", id: assistant.id }, theirs), assistant })),
-      shown, choices: [...new Set([own, shown, ...listTeams().map(({ notes }) => notes)])].filter(may).sort(),
-      readers: listTeams().filter(({ notes }) => notes === shown).map(({ team }) => team),
-    };
-  } catch (error) {
-    if (error instanceof LittleDBError && (error.status === 401 || error.status === 403)) return null;
-    throw error;
-  }
-}
+/** Everything that this person's chats go by, and what waits for a yes. */
+export const skillsPage = (person: Person, wanted?: string) => whenOn(() => partsFor(person, wanted, (owner, theirs, given, names): SkillPart => ({
+  owner, change: access(person, owner) === "forget",
+  skills: [
+    ...theirs.filter(isSkill).map(each => skillOf(each, names)).sort((a, b) => b.changedAt.localeCompare(a.changedAt)),
+    ...given.filter(isSkill).map(each => ({ ...skillOf(each, names), fixed: true })),
+  ],
+})));
 
 const isSkill = ({ kind }: Addition) => kind !== "server";
 

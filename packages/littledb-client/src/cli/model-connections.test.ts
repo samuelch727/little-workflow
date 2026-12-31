@@ -112,3 +112,8 @@ test("refuses incomplete or contradictory commands before any request", async ()
   ]) expect((await run(args)).code, args.join(" ")).toBe(1);
   expect(calls.filter(call => call.method !== "GET")).toEqual([]);
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the group's help names every command", async () => {
+  const { stdout } = await run(["--help"]);
+  for (const action of ["list", "presets", "add", "key", "test", "models", "remove"]) expect(stdout).toContain(`littledb model-connections ${action} `);
+}, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);

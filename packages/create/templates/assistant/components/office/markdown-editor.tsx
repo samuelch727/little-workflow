@@ -10,12 +10,12 @@ import { Fragment, Slice } from "@tiptap/pm/model";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { StarterKit } from "@tiptap/starter-kit";
 import {
-  BoldIcon, Code2Icon, CodeIcon, FileCode2Icon, ImageIcon, ItalicIcon, LinkIcon, ListChecksIcon, ListIcon, ListOrderedIcon, MinusIcon, QuoteIcon, Redo2Icon, StrikethroughIcon, TableIcon, Undo2Icon,
+  BoldIcon, Code2Icon, CodeIcon, FileCode2Icon, ItalicIcon, LinkIcon, ListChecksIcon, ListIcon, ListOrderedIcon, PlusIcon, QuoteIcon, Redo2Icon, StrikethroughIcon, TableIcon, Undo2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { assistant as name } from "@/lib/brand";
 import { mapOffset } from "@/lib/live/sequences";
@@ -23,7 +23,7 @@ import type { Editable, LiveStatus } from "@/lib/live/session";
 import { blocksOf } from "@/lib/office/markdown";
 import { nodeOf, textOf, type Node } from "@/lib/office/markdown-nodes";
 import { asPicture, pickFiles } from "@/lib/pictures";
-import { keys, Tool, Toolbar, ToolGap, ToolMenu } from "./toolbar";
+import { keys, TableSizes, Tool, Toolbar, ToolGap, ToolMenu } from "./toolbar";
 import { live, MarkdownDoc, OthersInside, type Cursor } from "./markdown-doc";
 
 /** Markdown that the editor has no place for, such as HTML. It stays as it is written. */
@@ -136,7 +136,7 @@ function Tools({ editor, onText, onPicture }: { editor: Editor; onText: () => vo
   }) });
   const run = () => editor.chain().focus();
   const save = () => { const to = link?.trim(); setLink(undefined); if (to) run().extendMarkRange("link").setLink({ href: /^(?:[a-z]+:|\/|#)/iu.test(to) ? to : `https://${to}` }).run(); else run().extendMarkRange("link").unsetLink().run(); };
-  return <Toolbar label="Write">
+  return <Toolbar label="Write" end={<Tool label="Show the Markdown" onClick={onText}><FileCode2Icon /></Tool>}>
     <Tool label="Undo" keys={keys("Mod+Z")} disabled={!now.undo} onClick={() => run().undo().run()}><Undo2Icon /></Tool>
     <Tool label="Redo" keys={keys("Mod+Shift+Z")} disabled={!now.redo} onClick={() => run().redo().run()}><Redo2Icon /></Tool>
     <ToolGap />
@@ -156,17 +156,19 @@ function Tools({ editor, onText, onPicture }: { editor: Editor; onText: () => vo
     <Tool label="Quote" on={now.quote} onClick={() => run().toggleBlockquote().run()}><QuoteIcon /></Tool>
     <Tool label="Code block" on={now.block} onClick={() => run().toggleCodeBlock().run()}><Code2Icon /></Tool>
     <ToolGap />
-    <Tool label="Picture" onClick={onPicture}><ImageIcon /></Tool>
-    {now.table ? <ToolMenu label="Table" shown={<TableIcon />} className="bg-muted text-foreground">
+    <ToolMenu label="Insert" shown={<span className="flex items-center gap-1.5"><PlusIcon />Insert</span>}>
+      <DropdownMenuItem onClick={onPicture}>Picture</DropdownMenuItem>
+      <DropdownMenuSub><DropdownMenuSubTrigger disabled={now.table}>Table</DropdownMenuSubTrigger><DropdownMenuSubContent><TableSizes onPick={(rows, cols) => run().insertTable({ rows, cols }).run()} /></DropdownMenuSubContent></DropdownMenuSub>
+      <DropdownMenuItem onClick={() => run().setHorizontalRule().run()}>Line</DropdownMenuItem>
+    </ToolMenu>
+    {now.table && <ToolMenu label="Table" on shown={<TableIcon />}>
       <DropdownMenuItem onClick={() => run().addRowAfter().run()}>Add a row below</DropdownMenuItem>
       <DropdownMenuItem onClick={() => run().addColumnAfter().run()}>Add a column at the right</DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem onClick={() => run().deleteRow().run()}>Delete this row</DropdownMenuItem>
       <DropdownMenuItem onClick={() => run().deleteColumn().run()}>Delete this column</DropdownMenuItem>
       <DropdownMenuItem variant="destructive" onClick={() => run().deleteTable().run()}>Delete the table</DropdownMenuItem>
-    </ToolMenu> : <Tool label="Table" onClick={() => run().insertTable({ rows: 3, cols: 3 }).run()}><TableIcon /></Tool>}
-    <Tool label="Line" onClick={() => run().setHorizontalRule().run()}><MinusIcon /></Tool>
-    <Tool label="Show the Markdown" className="ml-auto" onClick={onText}><FileCode2Icon /></Tool>
+    </ToolMenu>}
     <Dialog open={link !== undefined} onOpenChange={open => { if (!open) setLink(undefined); }}>
       <DialogContent>
         <DialogHeader><DialogTitle>Link</DialogTitle></DialogHeader>
@@ -194,7 +196,7 @@ function Written({ open, mayChange, onLeave }: { open: Editable<string>; mayChan
   useEffect(() => open.onChange(take), [open, take]);
   useLayoutEffect(() => { if (place.current && document.activeElement === area.current) area.current!.setSelectionRange(...place.current); place.current = undefined; }, [text]);
   return <>
-    <Toolbar label="Write"><span className="px-2 text-sm text-muted-foreground">Markdown</span><Tool label="Show the document" on className="ml-auto" onClick={onLeave}><FileCode2Icon /></Tool></Toolbar>
+    <Toolbar label="Write" end={<Tool label="Show the document" on onClick={onLeave}><FileCode2Icon /></Tool>}><span className="px-2 text-sm text-muted-foreground">Markdown</span></Toolbar>
     <textarea ref={area} aria-label="Markdown" readOnly={!mayChange} value={text} spellCheck={false} className="mx-auto w-full max-w-3xl flex-1 resize-none bg-transparent px-5 py-8 font-mono text-[13px] leading-6 outline-none md:px-10"
       onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; take(); }}
       onChange={({ target: { value } }) => { setText(value); if (!composing.current) { if (open.state === base.current) { base.current = value; open.change(value, "alone"); } else setTimeout(take); } }} />

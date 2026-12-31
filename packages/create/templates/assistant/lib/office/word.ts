@@ -424,7 +424,7 @@ function blocksFrom(file: OfficeFile, markdown: string, beside?: Element): Eleme
       case "list": return list(token as Tokens.List, 0, listFor(file, (token as Tokens.List).ordered ? "numbers" : "bullets"));
       case "blockquote": return (token as Tokens.Blockquote).tokens.flatMap(each => "tokens" in each && each.tokens ? [paragraph(each.tokens, styleNamed(file, "Quote"))] : []);
       case "code": return (token as Tokens.Code).text.split("\n").map(line => paragraph([{ type: "codespan", raw: line, text: escaped(line) } as Token], styleNamed(file, "No Spacing")));
-      case "hr": return [make(near, "w:p", {}, make(near, "w:pPr", {}, make(near, "w:pBdr", {}, make(near, "w:bottom", { "w:val": "single", "w:sz": 4, "w:space": 1, "w:color": "BFBFBF" }))))];
+      case "hr": return [make(near, "w:p", {}, make(near, "w:pPr", {}, make(near, "w:pBdr", {}, make(near, "w:bottom", { "w:val": "single", "w:sz": 4, "w:space": 1, "w:color": "D4D4D8" }))))];
       // Two tables need a paragraph between them, and so does the end. A heading has its own space above it.
       case "table": return [table(token as Tokens.Table), ...tokens.slice(at + 1).find(({ type }) => type !== "space")?.type === "heading" ? [] : [gap()]];
       default: return [];
@@ -486,7 +486,7 @@ function setPage(file: OfficeFile, { size, landscape, margins, header, footer, p
 function setFurniture(file: OfficeFile, kind: "header" | "footer", text: string, numbers: boolean) {
   const path = file.free(`word/${kind}`, "xml"), name = kind === "header" ? "hdr" : "ftr";
   const line = (inside: string) => `<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:pPr><w:tabs><w:tab w:val="right" w:pos="${widthOfText(file)}"/></w:tabs></w:pPr>${inside}</w:p>`;
-  const run = (inside: string) => `<w:r><w:rPr><w:color w:val="595959"/><w:sz w:val="18"/></w:rPr>${inside}</w:r>`;
+  const run = (inside: string) => `<w:r><w:rPr><w:color w:val="6B6B74"/><w:sz w:val="18"/></w:rPr>${inside}</w:r>`;
   file.addPart(path, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:${name} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${line(
     `${text ? run(`<w:t xml:space="preserve">${escaped(text)}</w:t>`) : ""}${numbers ? `${run("<w:tab/>")}<w:fldSimple w:instr=" PAGE ">${run("<w:t>1</w:t>")}</w:fldSimple>` : ""}`)}</w:${name}>`, `application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml`);
   const id = file.link(file.main, kind, path);

@@ -33,6 +33,8 @@ export function listen({ person, page: id, first, mayStay, left, closed }: Liste
   let end = () => {};
   return new ReadableStream<Uint8Array>({
     start(controller) {
+      // The page may have left while the app looked who it is. Nothing would tell that again.
+      if (closed.aborted) return controller.close();
       const page: Page = { person, id, send: event => controller.enqueue(text.encode(`data: ${JSON.stringify(event)}\n\n`)) };
       // Something has to come now and then, or what stands between the page and the app closes the request.
       const timer = setInterval(async () => {

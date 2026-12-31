@@ -1007,9 +1007,14 @@ littledb spend --by-day --project sandbox --from 2026-01-01 --to 2026-01-31
 littledb workflows graph ticket-summary dev --version ver_example --project sandbox
 littledb model-connections list --project sandbox
 littledb model-connections presets --org
+littledb model-connections add fireworks < fireworks-key.txt
+littledb model-connections add vertex --key-file service-account.json --location global
+littledb model-connections models vertex google/gemini-3.8-flash google/gemini-3.5-flash-lite
 ```
 
 `orgs show` reports the saved organization's identity and the credential's access role. `workflows graph` reads topology for the exact branch version. `model-connections list` displays connection status and stored model IDs. `list` and `presets` default to the selected project and accept `--org` for the saved organization.
+
+`model-connections add <provider>` saves a provider's key, tests it and lists its models. `key`, `test`, `models` and `remove` change one by its name. The key comes from stdin, hidden input or `--key-file`, never from the command. `vertex` takes the JSON key of a Google service account. Whoever saves a provider decides where every prompt goes, so these commands need a management key with `manage` scope in `LITTLEDB_MANAGEMENT_KEY`, or a project key with `admin`. After a plain `littledb login`, use Settings, Model providers in the browser.
 
 Members are grouped by role. `keys create <name>` makes a key for an app. It sends runs and gets the live version, and it can't read chats. `--save-to .env.local` writes `LITTLEDB_URL` and `LITTLEDB_API_KEY` to that file, keeps its other lines and never prints the key. Without it the key is printed once. `keys list --project <slug>` shows the project's keys, and `keys list` the organization's. All of them require a current owner or admin's browser-approved terminal sign-in. Admins can page through organization or project audit summaries with `--cursor <nextCursor>`. Daily project spend uses inclusive UTC dates and defaults to 30 days.
 

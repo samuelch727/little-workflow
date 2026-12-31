@@ -117,6 +117,29 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.50] - 2026-12-31
+
+### Little Harness
+
+- **Fixed:** a Gemini model takes a tool whose input can be any value, such as `z.json()`. Google refused the whole
+  request before. `const` in a tool's or an answer's schema reaches Gemini as an `enum`, because it ignores `const`.
+- **Changed:** `little-harness` and Create offer current Gemini and Fireworks AI models. The Fireworks models that they
+  offered before are gone from Fireworks' own list.
+
+### Little Workflow
+
+- **Added:** prices for `google/gemini-4-hydrogen`, `google/gemini-3.8-flash` (as they are from 1 January 2027) and
+  `google/gemini-3.5-flash-lite`.
+
+### LittleDB client
+
+- **Added:** `littledb model-connections add`, `key`, `test`, `models` and `remove` do what the Model providers page does,
+  with a management key. `add vertex --key-file <service account JSON> --location <place>` adds Google Vertex AI.
+
+### Little Stack Create
+
+- **Changed:** the Team assistant's README says how to run it on Google Gemini, Vertex AI or Fireworks AI.
+
 ## [0.2.0-alpha.49] - 2026-12-31
 
 ### Little Harness

@@ -60,7 +60,7 @@ const PROVIDERS: ProviderDefinition[] = [
     exportName: "gateway",
     apiKeyEnvVar: "AI_GATEWAY_API_KEY",
     defaultModel: "openai/gpt-5.2",
-    models: ["openai/gpt-5.2", "anthropic/claude-sonnet-4-6", "google/gemini-3-pro-preview"],
+    models: ["openai/gpt-5.2", "anthropic/claude-sonnet-4-6", "google/gemini-3.8-flash"],
   },
   {
     id: "vercel",
@@ -176,8 +176,8 @@ const PROVIDERS: ProviderDefinition[] = [
     importModule: "@ai-sdk/google",
     exportName: "google",
     apiKeyEnvVar: "GOOGLE_GENERATIVE_AI_API_KEY",
-    defaultModel: "gemini-3.1-pro-preview",
-    models: ["gemini-3.1-pro-preview", "gemini-3-pro-preview", "gemini-2.5-pro", "gemini-2.5-flash"],
+    defaultModel: "gemini-3.8-flash",
+    models: ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"],
   },
   {
     id: "google-vertex",
@@ -188,8 +188,8 @@ const PROVIDERS: ProviderDefinition[] = [
     exportName: "vertex",
     apiKeyEnvVar: "GOOGLE_APPLICATION_CREDENTIALS",
     envVars: ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_VERTEX_PROJECT", "GOOGLE_VERTEX_LOCATION"],
-    defaultModel: "gemini-3.1-pro-preview",
-    models: ["gemini-3.1-pro-preview", "gemini-3-pro-preview", "gemini-2.5-pro", "gemini-2.5-flash"],
+    defaultModel: "gemini-3.8-flash",
+    models: ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"],
   },
   {
     id: "xai",
@@ -255,12 +255,12 @@ const PROVIDERS: ProviderDefinition[] = [
     importModule: "@ai-sdk/fireworks",
     exportName: "fireworks",
     apiKeyEnvVar: "FIREWORKS_API_KEY",
-    defaultModel: "accounts/fireworks/models/deepseek-r1",
+    defaultModel: "accounts/fireworks/models/glm-5p4",
     models: [
-      "accounts/fireworks/models/deepseek-r1",
-      "accounts/fireworks/models/deepseek-v3",
-      "accounts/fireworks/models/llama-v3p3-70b-instruct",
-      "accounts/fireworks/models/qwen2-vl-72b-instruct",
+      "accounts/fireworks/models/glm-5p4",
+      "accounts/fireworks/models/kimi-k3p1-pro",
+      "accounts/fireworks/models/qwen4-max",
+      "accounts/fireworks/models/deepseek-v4p1-flash-1214",
     ],
   },
   {

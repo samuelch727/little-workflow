@@ -28,7 +28,8 @@ credit purchases or changes to the project's allowed-model list.
 ## Provider keys and configuration boundaries
 
 Provider keys live in the LittleDB app under Settings → Model providers, at
-project or organization scope. When LittleDB itself calls a model, it uses
+project or organization scope. `model-connections` in the CLI manages the same
+list with a management key. When LittleDB itself calls a model, it uses
 the project's key for that provider first, then the organization's, then a
 key set on the server. Those service-side callers are the reviewer, the
 review gate, AI judges, complaint grouping, guardrail checks and the LittleDB
@@ -54,7 +55,8 @@ contains these exact names:
 | `xai` | `XAI_API_KEY` |
 
 Other provider names derive `<PROVIDER>_API_KEY`, uppercasing and replacing
-hyphens with underscores. `keys` can be a map or lookup function; it defaults
+hyphens with underscores: `fireworks` reads `FIREWORKS_API_KEY` and `vertex`
+reads `VERTEX_API_KEY`. `keys` can be a map or lookup function; it defaults
 to `process.env`. That naming rule does not install a provider: the matching
 factory must also exist in `providers`.
 
@@ -62,6 +64,38 @@ Use the authorized secret facility for the process or agent. Managed-agent
 secret values enter through stdin/hidden input; see
 [managed-agents.md](managed-agents.md). Management, project tracing, provider
 and browser-user signing credentials are different kinds of key.
+
+### Gemini, Vertex AI and Fireworks AI
+
+| Provider | Key | Model id |
+| --- | --- | --- |
+| `google` (Gemini API) | A Google AI Studio key | `google/gemini-3.8-flash` |
+| `vertex` (Google Vertex AI) | A service account's JSON key, and a location such as `global`, `us`, `eu` or `us-central1`. The account needs the role `roles/aiplatform.user`. | `vertex/google/gemini-3.8-flash`, with the maker's name after `vertex/` |
+| `fireworks` (Fireworks AI) | A Fireworks API key | `fireworks/accounts/fireworks/models/glm-5p4`, the whole name |
+
+LittleDB signs a token that lasts an hour with the service account and sends
+only that to Google. Google's and Fireworks' own models have a public price
+that LittleDB knows. Another maker's model on Vertex AI needs a price under
+Settings, Model prices.
+
+An app that resolves models itself passes a factory for each provider. For
+Vertex AI, put the JSON key on one line in `VERTEX_API_KEY`:
+
+```ts
+import { createVertex } from "@ai-sdk/google-vertex/edge";
+
+const vertex = ({ apiKey }: { apiKey?: string }) => {
+  const { project_id, client_email, private_key } = JSON.parse(apiKey!);
+  const provider = createVertex({
+    project: project_id, location: "global",
+    googleCredentials: { clientEmail: client_email, privateKey: private_key },
+  });
+  return (id: string) => provider(id.replace(/^google\//, ""));
+};
+```
+
+To add a provider from a terminal, see `model-connections add` in
+[cli.md](cli.md).
 
 ## Select models with the CLI
 

@@ -97,7 +97,7 @@ Group descriptions and order don't change memory, spending or access.
 
 ### Organizations and projects
 
-Use the saved login at its original origin. Check `whoami` before a requested change. A terminal sign-in uses its approver's current role. All commands below accept `--json`.
+Use the saved login at its original origin. Check `whoami` before a requested change. The five `model-connections` changes are the exception: they need `LITTLEDB_MANAGEMENT_KEY` with `manage` scope, or a project key with `admin`, because whoever saves a provider decides where every prompt goes. With only a terminal sign-in, ask the person to open Settings, Model providers. A terminal sign-in uses its approver's current role. All commands below accept `--json`.
 
 | Command after `npx @little-stack/littledb@alpha` | Scope and result |
 | --- | --- |
@@ -111,6 +111,10 @@ Use the saved login at its original origin. Check `whoami` before a requested ch
 | `workflows graph <slug> <branch> --version <id> [--project <slug>]` | Topology for one exact branch version. |
 | `model-connections list [--org \| --project <slug>]` | Connection status and stored model IDs for the selected project or saved organization. |
 | `model-connections presets [--org \| --project <slug>]` | Provider presets for the selected project or saved organization. |
+| `model-connections add <provider> [--key-file <path>] [--location <place>] [--name <name>] [--label <text>] [--address <url>] [--region <global\|china>] [--skip-test] [--org \| --project <slug>]` | Save a provider's key, test it and list its models. The key comes from stdin, hidden input or `--key-file`, never from the command. `vertex` takes a Google service account's JSON file. `custom` needs `--name` and `--address`. |
+| `model-connections key <name> [--key-file <path>] [--location <place>] [--address <url>] [--skip-test] [--org \| --project <slug>]` | Replace the key, or change the address or location together with the key. |
+| `model-connections test <name>` / `remove <name>` `[--org \| --project <slug>]` | Test the saved key again, or remove the provider. A failed test exits with 1. |
+| `model-connections models <name> (<model> ... \| --none) [--org \| --project <slug>]` | Replace the list of models that LittleDB offers from this provider. |
 | `projects create <name> --slug <slug>` | Create a project as an admin. |
 | `projects rename <name> [--project <slug>]` | Change just the project's display name as an admin. |
 | `orgs rename <name>` | Change the signed-in organization's display name as an admin. |

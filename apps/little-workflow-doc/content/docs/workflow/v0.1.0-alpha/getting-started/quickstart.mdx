@@ -121,7 +121,7 @@ A plain `z.array(...)` `output` infers array output. A plain object schema infer
 
 ## One Call Over A Batch
 
-The planner designs a **native parallel step** from the shape of the job: a list input (`applicants: z.array(...)`) feeding an array output (`z.array(Verdict)`). Reviewing a batch is therefore a single `runWorkflow` call. The fan-out lives in the durable, replayable plan instead of a `for` loop in your code. LWIR bounds the parallel step: `maxConcurrency` caps the branches in flight, and `maxBranches` caps the items, at most **100 per parallel step** in alpha. A run whose item list resolves to more than the step's `maxBranches` fails. For larger batches, split the input across runs. See [Parallel Execution](/docs/workflow/v0.1.0-alpha/internals/parallel) for how branches are scheduled, persisted, and resumed.
+The planner designs a **native parallel step** from the shape of the job: a list input (`applicants: z.array(...)`) feeding an array output (`z.array(Verdict)`). Reviewing a batch is therefore a single `runWorkflow` call. The fan-out lives in the durable, replayable plan instead of a `for` loop in your code. `maxConcurrency` says how many branches run at the same time, and the step runs every item of the list, however long it is. A plan can also set `maxBranches`; then a longer list fails the run. See [Parallel Execution](/docs/workflow/v0.1.0-alpha/internals/parallel) for how branches are scheduled, persisted, and resumed.
 
 ## Escalating The Planner
 

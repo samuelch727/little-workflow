@@ -7,6 +7,7 @@ import { call, site } from "./app.ts";
 /** What the tests share: the app's pages as a browser runs them, and the assistant on this computer with the stand-in model. */
 
 const { agentFolder, localAssistant } = await import("../agents/assistant/local.ts");
+const { signAppToken } = await import("../lib/app-token.ts");
 const { Assistant, whoseChat } = await import("../lib/assistant.ts");
 const { answersHere } = await import("../lib/assistants.ts");
 const { entriesOf } = await import("../lib/entries.ts");
@@ -16,12 +17,13 @@ const { assistantFolder, pageAnswer, saveTriggerAnswer } = await import("../lib/
 const { own } = await import("../lib/places.ts");
 const { standInModel } = await import("../world/stand-in.ts");
 
-/** Starts it the way `dev.ts` does, and gives back what stops it. */
-export async function startLocalAssistant(model = standInModel()) {
+/** Starts it the way `dev.ts` does, and gives back what stops it. It has `helpers` when a test is about those. */
+export async function startLocalAssistant(model = standInModel(), { helpers = false } = {}) {
   const server = await startAgentServer({
     agentDir: agentFolder, agentName: "assistant", dataDir: assistantFolder, port: 0, token: "a token for tests only", log: () => {},
     loadHarness: async () => await localAssistant({
       dataDir: assistantFolder, model, answers: answersHere, onTaught: noteTaught, watchApp, askPage: pageAnswer, onAnswer: saveTriggerAnswer,
+      ...helpers && { helpers: person => ({ url: `${site}/api/agent`, token: signAppToken(person), here: true }) },
     }) as never,
   });
   Object.assign(process.env, { LOCAL_AGENT_URL: server.url, LOCAL_AGENT_TOKEN: "a token for tests only" });
@@ -35,7 +37,7 @@ mock.method(globalThis, "fetch", async (input: string | URL | Request, init: Req
   const url = new URL(input instanceof Request ? input.url : input, site);
   if (url.origin !== site) return network(input, init);
   init.signal?.throwIfAborted();
-  const sent = init.body instanceof Blob ? { file: init.body, headers: { "content-type": new Headers(init.headers).get("content-type")! } } : { body: init.body ? JSON.parse(String(init.body)) : undefined };
+  const sent = init.body instanceof Blob ? { file: init.body, headers: { "content-type": new Headers(init.headers).get("content-type")! } } : { body: init.body ? JSON.parse(String(init.body)) : undefined, headers: Object.fromEntries(new Headers(init.headers)) };
   const left = new Promise<never>((_, stop) => init.signal?.addEventListener("abort", () => stop(init.signal!.reason), { once: true }));
   return Promise.race([call(init.method ?? "GET", url.pathname + url.search, { cookie: signedIn.getStore(), ...sent, signal: init.signal }), left]);
 });

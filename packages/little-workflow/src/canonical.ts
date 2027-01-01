@@ -18,6 +18,7 @@ const numberIsSafeInteger = Number.isSafeInteger;
 const objectCtor = Object;
 const objectDefineProperty = Object.defineProperty;
 const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const errorConstructor = Error;
 const objectGetOwnPropertyNames = Object.getOwnPropertyNames;
 const objectGetOwnPropertySymbols = Object.getOwnPropertySymbols;
 const objectGetPrototypeOf = Object.getPrototypeOf;
@@ -26,6 +27,7 @@ const objectPrototype = Object.prototype;
 const objectSetPrototypeOf = Object.setPrototypeOf;
 const reflectApply = Reflect.apply;
 const reflectConstruct = Reflect.construct;
+const reflectSet = Reflect.set;
 const stringCtor = String;
 const stringCharCodeAt = String.prototype.charCodeAt;
 const stringFromCharCode = String.fromCharCode;
@@ -1262,19 +1264,26 @@ function createPoisonedBrandProbeSentinel(): {
 }
 
 function matchesPlatformBrand(value: object, checks: readonly BrandCheck[]): boolean {
-  for (let index = 0; index < checks.length; index += 1) {
-    const check = checks[index];
-    if (check === undefined) {
-      continue;
+  // Every check that doesn't match throws. Collecting a stack for each one took most of the time of a hash.
+  const stackTraceLimit = errorConstructor.stackTraceLimit;
+  if (stackTraceLimit !== undefined) reflectSet(errorConstructor, "stackTraceLimit", 0);
+  try {
+    for (let index = 0; index < checks.length; index += 1) {
+      const check = checks[index];
+      if (check === undefined) {
+        continue;
+      }
+      try {
+        check(value);
+        return true;
+      } catch {
+        continue;
+      }
     }
-    try {
-      check(value);
-      return true;
-    } catch {
-      continue;
-    }
+    return false;
+  } finally {
+    if (stackTraceLimit !== undefined) reflectSet(errorConstructor, "stackTraceLimit", stackTraceLimit);
   }
-  return false;
 }
 
 function isPlainArray(value: readonly unknown[]): boolean {

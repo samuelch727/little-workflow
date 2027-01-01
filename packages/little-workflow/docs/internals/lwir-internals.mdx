@@ -140,7 +140,7 @@ After the structural pass, each step is dispatched on `uses`:
   Step --> AI["ai.generate<br/>required: with.model in allowedModels"]:::leaf
   Step --> Tool["tool.call<br/>required: with.tool in allowedTools"]:::leaf
   Step --> Code["code.run<br/>required: entrypoint, files[],<br/>per-file sha256 verified,<br/>sandbox policy explicit"]:::leaf
-  Step --> Par["parallel<br/>required: items, itemKey,<br/>maxBranches, maxConcurrency,<br/>failureMode, fanIn"]:::leaf
+  Step --> Par["parallel<br/>required: items, itemKey,<br/>maxConcurrency,<br/>failureMode, fanIn<br/>optional: maxBranches"]:::leaf
   Step --> Dec["decision<br/>required: with.cases[] (ordered),<br/>with.default (required);<br/>no output schema (output is { chosen })"]:::leaf
 `} />
 
@@ -160,8 +160,8 @@ For `uses: "parallel"`, `validateParallelStep()` enforces:
 
 - `with.items` is a `{{ ... }}` expression yielding an array.
 - `with.itemKey` is an `{{ item.* }}` expression.
-- `with.maxBranches` is a positive integer `<= 100` (alpha cap).
-- `with.maxConcurrency` is a positive integer `<= maxBranches`.
+- `with.maxBranches`, when present, is a positive integer.
+- `with.maxConcurrency` is a positive integer, `<= maxBranches` when that is present.
 - `with.failureMode` is `fail_fast` or `all_settled`.
 - `with.fanIn.order` is `input` or `itemKey`. `with.fanIn.output` is `array`.
 - `output` is `array` and the items schema enforces the runtime envelope shape (`itemKey`, `status`, `output | outputRef`, `error`, `artifacts`).

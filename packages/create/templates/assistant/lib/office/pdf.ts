@@ -45,6 +45,9 @@ function describe(field: FormField) {
   return `- "${field.name}" (${kinds[field.type] ?? field.type}${options.length ? ` ${options.map(each => `"${each}"`).join(", ")}` : ""}${field.isReadOnly() ? ", locked" : ""}): ${Array.isArray(value) ? value.join(", ") : value || "empty"}`;
 }
 
+/** What stands for a page without words. */
+export const onlyPicture = "(No text. It is a picture, such as a scan.)";
+
 /** The words of a PDF with its form, page by page. */
 export async function pdfText(bytes: Uint8Array, { pages, most = 40_000 }: { pages?: string; most?: number } = {}) {
   const pdf = await open(bytes), count = pdf.getPageCount(), wanted = pages === undefined ? Array.from({ length: count }, (_, at) => at) : pagesOf(pages, count);
@@ -55,7 +58,7 @@ export async function pdfText(bytes: Uint8Array, { pages, most = 40_000 }: { pag
   for (const at of wanted) {
     const page = pageAt(pdf, at + 1), notes = page.getAnnotations().filter(each => !/^(?:Widget|Link|Popup)$/u.test(each.type) && each.contents);
     const text = page.extractText().text.trim();
-    const part = `\n## Page ${at + 1}\n${text || "(No text. It is a picture, such as a scan.)"}${notes.map(each => `\n[${each.type}: ${each.contents}]`).join("")}`;
+    const part = `\n## Page ${at + 1}\n${text || onlyPicture}${notes.map(each => `\n[${each.type}: ${each.contents}]`).join("")}`;
     length += part.length;
     if (length > most && at !== wanted[0]) { lines.push(`\nIt goes on. Read the rest with \`pages\`, such as "${at + 1}-${Math.min(count, at + 20)}".`); break; }
     lines.push(part);

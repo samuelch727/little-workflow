@@ -236,8 +236,9 @@ it("offers the agent-defined workflows the registry resolves, and none when it f
     });
 
   const approvedOnly = await assemble((records) => records.filter((r) => r.handle === "approved_one"));
+  // approved_one calls no tool, so running it changes nothing.
   expect(Object.fromEntries(Object.keys(approvedOnly.turnTools).map((name) => [name, toolEffect(approvedOnly.turnTools, name)]))).toEqual({
-    define_workflow: "write", run_ad_hoc_plan: "write", search_authored_plans: "read", approved_one: "write",
+    define_workflow: "write", run_ad_hoc_plan: "write", search_authored_plans: "read", approved_one: "read",
   });
   expect(approvedOnly.turnTools).toHaveProperty("approved_one");
   expect(approvedOnly.turnTools).not.toHaveProperty("draft_one");

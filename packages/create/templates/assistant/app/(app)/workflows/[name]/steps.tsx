@@ -1,7 +1,7 @@
 "use client";
 
 import type { AgentWorkflowRun, AgentWorkflowRunStep, AgentWorkflowStep } from "@little-stack/littledb/agents/client";
-import { ChevronRightIcon, CircleAlertIcon, CodeIcon, GlobeIcon, LayersIcon, LoaderIcon, SparklesIcon, SplitIcon, WrenchIcon } from "lucide-react";
+import { ChevronRightIcon, CircleAlertIcon, CodeIcon, FilesIcon, GlobeIcon, LayersIcon, LoaderIcon, SparklesIcon, SplitIcon, WrenchIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { closeBeside, showBeside, SidePanel } from "@/components/side-panel";
 import { tools as company } from "@/lib/company";
@@ -16,11 +16,12 @@ const tools: Record<string, Look> = {
   ...Object.fromEntries(Object.entries(company).map(([name, { icon, step }]) => [name, [icon, step]])),
   search_web: [GlobeIcon, "Searches the web"],
   read_web_page: [GlobeIcon, "Reads a web page"],
+  read_files: [FilesIcon, "Reads the files"],
 };
 const kinds: Record<string, Look> = {
   "ai.generate": [SparklesIcon, "The model works it out"],
   "code.run": [CodeIcon, "Runs code"],
-  parallel: [LayersIcon, "Does several things at once"],
+  parallel: [LayersIcon, "Does the same for each one"],
   decision: [SplitIcon, "Decides what comes next"],
 };
 const look = ({ uses, tool }: AgentWorkflowStep): Look => tool ? tools[tool] ?? [WrenchIcon, workflowTitle(tool)] : kinds[uses] ?? [WrenchIcon, workflowTitle(uses)];

@@ -4,10 +4,10 @@ import { littleAgent, type LittleAgent } from "@little-stack/littledb/agents/cli
 import { shareWorkflow as share, signUserToken, type SignUserTokenOptions } from "@little-stack/littledb/agents/server";
 import type { YourApps } from "../agents/assistant/built-apps.ts";
 import type { HelperAccess } from "../agents/assistant/helpers.ts";
-import type { SharedRole } from "../agents/assistant/shared.ts";
+import { assistantIn, type SharedRole } from "../agents/assistant/shared.ts";
 import { signAppToken } from "./app-token.ts";
 import type { Place } from "./assistant.ts";
-import { notesOfAssistant, roleOf, writersInstead, type SharedAssistant } from "./assistants.ts";
+import { assistantOf, notesOfAssistant, roleOf, writersInstead, type SharedAssistant } from "./assistants.ts";
 import { company } from "./brand.ts";
 import { yourApps } from "./built-apps/apps.ts";
 import { talkWith } from "./chats.ts";
@@ -104,6 +104,12 @@ export async function groupAgent(group: string, { by, notes, shared, writers, ti
 export function agentOf(person: Person, timeZone?: string, assistant?: SharedAssistant): LittleAgent {
   const agent = connection();
   return agent ? littleAgent(agent.url, { user: async () => (await userToken(person, { timeZone, assistant }))! }) : agentHere(person);
+}
+
+/** The one that this conversation of theirs is with. */
+export function agentIn(person: Person, chat: string, timeZone?: string) {
+  const assistant = assistantIn(chat);
+  return agentOf(person, timeZone, assistant === undefined ? undefined : assistantOf(person, assistant));
 }
 
 /** The assistant on this computer, called as LittleDB is. */

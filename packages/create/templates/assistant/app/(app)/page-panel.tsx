@@ -13,7 +13,7 @@ import { useFills } from "@/components/scene";
 import { closeBeside, showBeside, SidePanel } from "@/components/side-panel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isClosed, pageAddress } from "@/lib/assistant";
+import { changesPage, isClosed, pageAddress } from "@/lib/assistant";
 import type { Page } from "@/lib/pages";
 import { cn } from "@/lib/utils";
 
@@ -28,14 +28,17 @@ export function PagePanel({ address, chat }: { address: string; chat?: string })
     const response = await fetch(`/api/pages/${id}?version=${version}`).catch(() => undefined);
     return response?.ok ? await response.json() as Page : null;
   }, [id, version]);
+  const { assistant, state } = useAssistant();
+  const [pointing, setPointing] = useState(false);
+  // They say something about a part of what they see, so a newer version waits until they are done.
+  const [saying, setSaying] = useState(false);
   useEffect(() => {
+    if (saying || page && pageAddress(page.id, page.version) === address) return;
     let here = true;
     void load().then(page => { if (here) setPage(page); });
     return () => { here = false; };
-  }, [load]);
+  }, [load, saying]);
 
-  const { assistant, state } = useAssistant();
-  const [pointing, setPointing] = useState(false);
   const fills = useFills(page?.source);
   const router = useRouter();
   const path = usePathname();
@@ -54,10 +57,10 @@ export function PagePanel({ address, chat }: { address: string; chat?: string })
     <div className="relative flex min-h-full flex-col">
       <EarlierVersion page={page} onVersion={onVersion} />
       <LivePage page={page} className={cn(wide, "p-4 md:p-6", mine && "pb-20 md:pb-20")} onMessage={say => router.replace(`${path}?${new URLSearchParams([...params, ["say", say]])}`)} />
-      {mine && <Pointing at={page.url} title={page.title} on={pointing && open} working={open && state.working.includes(chat)} bar={<>
+      {mine && <Pointing at={page.url} title={page.title} on={pointing && open} working={open && changesPage(state, chat, id)} bar={<>
         {open && <EditButton on={false} onChange={setPointing} className={barButton} />}
         <Share inBar page={page} onChanged={() => void load().then(setPage)} />
-      </>} onLeave={() => setPointing(false)} onSay={text => {
+      </>} onSaying={setSaying} onLeave={() => setPointing(false)} onSay={text => {
         void assistant.tell(chat!, text);
         // On a small screen the conversation is under the panel, and the answer comes there.
         if (!matchMedia("(min-width: 64rem)").matches) closeBeside();

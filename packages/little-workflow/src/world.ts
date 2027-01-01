@@ -221,8 +221,25 @@ function eventChainKey(world: LocalWorld, runId: string): string {
     : virtualStorageKey(world.files, world.dataDir, `events:${runId}`);
 }
 
-/** Close the disk adapter's cached connections; filesystem Worlds have no cache. */
-export function closeEventStoresForTest(): void { closeSQLiteEventStoresForTest(); }
+/**
+ * The events that this process has read of the runs it is writing. An event never changes once it is there, so a run
+ * reads each one once. Reading all of them again at every step made a run with many steps slower and slower.
+ */
+const eventsRead = new WeakMap<object, Map<string, readonly EventEnvelope[]>>();
+const disk = {};
+
+function eventsReadOf(world: LocalWorld): Map<string, readonly EventEnvelope[]> {
+  const place = world.files ?? disk;
+  let runs = eventsRead.get(place);
+  if (runs === undefined) eventsRead.set(place, runs = new Map());
+  return runs;
+}
+
+/** Forget what was read, and close the disk adapter's cached connections. */
+export function closeEventStoresForTest(): void {
+  eventsRead.delete(disk);
+  closeSQLiteEventStoresForTest();
+}
 
 export async function appendEvent(
   world: LocalWorld,
@@ -234,7 +251,9 @@ export async function appendEvent(
   return withWriteChain(eventChainKey(world, runId), async () => {
     const store = eventStorageFor(world);
     if (event.appendIdempotencyKey !== undefined) {
-      const existing = await store.findByIdempotency(runId, event.appendIdempotencyKey);
+      const existing = eventsReadOf(world).has(eventChainKey(world, runId))
+        ? (await listEvents(world, runId)).find(({ appendIdempotencyKey }) => appendIdempotencyKey === event.appendIdempotencyKey)
+        : await store.findByIdempotency(runId, event.appendIdempotencyKey);
       if (existing !== undefined) {
         if (existing.canonicalRequestDigest !== event.canonicalRequestDigest) {
           throw new EventAppendIdempotencyConflictError(
@@ -267,6 +286,9 @@ export async function appendEvent(
     // The shared per-run chain includes receipt lookup, artifact validation,
     // sequence allocation and publication, regardless of the storage adapter.
     await store.insert(envelope);
+    const read = eventsReadOf(world), key = eventChainKey(world, runId);
+    if (event.type === "RunCompleted" || event.type === "RunFailed") read.delete(key);
+    else if (!read.has(key)) read.set(key, []);
     return deepFreeze(envelope);
   });
 }
@@ -332,7 +354,15 @@ export async function listEvents(
   runId: RunId,
 ): Promise<readonly EventEnvelope[]> {
   validateRunId(runId);
-  return (await eventStorageFor(world).list(runId)).map(event => deepFreeze(event));
+  const read = eventsReadOf(world), key = eventChainKey(world, runId);
+  const known = read.get(key);
+  const events = (await eventStorageFor(world).list(runId, known?.at(-1)?.sequence)).map(event => deepFreeze(event));
+  if (known === undefined) return events;
+  if (events.length === 0) return known;
+  const all = Object.freeze([...known, ...events]);
+  // Another call can have read more by now, and the run can have ended.
+  if (all.length > (read.get(key)?.length ?? Infinity)) read.set(key, all);
+  return all;
 }
 
 /**
@@ -354,6 +384,7 @@ export async function truncateEventLogForTest(
   validateRunId(runId);
   await withWriteChain(eventChainKey(world, runId), async () => {
     await eventStorageFor(world).deleteAfter(runId, keepThroughSequence);
+    eventsReadOf(world).delete(eventChainKey(world, runId));
   });
 }
 

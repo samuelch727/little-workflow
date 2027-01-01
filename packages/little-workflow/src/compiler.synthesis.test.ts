@@ -6,6 +6,7 @@ import { localWorld } from "./authoring.js";
 import {
   buildPlannerRepairNote,
   buildPlanningContext,
+  parallelStepExample,
   compileWorkflow,
   synthesizeReferenceLwir,
   synthesizeSimpleLwir,
@@ -248,6 +249,26 @@ describe("less-guidance compilation: the equipped planner", () => {
     expect(ctx).toContain("lookupOrder");
     expect(ctx).toContain("orderId"); // the tool's input schema is shown, not just the name
     expect(ctx).toContain("look up an order by id"); // and its description
+  });
+
+  it("shows the planner a valid parallel step for work on each item of a list", () => {
+    const tools = createToolRegistry({ readFiles: { description: "read files", inputSchema: objSchema({ path: { type: "string" } }, ["path"]), execute: async () => ({ files: [] }) } });
+    const wf = createLittleWorkflow({
+      id: "hiring.report",
+      description: "Check each applicant",
+      output: output.object({ schema: objSchema({ summary: { type: "string" } }, ["summary"]) }),
+      models: [workerSlot],
+      globalTools: ["readFiles"],
+      planner: dummyPlanner,
+    } as unknown as Parameters<typeof createLittleWorkflow>[0]);
+    const request = toOrchestrationRequest(wf, { input: {}, tools, requestId: "orq_each" });
+    const slot = request.capabilityManifest.modelSlots[0]!, example = parallelStepExample(slot);
+    expect(buildPlanningContext(request)).toContain(JSON.stringify(example, null, 2));
+
+    const skeleton = synthesizeReferenceLwir(request)!;
+    const [call, generate] = skeleton.steps;
+    const withEach = { ...skeleton, steps: [{ ...call!, id: "read" }, example, { ...generate!, needs: ["check_each"], input: "{{ steps.check_each.output }}" }] };
+    expect(validateLwir(withEach).findings).toEqual([]);
   });
 
   it("buildPlanningContext tells the planner to copy a stated policy word for word and add no rules", () => {

@@ -35,7 +35,7 @@ export const skillsPage = (person: Person, wanted?: string) => whenOn(() => part
 })));
 
 // What people say about an app is on the Apps page, beside the app.
-const isSkill = (each: Addition) => each.kind !== "server" && !isNote(each);
+const isSkill = (each: Addition) => (each.kind === "rule" || each.kind === "skill") && !isNote(each);
 
 function skillOf(each: Addition, names: Map<string, string>): Skill {
   const { id, kind, name, title, who, state, from, updatedAt, createdAt } = each;
@@ -49,7 +49,7 @@ function skillOf(each: Addition, names: Map<string, string>): Skill {
 /** What it says, for somebody who opens it. */
 export async function readSkill(person: Person, owner: Owner, id: string): Promise<Written> {
   const { addition } = await one(person, owner, id);
-  if (addition.kind === "server") throw new Refused(404, "This skill is not here any more.");
+  if (addition.kind !== "rule" && addition.kind !== "skill") throw new Refused(404, "This skill is not here any more.");
   const title = addition.title ?? titled(addition.name);
   if (addition.kind === "rule") return { title, what: addition.text };
   return { title, when: untitled(addition.description, title), what: withoutHead(addition.files["SKILL.md"]!) };

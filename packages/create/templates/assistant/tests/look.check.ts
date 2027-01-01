@@ -70,7 +70,7 @@ test("it sees what it drew, a page, and nothing that this person can't open", as
   const { document } = await (await call("POST", "/api/documents/new", { cookie: ada, body: { name: "Only Ada's", markdown: "# Mine" } })).json() as { document: { id: string } };
   const { cookie } = await member(ada, "Lea"), hers = painter(), other = await open(cookie, undefined, { look: hers.look });
   await other.say(other.main(), `Look at ${document.id}`);
-  assert.match(JSON.stringify(answer()), /There is no document, page or interface .* that this person can open/u);
+  assert.match(JSON.stringify(answer()), /There is no document, file, page or interface .* that this person can open/u);
   assert.equal(hers.drawn.length, 0);
 });
 

@@ -3,7 +3,7 @@ import test, { before } from "node:test";
 import type { AgentWorkflowRun, AgentWorkflowStep } from "@little-stack/littledb/agents/client";
 import { call, connect, cookieOf, member } from "./app.ts";
 
-const { askedParts, didIn, insideOf, isWorkflowChat, rowsOf, sharingIn, tookWords, workflowTitle } = await import("../lib/workflows.ts");
+const { askedParts, betterWords, didIn, insideOf, isWorkflowChat, rowsOf, sentencesOf, sharingIn, tookWords, workflowTitle } = await import("../lib/workflows.ts");
 
 let max: Awaited<ReturnType<typeof member>>;
 before(async () => {
@@ -78,4 +78,13 @@ test("names, prompts and sharing are in words a person reads", () => {
   assert.deepEqual([shared({ team: "Field" }), shared("everyone"), shared(null), sharingIn({ shared: null })], ["team", "all", "me", "me"]);
   assert.equal(sharingIn({ shared: null, builtIn: true }), "all");
   assert(isWorkflowChat(`workflow-${"0a".repeat(16)}`) && !isWorkflowChat("workflow-ideas") && !isWorkflowChat("main"));
+});
+
+test("the card says what a better version was learned from, and finds what is new in its text", () => {
+  const tried = (...states: ("done" | "running" | "failed")[]) => states.map((state, at) => ({ id: `${at}`, asked: "", before: "", state }));
+  assert.equal(betterWords({ learnedFrom: 3, tries: tried("done", "done", "done") }), "Learned from 3 of your conversations. Tried there first.");
+  assert.equal(betterWords({ learnedFrom: 3, tries: tried("done", "failed") }), "Learned from 3 of your conversations. Tried on 1 of them first.");
+  assert.equal(betterWords({ learnedFrom: 1, tries: tried("running") }), "Learned from one of your conversations. It is being tried there now.");
+  assert.equal(betterWords({ learnedFrom: 2, tries: [] }), "Learned from 2 of your conversations.");
+  assert.deepEqual(sentencesOf("Read each CV. Say why.\n\nNo gaps of 1.5 years"), ["Read each CV.", "Say why.", "No gaps of 1.5 years"]);
 });

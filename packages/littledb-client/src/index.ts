@@ -39,7 +39,7 @@ export {
 } from "./memory.js";
 export type {
   Additions, Addition, AdditionBy, AdditionCreate, AdditionDetail, AdditionList, AdditionReceipt, AdditionUpdate, AdditionWho,
-  AdditionSignIns,
+  AdditionSignIns, AdditionTry, AdditionWorkflow,
 } from "./additions.js";
 export type { MemoryGroups } from "./memory-groups.js";
 export type { AdditionServerContent, AdditionServerPolicy, AdditionServerTest } from "./addition-server.js";

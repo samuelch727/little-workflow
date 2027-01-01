@@ -243,19 +243,6 @@ test("the assistant hears nothing of a helper that the person stopped, until the
   assert.match(page.helpers().at(-1)!.answer!, /you sold 31 bikes/u);
 });
 
-test("the page makes no document for a helper, because the assistant does that", async () => {
-  here = true;
-  const page = await open(ada);
-  const made = async () => (await (await call("GET", "/api/documents", { cookie: ada })).json() as object[]).length;
-  const before = await made();
-  await page.as(() => page.assistant.tell("main", "Ask one helper about the sales"));
-  const { chat } = page.helpers().at(-1)!;
-  await until(() => page.helpers().at(-1)!.answer && !page.assistant.read().working.length);
-  await page.as(() => page.assistant.tell(chat, "Write a plan for the open day"));
-  assert.match(words(page.screen(chat)).at(-1)!, /^That didn't work\. Helpers can't do this/u);
-  assert.equal(await made(), before);
-});
-
 test("the app brings the answer when the person has closed the page", async () => {
   here = true;
   const person = activePerson((await people(ada)).find(({ name }) => name === "Una")!.id)!;

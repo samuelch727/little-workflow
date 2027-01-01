@@ -5,7 +5,8 @@ export interface EventStorage {
   findByIdempotency(runId: RunId, key: string): Promise<EventEnvelope | undefined>;
   maxSequence(runId: RunId): Promise<number>;
   insert(event: EventEnvelope): Promise<void>;
-  list(runId: RunId): Promise<readonly EventEnvelope[]>;
+  /** In order. `after` leaves out the events up to that sequence. */
+  list(runId: RunId, after?: number): Promise<readonly EventEnvelope[]>;
   listRunIds(): Promise<readonly string[]>;
   deleteAfter(runId: RunId, sequence: number): Promise<void>;
 }

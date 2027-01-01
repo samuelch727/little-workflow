@@ -117,7 +117,7 @@ const text = (message?: Message) => parts(message).map(part => part.text ?? "").
 function answer(prompt: Message[]): Step {
   const asked = prompt.findLastIndex(({ role }) => role === "user");
   // A helper's instructions stand in front of its task.
-  const said = text(prompt[asked]).replace(/^# You are a helper[\s\S]*\n# Your part\n\n/u, "");
+  const whole = text(prompt[asked]), said = whole.replace(/^# You are a helper[\s\S]*\n# Your part\n\n/u, ""), helper = said !== whole;
   const results = prompt.slice(asked + 1).filter(({ role }) => role === "tool").flatMap(parts).filter(({ type }) => type === "tool-result");
   const system = prompt.filter(({ role }) => role === "system").map(message => text(message)).join("\n");
   // In a group chat the question stands under what the others wrote.
@@ -152,7 +152,7 @@ function answer(prompt: Message[]): Step {
 
   for (const [pattern, reply] of script) {
     const match = pattern.exec(about);
-    if (match) return reply({ match, step: results.length, result, results: values, system, said });
+    if (match) return reply({ match, step: results.length, result, results: values, system, said, helper });
   }
   return "I can't answer that. I'm a stand-in with a small script, not a language model. Try one of these:\n\n"
     + "- How did we sell this week?\n- Remember that I like short answers\n- What do you remember about me?\n- Remember for my team that we answer dealers within a day\n- Tell me when any bike drops below 5\n"
@@ -161,12 +161,21 @@ function answer(prompt: Message[]): Step {
     + (addresses.length ? "\n- Make me a dashboard of our model servers\n- Keep a history of our model servers" : "");
 }
 
-type Turn = { match: RegExpExecArray; step: number; result: any; results: any[]; system: string; said: string };
+type Turn = { match: RegExpExecArray; step: number; result: any; results: any[]; system: string; said: string; /** It is a helper that is asked. */ helper: boolean };
 type Order = { id: string; model: string; quantity: number; totalEur: number; status: string; city?: string; due?: string };
 const euros = (amount: number) => `€${amount.toLocaleString("en-GB")}`;
 const sum = (orders: Order[], what: "quantity" | "totalEur") => orders.reduce((total, order) => total + order[what], 0);
 const bikes = ["City 2", "Trail 5", "Cargo 1", "Kids 20"];
 const bike = new RegExp(bikes.join("|"), "u");
+
+/** What the assistant gives to a helper. Where it has none, it does it itself. */
+const byHelper = (name: string, does: (turn: Turn) => Step) => (turn: Turn): Step => {
+  if (turn.helper) return does(turn);
+  if (turn.step === 0) return { tool: "ask_helper", input: { name, task: turn.said } };
+  const [asked, ...results] = turn.results;
+  if (asked.started) return "A helper is on it. I'll tell you when it's done.";
+  return asked.answer ?? does({ ...turn, step: turn.step - 1, results, result: results.at(-1) });
+};
 
 /** It follows the instructions, as a model would: every order counts until they leave refunds out. */
 const leavesRefundsOut = (system: string) => /refund/iu.test(system);
@@ -191,7 +200,7 @@ const meeting: [name: string, task: string][] = [
   ["Team", "Who is away, and until when?"],
 ];
 
-const together = (parts: { name: string; answer?: string }[]) =>
+const together = (parts: { name: string; answer?: string; pages?: object[] }[]) => parts.every(({ pages }) => pages) ? parts.map(({ answer }) => answer).join("\n\n") :
   `Here is what to know for Monday.\n\n${parts.map(({ name, answer }) => `**${name}**\n\n${answer ?? "This one was stopped."}`).join("\n\n")}`;
 
 const week = { from: "2026-12-21", through: "2026-12-24" };
@@ -304,14 +313,14 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 0) return { tool: "bash", input: { command: addresses.map(({ name, url }) => `echo "${name}: $(curl -sS ${url}metrics 2>&1 | grep -E 'num_(requests_running|running_reqs)\\{|not in allow|refused' | grep -oE '[^ ]+$')"`).join("\n") } };
     return `Requests that run now:\n\n${(result.stdout as string).trim().split("\n").map(line => `- ${line}`).join("\n")}`;
   }],
-  [/^change my page "(.+?)":/iu, ({ match: [, title], step, results: [list, ...results] }) => {
+  [/^change my page "(.+?)":/iu, byHelper("Cities in the chart", ({ match: [, title], step, results: [list, ...results] }) => {
     if (step === 0) return { tool: "open_page", input: {} };
     const pageId = (list.pages as { pageId: string; title: string }[]).find(page => page.title === title)?.pageId;
     return pageId ? addCities(pageId, step - 1, results) : `I can't find a page called "${title}".`;
-  }],
+  })],
   // Somebody pointed at a part of a page, or of what is in the conversation.
-  [/^\[.*?\]\((?:\/pages\/(\S+)|#(ui_\S+)) "/u, ({ match: [, pageId, uiId], step, results }) => {
-    if (pageId) return addCities(pageId, step, results);
+  [/^\[.*?\]\(\/pages\/(\S+) "/u, byHelper("Cities in the chart", ({ match: [, pageId], step, results }) => addCities(pageId!, step, results))],
+  [/^\[.*?\]\(#(ui_\S+) "/u, ({ match: [, uiId], step, results }) => {
     if (step === 0) return { tool: "edit_ui", input: { uiId, edits: [byCity] } };
     return results[0].uiId ? withCities : onlyCities;
   }],

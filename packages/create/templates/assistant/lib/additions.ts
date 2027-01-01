@@ -5,8 +5,8 @@ import { access, type Owner } from "./memory-access.ts";
 import { listPeople, listTeams, notesOf, type Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 
-// What `skills.ts` and `apps.ts` share. To LittleDB both are additions: things that only the chats of one person, a team
-// or the company get.
+// What `skills.ts`, `apps.ts` and `better-workflows.ts` share. To LittleDB all of them are additions: things that only the
+// chats of one person, a team or the company get.
 
 /** LittleDB decides again who may see and change what, from the groups of the person this app names. */
 export function by(person: Person, team = notesOf(person.team)): AdditionBy {
@@ -22,14 +22,14 @@ export function whoIn(person: Person, owner: Owner): AdditionWho {
 export const same = (a: AdditionWho, b: AdditionWho) => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([name, value]) => b[name] === value);
 
 /** LittleDB's own words where it says no, because they are written for the person who asked. */
-export async function ask<T>(work: () => Promise<T>, what = "skill") {
+export async function ask<T>(work: () => Promise<T>, what: "skill" | "app" | "workflow" = "skill") {
   try {
     return await work();
   } catch (error) {
     if (!(error instanceof LittleDBError)) throw error;
-    if (error.status === 409) throw new Refused(409, `There is ${what === "app" ? "an" : "a"} ${what} with this name already.`);
+    if (error.status === 409 && what !== "workflow") throw new Refused(409, `There is ${what === "app" ? "an" : "a"} ${what} with this name already.`);
     if (error.status >= 400 && error.status < 500) throw new Refused(error.status, error.message);
-    console.error("LittleDB did not answer for a skill or an app.", error);
+    console.error(`LittleDB did not answer for ${what === "app" ? "an" : "a"} ${what}.`, error);
     throw new Refused(502, "LittleDB did not answer. Try again.");
   }
 }

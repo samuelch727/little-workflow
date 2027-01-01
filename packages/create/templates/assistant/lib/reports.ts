@@ -1,9 +1,9 @@
 import { setTimeout as pause } from "node:timers/promises";
-import { isHelper, jobsIn, reportPrompt } from "../agents/assistant/helper-chat.ts";
-import { read, readAlong, resultFrom } from "../agents/assistant/helpers.ts";
-import { assistantIn } from "../agents/assistant/shared.ts";
-import { assistantOf } from "./assistants.ts";
-import { agentOf } from "./littledb.ts";
+import { hasStarted, isHelper, jobsIn, reportPrompt } from "../agents/assistant/helper-chat.ts";
+import { notHelpers, onThePage, read, resultFrom } from "../agents/assistant/helpers.ts";
+import { Calls } from "./calls.ts";
+import { withoutPage, workFor } from "./helper-work.ts";
+import { agentIn } from "./littledb.ts";
 import type { Person } from "./people.ts";
 
 // The assistant doesn't wait for its helpers while a person is there. The person's page brings their results into the
@@ -11,7 +11,9 @@ import type { Person } from "./people.ts";
 // has the page open any more, the app does it here. So the person finds the answer when they come back.
 
 /** In milliseconds. A page that took it and was closed before it sent it keeps it no longer than this. */
-const held = 120_000;
+const held = 30_000;
+/** In milliseconds. This long the person's page has time for what only it can do. */
+const forPage = 20_000;
 
 type Report = { takenAt?: number; waits?: boolean };
 /** Next.js loads this file more than once, so they are kept outside it. */
@@ -21,10 +23,6 @@ const reportOf = (person: Person, chat: string, job: string) => {
   const key = `${person.id} ${chat} ${job}`, report = reports.get(key) ?? {};
   reports.set(key, report);
   return report;
-};
-const agentIn = (person: Person, chat: string, timeZone?: string) => {
-  const assistant = assistantIn(chat);
-  return agentOf(person, timeZone, assistant === undefined ? undefined : assistantOf(person, assistant));
 };
 
 /** True for the one that may bring these results. A person can have the conversation open in several tabs. */
@@ -45,6 +43,44 @@ export function keepReport(person: Person, chat: string, job: string, timeZone?:
     .finally(() => { report.waits = false; });
 }
 
+/**
+ * The person left the page before the assistant had answered this message. What it asks helpers for after that, no page tells
+ * the app of. So the app goes on with it.
+ */
+export async function keepAnswer(person: Person, chat: string, message: string, timeZone?: string, grace?: number) {
+  const report = reportOf(person, chat, message), agent = agentIn(person, chat, timeZone);
+  if (report.waits) return;
+  report.waits = true;
+  try {
+    for (let looks = 0; looks < 5; looks++) {
+      await untilFree(person, chat, timeZone);
+      const messages = await agent.history(chat);
+      if (messages.some(({ id }) => id === message)) return jobsIn(chat, messages).forEach(({ id }) => keepReport(person, chat, id, timeZone, grace));
+      // The message itself is still on its way.
+      await pause(1000);
+    }
+  } finally {
+    report.waits = false;
+  }
+}
+
+/**
+ * Reads along until the assistant is done, and does at once what it asks helpers for. While somebody reads, LittleDB waits
+ * long for what the page does, so this says when there is no page. What asks the person first waits for them.
+ */
+async function untilFree(person: Person, chat: string, timeZone?: string) {
+  const calls = new Calls();
+  const gone = calls.once((_input, { toolCallId }) => withoutPage(person, toolCallId, forPage));
+  const agent = agentIn(person, chat, timeZone), tools = Object.fromEntries(onThePage.filter(name => !notHelpers.includes(name)).map(name => [name, gone]));
+  for (; ; await pause(500)) {
+    const answer = await agent.transport({ tools, runToolsOnReconnect: true }).reconnectToStream({ chatId: chat });
+    if (!answer) return;
+    await read(calls.watch(answer, (tool, output) => {
+      if (tool === "ask_helper" && hasStarted(output)) workFor(person, (output as { helper: string }).helper, timeZone).catch(() => {});
+    }));
+  }
+}
+
 async function bring(person: Person, chat: string, id: string, grace: number, timeZone?: string) {
   const agent = agentIn(person, chat, timeZone);
   // The page tells of them the moment the assistant has started them, which can be before its answer is saved.
@@ -54,14 +90,12 @@ async function bring(person: Person, chat: string, id: string, grace: number, ti
     job = jobsIn(chat, await agent.history(chat)).find(each => each.id === id);
   }
   if (!job) return;
-  const results = await Promise.all(job.helpers.map(async each => {
-    const answer = await agent.transport().reconnectToStream({ chatId: each.chat });
-    return resultFrom(agent, each.chat, each.task, { finished: answer !== null && await read(answer) });
-  }));
+  const results = await Promise.all(job.helpers.map(async each =>
+    resultFrom(agent, each.chat, each.task, { finished: await workFor(person, each.chat, timeZone) })));
   await pause(grace);
   // The person stopped all of them, so they want nothing of it.
   if (!results.some(({ answer }) => answer)) return;
-  while (await readAlong(agent, chat)) await pause(500);
+  await untilFree(person, chat, timeZone);
   if (!await takeReport(person, chat, id)) return;
   for await (const _ of await agent.transport().sendMessages({
     trigger: "submit-message", chatId: chat, messageId: undefined, abortSignal: undefined, messages: [{ id, role: "user", parts: [{ type: "text", text: reportPrompt(job, results) }] }],

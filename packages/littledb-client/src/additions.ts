@@ -17,8 +17,8 @@ const personId = z.string().max(200).refine(text => !!text.trim() && !/[\/\p{Cc}
 export const additionTitle = z.string().max(200).refine(text => !!text.trim() && !/[\p{Cc}\p{Zl}\p{Zp}\ud800-\udfff]/u.test(text));
 const slug = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,62}$/);
 const number = z.int().positive();
-const kind = z.enum(["rule", "skill"]);
-const anyKind = z.enum(["rule", "skill", "server"]);
+const kind = z.enum(["rule", "skill", "workflow"]);
+const anyKind = z.enum(["rule", "skill", "server", "workflow"]);
 const state = z.enum(["live", "proposed", "removed"]);
 // z.record discards __proto__. A discarded selector could widen a write to everyone.
 const record = z.custom<Record<string, string>>(data =>
@@ -45,7 +45,8 @@ export type AdditionBy = {
 type AsPerson = { readonly by: AdditionBy };
 export type AdditionList = AsPerson & {
   readonly agent?: string;
-  readonly kind?: "rule" | "skill" | "server";
+  /** A `workflow` is a better version of one that the agent made in a chat. Only a review writes one. */
+  readonly kind?: "rule" | "skill" | "server" | "workflow";
   readonly state?: "live" | "proposed" | "removed";
   readonly groups?: AdditionWho;
   readonly person?: string;
@@ -87,7 +88,7 @@ const server = summary.extend({ kind: z.literal("server"), ...serverStatus });
 const about = { server: z.string().optional() };
 // Keep opaque tokens safe to copy from CLI output. Only the server validates their scope.
 export const additionCursor = z.string().max(256).regex(/^[A-Za-z0-9_][A-Za-z0-9._~+-]*$/);
-const metadata = withoutFields("text", "files", "description", "hash", "selectedVersion", "authorId", "createdBy").pipe(summary.extend(about));
+const metadata = withoutFields("text", "files", "workflow", "description", "hash", "selectedVersion", "authorId", "createdBy").pipe(summary.extend(about));
 // The same for a server: a list never says where it is.
 const serverMetadata = withoutFields("url", "header", "tools", "description", "listed", "selectedVersion", "authorId", "createdBy", "holder").pipe(server);
 const readable = z.union([metadata, serverMetadata]);
@@ -95,10 +96,21 @@ export const listResponse = z.object({ additions: z.array(readable), nextCursor:
 const created = withoutFields("ok", "id").pipe(z.object({ addition: readable }));
 const receipt = z.strictObject({ ok: z.literal(true), id: additionId });
 export const mutationResponse = z.union([created, receipt]);
+const workflow = z.object({
+  handle: z.string().min(1), from: z.string().min(1), revision: number, changes: z.array(z.string()),
+  id: z.string().min(1), description: z.string(), inputSchema: z.record(z.string(), z.unknown()), outputSchema: z.record(z.string(), z.unknown()),
+  tools: z.array(z.string()), policy: z.string().optional(), models: z.array(z.string()).optional(),
+});
+/**
+ * A better version of the workflow with the tool name `handle`. It fits only while that workflow's `hash` is still `from`.
+ * `changes` says in words what gets better.
+ */
+export type AdditionWorkflow = z.infer<typeof workflow>;
 export const detailResponse = z.object({
   addition: z.discriminatedUnion("kind", [
     summary.extend({ kind: z.literal("rule"), selectedVersion: number, text: z.string(), ...about, hide: z.array(z.string()).optional() }),
     summary.extend({ kind: z.literal("skill"), selectedVersion: number, description: z.string(), files, hash: z.string().optional() }),
+    summary.extend({ kind: z.literal("workflow"), selectedVersion: number, workflow }),
     server.extend({ selectedVersion: number, ...serverContent, listed: additionName.optional() }),
   ]),
   versions: z.array(z.object({ number, createdAt: z.iso.datetime().optional(), note: z.string().nullish() })),
@@ -121,6 +133,11 @@ export type Addition = z.infer<typeof readable>;
 /** A write-only key changing an existing addition receives no audience or other metadata. */
 export type AdditionReceipt = z.infer<typeof receipt>;
 export type AdditionDetail = z.infer<typeof detailResponse>;
+/** One earlier chat of this person, answered again with the addition. `of` is the chat's run and `traceId` the new one. */
+export type AdditionTry = {
+  readonly id: string; readonly status: "held" | "waiting" | "running" | "done" | "failed" | "canceled"; readonly error: string | null;
+  readonly of: string; readonly traceId: string | null; readonly asked?: unknown; readonly before?: unknown; readonly after?: unknown;
+};
 
 /** Signing in to the MCP servers of a group or a person. LittleDB keeps the sign-in, and no call here ever returns one. */
 export type AdditionSignIns = {
@@ -141,6 +158,8 @@ export type AdditionSignIns = {
 export type Additions = AdditionSignIns & {
   list(options: AdditionList): Promise<readonly Addition[]>;
   get(id: string, options: AsPerson & { readonly version?: number }): Promise<AdditionDetail>;
+  /** What a proposal answers in the chats that led to it. Only for one that is this person's alone. `runs` counts those chats. */
+  tries(id: string, options: AsPerson): Promise<{ readonly runs: number; readonly tries: readonly AdditionTry[] }>;
   create(input: AdditionCreate): Promise<Addition>;
   update(id: string, input: AdditionUpdate): Promise<Addition | AdditionReceipt>;
   approve(id: string, options: AsPerson): Promise<Addition | AdditionReceipt>;
@@ -321,6 +340,10 @@ export function createAdditions(transport: Transport, key: string): Additions {
       checked(detail.addition, by, id);
       if (version && detail.addition.selectedVersion !== version) throw invalid();
       return detail;
+    },
+    async tries(id, options) {
+      const { runs, tries } = await request(triesResponse, "GET", path(id) + "/tries", input(asPerson, options));
+      return { runs, tries: tries.map(({ scoring: _scoring, worker: _worker, checks: _checks, ...each }) => each) };
     },
     async create(options) {
       const data = input(creating, options);

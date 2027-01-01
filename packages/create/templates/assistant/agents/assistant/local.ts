@@ -13,7 +13,7 @@ import { watchTool } from "./app-words.ts";
 import { appInstructions, builtAppTools, hasApps, watchCall, type YourApps } from "./built-apps.ts";
 import { isGroup, notInGroups } from "./group.ts";
 import { isHelper, notForHelpers } from "./helper-chat.ts";
-import { helperTool, type HelperAccess } from "./helpers.ts";
+import { helperTool, notHelpers, type HelperAccess } from "./helpers.ts";
 import { clockOf, instructions, workplace } from "./instructions.ts";
 import { isTriggerPrompt, isWokenPrompt } from "./live.ts";
 import { workflows } from "./made-workflows.ts";
@@ -95,7 +95,7 @@ export async function localAssistant({ dataDir, company, model, answers, onTaugh
   };
   for (const name of forThePage) {
     tools[name] = { ...found[name], execute: async (_input: unknown, options: ToolExecutionOptions<unknown>) =>
-      isHelper(harnessToolContext(options).session.id) ? notForHelpers : seen(await askPage(options.toolCallId, options.abortSignal)) } as ToolSet[string];
+      notHelpers.includes(name) && isHelper(harnessToolContext(options).session.id) ? notForHelpers : seen(await askPage(options.toolCallId, options.abortSignal)) } as ToolSet[string];
   }
   const personal = (session: string) => folderFor("person", personIn(session));
   /** The notes that are shared in this conversation. In one with a shared assistant they also say which one it is. */

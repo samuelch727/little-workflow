@@ -505,3 +505,24 @@ With it: Waits until your app runs an eval worker.
   await run("tries", item.id);
   expect(output).toBe("It came from no chat, so there is nothing to try it on.\n");
 });
+
+test("show says what gets better in a workflow, then its rules and tools", async () => {
+  const workflow = {
+    handle: "applicant_report", from: "a".repeat(64), revision: 2, changes: ["It says why somebody is not invited.", "It reads\u001b scans."], id: "applicant.report",
+    description: "Reads every CV in a zip.", inputSchema: {}, outputSchema: {}, tools: ["read_files"], policy: "Judge each CV by itself.",
+  };
+  request.mockResolvedValueOnce(Response.json({ addition: { ...item, kind: "workflow", name: "applicant-report", state: "proposed", selectedVersion: 2, workflow }, versions: [{ number: 2 }] }));
+  await run("show", item.id);
+  expect(output.split("\n").slice(1).join("\n")).toBe(`Showing v2. Versions: 2
+A better version of applicant_report:
+- It says why somebody is not invited.
+- It reads  scans.
+
+Reads every CV in a zip.
+
+Its rules
+Judge each CV by itself.
+
+Its tools: read_files
+`);
+});

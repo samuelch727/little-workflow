@@ -505,7 +505,7 @@ Alpha supports bounded parallel branches over a known array:
 
 Rules:
 
-- `maxBranches` and `maxConcurrency` are required. `maxBranches` is an integer from 1 to 100, and `maxConcurrency` is from 1 to `maxBranches`. A run whose `items` resolve to more than `maxBranches` entries fails.
+- `maxConcurrency` is required: how many branches run at the same time, from 1. `maxBranches` is optional. Leave it out to run every item. When you set it, `maxConcurrency` can't be larger, and a run whose `items` resolve to more than `maxBranches` entries fails.
 - `itemKey` must be deterministic and unique in the group.
 - branch step paths include the item key, such as `review-candidates[cand_123].score-candidate`.
 - fan-in order is deterministic; alpha supports `input` order and `itemKey` order.

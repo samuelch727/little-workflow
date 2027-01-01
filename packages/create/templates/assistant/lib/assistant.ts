@@ -5,7 +5,7 @@ import { interfacesIn, uiPages, type SavedPage } from "@little-ui/react/chat";
 import { generateId, getToolName, isToolUIPart, type FileUIPart, type UIMessage, type UIMessageChunk } from "ai";
 import { didMessage, didPrompt, isDid } from "../agents/assistant/app-words.ts";
 import { asksFirst } from "../agents/assistant/company.ts";
-import { hasStarted, helperChat, isHelper, jobsIn, noAnswer, notForHelpers, reportPrompt, resultOf, type Job, type Result } from "../agents/assistant/helper-chat.ts";
+import { hasStarted, helperChat, isHelper, jobsIn, noAnswer, reportPrompt, resultOf, type Job, type Result } from "../agents/assistant/helper-chat.ts";
 import { catalog } from "../agents/assistant/interfaces.ts";
 import { isWoken } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
@@ -17,10 +17,13 @@ import { assistant as ownName } from "./brand.ts";
 import type { Built } from "./built-apps/apps.ts";
 import type { Answer, Asks } from "./built-apps/call.ts";
 import type { Mine } from "./chats.ts";
+import { Calls } from "./calls.ts";
+import { documentKind } from "./document-kinds.ts";
 import { both, documentIn } from "./document-links.ts";
+import { changed, documentCalls } from "./document-tools.ts";
 import type { Document } from "./documents.ts";
 import { everyChat, everyWatch } from "./every.ts";
-import { filesOf } from "./files.ts";
+import { fileCalled, filesOf, isPicture, nameOf, type GivenFile } from "./files.ts";
 import type { Note } from "./notes.ts";
 import { own } from "./places.ts";
 import { send } from "./send.ts";
@@ -66,7 +69,7 @@ export type State = Mine & {
   /** Tool calls that wait for the person on this page, and the conversation each one is in. */
   questions: Record<string, { chat: string; asks?: Asking; answer: (answer: object) => void }>;
   /** The page that was saved or opened last in this tab, or the document or the app that the assistant worked on, and the conversation where that was. */
-  shown?: { chat: string; kind: "page" | "document" | "app"; id: string };
+  shown?: { chat: string; kind: "page" | "document" | "app"; id: string; /** A helper made it, while the person may look at something else. */ byHelper?: boolean };
   /** Counts what happened to the apps that people built, so that whatever shows one asks again. */
   appsChanged: number;
   /** The documents that the assistant writes now, by its tool calls. */
@@ -229,12 +232,26 @@ export class Assistant {
     });
     // `tools` save and open pages, and need nobody. The ones that ask first wait for the person.
     const waits = (_input: unknown, { toolCallId, signal }: { toolCallId: string; signal?: AbortSignal }) => this.#ask(id, toolCallId, signal);
-    // A helper makes no documents.
-    const watch = (answer: ReadableStream<UIMessageChunk>) => isHelper(id) ? answer : writing.watch(answer);
+    const calls = new Calls();
+    const watch = (answer: ReadableStream<UIMessageChunk>) => calls.watch(writing.watch(answer), (tool, output, now) => {
+      if (tool === "ask_helper" && hasStarted(output)) this.#workFor((output as { helper: string }).helper);
+      if (!isHelper(id) || !now) return;
+      const { pageId, version, document } = (output ?? {}) as { pageId?: string; version?: number; document?: string };
+      if (tool === "save_page" && pageId) this.#show(id, "page", pageAddress(pageId, version!));
+      if (tool === "change_document" && document) this.#show(id, "document", document);
+    });
     const transport = withInterfaces(interfaces => {
-      const tools = { ...interfaces, ...functionsOfPages, ...this.#documentsFrom(id, writing), ...this.#appsFrom(id), look: this.#lookFrom(id), try_page: this.#tryFrom(id), ...Object.fromEntries(asksFirst.map(tool => [tool, waits])) };
-      // A helper is told that it can't do these. The page sees the call before that, so it must not do it either.
-      return this.#agentOf(id).transport({ tools: isHelper(id) ? Object.fromEntries(Object.keys(tools).map(tool => [tool, () => notForHelpers])) : tools });
+      // The app waits for a page that says so.
+      const here = <Input,>(run: (input: Input, call: { toolCallId: string; signal?: AbortSignal }) => unknown) => (input: Input, call: { toolCallId: string; signal?: AbortSignal }) => {
+        send("POST", "/api/helpers", { doing: call.toolCallId }).catch(() => {});
+        return run(input, call);
+      };
+      const pictures = { look: here(this.#lookFrom(id)), try_page: here(this.#tryFrom(id)) };
+      const tools = { ...interfaces, ...functionsOfPages, ...this.#documentsFrom(id, writing), ...this.#appsFrom(id), ...pictures, ...Object.fromEntries(asksFirst.map(tool => [tool, waits])) };
+      if (!isHelper(id)) return this.#agentOf(id).transport({ tools });
+      // The app does what a helper calls for. Only the pictures it can't make, so those come from here.
+      const others = Object.fromEntries(Object.keys(tools).map(tool => [tool, () => new Promise<never>(() => {})]));
+      return this.#agentOf(id).transport({ tools: { ...others, look: calls.once(pictures.look), try_page: calls.once(pictures.try_page) }, runToolsOnReconnect: true });
     }, { catalog, messages, pages: this.pagesFrom(id) });
     let turns = 0;
     // The person can send a message while the page still asks whether an earlier answer goes on.
@@ -258,7 +275,9 @@ export class Assistant {
             await before;
             // So a new role or team counts from the next message.
             this.#tokens.delete(whoseChat(id));
-            return transport.sendMessages({ ...options, abortSignal: call.signal });
+            const answer = await transport.sendMessages({ ...options, abortSignal: call.signal });
+            if (isHelper(id)) this.#workFor(id);
+            return answer;
           })();
           const there = sent.then(() => whenStopped(stopped, () => call.abort(stopped.reason)), () => {}).then(() => {
             if (this.#sending.get(id) === there) this.#sending.delete(id);
@@ -297,6 +316,20 @@ export class Assistant {
     this.#set({ opened: { ...this.#state.opened, [id]: { chat, changed: listed ? summary?.updatedAt : undefined, away } } });
     void this.#goOn(id);
     this.#bring(id);
+  }
+
+  /** Tells the app that a helper has begun, so that it does what the helper calls for. It goes on when this page is closed. */
+  #workFor(helper: string) {
+    send("POST", "/api/helpers", { helper, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).catch(() => {});
+  }
+
+  /** The person closes the page or looks at something else. When the assistant still answers, the app goes on with what it asks helpers for. */
+  leave() {
+    for (const [left, { chat }] of Object.entries(this.#state.opened)) {
+      // A browser that closes the page can end the answer first, and then it has failed here.
+      const open = this.#state.working.includes(left) || chat.status === "error", message = chat.messages.findLast(({ role }) => role === "user")?.id;
+      if (open && message && !isHelper(left)) send("POST", "/api/helpers", { left, message, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, { keepalive: true }).catch(() => {});
+    }
   }
 
   /** Brings the results of helpers that the assistant didn't wait for, once all of them that it asked together are done. */
@@ -524,32 +557,30 @@ export class Assistant {
     return { ...pages, get: async id => show(await pages.get(id)), save: async draft => show(await pages.save(draft)) };
   }
 
-  /** It opens beside the conversation. */
-  #show = (chat: string, kind: "page" | "document" | "app", id: string) => this.#set({ shown: { chat, kind, id } });
+  /** It opens beside the conversation. What a helper makes opens beside the one that it helps in. */
+  #show = (chat: string, kind: "page" | "document" | "app", id: string) => this.#set({ shown: isHelper(chat)
+    ? { chat: this.#state.open[whoseChat(chat)]?.chat ?? chat, kind, id, byHelper: true } : { chat, kind, id } });
 
   /** What the assistant does with documents. The app does it as the person who is signed in, so it reaches only what they may open. */
   #documentsFrom(chat: string, writing: Writing) {
-    type Called = { toolCallId: string };
-    const about = ({ id, name, version }: Document) => ({ document: id, name, version, link: `/documents/${id}` });
-    const done = ({ document, ...more }: { document: Document }) => { this.#show(chat, "document", document.id); return { ...about(document), ...more }; };
-    const route = (document: string) => `/api/documents/${documentIn(`/documents/${document}`) ?? documentIn(document) ?? encodeURIComponent(document)}/changes`;
+    const done = <Made extends { document: Document }>(made: Made) => { this.#show(chat, "document", made.document.id); return made; };
+    const route = (document: string) => `/api/documents/${encodeURIComponent(document)}/changes`;
     return {
-      find_documents: async ({ words = "" }: { words?: string }) => {
-        const found = await send<Document[]>("GET", `/api/documents?${new URLSearchParams({ search: words })}`);
-        return { documents: found.slice(0, 40).map(({ id, name, updatedAt, by, owner, mayChange }) => ({ document: id, name, changed: updatedAt, by, ...!owner.me && { owner: owner.name, mayChange } })), ...found.length > 40 && { more: found.length - 40 } };
-      },
-      read_document: ({ document, ...part }: { document: string }) => send<object>("GET", `${route(document)}?${new URLSearchParams(Object.entries(part).map(([key, value]) => [key, String(value)]))}`),
-      make_document: async (draft: object, { toolCallId }: Called) => {
-        try { return done(await writing.finish(toolCallId, draft)); } finally {
-          const { [toolCallId]: _, ...drafts } = this.#state.drafts;
-          this.#set({ drafts });
-        }
-      },
-      change_document: async ({ document, changes }: { document: string; changes: object[] }) => done(await send<{ document: Document }>("POST", route(document), { changes })),
+      ...documentCalls({
+        find: words => send("GET", `/api/documents?${new URLSearchParams({ search: words })}`),
+        read: (document, part) => send("GET", `${route(document)}?${new URLSearchParams(Object.entries(part).map(([key, value]) => [key, String(value)]))}`),
+        make: async (draft, call) => {
+          try { return done(await writing.finish(call, draft)); } finally {
+            const { [call]: _, ...drafts } = this.#state.drafts;
+            this.#set({ drafts });
+          }
+        },
+        change: async (document, changes) => done(await send("POST", route(document), { changes })),
+      }),
       keep_file: async ({ name }: { name: string }) => {
-        const file = this.#state.opened[chat]!.chat.messages.flatMap(filesOf).findLast(({ filename }) => filename === name);
-        if (!file) throw new Error(`There is no file "${name}" in this conversation.`);
-        return done({ document: await this.keepFile(chat, file) });
+        const found = fileCalled(this.#state.opened[chat]!.chat.messages, name);
+        if (!found) throw new Error(`There is no file "${name}" in this conversation.`);
+        return changed(done({ document: await this.keepFile(chat, found.file, found.inside) }));
       },
     };
   }
@@ -621,8 +652,14 @@ export class Assistant {
         if (!response.ok) throw new Error("The document could not be opened.");
         return this.#eyes.look({ kind: document.kind, name: `"${document.name}", version ${document.version}`, file: new Uint8Array(await response.arrayBuffer()) }, part);
       }
+      const given = fileCalled(this.#state.opened[chat]!.chat.messages, at);
+      if (given) {
+        const name = nameOf(given), kind = documentKind(name) ?? (isPicture({ mediaType: "", filename: name }) ? "picture" : undefined);
+        if (!kind) throw new Error(`"${name}" can't be drawn. Only Word, Excel, PowerPoint, PDF, Markdown and pictures can.`);
+        return this.#eyes.look({ kind, name: `"${name}"`, file: await this.#bytesOf(chat, given) }, part);
+      }
       const page = await this.#pageAt(at);
-      if (!page) throw new Error(`There is no document, page or interface "${at}" that this person can open.`);
+      if (!page) throw new Error(`There is no document, file, page or interface "${at}" that this person can open.`);
       return this.#eyes.look(page, part);
     };
   }
@@ -645,10 +682,14 @@ export class Assistant {
     return page && { kind: "interface", name: `The page "${page.title}"`, source: page.source, data: page.data };
   }
 
-  /** Makes a document of a file in the conversation. The same file is the same document each time. */
-  async keepFile(chat: string, file: FileUIPart) {
-    const data = await (await fetch(await this.addressOf(chat, file))).blob();
-    return upload(new File([data], file.filename ?? "File", { type: file.mediaType }), `file:${file.url}`);
+  /** Makes a document of a file in the conversation, or of one in a zip there. The same file is the same document each time. */
+  async keepFile(chat: string, file: FileUIPart, inside?: string) {
+    const data = await this.#bytesOf(chat, { file, inside });
+    return upload(new File([data], nameOf({ file, inside }), { type: inside ? "" : file.mediaType }), `file:${file.url}${inside ? `/${inside}` : ""}`);
+  }
+  async #bytesOf(chat: string, { file, inside }: GivenFile) {
+    const data = new Uint8Array(await (await fetch(await this.addressOf(chat, file))).arrayBuffer());
+    return inside ? (await import("./zips.ts")).fileInZip(data, inside) : data;
   }
 
   /** The person looks at this conversation now, or at none. */
@@ -797,6 +838,11 @@ export function presenceOf({ working, watches, wakes }: Pick<State, "working" | 
 /** A person's conversation with one assistant, and the earlier ones that it took the place of. The last one is first. */
 export const chatsWith = ({ chats }: Pick<State, "chats">, id: string) =>
   chats.filter(chat => whoseChat(chat.id) === id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+/** The assistant, or a helper of its, changes this page now. */
+export function changesPage({ working, ended, opened }: State, chat: string, page: string) {
+  return working.includes(chat) || jobsIn(chat, opened[chat]?.chat.messages ?? []).some(({ helpers }) => helpers.some(({ chat, about }) => about.includes(`/pages/${page}`) && !ended.includes(chat)));
+}
 
 /** An earlier conversation can only be read, and so can one that a helper had in it. */
 export function isClosed({ open, helpers, opened }: State, id: string) {

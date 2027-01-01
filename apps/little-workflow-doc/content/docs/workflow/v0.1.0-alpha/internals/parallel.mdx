@@ -32,7 +32,7 @@ The implementation lives in `executeParallelStep()` in `runtime.ts`. This page m
 
 Validation rules (enforced by [LWIR validation](/docs/workflow/v0.1.0-alpha/internals/lwir-internals)):
 
-- `maxBranches <= 100` (alpha cap), `maxConcurrency <= maxBranches`.
+- `maxBranches` is optional. Without it, the step takes every item, however many there are. With it, a longer list fails the run, and `maxConcurrency` can't be larger.
 - `failureMode` is `fail_fast` or `all_settled`.
 - `fanIn.order` is `input` or `itemKey`; `fanIn.output` is `array`.
 - `output.schema.items` declares the envelope shape (`itemKey`, `status`, `output | outputRef`, `error`, `artifacts`).
@@ -194,7 +194,7 @@ The `maxBranches`, `maxConcurrency`, and `fanIn` fields documented above apply o
 ## What Alpha Parallel Is Not
 
 - **Not a generic foreach.** The branch set is fixed at scheduling time from a resolved expression.
-- **Not high-volume.** `maxBranches <= 100` and `maxConcurrency <= maxBranches` are alpha caps; sharded fan-out and tree reducers are post-alpha.
+- **One reducer.** The result of every branch goes to one fan-in. Sharded fan-out and tree reducers are post-alpha.
 - **Not cross-process.** Concurrency is `Promise.allSettled` inside one process. Distributed branch workers are a beta+ concern.
 - **Not a reducer.** Fan-in is the deterministic array; downstream steps reduce as a separate step (often `ai.generate` or `code.run`).
 

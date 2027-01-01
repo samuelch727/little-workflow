@@ -50,6 +50,8 @@ export type Entry = { id: string } & (
   | { kind: "function"; title: string; code: string }
   /** A job that the assistant can run again, in every conversation of this person. */
   | { kind: "workflow"; name: string; title: string; text: string }
+  /** The assistant noticed a job that comes back, and offers to make a workflow of it. It stands under the answer. */
+  | { kind: "offer"; call: string; job: string; noticed: string; better: string }
   /** `once` is a reminder that comes a single time. */
   | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"]; once: boolean }
   /** An app that the assistant can use once the person is signed in to it. */
@@ -74,6 +76,7 @@ const words: Record<string, [doing: string, done: string]> = {
   ...Object.fromEntries(Object.entries(tools).map(([name, { doing, done }]) => [name, [doing, done]])),
   search_web: ["Searching the web", "Searched the web"],
   read_web_page: ["Reading a web page", "Read a web page"],
+  read_files: ["Reading files", "Read files"],
   save_page: ["Saving the page", "Saved the page"],
   open_page: ["Looking through your pages", "Looked through your pages"],
   write_function: ["Writing a function", "Wrote a function"],
@@ -125,8 +128,15 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
     if (message.role === "user") {
       turn = message.id;
       thoughts = 0;
-      // What its helpers found stands in their lines already.
-      if (isReport(message)) continue;
+      // What its helpers found stands in their lines already. What they made has a card.
+      if (isReport(message)) {
+        const results = [...reports.get(message.id)!.values()], cards = new Map<string, Entry>();
+        // Two helpers can have changed the same one. The last version is the one to open.
+        for (const { pageId: page, title, version } of results.flatMap(({ pages = [] }) => pages).sort((a, b) => a.version - b.version)) cards.set(page, { id: `${message.id}-${page}`, kind: "page", page, title, version });
+        for (const { document, name, did } of results.flatMap(({ documents = [] }) => documents)) cards.set(document, { id: `${message.id}-${document}`, kind: "document", call: message.id, document, name: titleOf(name), is: documentKind(name), did });
+        entries.push(...cards.values());
+        continue;
+      }
       // Nobody wrote this one. It is the instruction a watch carries for the assistant, or what a page found.
       const started = startedBy(message), woken = isWoken(message) && wokenBy(textOf(message));
       from = started ? { ...started, title: titles.get(started.id) ?? titles.get(started.id.replace(/\.[^.]*$/u, "")) }
@@ -141,6 +151,7 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
     if (message.id === away) entries.push({ id: "away", kind: "away" });
     const now = working && message === messages.at(-1);
     const kept = keptIn(message);
+    let offer: Entry | undefined;
     const job = jobIn(message);
     message.parts.forEach((part, index) => {
       const id = `${message.id}-${index}`;
@@ -172,6 +183,7 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
       }
       const entry = toolEntry(tool, message.id, chat, asked(part.toolCallId), now);
       if (!entry) return;
+      if (entry.kind === "offer") return void (offer = { id, ...entry });
       if (entry.kind === "helper" && hasStarted(tool.output)) {
         const result = reports.get(job!)?.get(entry.chat);
         Object.assign(entry, { beside: true, answer: result?.answer, now: !result && !ended(entry.chat) });
@@ -188,6 +200,7 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
       if (before >= 0) entries[before] = { ...entry, id: entries[before]!.id };
       else entries.push({ id, ...entry });
     });
+    if (offer) entries.push(offer);
     from = undefined;
     tell(message.id);
   }
@@ -291,8 +304,13 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
     if (state === "input-streaming" || !called || state === "output-available" && !output.helper) return;
     return { kind: "helper", chat: helperChat(chat, call, helper), task: taskMessage(call), name: called, ...done && { answer: output.answer }, ...now && !state.startsWith("output") && { now } };
   }
+  if (name === "offer_workflow") return done ? { kind: "offer", call, job: input.job, noticed: input.noticed, better: input.better } : undefined;
   if (name === "make_document" && !done) return now && input.name && state.startsWith("input") ? { kind: "document", call, name: input.name, is: madeFrom.find(([key]) => key in input)?.[1], did: "made", writing: true } : undefined;
   if (documentCalls[name] && done) return { kind: "document", call, document: output.document, name: titleOf(output.name), is: documentKind(output.name), did: documentCalls[name] };
+  if (name === "read_files" && Array.isArray(input.paths) && input.paths.length && state !== "input-streaming" && (done || now)) {
+    const files = input.paths.length === 1 ? String(input.paths[0]).split("/").findLast(Boolean) : `${input.paths.length} files`;
+    return { kind: "did", what: "read", text: `${done ? "Read" : "Reading"} ${files}`, ...!done && { now } };
+  }
   if (name === "read_document" && done) return { kind: "did", what: "read", text: `Read ${titleOf(output.name)}` };
   if (name === "write_function" && done) return { kind: "function", title: input.title, code: input.code };
   if (name === "define_workflow") {

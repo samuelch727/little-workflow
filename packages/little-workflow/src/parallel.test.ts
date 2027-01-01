@@ -207,6 +207,24 @@ describe("bounded parallel branches", () => {
     ]);
   });
 
+  it("runs every item of a long list when maxBranches is left out", async () => {
+    const world = await tempWorld();
+    const score = vi.fn((input: unknown) => input);
+    const candidates = Array.from({ length: 130 }, (_, at) => ({ id: `candidate_${at}`, score: at }));
+    const tools = registryFor({ score });
+    const result = await executeWorkflowVersion({
+      world,
+      workflowVersion: lockedWorkflowVersion(parallelWorkflow("input", { maxBranches: undefined, maxConcurrency: 8 }), { tools }),
+      runId: "run_parallel_long_list",
+      input: { ticketId: "TIN-11", candidates },
+      tools,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(score).toHaveBeenCalledTimes(130);
+    expect((result as { output: { itemKey: string }[] }).output.map(({ itemKey }) => itemKey)).toEqual(candidates.map(({ id }) => id));
+  });
+
   it("fails before branch scheduling when maxBranches or itemKey uniqueness is violated", async () => {
     const world = await tempWorld();
     const score = vi.fn(() => ({ id: "unused", score: 0 }));
@@ -254,27 +272,6 @@ describe("bounded parallel branches", () => {
       throw new Error("Expected invalid concurrency run to fail.");
     }
     expect(invalidConcurrency.error).toEqual(
-      expect.objectContaining({ message: expect.stringContaining("invalid runtime config") }),
-    );
-
-    const overAlphaCap = await executeWorkflowVersion({
-      world,
-      workflowVersion: lockedWorkflowVersion(parallelWorkflow("input", { maxBranches: 101 }), {
-        tools: registryFor({ score }),
-      }),
-      runId: "run_parallel_over_alpha_cap",
-      input: {
-        ticketId: "TIN-11",
-        candidates: [{ id: "a", score: 1 }],
-      },
-      tools: registryFor({ score }),
-    });
-
-    expect(overAlphaCap.status).toBe("failed");
-    if (overAlphaCap.status !== "failed") {
-      throw new Error("Expected over-cap maxBranches run to fail.");
-    }
-    expect(overAlphaCap.error).toEqual(
       expect.objectContaining({ message: expect.stringContaining("invalid runtime config") }),
     );
 
@@ -4097,7 +4094,7 @@ async function waitUntil(
 function parallelWorkflow(
   order: "input" | "itemKey",
   overrides: {
-    readonly maxBranches?: number;
+    readonly maxBranches?: number | undefined;
     readonly maxConcurrency?: number;
     readonly failureMode?: "fail_fast" | "all_settled";
   } = {},
@@ -4126,7 +4123,7 @@ function parallelWorkflow(
           items: "{{ input.candidates }}",
           cardinality: { kind: "matches_items" },
           itemKey: "{{ item.id }}",
-          maxBranches: overrides.maxBranches ?? 10,
+          ...("maxBranches" in overrides && overrides.maxBranches === undefined ? {} : { maxBranches: overrides.maxBranches ?? 10 }),
           maxConcurrency: overrides.maxConcurrency ?? 2,
           failureMode: overrides.failureMode ?? "fail_fast",
           fanIn: { order, output: "array" },

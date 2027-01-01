@@ -18,7 +18,7 @@ export function AssistantProvider({ place, mine, me, children }: { place: Place;
   useEffect(() => {
     if (kind === "none") return;
     const ask = (back?: boolean) => { if (document.visibilityState === "visible") void assistant.refresh({ back }); };
-    const came = () => ask(true);
+    const came = () => document.visibilityState === "hidden" ? assistant.leave() : ask(true);
     ask();
     const timer = setInterval(ask, kind === "local" ? 5_000 : 30_000);
     document.addEventListener("visibilitychange", came);

@@ -875,6 +875,46 @@ export function synthesizeReferenceLwir(request: OrchestrationRequest): LwirWork
   } as LwirWorkflow;
 }
 
+/** A valid parallel step for the planner to adapt. Its format is the hardest part of the LWIR to guess. */
+export function parallelStepExample(modelSlot: string): LwirStep {
+  return {
+    id: "check_each",
+    uses: "parallel",
+    needs: ["read"],
+    with: {
+      items: "{{ steps.read.output.files }}",
+      itemKey: "{{ item.name }}",
+      cardinality: { kind: "matches_items" },
+      maxConcurrency: 8,
+      failureMode: "all_settled",
+      fanIn: { order: "input", output: "array" },
+    },
+    steps: [
+      {
+        id: "check",
+        uses: "ai.generate",
+        input: "{{ item }}",
+        with: { model: modelSlot, prompt: "What to do with this one item" },
+        output: {
+          mode: "object",
+          schema: { type: "object", additionalProperties: false, required: ["fits", "reason"], properties: { fits: { type: "boolean" }, reason: { type: "string" } } },
+        },
+      },
+    ],
+    output: {
+      mode: "array",
+      schema: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["itemKey", "status", "artifacts"],
+          properties: { itemKey: { type: "string" }, status: { type: "string" }, output: true, error: true, artifacts: { type: "array" } },
+        },
+      },
+    },
+  } as unknown as LwirStep;
+}
+
 /**
  * Build a `tool.call` step's `with.args` from a tool's input schema: map each input
  * property to a `{{ input.<prop> }}` expression. Passing the whole `{{ input }}` would
@@ -948,6 +988,16 @@ export function buildPlanningContext(request: OrchestrationRequest): string {
   lines.push(`- step types (a step's uses): ${manifest.stepTypes.join(", ")}`);
   if (manifest.stepTypes.includes("wait")) {
     lines.push("Use wait or approval only when the workflow calls for it. Wait takes exactly one of with.until (ISO timestamp with timezone) or with.durationMs. Approval accepts an optional literal with.message and with.show from earlier step outputs. Rejection ends the run. These steps declare no input, output, or repair.");
+  }
+  if (manifest.stepTypes.includes("parallel") && manifest.modelSlots.length > 0) {
+    lines.push("");
+    // One model step that reads a hundred files skips some of them, and nobody notices.
+    lines.push(
+      "When the same work is done on every item of a list (each file, order or person), use a parallel step, so that each item gets a model call of its own. Never give the whole list to one ai.generate step for that: it leaves items out. " +
+        "`items` is the list, from the input or an earlier step's output, and `itemKey` is a string that differs for each item. Inside its `steps`, {{ item.<field> }} is the item. Leave maxBranches out, because a later run can have more items. " +
+        "Its output is an array of { itemKey, status, output, error }, and a later step can read it to compare or sum up. An example, with invented field names:",
+    );
+    lines.push(JSON.stringify(parallelStepExample(manifest.modelSlots[0]), null, 2));
   }
   lines.push("");
   // Left to itself a planner model paraphrases a stated policy into its own cut-offs, and a case

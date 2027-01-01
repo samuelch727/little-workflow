@@ -128,6 +128,38 @@ return an `Addition` summary or an `AdditionReceipt` with just `ok` and `id`.
 Check `"ok" in result` before accessing summary fields. LittleDB checks
 what that person may read or change. An audience filter never grants access.
 
+## Say yes to a better workflow
+
+When somebody has run a [workflow that the agent made for them](/docs/littledb/managed-agents/triggers-and-workflows#show-a-person-their-workflows)
+three times, a review looks at those runs, at most once a week. If it finds a better version, it proposes
+it as an addition of the kind `workflow`. LittleDB tries it on the runs it came from, and nobody gets it
+before a yes, also when it is for one person alone. That needs a project whose
+[groups](/docs/littledb/cli/groups) keep people apart.
+
+In the terminal, `show` says what gets better, `tries` shows the answers before and with it, `approve` uses it and
+`remove` keeps the workflow as it was. In your app, the person decides. Show a proposal only while the workflow is
+still the one that it improves, which `hash` and `from` tell you:
+
+```ts
+import { littleDBFromEnv, type AdditionBy } from "@little-stack/littledb"
+
+const { additions } = littleDBFromEnv()
+
+// `hash` is the one of `agent.workflows.get(name)` in the browser, and `by` comes from the session.
+export async function betterVersion(by: AdditionBy, name: string, hash: string) {
+  for (const { id } of await additions.list({ by, kind: "workflow", state: "proposed" })) {
+    const { addition } = await additions.get(id, { by })
+    if (addition.kind !== "workflow") continue
+    const { handle, from, changes } = addition.workflow
+    if (handle === name && from === hash) return { id, changes, ...(await additions.tries(id, { by })) }
+  }
+}
+```
+
+`additions.approve(id, { by })` uses it from the person's next message on, and `additions.remove(id, { by })` keeps
+their own. `tries` reads earlier chats, so a person only gets it for a proposal that is theirs alone. To change a
+workflow in another way, the person asks for it in a chat.
+
 ## Connect an MCP server
 
 A server is an addition too. It goes to the groups or the person it is for,

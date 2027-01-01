@@ -32,7 +32,7 @@ type EventStore = {
   ]>;
   readonly maxSequence: Database.Statement<[string]>;
   readonly selectByIdempotency: Database.Statement<[string, string]>;
-  readonly selectAll: Database.Statement<[string]>;
+  readonly selectAfter: Database.Statement<[string, number]>;
   readonly selectRunIds: Database.Statement<[]>;
   readonly deleteAfter: Database.Statement<[string, number]>;
 };
@@ -91,10 +91,10 @@ function eventStoreFor(dataDir: string): EventStore {
               canonical_request_digest, recorded_at, payload, sequence
        FROM events WHERE run_id = ? AND append_idempotency_key = ?`,
     ),
-    selectAll: db.prepare(
+    selectAfter: db.prepare(
       `SELECT event_id, type, occurrence_id, append_idempotency_key,
               canonical_request_digest, recorded_at, payload, sequence
-       FROM events WHERE run_id = ? ORDER BY sequence ASC`,
+       FROM events WHERE run_id = ? AND sequence > ? ORDER BY sequence ASC`,
     ),
     selectRunIds: db.prepare(
       `SELECT DISTINCT run_id FROM events ORDER BY run_id ASC`,
@@ -162,8 +162,8 @@ export function sqliteEventStorage(dataDir: string): EventStorage {
         JSON.stringify(envelope.payload),
       );
     },
-    async list(runId) {
-      return (store.selectAll.all(runId) as EventRow[]).map(row => rowToEnvelope(runId, row));
+    async list(runId, after = 0) {
+      return (store.selectAfter.all(runId, after) as EventRow[]).map(row => rowToEnvelope(runId, row));
     },
     async listRunIds() {
       return (store.selectRunIds.all() as Array<{ run_id: string }>).map(row => row.run_id);

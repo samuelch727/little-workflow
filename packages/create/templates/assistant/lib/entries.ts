@@ -1,14 +1,17 @@
 import type { AgentTrigger } from "@little-stack/littledb/agents/client";
 import { getToolName, isToolUIPart, type FileUIPart, type UIMessage } from "ai";
-import { helperChat, isTask, taskMessage } from "../agents/assistant/helper-chat.ts";
+import { hasStarted, helperChat, isReport, isTask, jobIn, reportIn, taskIn, taskMessage } from "../agents/assistant/helper-chat.ts";
+import { didWords, isDid, titleFrom, watchTool } from "../agents/assistant/app-words.ts";
 import { isWoken, wokenBy } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
-import { asksToConnect, isDoing, startedBy, type Held } from "./assistant.ts";
+import { asksToConnect, isDoing, startedBy, type Asking, type Held } from "./assistant.ts";
 import { asks, tools } from "./company.ts";
 import { documentKind, titleOf, type DocumentKind } from "./document-kinds.ts";
 import { documentIn, documentsIn, type Named } from "./document-links.ts";
 import { filesOf } from "./files.ts";
 import type { Note } from "./notes.ts";
+import { wordsIn } from "./pointed.ts";
+import { titled } from "./tags.ts";
 import { workflowTitle } from "./workflows.ts";
 
 /** One thing on the screen in a conversation. `id` is unique in it. */
@@ -18,6 +21,8 @@ export type Entry = { id: string } & (
   | { kind: "news"; notes: Note[] }
   /** `waits` until the assistant is through with what it does now. */
   | { kind: "you"; text: string; files?: FileUIPart[]; documents?: Named[]; waits?: boolean }
+  /** What the person did on the page, such as signing in, where the assistant went on from that. */
+  | { kind: "step"; text: string }
   /** `from` is the watch, or the page, that made the assistant write. The title of a watch is known when it was set in this conversation. */
   | { kind: "assistant"; text: string; writing: boolean; message: UIMessage; from?: From }
   /** An interface the assistant drew, in the place where it began to. `ui` is its name in this message. */
@@ -26,8 +31,11 @@ export type Entry = { id: string } & (
   | { kind: "page"; page: string; title: string; version: number }
   /** A document that the assistant made or changed. While it is still `writing` a new one, `State.drafts` has its id under `call`. */
   | { kind: "document"; call: string; document?: string; name: string; is?: DocumentKind; did: "made" | "changed" | "kept"; writing?: boolean }
-  /** One part of the work, in a conversation of its own. `task` is the assistant's message there. `answer` is missing until it has one. */
-  | { kind: "helper"; chat: string; task: string; name: string; answer?: string; now?: boolean }
+  /**
+   * One part of the work, in a conversation of its own. `task` is the assistant's message there. `answer` is missing until it
+   * has one. The person can go on talking when the assistant didn't wait for it: then it works `beside` the conversation.
+   */
+  | { kind: "helper"; chat: string; task: string; name: string; answer?: string; now?: boolean; beside?: boolean }
   /** What the assistant asked a helper to do. It stands in the helper's conversation. */
   | { kind: "task"; text: string }
   /** What it thought while it did the things beside it. `now` while it thinks: what it thinks at this moment, empty until the first word. */
@@ -35,7 +43,7 @@ export type Entry = { id: string } & (
   /** The to-do list of a longer job, as the assistant wrote it last. Nothing in it is `now` once the assistant stops. */
   | { kind: "todos"; todos: Todo[] }
   /** `now` while it still does this. `workflow` is the name of the one that ran. */
-  | { kind: "did"; what: "read" | "remembered" | "changed" | "ran"; text: string; now?: boolean; workflow?: string }
+  | { kind: "did"; what: "read" | "remembered" | "changed" | "ran" | "failed"; text: string; now?: boolean; workflow?: string; /** The app that it used, as the assistant calls it. */ app?: string }
   /** What the assistant saved for everyone who shares it. `reply` is the message that did. */
   | { kind: "taught"; text: string; reply: string }
   /** A function that it wrote for a page. */
@@ -46,8 +54,15 @@ export type Entry = { id: string } & (
   | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"]; once: boolean }
   /** An app that the assistant can use once the person is signed in to it. */
   | { kind: "connect"; app: string; title: string }
-  /** The assistant asks before it writes. `call` is the question's name in `State.questions`, for as long as `answer` is `waiting`. */
-  | { kind: "ask"; call: string; tool: string; input: Record<string, unknown>; title: string; text: string; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
+  /** An app that somebody here built. `app` is its id. The person builds it in this conversation. */
+  | { kind: "app"; app: string; title: string }
+  /** What the person does next for it: signs in, fills in how people sign in, or chooses who has it. */
+  | { kind: "app-sign-in" | "app-form" | "app-share"; app: string; title: string }
+  /**
+   * The assistant asks before it writes. `call` is the question's name in `State.questions`, for as long as `answer` is
+   * `waiting`. A call in an app has `rows`, with everything that it sends.
+   */
+  | { kind: "ask"; call: string; tool: string; input: Record<string, unknown>; title: string; text: string; rows?: [name: string, value: string][]; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
 );
 
 export type Todo = { text: string; state: "done" | "now" | "open" };
@@ -65,9 +80,11 @@ const words: Record<string, [doing: string, done: string]> = {
   read_function: ["Reading the function", "Read the function"],
   find_documents: ["Looking through your documents", "Looked through your documents"],
   read_document: ["Reading a document", "Read"],
+  find_app_calls: ["Looking in your apps", ""],
   change_document: ["Changing a document", ""],
   keep_file: ["Opening the file", ""],
   look: ["Looking at it", "Looked at it"],
+  try_page: ["Trying it out", "Tried it out"],
   run_ad_hoc_plan: ["Working through a plan", "Worked through a plan"],
 };
 
@@ -77,20 +94,23 @@ type Known = {
   away?: string;
   /** It stands under the message `after`, or on top. */
   news?: { notes: Note[]; after?: string };
-  /** The questions this page can still answer. */
-  asked: (toolCallId: string) => boolean;
+  /** The questions this page can still answer. One about an app says what it asks. */
+  asked: (toolCallId: string) => Asking | boolean;
   /** The assistant is answering, so what is unfinished in the last message goes on now. */
   working?: boolean;
   /** What the person wrote meanwhile. */
   held?: Held;
+  /** True for a helper that gives no answer any more. */
+  ended?: (helper: string) => boolean;
 };
 
 /** Turns the messages into what the page draws, the oldest first. */
-export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked, working = false, held }: Known) {
+export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked, working = false, held, ended = () => false }: Known) {
   const entries: Entry[] = [];
   const tell = (after?: string) => { if (news && news.after === after) entries.push({ id: "news", kind: "news", notes: news.notes }); };
   tell();
   const titles = new Map<string, string>();
+  const reports = new Map(messages.filter(isReport).map(message => [message.id, reportIn(message)]));
   let from: From | undefined, request = "";
   // Its name comes from its place in the turn, so it stays the same line from before the first word until it is over.
   let turn = "", thoughts = 0;
@@ -105,19 +125,23 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
     if (message.role === "user") {
       turn = message.id;
       thoughts = 0;
+      // What its helpers found stands in their lines already.
+      if (isReport(message)) continue;
       // Nobody wrote this one. It is the instruction a watch carries for the assistant, or what a page found.
       const started = startedBy(message), woken = isWoken(message) && wokenBy(textOf(message));
       from = started ? { ...started, title: titles.get(started.id) ?? titles.get(started.id.replace(/\.[^.]*$/u, "")) }
         : woken ? { ...woken, id: woken.page, page: true } : undefined;
       const files = filesOf(message), { documents, words } = documentsIn(textOf(message));
-      request = words;
-      if (!from) entries.push(isTask(message) ? { id: message.id, kind: "task", text: words } : { id: message.id, kind: "you", text: words, ...files.length && { files }, ...documents.length && { documents } });
+      if (!isDid(message)) request = wordsIn(words);
+      if (isDid(message)) entries.push({ id: message.id, kind: "step", text: didWords(textOf(message)) });
+      else if (!from) entries.push(isTask(message) ? { id: message.id, kind: "task", text: taskIn(words) } : { id: message.id, kind: "you", text: words, ...files.length && { files }, ...documents.length && { documents } });
       tell(message.id);
       continue;
     }
     if (message.id === away) entries.push({ id: "away", kind: "away" });
     const now = working && message === messages.at(-1);
     const kept = keptIn(message);
+    const job = jobIn(message);
     message.parts.forEach((part, index) => {
       const id = `${message.id}-${index}`;
       const ui = drawnIn(part);
@@ -148,11 +172,16 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
       }
       const entry = toolEntry(tool, message.id, chat, asked(part.toolCallId), now);
       if (!entry) return;
+      if (entry.kind === "helper" && hasStarted(tool.output)) {
+        const result = reports.get(job!)?.get(entry.chat);
+        Object.assign(entry, { beside: true, answer: result?.answer, now: !result && !ended(entry.chat) });
+      }
       if (entry.kind === "watch") titles.set(entry.watch, entry.title);
       // The same thing twice in a row is one line. A workflow that the assistant changes after its first run keeps its one card, and so does a document.
       const before = entries.findLastIndex((each, at) => entry.kind === "workflow"
         ? each.kind === "workflow" && each.title === entry.title && each.id.startsWith(message.id)
         : entry.kind === "document" ? !entry.writing && each.kind === "document" && each.document === entry.document && each.id.startsWith(message.id)
+        : entry.kind === "app" ? each.kind === "app" && each.app === entry.app && at > entries.findLastIndex(({ kind }) => kind === "you")
         : entry.kind === "function" ? each.kind === "function" && each.title === entry.title && each.id.startsWith(message.id)
         : entry.kind === "did" && each.kind === "did" && at === entries.length - 1 && (each.text === entry.text || words[tool.name]?.includes(each.text)));
       if (entry.kind === "document" && before >= 0) entry.did = (entries[before] as typeof entry).did;
@@ -163,7 +192,8 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
     tell(message.id);
   }
   if (working && isThinking(entries, messages)) think().now = thinkingIn(messages.at(-1));
-  if (held) {
+  if (held && isDid(held)) entries.push({ id: held.id, kind: "step", text: didWords(held.text) });
+  else if (held) {
     const { documents, words } = documentsIn(held.text);
     entries.push({ id: held.id, kind: "you", text: words, ...held.files.length && { files: held.files }, ...documents.length && { documents }, waits: isDoing(messages) });
   }
@@ -221,7 +251,7 @@ function thinkingIn(message?: UIMessage) {
 function isThinking(entries: Entry[], messages: UIMessage[]) {
   const last = entries.at(-1);
   if ((last?.kind === "view" || last?.kind === "document") && last.writing) return false;
-  if (entries.some(entry => entry.kind === "helper" && entry.now)) return false;
+  if (entries.some(entry => entry.kind === "helper" && entry.now && !entry.beside)) return false;
   if (last?.kind === "did" && last.now || last?.kind === "ask" && last.answer !== "allowed" && last.answer !== "declined") return false;
   return messages.at(-1)?.role !== "assistant" || messages.at(-1)!.parts.at(-1)?.type !== "text";
 }
@@ -243,8 +273,12 @@ function toolOf(part: Extract<UIMessage["parts"][number], { toolCallId: string }
 
 type Drawn = Entry extends infer Each ? Each extends Entry ? Omit<Each, "id"> : never : never;
 
-function toolEntry({ call, name, title, state, input, output }: Tool, reply: string, chat: string, open: boolean, now: boolean): Drawn | undefined {
+function toolEntry({ call, name, title, state, input, output }: Tool, reply: string, chat: string, open: Asking | boolean, now: boolean): Drawn | undefined {
   const done = state === "output-available" && !output.error && !output.exitCode;
+  if (name === "call_app" || name === watchTool) return callEntry({ call, name, state, input, output: name === watchTool ? answerIn(output) : output }, open, now);
+  if (name === "build_app") return buildEntry({ call, name, state, input, output }, open, now);
+  // What it finds there is for itself.
+  if (name === "find_app_calls" && done) return;
   if (asks[name]) {
     if (state === "input-streaming") return;
     const unfinished = open ? "waiting" : now && state === "input-available" ? "saving" : "none";
@@ -271,6 +305,11 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
     if (!done) return now ? { kind: "did", what: "ran", text: `Running ${job}`, now, workflow: name } : undefined;
     return output.status === "completed" ? { kind: "did", what: "ran", text: `Ran ${job}`, workflow: name } : undefined;
   }
+  // The assistant finds an app's call without a word here. The person sees which app it then used.
+  if (name === "mcp_call_tool") {
+    if (state === "input-streaming" || typeof input.server !== "string" || !done && !now) return;
+    return { kind: "did", what: "read", text: `${done ? "Used" : "Using"} ${titled(input.server)}`, app: input.server, ...!done && { now } };
+  }
   if (!done) return now && state.startsWith("input") && words[name] ? { kind: "did", what: "read", text: words[name][0] + aboutWeb(name, input, state), now } : undefined;
   if (name === "set_trigger") return output.status === "armed" ? { kind: "watch", watch: input.id, title: input.description ?? input.id, when: input.when, once: Boolean(input.once && !input.script) } : undefined;
   if (name === "remove_trigger") return { kind: "did", what: "changed", text: "Stopped watching" };
@@ -279,6 +318,40 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
   if (team.length || other.length) return { kind: "did", what: "remembered", text: `Remembered: ${[...team, ...other].join(" ")}` };
   if (isForgetting(input)) return { kind: "did", what: "changed", text: "Forgot a memory" };
   return words[name] && { kind: "did", what: "read", text: words[name][1] + aboutWeb(name, input, state) };
+}
+
+/** What a tool of an MCP server answered: JSON in the first text. */
+function answerIn(output: Tool["output"]): Tool["output"] {
+  const text = (output as { content?: { text?: string }[] }).content?.[0]?.text;
+  if (text === undefined) return output;
+  try { return JSON.parse(text); } catch { return {}; }
+}
+
+/** A call in an app that somebody built. */
+function callEntry({ call, name, state, input, output }: Tool, open: Asking | boolean, now: boolean): Drawn | undefined {
+  if (state === "input-streaming" || typeof input.call !== "string") return;
+  const asking = typeof open === "object" && "rows" in open ? open : undefined;
+  const title = asking?.title ?? output.title ?? titleFrom(input.call), app = asking?.app ?? output.app ?? titleFrom(String(input.app));
+  const late = typeof output.error === "string" && output.error.startsWith("The page did not answer");
+  if (asking || output.allowed !== undefined || late) {
+    const answer = asking ? asking.sending ? "saving" : "waiting" : late ? "none" : output.allowed ? output.error ? "none" : "allowed" : "declined";
+    if (answer !== "none" || late) return { kind: "ask", call, tool: name, input, title: `${title} in ${app}`, text: "", rows: rowsIn(input.input), answer };
+  }
+  if (output.signIn) return { kind: output.signIn === "unset" ? "app-form" : "app-sign-in", app: output.id, title: app };
+  if (!state.startsWith("output")) return now ? { kind: "did", what: "read", text: `${app}: ${title}`, now } : undefined;
+  return { kind: "did", what: state !== "output-available" || output.error ? "failed" : output.allowed ? "changed" : "read", text: `${app}: ${title}` };
+}
+
+/** What a call sends, each part as the person reads it. */
+export const rowsIn = (input: unknown): [string, string][] => Object.entries(input ?? {}).map(([name, value]) => [titleFrom(name), typeof value === "string" ? value : JSON.stringify(value, null, 1)]);
+
+/** A step in building one. */
+function buildEntry({ call, name, state, input, output }: Tool, open: Asking | boolean, now: boolean): Drawn | undefined {
+  const inside = typeof open === "object" && "inside" in open ? open.inside : output.allowed === false ? output.inside : undefined;
+  if (inside) return { kind: "ask", call, tool: name, input, title: `Open ${inside}`, text: "It is inside your network.", answer: output.allowed === false ? "declined" : typeof open === "object" && open.sending ? "saving" : "waiting" };
+  if (!state.startsWith("output")) return now ? { kind: "did", what: "read", text: input.read ? "Reading what it can do" : "Setting up the app", now } : undefined;
+  if (state !== "output-available" || output.error || !output.app) return { kind: "did", what: "failed", text: "Setting up the app" };
+  return { kind: output.shows === "sign-in" ? "app-form" : output.shows === "share" ? "app-share" : "app", app: output.app, title: output.title };
 }
 
 const madeFrom: [key: string, kind: DocumentKind][] = [["word", "word"], ["markdown", "markdown"], ["sheets", "sheet"], ["slides", "slides"], ["pdf", "pdf"]];

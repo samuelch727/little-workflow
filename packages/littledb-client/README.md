@@ -1159,7 +1159,9 @@ littledb additions servers allow calendar --url https://calendar.example.com/mcp
 `sign-in` opens the server's own page in your browser. With `--key` it asks for a key.
 LittleDB keeps the sign-in sealed and never shows it again. On your backend,
 `db.additions.servers`, `create`, `signIn`, `finishSignIn`, `signOut` and `test` let people
-connect the servers that you allow. See [the two routes your app needs](https://little-stack.dev/docs/littledb/cli/additions#connect-from-your-app).
+connect the servers that you allow. `littledb additions add rule hr-leave --server handbook --text "…"`
+says what these people use a server for, and `--hide <tool>` takes one of its tools away from their chats.
+See [the two routes your app needs](https://little-stack.dev/docs/littledb/cli/additions#connect-from-your-app).
 
 ### Manage organization skills
 

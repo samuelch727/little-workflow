@@ -34,12 +34,13 @@ export function validateMcpAuthConfig(config: HarnessMcpConfig | undefined, conf
   { requireResolver = true }: { readonly requireResolver?: boolean } = {}): void {
   if (config === undefined) return;
   const occupied = new Set(configuredToolNames);
-  for (const name of [config.gateway?.listToolName, config.gateway?.callToolName]) {
+  for (const name of [config.gateway?.findToolName, config.gateway?.callToolName]) {
     if (typeof name === "string") occupied.add(name);
   }
   const aliases = config.gateway?.aliases;
   if (aliases) {
     for (const server of config.servers) {
+      if (aliases.servers?.includes(server.id) === false) continue;
       const prefixes = aliases.prefix;
       const prefix = prefixes && prefixes !== "server_id" && Object.hasOwn(prefixes, server.id)
         ? prefixes[server.id] ?? server.id

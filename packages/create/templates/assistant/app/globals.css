@@ -213,8 +213,8 @@
   :is(.dialog-area, .full-screen) .lui-dialog-side[data-starting-style] { translate: none; }
 }
 
-/* While the person pulls the edge of a panel, a game under the pointer would take the movements. */
-body:has([role="separator"][data-pulled]) iframe { pointer-events: none; }
+/* While the person pulls the edge of a panel, or the bar that floats over a page, a game under the pointer would take the movements. */
+body:has([data-pulled]) iframe { pointer-events: none; }
 
 /* A game or a 3D scene with nothing beside it has no border of its own. Where it fills its place, it gets the height of that, less the line with its buttons. */
 .scene [role="group"] { border: 0; border-radius: 0; }

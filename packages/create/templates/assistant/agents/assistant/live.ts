@@ -29,3 +29,6 @@ export const isWokenPrompt = (text: string) => text.startsWith(start);
 export function wokenBy(text: string) {
   return JSON.parse(text.slice(start.length).split("\n", 1)[0]!) as Pick<Woken, "page" | "title" | "at">;
 }
+
+/** What the assistant reads when a trigger starts a turn ends with what the trigger found. */
+export const isTriggerPrompt = (text: string) => /\n```json\n\{[\s\S]*"trigger":[\s\S]*\}\n```$/u.test(text);

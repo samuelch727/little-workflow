@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { littleDBFromEnv } from "@little-stack/littledb";
 import { littleAgent, type LittleAgent } from "@little-stack/littledb/agents/client";
 import { shareWorkflow as share, signUserToken, type SignUserTokenOptions } from "@little-stack/littledb/agents/server";
+import type { YourApps } from "../agents/assistant/built-apps.ts";
 import type { HelperAccess } from "../agents/assistant/helpers.ts";
 import type { SharedRole } from "../agents/assistant/shared.ts";
 import { signAppToken } from "./app-token.ts";
 import type { Place } from "./assistant.ts";
 import { notesOfAssistant, roleOf, writersInstead, type SharedAssistant } from "./assistants.ts";
 import { company } from "./brand.ts";
+import { yourApps } from "./built-apps/apps.ts";
 import { talkWith } from "./chats.ts";
 import { everyChat } from "./every.ts";
 import { groupUser } from "./groups.ts";
@@ -34,7 +36,11 @@ export function place(): Place {
   return { kind: process.env.LOCAL_AGENT_URL ? "local" : "none", url: "/api/agent", feedback: false };
 }
 
-type Talk = { timeZone?: string; assistant?: SharedAssistant };
+type Talk = {
+  timeZone?: string; assistant?: SharedAssistant;
+  /** Their page asks, and it brings the results of helpers that the assistant doesn't wait for. */
+  here?: boolean;
+};
 
 /**
  * Tells LittleDB who is talking, and with which assistant. Role and team come from this app's database, never from the
@@ -45,13 +51,17 @@ type Talk = { timeZone?: string; assistant?: SharedAssistant };
 export async function userToken(person: Person, talk: Talk = {}) {
   if (!connection()) return null;
   talkWith(person, talk.assistant); // Notices other shared notes before a conversation starts on them.
-  return sign(person, talk, await helperAccess(person, talk));
+  const apps = yourApps(person);
+  return sign(person, talk, { helpers: await helperAccess(person, talk, apps), apps });
 }
 
-/** Lets the assistant start conversations with helpers for this person. A helper gets no such key, so it has no helpers. */
-export async function helperAccess(person: Person, talk: Talk = {}): Promise<HelperAccess | undefined> {
+/**
+ * Lets the assistant start conversations with helpers for this person. A helper gets no such key, so it has no helpers.
+ * It hears of their apps only because it then begins with the same text, which the model provider has in its cache.
+ */
+export async function helperAccess(person: Person, talk: Talk = {}, apps?: YourApps): Promise<HelperAccess | undefined> {
   const agent = connection();
-  return agent ? { url: agent.url, token: await sign(person, talk) } : undefined;
+  return agent ? { url: agent.url, token: await sign(person, talk, { apps }), ...talk.here && { here: true } } : undefined;
 }
 
 function signed(who: Omit<SignUserTokenOptions, "connection">) {
@@ -59,13 +69,13 @@ function signed(who: Omit<SignUserTokenOptions, "connection">) {
   return signUserToken(secret, { ...who, connection: id });
 }
 
-function sign(person: Person, { timeZone, assistant }: Talk, helpers?: HelperAccess) {
+function sign(person: Person, { timeZone, assistant }: Talk, more: { helpers?: HelperAccess; apps?: YourApps } = {}) {
   const writers = writersInstead(person, assistant);
   return signed({
     ...whoIs(person, assistant),
     // Without a role, a person reads the shared notes and changes only their own.
     roles: writers ? [] : memoryRoles(person.role),
-    params: { company, who: whoOf(person), timeZone, appToken: signAppToken(person.id), helpers, shared: assistant && roleOf(assistant), writers },
+    params: { company, who: whoOf(person), timeZone, appToken: signAppToken(person.id), shared: assistant && roleOf(assistant), writers, ...more },
     // Long enough for a slow answer. The last token of a person who is blocked, or taken off an assistant's list, works until it ends.
     expiresInSeconds: 3600,
   });
@@ -91,9 +101,9 @@ export async function groupAgent(group: string, { by, notes, shared, writers, ti
 }
 
 /** This person's assistant, for the app to write to when they are not here. */
-export function agentOf(person: Person, timeZone?: string): LittleAgent {
+export function agentOf(person: Person, timeZone?: string, assistant?: SharedAssistant): LittleAgent {
   const agent = connection();
-  return agent ? littleAgent(agent.url, { user: async () => (await userToken(person, { timeZone }))! }) : agentHere(person);
+  return agent ? littleAgent(agent.url, { user: async () => (await userToken(person, { timeZone, assistant }))! }) : agentHere(person);
 }
 
 /** The assistant on this computer, called as LittleDB is. */

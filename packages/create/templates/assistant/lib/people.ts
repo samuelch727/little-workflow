@@ -3,6 +3,7 @@ import { and, asc, eq, gt } from "drizzle-orm";
 import { assistantsOf, stopWatching } from "./assistants.ts";
 import { auth, openSignUp } from "./auth.ts";
 import { assistant } from "./brand.ts";
+import { forgetApps } from "./built-apps/apps.ts";
 import { db } from "./db.ts";
 import { forgetFunctions } from "./functions.ts";
 import { leaveAlone } from "./groups.ts";
@@ -16,6 +17,8 @@ export type Person = {
   id: string; name: string; email: string; role: Role; team: string;
   /** `removing` is a person LittleDB has not finished deleting. */
   state: "active" | "invited" | "blocked" | "removing";
+  /** An admin lets them build apps. See `built-apps/apps.ts`. */
+  builds: boolean;
 };
 
 const invitationDays = 7;
@@ -26,8 +29,8 @@ export async function personFrom(headers: Headers): Promise<Person | null> {
   // Only the browser's own call to /api/auth/get-session makes a session longer, because only that one can renew the cookie.
   const session = await auth().api.getSession({ headers, query: { disableRefresh: true } });
   if (!session || session.user.banned) return null;
-  const { id, name, email, role, team } = session.user;
-  return { id, name, email, role: role as Role, team, state: "active" };
+  const { id, name, email, role, team, builds } = session.user;
+  return { id, name, email, role: role as Role, team, state: "active", builds: builds === true };
 }
 
 /** The sign-in on this device. */
@@ -62,10 +65,10 @@ export function listPeople(): Person[] {
   const people = db().select().from(user).orderBy(asc(user.createdAt)).all();
   const invited = db().select().from(invitation).orderBy(asc(invitation.email)).all();
   return [
-    ...people.map(({ id, name, email, role, team, banned, banReason }): Person => (
-      { id, name, email, role, team, state: !banned ? "active" : banReason === removing ? "removing" : "blocked" }
+    ...people.map(({ id, name, email, role, team, banned, banReason, builds }): Person => (
+      { id, name, email, role, team, state: !banned ? "active" : banReason === removing ? "removing" : "blocked", builds }
     )),
-    ...invited.map(({ id, email, role, team }): Person => ({ id, name: email.split("@")[0]!, email, role, team, state: "invited" })),
+    ...invited.map(({ id, email, role, team }): Person => ({ id, name: email.split("@")[0]!, email, role, team, state: "invited", builds: false })),
   ];
 }
 
@@ -131,11 +134,12 @@ export async function join(id: string, account: { name: string; password: string
   return email;
 }
 
-export type Change = { role?: Role; team?: string; blocked?: boolean };
+export type Change = { role?: Role; team?: string; blocked?: boolean; builds?: boolean };
 
-export async function changePerson(id: string, { role, team, blocked }: Change, headers: Headers) {
+export async function changePerson(id: string, { role, team, blocked, builds }: Change, headers: Headers) {
   const person = findPerson(id);
   if (person.state === "removing") throw new Refused(409, `${person.name} is being removed.`);
+  if (builds !== undefined) db().update(user).set({ builds }).where(eq(user.id, id)).run();
   if (role || team) {
     const table = person.state === "invited" ? invitation : user;
     const had = assistantsOf(person);
@@ -170,6 +174,7 @@ export async function removePerson(id: string, headers: Headers) {
   await api.banUser({ headers, body: { userId: id, banReason: removing } });
   if (!await leaveAlone(person) || !await forget(id)) return false;
   forgetFunctions(id);
+  forgetApps(id);
   // Loaded only here, because it brings everything that reads Office files.
   await (await import("./documents.ts")).forgetDocumentsOf(id);
   await api.removeUser({ headers, body: { userId: id } });

@@ -51,6 +51,9 @@ customers. What was said at one of them can't reach another. There are two kinds
   [rules and skills](/docs/littledb/cli/additions) for that customer, a team in it or one person.
   A fix for one person is used at once, if you don't choose otherwise. One for more people waits for
   a yes. The agent itself stays as it is.
+  It also sees how their chats used each MCP server: failed calls, empty answers, and the server that had the
+  answer in the end. So it can write down [what they use a server for](/docs/littledb/cli/additions#say-what-a-server-is-for),
+  or hide tools that never help them.
 - **A review of the shared agent** improves it for everyone. It reads none of your customers' chats.
   It learns how many of them have the same problem, or gave the same answer to a question with fixed
   answers, and only once three of them do.

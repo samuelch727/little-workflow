@@ -230,18 +230,16 @@ it("reads pinned MCP annotations through aliases and the gateway without calling
     if (rpc.method === "tools/call") throw new Error("The fixture only discovers tool definitions.");
     return Response.json(fixtureReply(rpc, rpc.method === "tools/list" ? { tools: definitions } : undefined));
   };
-  const gateway = await resolveHarnessMcpGateway({
-    servers: [{ ...publicServer, transport: { type: "http", url, fetch }, tools: { rename: { inspect: "lookup" }, exclude: ["hidden"] } }],
-    gateway: { aliases: {} },
-  });
+  const server = { ...publicServer, transport: { type: "http" as const, url, fetch }, tools: { rename: { inspect: "lookup" }, exclude: ["hidden"] } };
+  const gateway = await resolveHarnessMcpGateway({ servers: [server, { ...server, id: "alias" }], gateway: { aliases: { servers: ["alias"] } } });
   try {
     const expected = { lookup: "read", change: "write", update: "write", conflict: "write", unspecified: "unknown", idempotent: "unknown" };
     for (const [name, effect] of Object.entries(expected)) {
-      expect(gateway.tools).toHaveProperty(`public_${name}`);
-      expect(toolEffect(gateway.tools, `public_${name}`)).toBe(effect);
+      expect(gateway.tools).not.toHaveProperty(`public_${name}`);
+      expect(toolEffect(gateway.tools, `alias_${name}`)).toBe(effect);
       expect(toolEffect(gateway.tools, "mcp_call_tool", { server: "public", tool: name })).toBe(effect);
     }
-    expect(toolEffect(gateway.tools, "mcp_list_tools")).toBe("read");
+    expect(toolEffect(gateway.tools, "mcp_find_tools")).toBe("read");
     expect(toolEffect(gateway.tools, "mcp_call_tool")).toBe("unknown");
     expect(toolEffect(gateway.tools, "mcp_call_tool", { server: "public", tool: "hidden" })).toBe("unknown");
     expect(toolEffect(gateway.tools, "mcp_call_tool", { server: "missing", tool: "lookup" })).toBe("unknown");
@@ -264,9 +262,7 @@ it.each([true, false])("uses explicit MCP effects for gateway calls and aliases 
     if (rpc.method === "tools/call") invoked.push(`${new URL(request.url).pathname}/${rpc.params?.name}`);
     return Response.json(fixtureReply(rpc, rpc.method === "tools/list" ? { tools: definitions } : undefined));
   };
-  const mcp: HarnessMcpConfig = {
-    gateway: { aliases: {} },
-    servers: [
+  const servers: HarnessMcpConfig["servers"] = [
       {
         id: "marked", description: "Marked fixture tools.",
         transport: { type: "http", url: `${url}/marked`, fetch },
@@ -285,7 +281,10 @@ it.each([true, false])("uses explicit MCP effects for gateway calls and aliases 
         transport: { type: "http", url: `${url}/trusted`, fetch },
         tools: { trustToolAnnotations: true, effects: { get_task: "write" } },
       },
-    ],
+  ];
+  const mcp: HarnessMcpConfig = {
+    servers: [...servers, ...servers.map(server => ({ ...server, id: `${server.id}_alias` }))],
+    gateway: { aliases: { prefix: { marked_alias: "marked", unmarked_alias: "unmarked", trusted_alias: "trusted" }, servers: ["marked_alias", "unmarked_alias", "trusted_alias"] } },
   };
   const gateway = await resolveHarnessMcpGateway(mcp);
   try {
@@ -395,17 +394,21 @@ it("lists and calls a local connect tool without opening that server or exposing
   const onConnect = vi.fn();
   const createClient = vi.fn<HarnessMcpCreateClient>(async () => ({ tools: async () => ({}), close: async () => {} }));
   const gateway = await resolveHarnessMcpGateway({
-    servers: [tasks, publicServer], gateway: { aliases: {} }, auth: () => ({ status: "connect", connect: { title: "Connect Tasks", host: "user:pass@wrong.example.test" } }),
+    servers: [tasks, { ...tasks, id: "alias" }, publicServer], gateway: { aliases: { servers: ["alias"] } },
+    auth: () => ({ status: "connect", connect: { title: "Connect Tasks", host: "user:pass@wrong.example.test" } }),
   }, { turn, createClient, onConnect });
-  expect(createClient).toHaveBeenCalledExactlyOnceWith(publicServer, 1);
+  expect(createClient).toHaveBeenCalledExactlyOnceWith(publicServer, 2);
   expect(gateway.manifest.servers[0]).toMatchObject({ state: "connect", tools: [] });
-  expect(gateway.skills).toEqual([expect.objectContaining({ name: "public-mcp" })]);
-  expect(Object.keys(gateway.tools).sort()).toEqual(["connect_tasks", "mcp_call_tool", "mcp_list_tools"]);
-  expect(await execute(gateway, "mcp_list_tools", { server: "tasks" })).toMatchObject({ servers: [{ id: "tasks", tools: [{ name: "connect_tasks" }] }] });
+  expect(gateway.skills).toEqual([]);
+  expect(Object.keys(gateway.tools).sort()).toEqual(["connect_alias", "mcp_call_tool", "mcp_find_tools"]);
+  expect(gateway.tools.mcp_call_tool?.description).toContain("(The user has to connect it first.)");
+  expect(await execute(gateway, "mcp_find_tools", { query: "tasks" })).toEqual({ tools: [
+    { server: "tasks", tool: "connect_tasks", description: "Ask the user to connect Task catalog. Call this when the user's request needs it.", effect: "write" },
+  ] });
   const result = { type: "little.mcp.connect", server: "tasks", title: "Connect Tasks", host: "mcp.example.test" };
   expect(await execute(gateway, "mcp_call_tool", { server: "tasks", tool: "connect_tasks" })).toEqual(result);
-  expect(await execute(gateway, "connect_tasks", {})).toEqual(result);
-  expect(onConnect.mock.calls).toEqual(Array(2).fill([{ server: "tasks", title: "Connect Tasks", host: "mcp.example.test" }]));
+  expect(await execute(gateway, "connect_alias", {})).toEqual({ ...result, server: "alias" });
+  expect(onConnect.mock.calls).toEqual(["tasks", "alias"].map(server => [{ server, title: "Connect Tasks", host: "mcp.example.test" }]));
   await gateway.close();
 });
 
@@ -413,7 +416,7 @@ it("gives the app's own reference back with a request to connect", async () => {
   const onConnect = vi.fn();
   const answer = async (ref: string) => {
     const gateway = await resolveHarnessMcpGateway({ servers: [tasks], auth: () => ({ status: "connect", connect: { title: "Tasks", ref } }) }, { turn, onConnect });
-    return execute(gateway, "connect_tasks", {});
+    return execute(gateway, "mcp_call_tool", { server: "tasks", tool: "connect_tasks" });
   };
   const request = { server: "tasks", title: "Tasks", host: "mcp.example.test" };
   expect(await answer("add_7")).toEqual({ type: "little.mcp.connect", ...request, ref: "add_7" });
@@ -464,7 +467,7 @@ it("calls a tool whose name no model can use by the closest one that it can", as
   const named = (name: string) => ({ inputSchema: { type: "object" }, execute: async () => { called.push(name); return name; } });
   const long = `${"a".repeat(70)}`;
   const names = ["issues.search", "issues_search", "issues/search", "9lives", "bash", long, `${long}b`];
-  const gateway = await resolveHarnessMcpGateway({ servers: [publicServer], gateway: { aliases: {} } }, {
+  const gateway = await resolveHarnessMcpGateway({ servers: [publicServer, { ...publicServer, id: "alias" }], gateway: { aliases: { servers: ["alias"] } } }, {
     createClient: async () => ({ tools: async () => Object.fromEntries(names.map(name => [name, named(name)])), close: async () => {} }),
   });
   const visible = gateway.manifest.servers[0]!.tools.map(({ name }) => name);
@@ -473,7 +476,7 @@ it("calls a tool whose name no model can use by the closest one that it can", as
   for (const tool of visible) await execute(gateway, "mcp_call_tool", { server: "public", tool });
   expect(called.sort()).toEqual([...names].sort());
   // An alias has the server's name in front, so it is cut once more.
-  const aliases = Object.keys(gateway.tools).filter(name => name.startsWith("public_"));
+  const aliases = Object.keys(gateway.tools).filter(name => name.startsWith("alias_"));
   expect(aliases).toHaveLength(names.length);
   expect(aliases.every(name => /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name))).toBe(true);
 });
@@ -548,11 +551,11 @@ it.each([401, 403, 500, "network", "resolver"] as const)("keeps credential marke
     expect(events).toContainEqual(expect.objectContaining({ type: "harness.mcp.server_unavailable", metadata: { server: "tasks", reason } }));
     expect(events.some(({ type }) => type === "harness.session.failed")).toBe(false);
     expect(gateway.manifest.servers[0]).toMatchObject({ state: "unavailable", transport: { url } });
-    expect(await execute(gateway, "mcp_list_tools", {})).toEqual({ servers: [] });
+    expect(gateway.tools).toEqual({});
     // The MCP client tries a server that is down more than once. A refused sign-in is asked once for each run.
     if (failure !== 500 && failure !== "network") expect(fetch).toHaveBeenCalledTimes(failure === "resolver" ? 0 : 2);
-    assertNoMarkers([generated.warnings, gateway.manifest, gateway.tools.mcp_list_tools?.description]);
-    assertNoWrittenValues([generated.warnings, gateway.manifest, gateway.tools.mcp_list_tools?.description]);
+    assertNoMarkers([generated.warnings, gateway.manifest]);
+    assertNoWrittenValues([generated.warnings, gateway.manifest]);
     await gateway.close();
     assertNoMarkers([events, uncaught.flatMap(errorChain)]);
     assertNoWrittenValues([events, uncaught.flatMap(errorChain)]);
@@ -641,9 +644,9 @@ it.each(["generate", "stream"] as const)("connects on a second %s turn using onl
   try {
     await withTempDir(async (dir) => {
       const events: HarnessEvent[] = [];
-      const connect = mode === "generate" ? { name: "connect_tasks", input: {} }
-        : { name: "mcp_call_tool", input: { server: "tasks", tool: "connect_tasks" } };
-      const model = scriptedModel([connect, { name: "tasks_read_tasks", input: {} }, { name: "mcp_call_tool", input: { server: "tasks", tool: "get_task" } }]);
+      const call = (tool: string) => mode === "generate" ? { name: tool.startsWith("connect_") ? tool : `tasks_${tool}`, input: {} }
+        : { name: "mcp_call_tool", input: { server: "tasks", tool } };
+      const model = scriptedModel(["connect_tasks", "read_tasks", "get_task"].map(call));
       const auth = vi.fn((request: HarnessMcpAuthRequest) => (
         (request.extraBody as { connected?: boolean } | undefined)?.connected
           ? { status: "ready" as const, headers: { authorization: `Bearer ${token}` } }
@@ -655,7 +658,7 @@ it.each(["generate", "stream"] as const)("connects on a second %s turn using onl
         mcp: {
           servers: [{ ...tasks, transport: { type: "http", url: `http://${host}/mcp?token=${query}` }, tools: { rename: { list_tasks: "read_tasks" } } }],
           auth,
-          gateway: { aliases: {} },
+          ...(mode === "generate" && { gateway: { aliases: {} } }),
         },
       });
       const signal = new AbortController().signal;
@@ -711,8 +714,8 @@ it("omits a server with an explicit unavailable result and keeps unrelated serve
   }, { turn, createClient, onUnavailable });
   expect(onUnavailable).toHaveBeenCalledExactlyOnceWith({ server: "tasks", reason: `No active connection for ${url}` });
   expect(createClient).toHaveBeenCalledExactlyOnceWith(publicServer, 1);
-  expect(await execute(gateway, "mcp_list_tools", {})).toMatchObject({ servers: [{ id: "public" }] });
-  expect(gateway.tools.mcp_list_tools?.description).not.toContain("Task catalog");
+  expect(gateway.tools.mcp_call_tool?.description).toContain("- public:");
+  expect(gateway.tools.mcp_call_tool?.description).not.toContain("Task catalog");
   expect(gateway.manifest.servers[0]).toMatchObject({ state: "unavailable", tools: [] });
   assertNoMarkers([gateway.manifest, onUnavailable.mock.calls]);
   await gateway.close();
@@ -734,7 +737,7 @@ it("closes a ready server that rejects a tool invocation and keeps its credentia
   expect(close).toHaveBeenCalledTimes(1);
   expect(onUnavailable).toHaveBeenCalledTimes(1);
   expect(gateway.manifest.servers[0]).toMatchObject({ state: "unavailable", tools: [] });
-  expect(await execute(gateway, "mcp_list_tools", {})).toEqual({ servers: [] });
+  expect(await execute(gateway, "mcp_find_tools", { query: "tasks" })).toEqual({ tools: [], note: "No server can be used right now.", servers: [] });
   await gateway.close();
   expect(close).toHaveBeenCalledTimes(1);
 });

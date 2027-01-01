@@ -87,6 +87,7 @@ const thoughts: Record<string, string> = {
   read_document: "I should see what is in it now before I say anything about it.",
   change_document: "I know where that is. I'll change only this, and leave the rest as it is.",
   look: "It's written. Before I say so, I'll look at it once, as they see it.",
+  try_page: "People will press this, so I'll use it once myself before I say that it's done.",
   save_page: "They want to keep this, so I'll save it as a page.",
   open_page: "I have to see the page as it is now before I change anything in it.",
   edit_ui: "Only one part has to change. The rest stays as it is.",
@@ -131,6 +132,10 @@ function answer(prompt: Message[]): Step {
   // A trigger started this turn. What the check found stands under its prompt.
   const fired = /^([\s\S]*)\n```json\n([\s\S]*)\n```$/u.exec(request);
   if (fired) return report(fired[1]!.trim(), JSON.parse(fired[2]!));
+
+  // The helpers that it didn't wait for are done.
+  const reported = /^Nobody wrote this\. Your helpers are done:\n\n(\[[\s\S]*\])$/u.exec(request);
+  if (reported) return together(JSON.parse(reported[1]!));
 
   // A page woke it. What the page found stands under its first line.
   const woken = /^Nobody wrote this\.[\s\S]*\n(\{[\s\S]*\n\})\n/u.exec(request);
@@ -185,6 +190,9 @@ const meeting: [name: string, task: string][] = [
   ["Calendar", "What is on the calendar?"],
   ["Team", "Who is away, and until when?"],
 ];
+
+const together = (parts: { name: string; answer?: string }[]) =>
+  `Here is what to know for Monday.\n\n${parts.map(({ name, answer }) => `**${name}**\n\n${answer ?? "This one was stopped."}`).join("\n\n")}`;
 
 const week = { from: "2026-12-21", through: "2026-12-24" };
 const briefingWorkflow = {
@@ -254,10 +262,11 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 0) return { tool: "monday_briefing", input: week };
     return result?.status === "completed" ? result.output : "There is no such workflow yet. Ask me to make a workflow for the Monday briefing.";
   }],
+  [/\bask one helper about the sales\b/iu, ({ step, result }) => step === 0 ? { tool: "ask_helper", input: { name: meeting[0]![0], task: meeting[0]![1] } } : result.answer ?? "A helper looks into the sales."],
   [/\bready for\b.*\bmeeting\b/iu, ({ step, results }) => {
     if (step === 0) return meeting.map(([name, task]) => ({ tool: "ask_helper", input: { name, task } }));
-    const found = (results as { answer?: string }[]).map(({ answer }, index) => `**${meeting[index]![0]}**\n\n${answer ?? "This one was stopped."}`);
-    return `Here is what to know for Monday.\n\n${found.join("\n\n")}`;
+    if (results.some(({ started }) => started)) return "Four helpers look into the sales, the stock, the calendar and who is away. I'll put it together when they are done.";
+    return together((results as { answer?: string }[]).map(({ answer }, index) => ({ name: meeting[index]![0], answer })));
   }],
   // The function and the page are those of the for-each-person skill, with the person who asks in it.
   [/\bpage\b.*\bown targets?\b/iu, ({ step, result, system }) => {
@@ -295,16 +304,16 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 0) return { tool: "bash", input: { command: addresses.map(({ name, url }) => `echo "${name}: $(curl -sS ${url}metrics 2>&1 | grep -E 'num_(requests_running|running_reqs)\\{|not in allow|refused' | grep -oE '[^ ]+$')"`).join("\n") } };
     return `Requests that run now:\n\n${(result.stdout as string).trim().split("\n").map(line => `- ${line}`).join("\n")}`;
   }],
-  [/^change my page "(.+?)":/iu, ({ match: [, title], step, results, result }) => {
-    const [list, opened] = results;
+  [/^change my page "(.+?)":/iu, ({ match: [, title], step, results: [list, ...results] }) => {
     if (step === 0) return { tool: "open_page", input: {} };
     const pageId = (list.pages as { pageId: string; title: string }[]).find(page => page.title === title)?.pageId;
-    if (!pageId) return `I can't find a page called "${title}".`;
-    if (step === 1) return { tool: "open_page", input: { pageId } };
-    if (!(opened.source as string).includes(byCity.find) || opened.source.includes(byCity.replace)) return "I can only add the cities to the sales. I'm a stand-in with a small script.";
-    if (step === 2) return { tool: "edit_ui", input: { uiId: opened.uiId, edits: [byCity] } };
-    if (step === 3) return { tool: "save_page", input: { uiId: result.uiId, title, pageId } };
-    return "It shows the cities too now, with their share of the total.";
+    return pageId ? addCities(pageId, step - 1, results) : `I can't find a page called "${title}".`;
+  }],
+  // Somebody pointed at a part of a page, or of what is in the conversation.
+  [/^\[.*?\]\((?:\/pages\/(\S+)|#(ui_\S+)) "/u, ({ match: [, pageId, uiId], step, results }) => {
+    if (pageId) return addCities(pageId, step, results);
+    if (step === 0) return { tool: "edit_ui", input: { uiId, edits: [byCity] } };
+    return results[0].uiId ? withCities : onlyCities;
   }],
   [/\b(page\b.*)?\b(?:(game|3D)|map)\b/iu, ({ match: [, page, game], step, result }) => {
     const title = game ? "Parcel run" : "Our customers";
@@ -413,6 +422,17 @@ const script: [RegExp, (turn: Turn) => Step][] = [
 function cellOf(text: string, old: string, next: string) {
   const [, sheet] = /^## (.+), [A-Z]+\d+/mu.exec(text) ?? [], row = text.split("\n").find(line => /^\d+ \|/u.test(line) && line.split(" | ").includes(old))?.split(" | ");
   return sheet && row && { sheet, set: { [`${String.fromCharCode(64 + row.indexOf(old))}${row[0]}`]: next } };
+}
+
+/** The one thing that it can change in a page or an interface. */
+const withCities = "It shows the cities too now, with their share of the total.";
+const onlyCities = "I can only add the cities to the sales. I'm a stand-in with a small script.";
+function addCities(pageId: string, step: number, [opened, edited]: any[]): Step {
+  if (step === 0) return { tool: "open_page", input: { pageId } };
+  if (!opened.source?.includes(byCity.find) || opened.source.includes(byCity.replace)) return onlyCities;
+  if (step === 1) return { tool: "edit_ui", input: { uiId: opened.uiId, edits: [byCity] } };
+  if (step === 2) return { tool: "save_page", input: { uiId: edited.uiId, title: opened.title, pageId } };
+  return withCities;
 }
 
 const skillOf = (name: string) => readFileSync(new URL(`../agents/assistant/skills/${name}/SKILL.md`, import.meta.url), "utf8");

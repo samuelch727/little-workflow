@@ -1,12 +1,15 @@
-import { Building2Icon, LockIcon, UsersIcon } from "lucide-react";
+import { Building2Icon, LockIcon, SparklesIcon, UsersIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useOptimistic, useTransition, type ReactNode } from "react";
 import { useAssistant } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import type { Choice } from "@/components/choices";
+import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { Parts } from "@/lib/additions";
+import { assistant as pebble } from "@/lib/brand";
 import type { Owner } from "@/lib/memory-access";
+import { send, useWork } from "@/lib/send";
 
 // What the Skills page and the Apps page share: who has something, and who gets a new one.
 
@@ -69,4 +72,33 @@ function Section({ icon, title, detail, busy = false, children }: SectionProps) 
       ? <p className="border-t py-4 text-sm text-muted-foreground transition-opacity group-aria-busy/part:opacity-50">Nothing here yet.</p>
       : <ul className="divide-y border-t transition-opacity group-aria-busy/part:opacity-50">{children}</ul>}
   </section>;
+}
+
+type LearnedProps = { id: string; title: string; /** What it is about, when that isn't in the title. */ about?: string; owner: Owner; who: string; onRead: () => void; onDone: () => void };
+
+/** Something it learned from the chats. It waits for the yes of somebody who may give it. */
+export function Learned({ id, title, about, owner, who, onRead, onDone }: LearnedProps) {
+  const { busy, error, run } = useWork();
+  return <section className="flex gap-3.5 rounded-2xl bg-card p-4 shadow-raised">
+    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-assistant-soft text-assistant"><SparklesIcon className="size-4.5" /></span>
+    <div className="grid min-w-0 flex-1 gap-3">
+      <div><p className="text-sm text-muted-foreground">{pebble} learned this{about && ` about ${about}`}{owner.kind === "person" ? " for you" : `. For: ${who}`}</p><h2 className="text-base font-medium">{title}</h2></div>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <YesOrNo id={id} owner={owner} busy={busy} run={run} onDone={onDone}><Button variant="outline" onClick={onRead}>Read it</Button></YesOrNo>
+      </div>
+    </div>
+  </section>;
+}
+
+type YesOrNoProps = { id: string; owner: Owner; busy: boolean; run: (work: () => Promise<void>) => Promise<void>; onDone: () => void; children?: ReactNode };
+
+/** The answer to something that it learned. `children` goes between the two. */
+export function YesOrNo({ id, owner, busy, run, onDone, children }: YesOrNoProps) {
+  const answer = (method: "PATCH" | "DELETE", more?: object) => void run(async () => { await send(method, `/api/skills/${id}`, { owner, ...more }); onDone(); });
+  return <>
+    <Button disabled={busy} onClick={() => answer("PATCH", { use: true })}>Use it</Button>
+    {children}
+    <Button variant="ghost" disabled={busy} onClick={() => answer("DELETE")}>No, thanks</Button>
+  </>;
 }

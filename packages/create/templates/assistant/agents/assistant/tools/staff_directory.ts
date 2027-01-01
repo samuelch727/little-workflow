@@ -4,7 +4,7 @@ import { z } from "zod";
 import data from "../world/people.json" with { type: "json" };
 
 export default withEffect(tool({
-  description: "Find people at Pebble Bikes: their team, job, email, and until when they are away.",
+  description: "Find people at the company: their team, job, email, and until when they are away.",
   inputSchema: z.object({
     name: z.string().optional().describe("All or part of a name"),
     team: z.enum(["Office", "Field", "Workshop"]).optional(),

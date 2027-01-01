@@ -98,7 +98,7 @@ await runWorkflow(workflow, input, {
 });
 ```
 
-MCP is not a parallel execution API. It is exposed as ordinary gateway tools, normally `mcp_list_tools` and `mcp_call_tool`; include those names in the workflow's `tools` when workflow steps need MCP access. Guide skills are guidance only and do not grant capability. Oversized MCP outputs use normal Little Harness tool result spooling and artifact paths.
+MCP is not a parallel execution API. It is exposed as ordinary gateway tools, normally `mcp_find_tools` (finds tools by words) and `mcp_call_tool` (calls one); include those names in the workflow's `tools` when workflow steps need MCP access. Guide skills are guidance only and do not grant capability. Oversized MCP outputs use normal Little Harness tool result spooling and artifact paths.
 
 ### Manual MCP Attachment
 

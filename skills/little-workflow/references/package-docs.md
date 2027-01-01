@@ -12,7 +12,7 @@ The package docs mirror the website's `v0.1.0-alpha` tree (same section paths; t
 Useful searches:
 
 ```bash
-rg "defineWorkflow|runWorkflow|localWorld|createToolRegistry|mcp_list_tools|mcp_call_tool" packages/little-workflow/docs packages/little-workflow/src
+rg "defineWorkflow|runWorkflow|localWorld|createToolRegistry|mcp_find_tools|mcp_call_tool" packages/little-workflow/docs packages/little-workflow/src
 rg "lwir|ai.generate|tool.call|code.run|parallel|decision" packages/little-workflow/docs packages/little-workflow/src
 rg "asHarnessWorkflow|loadWorkflow|definitionIdentity|workflowBudgets|outputSummary" packages/little-workflow/docs packages/little-workflow/src
 rg "asHarnessWorkflow|workflowVersionReuse|permissions" packages/little-workflow/docs packages/little-workflow/src

@@ -1,14 +1,16 @@
 "use client";
 
 import type { GenerativeChat } from "@little-ui/react/chat";
-import { BookmarkIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleSlashIcon, ClockIcon, CodeIcon, EyeIcon, LayoutGridIcon, LoaderIcon, PenLineIcon, PlayIcon, UsersIcon, WorkflowIcon } from "lucide-react";
+import { BookmarkIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleAlertIcon, CircleSlashIcon, ClockIcon, CodeIcon, EyeIcon, LayoutGridIcon, LoaderIcon, PenLineIcon, PlayIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Code } from "@/components/abilities";
+import { Tagged, useAppTags } from "@/components/app-tags";
 import { useAssistant, useWho } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { Markdown } from "@/components/markdown";
 import { firstName, PersonAvatar } from "@/components/person";
+import { PointedAt } from "@/components/pointing/pointing";
 import { showBeside } from "@/components/side-panel";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -19,10 +21,12 @@ import { Message, MessageContent, MessageFooter, MessageHeader } from "@/compone
 import { timeWords, whenWords } from "@/lib/dates";
 import type { Entry } from "@/lib/entries";
 import type { Note } from "@/lib/notes";
+import { pointedIn } from "@/lib/pointed";
 import { logAction, send, useWork } from "@/lib/send";
 import { traceOf } from "@/lib/trace";
 import { cn } from "@/lib/utils";
 import { workflowPage } from "@/lib/workflows";
+import { AppCard, AppForm, ShareApp, SignInCard } from "./built-app";
 import { ConnectCard } from "./connect";
 import { DocumentCard } from "./document-panel";
 import { SentDocuments, SentFiles } from "./files";
@@ -30,22 +34,26 @@ import { Interface, PageCard } from "./interface";
 import { Rate } from "./rate";
 import { ThoughtLabel, ThoughtText } from "./thought";
 
-const did = { read: CheckIcon, remembered: BookmarkIcon, changed: PenLineIcon, ran: WorkflowIcon };
+const did = { read: CheckIcon, remembered: BookmarkIcon, changed: PenLineIcon, ran: WorkflowIcon, failed: CircleAlertIcon };
 type DidEntry = Extract<Entry, { kind: "did" }>;
 
 /**
  * What the assistant did, as small labels in one row, and what it thought meanwhile. `before` are the ones that were
- * there when the page opened. `mark` stands beside the word while it thinks.
+ * there when the page opened. `mark` stands beside the word while it thinks. `group` is the group chat that it is in.
  */
-export function Did({ entries, before, mark }: { entries: Entry[]; before: Set<string>; mark?: ReactNode }) {
+export function Did({ entries, before, mark, group }: { entries: Entry[]; before: Set<string>; mark?: ReactNode; group?: string }) {
   const { place } = useAssistant();
+  const assistant = useWho().shared?.id;
+  const apps = useAppTags({ assistant, group }, entries.some(entry => entry.kind === "did" && entry.app !== undefined));
   const [open, setOpen] = useState(false);
   const thought = entries.find(entry => entry.kind === "thought");
   const label = "flex min-h-7 max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-[13px] leading-5 arrive";
   return <div><div className="flex flex-wrap gap-1.5">
     {entries.map(entry => {
       if (entry.kind === "thought") return <ThoughtLabel key={entry.id} thought={entry} open={open} onOpen={setOpen} mark={mark} className={cn("arrive", before.has(entry.id) && "animate-none!")} />;
-      const { id, what, text, now, workflow } = entry as DidEntry;
+      const { id, what, now, workflow, app } = entry as DidEntry;
+      const name = apps.find(({ server }) => server === app)?.name;
+      const text = name ? `${now ? "Using" : "Used"} ${name}` : (entry as DidEntry).text;
       const Icon = did[what];
       const content = <>
         <span className="swap *:size-3.5"><LoaderIcon data-off={!now || undefined} className="animate-spin text-assistant" /><Icon data-off={now || undefined} /></span>
@@ -67,14 +75,16 @@ type RowProps = {
   /** What draws the interfaces of this conversation. */
   ui: GenerativeChat;
   newest: boolean;
+  /** Nobody went on to something else after it. */
+  current: boolean;
   /** Missing where the person can only read, and once they went on to something else. */
   onAsk?: (text: string) => void;
 };
 
 /** One thing in the conversation. */
-export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
+export function Row({ entry, chat, ui, newest, current, onAsk }: RowProps) {
   const { assistant, state, place } = useAssistant();
-  const { name, stone } = useWho();
+  const { name, stone, shared } = useWho();
   switch (entry.kind) {
     case "away": return <Marker variant="separator" className="text-foreground">
       <MarkerContent className="flex items-center gap-2 font-medium"><span className="size-2 rounded-full bg-signal" />While you were away</MarkerContent>
@@ -82,7 +92,10 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
     case "you": return <Message align="end"><MessageContent>
       {entry.files && <SentFiles chat={chat} files={entry.files} />}
       {entry.documents && <SentDocuments documents={entry.documents} />}
-      {entry.text && <Bubble align="end" variant="muted"><BubbleContent className="rounded-2xl rounded-br-md px-3.5 text-base whitespace-pre-wrap md:text-[15px]">{entry.text}</BubbleContent></Bubble>}
+      {pointedIn(entry.text).map(({ part, words }, index) => <Fragment key={index}>
+        {part && <PointedAt part={part} />}
+        {words && <Bubble align="end" variant="muted"><BubbleContent className="rounded-2xl rounded-br-md px-3.5 text-base whitespace-pre-wrap md:text-[15px]"><Tagged text={words} assistant={shared?.id} /></BubbleContent></Bubble>}
+      </Fragment>)}
       {entry.waits && <MessageFooter className="arrive gap-1 px-0 font-normal"><ClockIcon className="size-3.5" />Up next<Button size="xs" variant="ghost" onClick={() => assistant.hurry(chat)}>Send now</Button></MessageFooter>}
     </MessageContent></Message>;
     case "task": return <Message><MessageContent>
@@ -138,10 +151,16 @@ export function Row({ entry, chat, ui, newest, onAsk }: RowProps) {
       </ItemContent>
       {onAsk && <ItemActions className="relative"><Button size="sm" variant="outline" onClick={() => onAsk(`Run my workflow "${entry.title}"`)}><PlayIcon />Run</Button></ItemActions>}
     </Item>;
+    case "step": return <Marker className="justify-end"><CheckIcon className="size-3.5!" /><MarkerContent>{entry.text}</MarkerContent></Marker>;
+    case "app": return <AppCard id={entry.app} title={entry.title} />;
+    case "app-sign-in": return <SignInCard id={entry.app} title={entry.title} chat={chat} current={current} />;
+    case "app-form": return <AppForm id={entry.app} title={entry.title} chat={chat} current={current} />;
+    case "app-share": return <ShareApp id={entry.app} title={entry.title} chat={chat} current={current} />;
     case "connect": return <ConnectCard app={entry.app} title={entry.title} chat={chat} onAsk={onAsk} />;
     case "ask": {
-      const { call, tool, input } = entry;
-      return <Ask entry={entry} onDecide={async allow => state.questions[call]?.answer(allow ? await send("POST", "/api/allow", { tool, input }) : { saved: false })} onAsk={onAsk} />;
+      const { call, tool, input } = entry, question = state.questions[call];
+      // What goes to an app that somebody built, the page sends itself once it is allowed.
+      return <Ask entry={entry} onDecide={async allow => question?.answer(question.asks ? { allow } : allow ? await send("POST", "/api/allow", { tool, input }) : { saved: false })} onAsk={onAsk} />;
     }
     // Several of these share a row, in `Did` and in `Helpers`. A list has a component of its own.
     case "did": case "thought": case "helper": case "todos": return null;
@@ -175,12 +194,12 @@ export function Taught({ text, children }: { text: string; children?: ReactNode 
   </div>;
 }
 
-const answers = (who: string) => ({
+const answers = (who: string, app: boolean) => ({
   waiting: { word: `Waiting for ${who === "You" ? "you" : who}`, icon: ClockIcon },
-  saving: { word: "Saving", icon: LoaderIcon },
+  saving: { word: app ? "Sending" : "Saving", icon: LoaderIcon },
   allowed: { word: `${who} allowed it`, icon: CheckIcon },
-  declined: { word: `${who} said no, so nothing was written`, icon: CircleSlashIcon },
-  none: { word: "No answer in time, so nothing was written", icon: CircleSlashIcon },
+  declined: { word: `${who} said no, so nothing was ${app ? "sent" : "written"}`, icon: CircleSlashIcon },
+  none: { word: app ? "No answer in time" : "No answer in time, so nothing was written", icon: CircleSlashIcon },
 });
 
 type AskProps = {
@@ -196,10 +215,10 @@ type AskProps = {
  * The assistant asks before it changes anything, and the card shows exactly what will be written. Nothing is
  * written before Allow. Then the app writes it, not the assistant. The answer takes the place of the buttons.
  */
-export function Ask({ entry: { title, text, answer }, who = "You", onDecide, onAsk }: AskProps) {
+export function Ask({ entry: { title, text, rows, tool, answer }, who = "You", onDecide, onAsk }: AskProps) {
   const { busy, error, run } = useWork();
   const waiting = answer === "waiting", mine = waiting && !!onDecide;
-  const { word, icon: Icon } = answers(who)[answer];
+  const { word, icon: Icon } = answers(who, tool === "call_app" || tool === "build_app")[answer];
   const decide = (allow: boolean) => void run(async () => { await onDecide?.(allow); });
   return <div role="group" aria-label={`${title}?`}
     className={cn("max-w-md overflow-hidden rounded-xl bg-card text-sm transition-shadow duration-200", waiting ? "shadow-[0_0_0_1.5px_var(--waiting-line)]" : "shadow-raised")}>
@@ -208,7 +227,8 @@ export function Ask({ entry: { title, text, answer }, who = "You", onDecide, onA
         <p className="font-medium">{title}</p>
         {mine && <span className="shrink-0 rounded-full bg-waiting-soft px-2 py-0.5 text-xs font-medium text-waiting">{word}</span>}
       </div>
-      <blockquote className="border-l-2 pl-3 whitespace-pre-wrap text-muted-foreground">{text}</blockquote>
+      {rows ? rows.length > 0 && <dl className="grid max-h-80 grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-4 gap-y-1 overflow-y-auto border-l-2 pl-3">{rows.map(([name, value]) => <div key={name} className="contents"><dt className="wrap-anywhere text-muted-foreground">{name.replaceAll("_", " ")}</dt><dd className="wrap-anywhere whitespace-pre-wrap">{value}</dd></div>)}</dl>
+        : <blockquote className="border-l-2 pl-3 whitespace-pre-wrap text-muted-foreground">{text}</blockquote>}
       {error && <p role="alert" className="text-destructive">{error}</p>}
     </div>
     <div className="swap items-center border-t bg-muted/40 px-2.5 py-2">
@@ -218,7 +238,7 @@ export function Ask({ entry: { title, text, answer }, who = "You", onDecide, onA
       </div>}
       <div data-off={mine || undefined} className={cn("flex min-h-7 items-center gap-2 px-1 text-[13px]", waiting ? "font-medium text-waiting" : "text-muted-foreground")}>
         <Icon className={cn("size-3.5 shrink-0", answer === "allowed" && "text-foreground", answer === "saving" && "animate-spin text-assistant")} />{!mine && word}
-        {answer === "none" && onAsk && <Button size="sm" variant="outline" className="ml-auto" onClick={() => onAsk(`${title}: ${text}`)}>Ask me again</Button>}
+        {answer === "none" && onAsk && <Button size="sm" variant="outline" className="ml-auto" onClick={() => onAsk(`${title}: ${rows ? rows.map(([name, value]) => `${name.replaceAll("_", " ")} ${value}`).join(", ") : text}`)}>Ask me again</Button>}
       </div>
     </div>
   </div>;

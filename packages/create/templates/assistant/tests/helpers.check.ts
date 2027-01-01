@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import test, { after, afterEach, before, mock } from "node:test";
+import { generateHarness, loadHarness, safeToolGate } from "@little-stack/harness";
 import { startAgentServer, type AgentServer } from "@little-stack/harness/server";
-import type { ToolSet, UIMessage } from "ai";
+import { simulateReadableStream, type ToolSet, type UIMessage } from "ai";
 import { call, cookieOf, member, people, site } from "./app.ts";
 
-const { helperChat, isHelper, taskMessage } = await import("../agents/assistant/helper-chat.ts");
+const { helperChat, isHelper, isReport, jobsIn, taskIn, taskMessage, taskPrompt } = await import("../agents/assistant/helper-chat.ts");
+const { helperTool, onThePage } = await import("../agents/assistant/helpers.ts");
+const { helperInstructions } = await import("../agents/assistant/instructions.ts");
+const { wokenPrompt } = await import("../agents/assistant/live.ts");
+const { agentOf } = await import("../lib/littledb.ts");
+const { activePerson } = await import("../lib/people.ts");
+const { keepReport, takeReport } = await import("../lib/reports.ts");
 const { agentFolder, localAssistant } = await import("../agents/assistant/local.ts");
 const { signAppToken } = await import("../lib/app-token.ts");
 const { Assistant } = await import("../lib/assistant.ts");
@@ -15,6 +22,8 @@ const { standInModel } = await import("../world/stand-in.ts");
 
 let server: AgentServer;
 let ada = "", una = "";
+/** The person's page asks, so the assistant doesn't wait for its helpers. */
+let here = false;
 /** Holds back the sales helper's model, so there is time to open it and to write to it. */
 let hold: { until: Promise<void>; go: () => void } | undefined;
 before(async () => {
@@ -26,32 +35,40 @@ before(async () => {
       options.abortSignal?.throwIfAborted();
       await Promise.race([hold?.until, new Promise((_, stop) => options.abortSignal?.addEventListener("abort", () => stop(options.abortSignal!.reason)))]);
     }
+    if (/the price list/u.test(asked) && options.prompt.at(-1)!.role === "user") return { stream: simulateReadableStream({ chunks: [
+      { type: "stream-start", warnings: [] }, { type: "tool-call", toolCallId: "documents", toolName: "find_documents", input: "{}" },
+      { type: "finish", finishReason: { unified: "tool-calls", raw: undefined }, usage: { inputTokens: {} as never, outputTokens: {} as never } },
+    ] }) };
     return stream(options);
   };
   server = await startAgentServer({
     agentDir: agentFolder, agentName: "assistant", dataDir: assistantFolder, port: 0, token: "a token for tests only", log: () => {},
     loadHarness: async () => await localAssistant({
       dataDir: assistantFolder, model, askPage: pageAnswer, onAnswer: saveTriggerAnswer, answers: () => ({ notes: "Office" }),
-      helpers: person => ({ url: `${site}/api/agent`, token: signAppToken(person) }),
+      helpers: person => ({ url: `${site}/api/agent`, token: signAppToken(person), here }),
     }) as never,
   });
   Object.assign(process.env, { LOCAL_AGENT_URL: server.url, LOCAL_AGENT_TOKEN: "a token for tests only" });
   ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
   una = (await member(ada, "Una")).cookie;
 });
-afterEach(() => hold?.go());
+afterEach(() => { hold?.go(); here = false; });
 after(() => server.close());
 
 // What the page and the assistant ask this app goes to the route: the page with its cookie, the assistant with its key.
 const signedIn = new AsyncLocalStorage<string>();
 /** LittleDB hears a Stop at once, and takes some seconds to end the answer. Until then the conversation changes. */
 let lateStop = false;
+/** The page's tools that came with the last message to each conversation. LittleDB offers the model only these. */
+const offered = new Map<string, string[]>();
 const network = globalThis.fetch;
 mock.method(globalThis, "fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
   const url = new URL(input instanceof Request ? input.url : input, site);
   if (url.origin !== site) return network(input, init);
   if (lateStop && url.pathname.endsWith("/stop")) return new Response(null, { status: 204 });
   const { signal } = init;
+  const { chatId, implements: pageTools } = init.body ? JSON.parse(String(init.body)) as { chatId?: string; implements?: string[] } : {};
+  if (chatId && pageTools) offered.set(chatId, pageTools.toSorted());
   const response = await call(init.method ?? "GET", url.pathname + url.search, {
     cookie: signedIn.getStore(), body: init.body ? JSON.parse(String(init.body)) : undefined, signal: lateStop ? undefined : signal, headers: init.headers as Record<string, string>,
   });
@@ -71,7 +88,7 @@ async function open(cookie: string) {
     assistant, chat,
     as: <T>(run: () => T) => signedIn.run(cookie, run),
     screen: (id: string) => page.drawn(id).filter(({ kind }) => kind !== "thought"),
-    drawn: (id: string) => entriesOf(chat(id).messages, { asked: () => false, working: assistant.read().working.includes(id) }),
+    drawn: (id: string) => entriesOf(chat(id).messages, { asked: () => false, working: assistant.read().working.includes(id), ended: helper => assistant.read().ended.includes(helper) }),
     helpers: () => page.screen("main").filter(entry => entry.kind === "helper"),
   };
   await page.as(() => assistant.open("main"));
@@ -86,6 +103,10 @@ async function until<T>(look: () => T | undefined | false) {
   }
   throw new Error(`Waited 10 seconds for ${look}`);
 }
+async function untilSo(look: () => Promise<boolean>) {
+  for (const end = Date.now() + 10_000; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 50))) if (await look()) return;
+  throw new Error(`Waited 10 seconds for ${look}`);
+}
 const holdSales = () => { hold = { until: Promise.resolve(), go: () => {} }; hold.until = new Promise(go => { hold!.go = go; }); };
 const words = (screen: ReturnType<typeof entriesOf>) => screen.map(entry => "text" in entry ? entry.text : entry.kind);
 const ready = "Get me ready for Monday's meeting";
@@ -97,6 +118,8 @@ test("the assistant gives the parts of a job to helpers, and puts their answers 
   assert.deepEqual(helpers.map(({ name }) => name), ["Sales", "Stock", "Calendar", "Team"]);
   assert(helpers.every(({ answer, now }) => answer && !now));
   assert.match(words(page.screen("main")).at(-1)!, /Sales[\s\S]*City 2: 6 in stock[\s\S]*Lea Saddle, until/u);
+
+  for (const chat of ["main", ...helpers.map(({ chat }) => chat)]) assert.deepEqual(offered.get(chat), onThePage.toSorted(), "with other tools, the model provider can't use its cache");
 
   // Each one is a conversation that stays. It is not among the person's own, and never news.
   await page.as(() => page.assistant.refresh());
@@ -171,6 +194,81 @@ test("the helpers end with the assistant, also those that no page has opened", a
   await until(async () => !await streams());
 });
 
+const reported = (page: Awaited<ReturnType<typeof open>>) => page.chat("main").messages.filter(isReport).length;
+
+test("the person goes on talking while helpers work, and the answer comes by itself", async () => {
+  here = true;
+  holdSales();
+  const page = await open(una), other = await open(una), before = reported(page);
+  await page.as(() => page.assistant.tell("main", ready));
+  const helpers = () => page.helpers().slice(-4);
+  assert.match(words(page.screen("main")).at(-1)!, /^Four helpers look into/u);
+  assert.deepEqual(page.assistant.read().working.filter(id => id === "main"), [], "its own answer is over");
+  assert(helpers().every(({ beside }) => beside) && helpers()[0]!.now);
+
+  await page.as(() => page.assistant.tell("main", "How many City 2 do we have?"));
+  assert.match(words(page.screen("main")).at(-1)!, /6/u);
+  assert(helpers()[0]!.now, "the helper still works");
+  // The same conversation stands in a second tab, which knows of the helpers too.
+  await other.as(() => other.assistant.refresh());
+  hold!.go();
+  await until(() => /^Here is what to know for Monday/u.test(words(page.screen("main")).at(-1)!) && !page.assistant.read().working.length);
+  assert.match(words(page.screen("main")).at(-1)!, /Sales[\s\S]*City 2: 6 in stock[\s\S]*Lea Saddle, until/u);
+  assert(helpers().every(({ answer, now }) => answer && !now));
+  assert(!words(page.screen("main")).some(each => each.startsWith("Nobody wrote this")), "the person doesn't see what it was told");
+  await new Promise(resolve => setTimeout(resolve, 500));
+  await page.as(() => page.assistant.refresh());
+  assert.equal(reported(page), before + 1, "only one tab brings it");
+});
+
+test("the assistant hears nothing of a helper that the person stopped, until they tell it something else", async () => {
+  here = true;
+  const page = await open(ada), before = reported(page);
+  holdSales();
+  await page.as(() => page.assistant.tell("main", "Ask one helper about the sales"));
+  const sales = page.helpers().at(-1)!;
+  assert(sales.now && sales.beside);
+  await until(() => page.assistant.read().working.includes(sales.chat));
+  await page.as(() => page.assistant.stop(sales.chat));
+  await until(() => !page.helpers().at(-1)!.now);
+  assert.equal(page.helpers().at(-1)!.answer, undefined);
+  // A page that opens now says so at once.
+  const later = await open(ada);
+  await until(() => !later.helpers().at(-1)!.now);
+  await new Promise(resolve => setTimeout(resolve, 6000));
+  assert.equal(reported(page), before);
+
+  await page.as(() => page.assistant.tell(sales.chat, "How did we sell this week?"));
+  await until(() => reported(page) === before + 1 && !page.assistant.read().working.length);
+  assert.match(page.helpers().at(-1)!.answer!, /you sold 31 bikes/u);
+});
+
+test("the page makes no document for a helper, because the assistant does that", async () => {
+  here = true;
+  const page = await open(ada);
+  const made = async () => (await (await call("GET", "/api/documents", { cookie: ada })).json() as object[]).length;
+  const before = await made();
+  await page.as(() => page.assistant.tell("main", "Ask one helper about the sales"));
+  const { chat } = page.helpers().at(-1)!;
+  await until(() => page.helpers().at(-1)!.answer && !page.assistant.read().working.length);
+  await page.as(() => page.assistant.tell(chat, "Write a plan for the open day"));
+  assert.match(words(page.screen(chat)).at(-1)!, /^That didn't work\. Helpers can't do this/u);
+  assert.equal(await made(), before);
+});
+
+test("the app brings the answer when the person has closed the page", async () => {
+  here = true;
+  const person = activePerson((await people(ada)).find(({ name }) => name === "Una")!.id)!;
+  const agent = agentOf(person);
+  for await (const _ of await agent.transport().sendMessages({ trigger: "submit-message", chatId: "topic-trip", messageId: undefined, abortSignal: undefined, messages: [{ id: "trip", role: "user", parts: [{ type: "text", text: ready }] }] }));
+  const [job] = jobsIn("topic-trip", await agent.history("topic-trip"));
+  assert.equal(job!.helpers.length, 4);
+  keepReport(person, "topic-trip", job!.id, undefined, 0);
+  await untilSo(async () => jobsIn("topic-trip", await agent.history("topic-trip")).length === 0 && (await agent.history("topic-trip")).at(-1)!.role === "assistant");
+  assert.match(JSON.stringify((await agent.history("topic-trip")).at(-1)), /Here is what to know for Monday/u);
+  assert.equal(await takeReport(person, "topic-trip", job!.id), false, "a page that opens now has nothing to bring");
+});
+
 test("a helper has no helpers, and nobody else can read what it wrote", async () => {
   const { id: person } = (await people(ada)).find(({ name }) => name === "Ada Spoke")!;
   const agent = (path: string, user: string) => call("GET", `/api/agent${path}`, { headers: { "x-little-user": user } });
@@ -196,6 +294,40 @@ test("a helper's conversation is named after the call that started it", () => {
   assert.equal(helperChat("main", "call_2", chat), chat, "the assistant can go on with one");
   assert.equal(helperChat("main", "call_2", "main"), "helper-call_2", "and never writes into the person's own conversations");
   assert.equal(taskMessage("call_2"), "task-call_2");
+});
+
+test("a helper that wants something from the page hears at once that only the assistant can do it", async () => {
+  const { id: person } = (await people(ada)).find(({ name }) => name === "Ada Spoke")!;
+  const access = { url: `${site}/api/agent`, token: signAppToken(person) };
+  // A page woke the assistant, so nobody may be there. It waits for the helper.
+  const woken = wokenPrompt({ page: "p", title: "Stock", at: new Date().toISOString(), when: "a bike runs low", found: {} });
+  const result = await helperTool(() => ({ ...access, here: true })).execute!({ name: "Prices", task: "Look up the price list." }, { toolCallId: "prices", messages: [{ role: "user", content: woken }], session: { id: "main" }, files: {} } as never) as { helper: string; answer?: string };
+  const { messages } = await (await call("GET", `/api/agent/chats/${result.helper}`, { cookie: ada })).json() as { messages: UIMessage[] };
+  assert.match(JSON.stringify(messages), /Helpers can't do this/u);
+  assert(result.answer);
+});
+
+test("a helper starts with the same words and tools as the assistant, so the model provider has them in its cache", async () => {
+  const { config } = await loadHarness(agentFolder);
+  const tools = config.tools as ToolSet;
+  // A tool of the page that is missing here would leave a helper waiting for a page that nobody has open.
+  assert.deepEqual([...onThePage].sort(), Object.keys(tools).filter(name => !tools[name]!.execute).sort());
+  const told = (session: string) => (config.turnOptions as unknown as (context: object) => { system: string })({ session: { id: session }, extraBody: {} }).system;
+  assert.equal(told("helper-one"), told("main"));
+  assert(!told("helper-one").includes(helperInstructions));
+
+  const prompt = taskPrompt("How many City 2 do we have?");
+  assert(prompt.startsWith(helperInstructions));
+  assert.equal(taskIn(prompt), "How many City 2 do we have?", "the person reads only the task");
+  assert.equal(taskIn("How many Cargo 1?"), "How many Cargo 1?", "a task from before this was so");
+});
+
+test("when LittleDB tests a change, no helper starts and the assistant hears that it does the work itself", async () => {
+  const model = standInModel();
+  const harness = await localAssistant({ dataDir: assistantFolder, model, answers: () => ({}), askPage: pageAnswer, onAnswer: () => {}, helpers: () => { throw new Error("A test started a helper."); } });
+  await generateHarness({ harness, prompt: ready, toolGate: safeToolGate() });
+  const heard = JSON.stringify(model.doGenerateCalls.at(-1)!.prompt.filter(({ role }) => role === "tool"));
+  assert.equal(heard.match(/Do this part yourself now/gu)?.length, 4);
 });
 
 test("the page shows a workflow that the assistant made, and says when it ran", async () => {

@@ -72,12 +72,15 @@
     "@tiptap/pm": "^3.35.3",
     "@tiptap/react": "^3.35.3",
     "@tiptap/starter-kit": "^3.35.3",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/user-event": "^14.6.15",
     "@zumer/snapdom": "^3.12.0",
     "ai": "^7.0.126",
     "aws4fetch": "^1.0.20",
     "better-auth": "1.7.32",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "dom-accessibility-api": "^0.7.1",
     "drizzle-orm": "1.0.0-rc.6",
     "fflate": "^0.8.4",
     "just-bash": "^3.0.3",
@@ -89,6 +92,7 @@
     "react-dom": "^19.2.7",
     "streamdown": "^2.8.3",
     "uqr": "^0.1.3",
+    "yaml": "^2.8.2",
     "zod": "^4.4.3"
   },
   "devDependencies": {

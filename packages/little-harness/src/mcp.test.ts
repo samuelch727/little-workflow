@@ -19,8 +19,13 @@ function decodeSkillFile(skill: unknown, path: string): string {
   return textDecoder.decode((skill as { files: Record<string, Uint8Array> }).files[path]);
 }
 
+const find = async (gateway: { tools: object }, input: { query: string; server?: string }) =>
+  (await (gateway.tools as Record<string, ExecutableTestTool>).mcp_find_tools!.execute!(input, {})) as {
+    tools: { server: string; tool: string; description?: string; effect?: string; inputSchema?: unknown }[]; more?: string[]; note?: string; servers?: string[];
+  };
+
 describe("resolveHarnessMcpGateway", () => {
-  it("creates list and call gateway tools and closes clients", async () => {
+  it("creates find and call gateway tools and closes clients", async () => {
     const close = vi.fn(async () => {});
     const search = vi.fn(async (input: unknown) => ({ rows: [input] }));
     const gateway = await resolveHarnessMcpGateway({
@@ -42,13 +47,11 @@ describe("resolveHarnessMcpGateway", () => {
       }),
     });
 
-    expect(Object.keys(gateway.tools).sort()).toEqual(["mcp_call_tool", "mcp_list_tools"]);
-    const listTool = gateway.tools.mcp_list_tools as ExecutableTestTool;
+    expect(Object.keys(gateway.tools).sort()).toEqual(["mcp_call_tool", "mcp_find_tools"]);
     const callTool = gateway.tools.mcp_call_tool as ExecutableTestTool;
-    const list = await listTool.execute?.({}, {});
-    expect(list).toMatchObject({
-      servers: [{ id: "figma", tools: [{ name: "search", description: "Search designs" }] }],
-    });
+    expect(await find(gateway, { query: "designs" })).toEqual({ tools: [{
+      server: "figma", tool: "search", description: "Search designs", inputSchema: { type: "object", properties: { query: { type: "string" } } },
+    }] });
     const result = await callTool.execute?.({
       server: "figma",
       tool: "search",
@@ -105,13 +108,13 @@ describe("resolveHarnessMcpGateway", () => {
     const guideBody = decodeSkillFile(gateway.skills[0], "SKILL.md");
     expect(guideBody).toContain("---\nname: figma-design\ndescription: Use when a task needs Figma design context.\n---");
     expect(guideBody).toContain("Always inspect design context before implementation.");
-    expect(guideBody).toContain("mcp_list_tools");
+    expect(guideBody).toContain("mcp_find_tools");
     expect(guideBody).toContain("mcp_call_tool");
   });
 
   it("uses configured gateway names when wrapping configured MCP guide bodies", async () => {
     const gateway = await resolveHarnessMcpGateway({
-      gateway: { listToolName: "list_mcp", callToolName: false },
+      gateway: { findToolName: "find_mcp", callToolName: false },
       servers: [{
         id: "figma",
         description: "Read Figma design data.",
@@ -126,8 +129,8 @@ describe("resolveHarnessMcpGateway", () => {
     });
 
     const guideBody = decodeSkillFile(gateway.skills[0], "SKILL.md");
-    expect(guideBody).toContain("list_mcp");
-    expect(guideBody).not.toContain("mcp_list_tools");
+    expect(guideBody).toContain("find_mcp");
+    expect(guideBody).not.toContain("mcp_find_tools");
     expect(guideBody).not.toContain("mcp_call_tool");
   });
 
@@ -233,7 +236,7 @@ describe("resolveHarnessMcpGateway", () => {
 
     expect(gateway.manifest.servers[0]?.transport.url).toBe("https://example.com/mcp");
     const description = (gateway.tools.mcp_call_tool as ExecutableTestTool).description ?? "";
-    expect(description).toContain("https://example.com/mcp");
+    expect(description).toContain("Search remote data.");
     expect(description).not.toMatch(/\b(token|secret|frag)\b/);
   });
 
@@ -424,24 +427,8 @@ describe("resolveHarnessMcpGateway", () => {
     });
     expect(manifestTool?.outputSchema).not.toBe(outputSchema);
 
-    const listTool = gateway.tools.mcp_list_tools as ExecutableTestTool;
-    const list = await listTool.execute?.({}, {}) as {
-      servers: Array<{
-        tools: Array<{
-          inputSchemaHash?: string;
-          outputSchemaHash?: string;
-          inputSchema?: unknown;
-          outputSchema?: unknown;
-        }>;
-      }>;
-    };
-    const listedTool = list.servers[0]?.tools[0];
-    expect(listedTool?.inputSchemaHash).toEqual(manifestTool?.inputSchemaHash);
-    expect(listedTool?.outputSchemaHash).toEqual(manifestTool?.outputSchemaHash);
-    expect(listedTool?.inputSchema).toEqual(manifestTool?.inputSchema);
-    expect(listedTool?.inputSchema).not.toBe(inputSchema);
-    expect(listedTool?.outputSchema).toEqual(manifestTool?.outputSchema);
-    expect(listedTool?.outputSchema).not.toBe(outputSchema);
+    const [found] = (await find(gateway, { query: "query" })).tools;
+    expect(found?.inputSchema).toEqual(manifestTool?.inputSchema);
   });
 
   it("rejects configured MCP tool schema maps that are partial relative to include policy", async () => {
@@ -490,10 +477,7 @@ describe("resolveHarnessMcpGateway", () => {
     });
 
     expect(gateway.manifest.servers[0]?.tools.map((item) => item.name)).toEqual(["find"]);
-    const list = await (gateway.tools.mcp_list_tools as ExecutableTestTool).execute?.({}, {}) as {
-      servers: Array<{ tools: Array<{ name: string }> }>;
-    };
-    expect(list.servers[0]?.tools.map((item) => item.name)).toEqual(["find"]);
+    expect((await find(gateway, { query: "designs" })).tools.map(({ tool }) => tool)).toEqual(["find"]);
     await (gateway.tools.mcp_call_tool as ExecutableTestTool).execute?.({
       server: "figma",
       tool: "find",
@@ -698,28 +682,8 @@ describe("resolveHarnessMcpGateway", () => {
     expect(wrappedManifestTool?.outputSchema).toEqual(wrappedOutputSchema);
     expect(wrappedManifestTool?.outputSchema).not.toBe(aiSdkOutputSchema);
 
-    const listTool = gateway.tools.mcp_list_tools as ExecutableTestTool;
-    const list = await listTool.execute?.({}, {}) as {
-      servers: Array<{
-        tools: Array<{
-          inputSchemaHash?: string;
-          outputSchemaHash?: string;
-          inputSchema?: unknown;
-          outputSchema?: unknown;
-        }>;
-      }>;
-    };
-    const [plainListedTool, wrappedListedTool] = list.servers[0]?.tools ?? [];
-    expect(plainListedTool?.inputSchemaHash).toEqual(plainManifestTool?.inputSchemaHash);
-    expect(plainListedTool?.outputSchemaHash).toEqual(plainManifestTool?.outputSchemaHash);
-    expect(plainListedTool?.inputSchema).toEqual(plainInputSchema);
-    expect(plainListedTool?.outputSchema).toEqual(plainOutputSchema);
-    expect(wrappedListedTool?.inputSchemaHash).toEqual(wrappedManifestTool?.inputSchemaHash);
-    expect(wrappedListedTool?.outputSchemaHash).toEqual(wrappedManifestTool?.outputSchemaHash);
-    expect(wrappedListedTool?.inputSchema).toEqual(wrappedInputSchema);
-    expect(wrappedListedTool?.inputSchema).not.toBe(aiSdkInputSchema);
-    expect(wrappedListedTool?.outputSchema).toEqual(wrappedOutputSchema);
-    expect(wrappedListedTool?.outputSchema).not.toBe(aiSdkOutputSchema);
+    const { tools } = await find(gateway, { query: "anything", server: "search" });
+    expect(tools.map(({ inputSchema }) => inputSchema)).toEqual([plainInputSchema, wrappedInputSchema]);
   });
 
   it("passes omitted and null MCP tool args through unchanged", async () => {
@@ -1000,7 +964,7 @@ describe("resolveHarnessMcpGateway", () => {
     const secondManifest = second.manifest;
 
     expect(firstManifest.gateway).toEqual({
-      listToolName: "mcp_list_tools",
+      findToolName: "mcp_find_tools",
       callToolName: "mcp_call_tool",
     });
     expect(firstManifest.servers[0]?.guide?.contentHash).toMatch(/^[a-f0-9]{64}$/);
@@ -1008,20 +972,17 @@ describe("resolveHarnessMcpGateway", () => {
     expect(firstManifest.servers[0]?.guide?.contentHash).not.toEqual(
       secondManifest.servers[0]?.guide?.contentHash,
     );
-    expect((first.tools.mcp_list_tools as ExecutableTestTool).description).toContain("mcp_call_tool");
-    expect((first.tools.mcp_list_tools as ExecutableTestTool).description).toContain(
-      firstManifest.servers[0]?.guide?.contentHash,
-    );
   });
 
   it("uses custom gateway tool names in generated guides and guide content hashes", async () => {
-    async function gatewayFor(gateway?: { listToolName?: string; callToolName?: string }) {
+    async function gatewayFor(gateway?: { findToolName?: string; callToolName?: string }) {
       return resolveHarnessMcpGateway({
         ...(gateway === undefined ? {} : { gateway }),
         servers: [{
           id: "figma",
           description: "Read Figma design data.",
           transport: { type: "http", url: "https://mcp.example.com/figma" },
+          guide: { description: "Use when a task needs Figma design context.", body: "Inspect the selected node." },
         }],
       }, {
         createClient: async () => ({ tools: async () => ({}), close: async () => {} }),
@@ -1029,12 +990,12 @@ describe("resolveHarnessMcpGateway", () => {
     }
 
     const defaults = await gatewayFor();
-    const custom = await gatewayFor({ listToolName: "list_mcp", callToolName: "call_mcp" });
+    const custom = await gatewayFor({ findToolName: "find_mcp", callToolName: "call_mcp" });
     const guideBody = decodeSkillFile(custom.skills[0], "SKILL.md");
 
-    expect(guideBody).toContain("list_mcp");
+    expect(guideBody).toContain("find_mcp");
     expect(guideBody).toContain("call_mcp");
-    expect(guideBody).not.toContain("mcp_list_tools");
+    expect(guideBody).not.toContain("mcp_find_tools");
     expect(guideBody).not.toContain("mcp_call_tool");
     expect(custom.manifest.servers[0]?.guide?.contentHash).not.toEqual(
       defaults.manifest.servers[0]?.guide?.contentHash,
@@ -1043,33 +1004,35 @@ describe("resolveHarnessMcpGateway", () => {
 
   it("omits disabled gateway tool names from generated guides", async () => {
     const callOnly = await resolveHarnessMcpGateway({
-      gateway: { listToolName: false, callToolName: "call_mcp" },
+      gateway: { findToolName: false, callToolName: "call_mcp" },
       servers: [{
         id: "figma",
         description: "Read Figma design data.",
         transport: { type: "http", url: "https://mcp.example.com/figma" },
+        guide: { description: "Use when a task needs Figma design context.", body: "Inspect the selected node." },
       }],
     }, {
       createClient: async () => ({ tools: async () => ({}), close: async () => {} }),
     });
     const callOnlyGuideBody = decodeSkillFile(callOnly.skills[0], "SKILL.md");
 
-    expect(callOnlyGuideBody).not.toContain("mcp_list_tools");
+    expect(callOnlyGuideBody).not.toContain("mcp_find_tools");
     expect(callOnlyGuideBody).toContain("call_mcp");
 
     const disabled = await resolveHarnessMcpGateway({
-      gateway: { listToolName: false, callToolName: false },
+      gateway: { findToolName: false, callToolName: false },
       servers: [{
         id: "figma",
         description: "Read Figma design data.",
         transport: { type: "http", url: "https://mcp.example.com/figma" },
+        guide: { description: "Use when a task needs Figma design context.", body: "Inspect the selected node." },
       }],
     }, {
       createClient: async () => ({ tools: async () => ({}), close: async () => {} }),
     });
     const disabledGuideBody = decodeSkillFile(disabled.skills[0], "SKILL.md");
 
-    expect(disabledGuideBody).not.toContain("mcp_list_tools");
+    expect(disabledGuideBody).not.toContain("mcp_find_tools");
     expect(disabledGuideBody).not.toContain("mcp_call_tool");
   });
 
@@ -1096,7 +1059,7 @@ describe("resolveHarnessMcpGateway", () => {
       }),
     });
 
-    expect(Object.keys(gateway.tools).sort()).toEqual(["figma_search", "mcp_call_tool", "mcp_list_tools"]);
+    expect(Object.keys(gateway.tools).sort()).toEqual(["figma_search"]);
     const aliasInputSchema = (gateway.tools.figma_search as { inputSchema?: never }).inputSchema;
     await expect(Promise.resolve(asSchema(aliasInputSchema).jsonSchema)).resolves.toEqual(inputSchema);
     const result = await (gateway.tools.figma_search as ExecutableTestTool).execute?.({ query: "button" }, {});
@@ -1123,7 +1086,7 @@ describe("resolveHarnessMcpGateway", () => {
       }),
     });
 
-    expect(Object.keys(gateway.tools).sort()).toEqual(["figma_search", "mcp_call_tool", "mcp_list_tools"]);
+    expect(Object.keys(gateway.tools).sort()).toEqual(["figma_search"]);
     expect(gateway.tools.unsafe_search).toBeUndefined();
   });
 
@@ -1156,7 +1119,7 @@ describe("resolveHarnessMcpGateway", () => {
     await expect(Promise.resolve(asSchema(aliasInputSchema).jsonSchema)).resolves.toEqual(inputSchema);
   });
 
-  it("wraps direct alias input and output JSON schemas while keeping listings plain", async () => {
+  it("wraps direct alias input and output JSON schemas while keeping the manifest plain", async () => {
     const inputSchema = { type: "object", properties: { query: { type: "string" } }, required: ["query"] };
     const outputSchema = {
       type: "object",
@@ -1192,15 +1155,6 @@ describe("resolveHarnessMcpGateway", () => {
     expect(manifestTool?.outputSchema).toEqual(outputSchema);
     expect(manifestTool?.inputSchema).not.toBe(alias.inputSchema);
     expect(manifestTool?.outputSchema).not.toBe(alias.outputSchema);
-
-    const listTool = gateway.tools.mcp_list_tools as ExecutableTestTool;
-    const list = await listTool.execute?.({}, {});
-    const listedTool = (list as { servers: Array<{ tools: Array<{ inputSchema?: unknown; outputSchema?: unknown }> }> })
-      .servers[0]?.tools[0];
-    expect(listedTool?.inputSchema).toEqual(inputSchema);
-    expect(listedTool?.outputSchema).toEqual(outputSchema);
-    expect(listedTool?.inputSchema).not.toBe(alias.inputSchema);
-    expect(listedTool?.outputSchema).not.toBe(alias.outputSchema);
   });
 
   it("changes guide content hashes when auxiliary guide files change", async () => {
@@ -1283,8 +1237,8 @@ describe("resolveHarnessMcpGateway", () => {
 it("runs trusted MCP read-only hints and stubs unknown or untrusted effects without bypassing visibility", async () => {
   const execute = vi.fn(async () => ({ label: "live" }));
   const gateway = await resolveHarnessMcpGateway({
-    gateway: { aliases: { prefix: "server_id" } },
-    servers: ["trusted", "untrusted"].map(id => ({
+    gateway: { aliases: { servers: ["alias"] } },
+    servers: ["trusted", "untrusted", "alias"].map(id => ({
       id, description: "Synthetic labels.",
       transport: { type: "http" as const, url: `https://${id}.invalid` },
       tools: { trustToolAnnotations: id === "trusted", exclude: ["hidden"] },
@@ -1315,7 +1269,7 @@ it("runs trusted MCP read-only hints and stubs unknown or untrusted effects with
     await expect(call({ server: "trusted", tool: "unknown" }, context)).resolves.toMatchObject({ test: true });
     await expect(call({ server: "untrusted", tool: "read" }, context)).resolves.toMatchObject({ test: true });
     await expect(call({ server: "trusted", tool: "contradictory" }, context)).resolves.toMatchObject({ test: true });
-    await expect(tools.untrusted_read!.execute!({}, context)).resolves.toMatchObject({ test: true });
+    await expect(tools.alias_read!.execute!({}, context)).resolves.toMatchObject({ test: true });
     await expect(call({ server: "trusted", tool: "hidden" }, context)).rejects.toThrow("Unknown MCP tool.");
     expect(gate.mock.calls.map(([entry]) => [entry.origin, entry.effect])).toEqual([
       ["mcp", "read"], ["mcp", "unknown"], ["mcp", "unknown"], ["mcp", "write"], ["mcp", "unknown"],

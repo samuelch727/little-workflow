@@ -1,4 +1,4 @@
-// What the assistant knows of the company's own systems. The sample is Pebble Bikes, a company that was made up.
+// What the assistant knows of the company's own systems. The sample is a bike company that was made up.
 // `npm run own` takes it out of the app and leaves this file nearly empty, for yours. The app reads this file too, and
 // so does the browser, so keep code and secrets out of it. The app's own part is `lib/company.ts` and `lib/company-data.ts`.
 
@@ -16,7 +16,7 @@ export const changing = `- You can't change an order yourself. add_order_note sh
 /** The tools that ask the person before anything is written. They have no code: see `tools/add_order_note.ts`. */
 export const asksFirst = ["add_order_note"];
 
-/** What the app's own MCP server has, `app/api/mcp`. Without a word here the assistant doesn't use it. */
+/** What the app's own MCP server has, `app/api/mcp`, besides what the apps say that people built. */
 export const appServer: string | undefined = "This app: what the person saved in it.";
 
 /**
@@ -35,7 +35,7 @@ export const sources = {
     example: 'useQuery("stock", {})',
   },
   people: {
-    description: "The people at Pebble Bikes, and until when somebody is away.",
+    description: "The people at the company, and until when somebody is away.",
     signature: '(query: { name?: string; team?: "Office" | "Field" | "Workshop" }) => { today: string; people: { name: string; team: string; job: string; email: string; away?: { until: string } }[] }',
   },
   calendar: {

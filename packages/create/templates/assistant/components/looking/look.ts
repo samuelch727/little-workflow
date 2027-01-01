@@ -9,11 +9,12 @@ export type Part = { pages?: string; sheet?: string; range?: string; phone?: boo
 
 /** It draws one after the other, so that a computer which draws much at once stays quick for the person. */
 let before: Promise<unknown> = Promise.resolve();
-export function look(sight: Sight, part: Part) {
-  const now = before.then(() => whileSeen(picturesOf(sight, part)));
+export function inTurn<Result>(work: () => Promise<Result>) {
+  const now = before.then(() => whileSeen(work()));
   before = now.catch(() => {});
   return now;
 }
+export const look = (sight: Sight, part: Part) => inTurn(() => picturesOf(sight, part));
 
 async function open(sight: Sight, { sheet, range, phone }: Part): Promise<Pages> {
   if (sight.kind === "interface") return (await import("./view")).viewPages(sight, { phone });
@@ -26,7 +27,7 @@ async function open(sight: Sight, { sheet, range, phone }: Part): Promise<Pages>
 }
 
 /** What all the pictures of one answer weigh at most. More than that does not get to the model. */
-const mostBytes = 1_000_000;
+export const mostBytes = 1_000_000;
 
 async function picturesOf(sight: Sight, part: Part) {
   const pages = await open(sight, part);
@@ -46,7 +47,7 @@ async function picturesOf(sight: Sight, part: Part) {
 }
 
 /** Text is smaller as PNG, and photos and 3D scenes as JPEG. */
-async function smallest(canvas: HTMLCanvasElement) {
+export async function smallest(canvas: HTMLCanvasElement) {
   const as = (type: string) => new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("The picture could not be made.")), type, 0.85));
   const [png, jpeg] = await Promise.all([as("image/png"), as("image/jpeg")]);
   return png.size <= jpeg.size * 1.2 ? png : jpeg;

@@ -302,7 +302,7 @@ function claimsIn(token: string) {
   const [sealed, info] = [Buffer.from(hidden, "base64url"), "littledb/user-token/lut4/sealed/v1"];
   const key = Buffer.from(hkdfSync("sha384", "a secret for tests only", sealed.subarray(0, 16), info, 32));
   const open = createDecipheriv("aes-256-gcm", key, sealed.subarray(16, 28)).setAAD(Buffer.from(JSON.stringify([info, claims.sub, claims.aud, claims.iat, claims.exp]))).setAuthTag(sealed.subarray(-16));
-  return { ...claims, ...JSON.parse(Buffer.concat([open.update(sealed.subarray(28, -16)), open.final()]).toString()) as { params: { company?: string; who?: object; shared?: { knows?: string[] }; writers?: string } } };
+  return { ...claims, ...JSON.parse(Buffer.concat([open.update(sealed.subarray(28, -16)), open.final()]).toString()) as { params: { company?: string; who?: object; shared?: { knows?: string[] }; writers?: string; apps?: { list: object[]; more?: number }; helpers?: { token: string } } } };
 }
 
 test("LittleDB hears which assistant a person talks with, and only for one they have", async t => {
@@ -314,25 +314,28 @@ test("LittleDB hears which assistant a person talks with, and only for one they 
   };
   const [his, hers] = [await claims(tao.cookie), await claims(una.cookie)];
   const shared = { name: "Signed", does: finance.does };
-  assert.deepEqual([his.sub, his.keys, his.roles, his.params.company, his.params.shared, his.params.writers], [tao.id, { company: "main", team: `assistant-${id}` }, ["staff"], "Pebble Bikes", shared, undefined]);
+  assert.deepEqual([his.sub, his.keys, his.roles, his.params.company, his.params.shared, his.params.writers], [tao.id, { company: "main", team: `assistant-${id}` }, ["staff"], "Pebble Assistant", shared, undefined]);
   assert.deepEqual(hers.params.who, { id: una.id, name: "Una", email: una.email, team: "Workshop", role: "member" });
   assert.deepEqual([hers.sub, hers.keys, hers.roles, hers.params.shared, hers.params.writers], [una.id, { company: "main", team: `assistant-${id}` }, [], shared, "Tao"], "without a role LittleDB lets nobody write shared memory");
   assert.equal(await status("POST", "/api/agent-token", eva.cookie, { assistant: id }), 404);
 });
 
+/** What LittleDB gets when no page of the person is open. */
+async function paramsFor(user: string, chatId: string, reason: string) {
+  const { POST } = await import("../app/api/agent-params/route.ts");
+  const key = Buffer.from(hkdfSync("sha384", "a secret for tests only", "", "littledb/user-token/params-refresh/v1", 48));
+  const body = JSON.stringify({ id: "refresh-1", user, connection: "lc_test", chatId, reason });
+  const at = String(Math.floor(Date.now() / 1000));
+  const signature = `sha384=${createHmac("sha384", key).update(`${at}.${body}`).digest("hex")}`;
+  const response = await POST(new Request(`${site}/api/agent-params`, { method: "POST", body, headers: { "x-littledb-timestamp": at, "x-littledb-signature": signature } }));
+  const { token } = await response.json() as { token?: string };
+  return token ? claimsIn(token).params : undefined;
+}
+
 test("a watch in a shared assistant gets what it knows from the app", async t => {
   const id = await make(tao.cookie, { name: "Watch", people: [una.id] });
   const page = await open(tao.cookie);
-  const { POST } = await import("../app/api/agent-params/route.ts");
-  const key = Buffer.from(hkdfSync("sha384", "a secret for tests only", "", "littledb/user-token/params-refresh/v1", 48));
-  const ask = async (user: string, chatId: string, reason: string) => {
-    const body = JSON.stringify({ id: "refresh-1", user, connection: "lc_test", chatId, reason });
-    const at = String(Math.floor(Date.now() / 1000));
-    const signature = `sha384=${createHmac("sha384", key).update(`${at}.${body}`).digest("hex")}`;
-    const response = await POST(new Request(`${site}/api/agent-params`, { method: "POST", body, headers: { "x-littledb-timestamp": at, "x-littledb-signature": signature } }));
-    const { token } = await response.json() as { token?: string };
-    return token && claimsIn(token).params.shared;
-  };
+  const ask = async (...asked: Parameters<typeof paramsFor>) => (await paramsFor(...asked))?.shared;
   const chat = page.main(id), role = { name: "Watch", does: finance.does };
   connect(t);
   assert.deepEqual(await ask(tao.id, chat, "turn-start"), { ...role, knows: null }, "the app has no key for the memory");
@@ -349,6 +352,31 @@ test("a watch in a shared assistant gets what it knows from the app", async t =>
   assert.deepEqual(await ask(tao.id, chat, "tool"), { ...role, tellsLater: true }, "a turn from the page opens the memory itself, and hears that a reminder is told");
   assert.equal(await ask(tao.id, "main", "turn-start"), undefined);
   assert.equal(await ask(eva.id, chat, "turn-start"), undefined, "nothing for a person who doesn't have it");
+});
+
+test("many apps and a lot of knowledge still fit into the key for LittleDB, also with the helpers' key in it", async t => {
+  const { db } = await import("../lib/db.ts"), { builtApp, builtCall } = await import("../lib/schema.ts");
+  for (let n = 0; n < 60; n++) {
+    db().insert(builtApp).values({ id: `system_${n}`, owner: tao.id, kind: "api", title: `System ${n}`, url: "https://system.example", about: "Looks up what is free. ".repeat(n % 12), sharing: "all", site }).run();
+    db().insert(builtCall).values({ app: `system_${n}`, name: "look", title: "Look", about: "", method: "GET", path: "/", input: { type: "object", properties: {} }, places: {}, on: true, asks: false, found: true, place: 0 }).run();
+  }
+  t.after(() => { db().delete(builtApp).run(); });
+  const id = await make(tao.cookie, { name: "Knows much", people: [una.id] });
+  connect(t, { LITTLEDB_URL: "https://littledb.example", LITTLEDB_API_KEY: "ldb_test" });
+  const { token } = await (await call("POST", "/api/agent-token", { cookie: una.cookie, body: { assistant: id } })).json() as { token: string };
+  const { apps, helpers } = claimsIn(token).params;
+  assert(apps!.list.length > 9 && apps!.more === 60 - apps!.list.length);
+  assert.deepEqual(claimsIn(helpers!.token).params.apps, apps, "a helper begins with the same text");
+
+  const layer = { id: "l_team", name: "Team", personal: false, keys: ["team"], state: "live" };
+  const files = Array.from({ length: 60 }, (_, n) => ({ id: `f${n}`, path: `f${n}.md`, summary: `Note ${n}`, content: `---\ndescription: Note ${n}\n---\n\n${"We order at ten bikes. ".repeat(20)}`, updatedAt: "2026-12-24T09:00:00.000Z", origin: { kind: "agent", by: null } }));
+  t.mock.method(globalThis, "fetch", async (input: string | URL) => {
+    const { pathname } = new URL(input);
+    return Response.json(pathname === "/v1/memory/layers" ? { layers: [layer] } : pathname === "/v1/memory/layers/l_team" ? { layer } : { groups: { company: "main", team: `assistant-${id}` }, files });
+  });
+  const woken = (await paramsFor(una.id, (await open(una.cookie)).main(id), "turn-start"))!;
+  assert(woken.shared!.knows!.length > 9, "what it knows gets the place that the apps leave");
+  assert.deepEqual(woken.apps, apps);
 });
 
 test("the instructions carry the assistant's name, what it is for and who can update its memory", () => {
@@ -402,7 +430,7 @@ function databaseBefore(change: string) {
 
 test("what was shared with a team or with everyone still is, now that there is a list", () => {
   const { client, update } = databaseBefore("_sharing_lists");
-  client.exec(`insert into user (id, name, email, email_verified, role, team, created_at, updated_at) values ('u1', 'Una', 'una@pebble-bikes.example', 1, 'member', 'Workshop', 0, 0);`);
+  client.exec(`insert into user (id, name, email, email_verified, role, team, created_at, updated_at) values ('u1', 'Una', 'una@company.example', 1, 'member', 'Workshop', 0, 0);`);
   for (const sharing of ["me", "team", "all"]) client.exec(`insert into page (id, owner, sharing) values ('page-${sharing}', 'u1', '${sharing}'); insert into document (id, owner, name, sharing, created_at) values ('document-${sharing}', 'u1', 'A.md', '${sharing}', 0);`);
   update();
   const rows = (sql: string) => client.prepare(sql).all().map(row => ({ ...row }));
@@ -414,7 +442,7 @@ test("what was shared with a team or with everyone still is, now that there is a
 
 test("the conversation a person had open before there were shared assistants is still open", () => {
   const { client, update } = databaseBefore("_shared_assistants");
-  client.exec(`insert into user (id, name, email, email_verified, role, team, created_at, updated_at) values ('u1', 'Una', 'una@pebble-bikes.example', 1, 'member', 'Workshop', 0, 0);`);
+  client.exec(`insert into user (id, name, email, email_verified, role, team, created_at, updated_at) values ('u1', 'Una', 'una@company.example', 1, 'member', 'Workshop', 0, 0);`);
   client.exec(`insert into main_chat (person, number, notes, since) values ('u1', 2, 'Office', 1700000000000);`);
   update();
   assert.deepEqual({ ...client.prepare("select person, assistant, chat, notes, since, looked from talk").get() }, { person: "u1", assistant: "own", chat: "main-2", notes: "Office", since: 1700000000000, looked: null });

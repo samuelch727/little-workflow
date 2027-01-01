@@ -12,7 +12,7 @@ When changing docs, keep the docs website and package docs aligned unless the di
 Useful searches:
 
 ```bash
-rg "createHarness|streamHarness|generateHarness|inputType|mcp_list_tools|mcp_call_tool|chatSdkConnector|webRichConnector|loadChatSdkConnector|loadWebRichConnector" apps/little-workflow-doc/content/docs/harness/v0.1.0-alpha packages/little-harness/docs packages/little-harness/src
+rg "createHarness|streamHarness|generateHarness|inputType|mcp_find_tools|mcp_call_tool|chatSdkConnector|webRichConnector|loadChatSdkConnector|loadWebRichConnector" apps/little-workflow-doc/content/docs/harness/v0.1.0-alpha packages/little-harness/docs packages/little-harness/src
 rg "localHost|persistentDirs|memory|canWrite|load_skill|toolResultSpooling" apps/little-workflow-doc/content/docs/harness/v0.1.0-alpha packages/little-harness/docs packages/little-harness/src
 rg "workflowHarness|createWorkflowHarness|runWorkflowHarnessWithSession" apps/little-workflow-doc/content/docs/harness/v0.1.0-alpha packages/little-harness/docs packages/little-harness/src
 rg "dynamicWorkflows|run_ad_hoc_plan|search_authored_plans|capability_not_allowed" apps/little-workflow-doc/content/docs/harness/v0.1.0-alpha packages/little-harness/docs packages/little-harness/src

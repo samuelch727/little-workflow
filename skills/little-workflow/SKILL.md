@@ -9,7 +9,7 @@ description: "Use when working with the little-workflow package, Little Workflow
 
 Use this skill to build, debug, or explain Little Workflow apps. Treat local docs and source as authoritative; the package is still moving and model memory is likely stale.
 
-This release: `@little-stack/workflow@0.2.0-alpha.53`. Harness and Workflow share the `@little-stack` scope and version line. It requires Node.js 22+ and **AI SDK 7**, and `ai` is a peer dependency (`^7.0.0`). Install with `pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/<provider>`. pnpm 10 apps must allow the `better-sqlite3` build (`"pnpm": { "onlyBuiltDependencies": ["better-sqlite3"] }`) when installing manually.
+This release: `@little-stack/workflow@0.2.0-alpha.54`. Harness and Workflow share the `@little-stack` scope and version line. It requires Node.js 22+ and **AI SDK 7**, and `ai` is a peer dependency (`^7.0.0`). Install with `pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/<provider>`. pnpm 10 apps must allow the `better-sqlite3` build (`"pnpm": { "onlyBuiltDependencies": ["better-sqlite3"] }`) when installing manually.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/workflow/skills/little-workflow/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-workflow/`; the package copy is made when the package is packed.
 
@@ -38,7 +38,7 @@ Use `npm create @little-stack@alpha my-app -- --template node --yes --install --
 | Catch a failed run | `isRunFailedError(err)` narrows to `RunFailedError` (`runId`, `causeCode`, `failedStepPath?`); prefer it to `instanceof` or `err.name` checks |
 | Register tools | Inline `tools: { name: tool(...) }` on `defineWorkflow`, or `createToolRegistry({ name: aiSdkTool })` passed as the run's `tools` with the names in `defineWorkflow({ tools: ["name"] })` |
 | Gate tool calls at runtime | `permissions: { ruleset: [{ tool, action: "allow"\|"deny"\|"ask" }], onAsk? }` — `tool` is a glob over the tool name (`"*"`, `"delete_*"`, `"bash*"`); `ask` without `onAsk` fails closed |
-| MCP servers | Prefer `runWorkflow(workflow, input, { mcp })`; default gateway tools are `mcp_list_tools` and `mcp_call_tool` |
+| MCP servers | Prefer `runWorkflow(workflow, input, { mcp })`; default gateway tools are `mcp_find_tools` and `mcp_call_tool` |
 | Compose workflows (agent tools) | `asHarnessWorkflow(def, { definitionIdentity })` → `createHarness({ host, model, workflows: [...] })` (little-harness). Each workflow becomes one tool (`billing.refund` → `billing_refund`). Bound fan-out with `workflowBudgets.maxConcurrentWorkflowRuns` / `maxQueuedWorkflowRuns` |
 | Emit a trigger event | In a developer workflow tool step running through `asHarnessWorkflow`, call `await emit(name, data)` from `@little-stack/workflow`. A host with publishing enabled supplies the run's owner and cause. Step retries reuse the event occurrence IDs. |
 | Folder workflows | `little-workflow.json` + `workflows/<name>/workflow.ts` (+ `instructions.md`, `tools/*.ts`, `skills/`); `loadWorkflow(folder, { executionMode? })` returns a ready Harness workflow with derived `definitionIdentity` plus `.run(input)` |
@@ -112,7 +112,7 @@ The same call takes the full config: several `model(...)` slots under `models`, 
 - `output` takes a plain schema (array/object/text inferred) or an explicit `output.*` mode.
 - Tool names declared with `tools: ["name"]` must exist in the `ToolRegistry` passed as the run's `tools`.
 - Runtime `permissions` ship in alpha: a rule's `tool` is a glob over the tool name (`*` = any run of characters, so `"delete_*"` gates `delete_record`), a matching `deny` beats `ask` and `allow`, and `ask` without an `onAsk` callback fails closed. Budget enforcement is post-alpha.
-- Declarative MCP is preferred for ordinary users: pass `mcp` to `runWorkflow`, include `mcp_list_tools` / `mcp_call_tool` in the workflow's `tools` when workflow steps need MCP, and let Little Harness manage server clients and cleanup.
+- Declarative MCP is preferred for ordinary users: pass `mcp` to `runWorkflow`, include `mcp_find_tools` / `mcp_call_tool` in the workflow's `tools` when workflow steps need MCP, and let Little Harness manage server clients and cleanup.
 - Manual `ToolRegistry.attachMcpTools(...)` remains supported for callers that already manage MCP client lifetime. Use current `@ai-sdk/mcp` imports in docs, not stale `experimental_createMCPClient` or `ai/mcp-stdio` examples.
 - MCP is not a parallel execution API. Gateway tools are normal tools, callable by the model or programmatically from `code.run` bodies via the `{ input, tools }` proxy. In workflow events the tool caller is exactly `"model"` or `"code"` — there is no `"runtime"` caller in workflow runs (the Runtime Tool Bridge is a little-harness session feature).
 - MCP guide skills are staged under `.agents/skills/<server-id>-mcp/SKILL.md` for model contexts, but they are guidance only and do not grant access. Capability comes from `mcp`, ToolRegistry, and the workflow's `tools`.

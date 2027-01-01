@@ -49,6 +49,7 @@ function create() {
     user: {
       additionalFields: {
         team: { type: "string", required: true, input: false },
+        builds: { type: "boolean", required: false, input: false, defaultValue: false },
         firstAccount: { type: "string", required: false, unique: true, input: false, returned: false },
       },
     },
@@ -79,6 +80,9 @@ export function auth() {
 export function appSecret() {
   return process.env.BETTER_AUTH_SECRET ?? localSecret();
 }
+
+/** Whether a copy of the data folder also has what opens the secrets in it. On a computer of one's own that is fine. */
+export const secretBesideData = () => process.env.NODE_ENV === "production" && process.env.BETTER_AUTH_SECRET === undefined;
 
 /** The secret on this computer. */
 function localSecret() {

@@ -155,6 +155,35 @@ Use `--header <name>` when the server reads its key from another header than
 To sign out one person, name them with their groups:
 `littledb additions sign-out <id> --person u1 --for customer=acme`.
 
+A chat can have a hundred servers. The agent sees one line for each, finds a
+tool when it needs one, and connects only to the server that it uses. Say in
+`--description` what your people use the server for, because that line is what
+the agent picks by. LittleDB keeps the list of tools that a server gave, and
+asks for it again after a day, after a new sign-in or when a call fails.
+`littledb additions test <id>` asks for it at once.
+
+### Say what a server is for
+
+A rule can be about one server. The agent reads it beside that server, and only
+in chats that have the server. So everyone can know that the HR app is for leave
+and payslips, and one team can add what it uses it for:
+
+```bash
+npx @little-stack/littledb@alpha additions add rule hr-leave --server hr-app --text "Ask here how many days of leave somebody has." --for customer=acme
+npx @little-stack/littledb@alpha additions add rule hr-safe --server hr-app --hide delete_person --hide edit_person --for customer=acme
+npx @little-stack/littledb@alpha additions set <id> --hide-none
+```
+
+Rules about a server add up. One for a team takes nothing away from the one for
+everyone, also when both have the same name. `--hide` takes tools of the server away from these
+chats: the agent neither finds them nor can call them. `set` keeps what you leave
+out, so `set <id> --text` changes the words and hides the same tools. Keep the
+text short, up to 2,000 characters, because it is in every request. Longer steps
+belong in a skill.
+
+In your app, `db.additions.create({ by, kind: "rule", server: "hr-app", name, who, text, hide })`
+does the same, and `list` gives such a rule its `server`.
+
 ### Let people connect their own
 
 People who use your app may pick from the project's list. Project admins keep it:

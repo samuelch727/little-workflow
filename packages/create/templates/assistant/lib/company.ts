@@ -1,15 +1,15 @@
 import {
-  BikeIcon, BookmarkIcon, CalendarIcon, EyeIcon, PackageIcon, ReceiptTextIcon, TrendingUpIcon, UsersIcon, type LucideIcon,
+  BookmarkIcon, CalendarIcon, EyeIcon, PackageIcon, ReceiptTextIcon, TrendingUpIcon, UsersIcon, createLucideIcon, type LucideIcon,
 } from "lucide-react";
 
-// What the pages say about the company and its own systems. The sample is Pebble Bikes, a company that was made up.
-// `npm run own` takes it out of the app and leaves this file nearly empty, for yours. The company's name is in `lib/brand.ts`.
+// What the pages say about the company and its own systems. The sample is a bike company that was made up.
+// `npm run own` takes it out of the app and leaves this file nearly empty, for yours. The name is in `lib/brand.ts`.
 
 /** This app still shows the sample company. Only then `npm start` begins the setup guide, which asks about bikes. */
 export const sample: boolean = true;
 
-/** Stands beside the company's name. */
-export const CompanyIcon: LucideIcon = BikeIcon;
+/** Stands beside the name. */
+export const CompanyIcon: LucideIcon = createLucideIcon("pebble", [["path", { d: "M12.3 4c4.7 0 8.2 2.8 8.2 7.6 0 5.1-3.9 8.8-8.8 8.8-4.9 0-8.1-3.4-8.1-8 0-5.1 3.8-8.4 8.7-8.4Z", fill: "currentColor", key: "stone" }]]);
 
 type Starter = { icon: LucideIcon; text: string; /** Only an admin gets it. */ admin?: boolean };
 /** What a person can ask first. */

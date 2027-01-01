@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpenIcon, ChevronRightIcon, PlusIcon, RepeatIcon, SparklesIcon } from "lucide-react";
+import { BookOpenIcon, ChevronRightIcon, PlusIcon, RepeatIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
@@ -9,7 +9,7 @@ import { AssistantMark } from "@/components/assistant-mark";
 import { Choices } from "@/components/choices";
 import { Either } from "@/components/either";
 import { Markdown } from "@/components/markdown";
-import { PartList, partsOf, peopleOf, sameOwner, type For } from "@/components/parts";
+import { Learned, PartList, partsOf, peopleOf, sameOwner, type For } from "@/components/parts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -50,7 +50,7 @@ function Page({ skills }: { skills: Parts<SkillPart> }) {
     <PageHeader title="Skills" actions={<Button onClick={() => start()}><PlusIcon data-icon="inline-start" />Write a skill</Button>} />
     {none ? <Nothing onStart={start} /> : <PartList parts={skills} page="/skills"
       rows={part => part.skills.filter(({ waiting }) => !waiting).map(skill => <Row key={skill.id} skill={skill} onOpen={() => show({ read: skill, part })} />)}>
-      {waiting.map(({ skill, part }) => <Learned key={skill.id} skill={skill} owner={part.owner} who={people.find(each => each.part === part)!.label} onRead={() => show({ read: skill, part })} onDone={done} />)}
+      {waiting.map(({ skill, part }) => <Learned key={skill.id} {...skill} owner={part.owner} who={people.find(each => each.part === part)!.label} onRead={() => show({ read: skill, part })} onDone={done} />)}
     </PartList>}
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
       {on && ("read" in on
@@ -58,23 +58,6 @@ function Page({ skills }: { skills: Parts<SkillPart> }) {
         : <Form key={on.id ?? "new"} {...on} people={people} onDone={done} />)}
     </DialogContent></Dialog>
   </>;
-}
-
-/** Something it learned from the chats. It waits for the yes of somebody who may give it. */
-function Learned({ skill, owner, who, onRead, onDone }: { skill: Skill; owner: Owner; who: string; onRead: () => void; onDone: () => void }) {
-  const { busy, error, run } = useWork();
-  return <section className="flex gap-3.5 rounded-2xl bg-card p-4 shadow-raised">
-    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-assistant-soft text-assistant"><SparklesIcon className="size-4.5" /></span>
-    <div className="grid min-w-0 flex-1 gap-3">
-      <div><p className="text-sm text-muted-foreground">{pebble} learned this{owner.kind === "person" ? " for you" : `. For: ${who}`}</p><h2 className="text-base font-medium">{skill.title}</h2></div>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <div className="flex flex-wrap gap-2">
-        <Button disabled={busy} onClick={() => void run(async () => { await send("PATCH", address(skill.id), { owner, use: true }); onDone(); })}>Use it</Button>
-        <Button variant="outline" onClick={onRead}>Read it</Button>
-        <Button variant="ghost" disabled={busy} onClick={() => void run(async () => { await send("DELETE", address(skill.id), { owner }); onDone(); })}>No, thanks</Button>
-      </div>
-    </div>
-  </section>;
 }
 
 function Row({ skill: { title, always, by, changedAt, fixed }, onOpen }: { skill: Skill; onOpen: () => void }) {

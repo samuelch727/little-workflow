@@ -10,6 +10,7 @@ const { agentFolder, localAssistant } = await import("../agents/assistant/local.
 const { Assistant, whoseChat } = await import("../lib/assistant.ts");
 const { answersHere } = await import("../lib/assistants.ts");
 const { entriesOf } = await import("../lib/entries.ts");
+const { watchApp } = await import("../lib/built-apps/watch.ts");
 const { noteTaught } = await import("../lib/local-memory.ts");
 const { assistantFolder, pageAnswer, saveTriggerAnswer } = await import("../lib/local.ts");
 const { own } = await import("../lib/places.ts");
@@ -20,7 +21,7 @@ export async function startLocalAssistant(model = standInModel()) {
   const server = await startAgentServer({
     agentDir: agentFolder, agentName: "assistant", dataDir: assistantFolder, port: 0, token: "a token for tests only", log: () => {},
     loadHarness: async () => await localAssistant({
-      dataDir: assistantFolder, model, answers: answersHere, onTaught: noteTaught, askPage: pageAnswer, onAnswer: saveTriggerAnswer,
+      dataDir: assistantFolder, model, answers: answersHere, onTaught: noteTaught, watchApp, askPage: pageAnswer, onAnswer: saveTriggerAnswer,
     }) as never,
   });
   Object.assign(process.env, { LOCAL_AGENT_URL: server.url, LOCAL_AGENT_TOKEN: "a token for tests only" });
@@ -41,9 +42,9 @@ mock.method(globalThis, "fetch", async (input: string | URL | Request, init: Req
 Object.assign(globalThis, { document: { visibilityState: "visible" } });
 
 /** Opens the app in a browser of its own. */
-export async function open(cookie: string, place: Place = { kind: "local", url: `${site}/api/agent`, feedback: false }, look?: ConstructorParameters<typeof Assistant>[2]) {
+export async function open(cookie: string, place: Place = { kind: "local", url: `${site}/api/agent`, feedback: false }, eyes?: ConstructorParameters<typeof Assistant>[2]) {
   const mine = await (await call("GET", "/api/chats", { cookie })).json();
-  const assistant = new Assistant(place, mine, look);
+  const assistant = new Assistant(place, mine, eyes);
   const as = <T>(run: () => T) => signedIn.run(cookie, run);
   const chat = (id: string) => assistant.read().opened[id]!;
   const page = {
@@ -54,7 +55,7 @@ export async function open(cookie: string, place: Place = { kind: "local", url: 
     /** Shows a conversation, and gives back what is on the screen, without what the model thought. */
     show: (id: string) => as(async () => { await assistant.open(id); assistant.look(id); return page.screen(id); }),
     screen: (id: string) => page.drawn(id).filter(({ kind }) => kind !== "thought"),
-    drawn: (id: string) => entriesOf(chat(id).chat.messages, { chat: id, away: chat(id).away, news: assistant.read().news[whoseChat(id)], asked: question => question in assistant.read().questions, working: assistant.read().working.includes(id), held: assistant.read().held[id] }),
+    drawn: (id: string) => entriesOf(chat(id).chat.messages, { chat: id, away: chat(id).away, news: assistant.read().news[whoseChat(id)], asked: question => { const open = assistant.read().questions[question]; return open?.asks ?? open !== undefined; }, working: assistant.read().working.includes(id), held: assistant.read().held[id] }),
     say: (id: string, text: string) => as(async () => {
       await assistant.open(id);
       assistant.look(id);

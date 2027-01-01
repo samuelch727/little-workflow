@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { useAppTags } from "@/components/app-tags";
 import { useAssistant, useWho, Whose } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { firstName } from "@/components/person";
@@ -25,12 +26,12 @@ import { assistantPage, chatPage } from "@/lib/places";
 import { useAddedFiles } from "./add-files";
 import { Again } from "./again";
 import { Beside } from "./beside";
-import { Composer } from "./composer";
 import { useAbout, useDocument } from "./document-panel";
 import { useDraft } from "./draft";
 import { News } from "./entry";
 import { AboutDocument, DropFiles } from "./files";
 import { Messages } from "./messages";
+import { TagBox } from "./tag-box";
 
 /** The person's conversation with an assistant. It stays on the screen when another one takes its place, until they go on there. */
 export function Current({ who }: { who: string }) {
@@ -98,7 +99,7 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   const closed = isClosed(state, id);
   const busy = state.working.includes(id);
   const held = state.held[id];
-  const entries = entriesOf(messages, { chat: id, away, news: state.news[who], asked: call => call in state.questions, working: busy, held });
+  const entries = entriesOf(messages, { chat: id, away, news: state.news[who], asked: call => state.questions[call]?.asks ?? call in state.questions, working: busy, held, ended: helper => closed || state.ended.includes(helper) });
   const last = entries.at(-1);
   const asking = last?.kind === "ask" && last.answer === "waiting";
   // A question that ran out of time says so itself, and offers to ask again.
@@ -134,6 +135,7 @@ function Foot({ chat, known, closed, unsent, busy, onSend, onStop, onLeave }: Fo
   const { name, shared } = useWho();
   const writers = useWriters(shared?.writers);
   const [draft, setDraft] = useDraft();
+  const apps = useAppTags({ assistant: shared?.id }, draft !== "");
   const added = useAddedFiles(chat);
   const [waits, setWaits] = useState(false);
   const { about, leave, sent } = useAbout();
@@ -164,7 +166,7 @@ function Foot({ chat, known, closed, unsent, busy, onSend, onStop, onLeave }: Fo
 
   return <>
     <DropFiles onAdd={added.add} />
-    <Composer id={messageBox} to={name} value={draft} onChange={setDraft} added={added} waits={waits} busy={busy} onSend={() => void submit()} onStop={stop}>{document && <AboutDocument document={document} onRemove={leave} />}</Composer>
+    <TagBox id={messageBox} tags={apps} to={name} value={draft} onChange={setDraft} added={added} waits={waits} busy={busy} onSend={() => void submit()} onStop={stop}>{document && <AboutDocument document={document} onRemove={leave} />}</TagBox>
     {shared && <p className="text-center text-xs text-balance text-muted-foreground"><LockIcon className="mr-1 inline size-3 align-[-1.5px]" />Only you see this conversation. {
       shared.may.update ? `${shared.people.length > 2 ? `All ${shared.people.length} of you` : "You all"} share its memory.` : `${writers} can update its memory.`}</p>}
     {place.kind === "local" && <p className="text-center text-xs text-muted-foreground">The assistant runs on this computer{sample && ", with sample data"}.</p>}

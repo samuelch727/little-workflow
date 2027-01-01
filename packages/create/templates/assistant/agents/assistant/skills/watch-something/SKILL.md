@@ -18,9 +18,9 @@ First choose the kind.
 2. Write `/persistent/checks/<name>.ts`. Checks anywhere else are refused. This one is for a tool called stock_levels:
 
    ```ts
-   import type { TriggerCheck } from "@little-stack/harness";
+   import type { TriggerCheck, TriggerCheckResult } from "@little-stack/harness";
 
-   const check: TriggerCheck<{ below: number }> = async ({ tools, args }) => {
+   const check: TriggerCheck<{ below: number }> = async ({ tools, args }): Promise<TriggerCheckResult> => {
      const { models } = await tools.stock_levels({}) as { models: { model: string; inStock: number }[] };
      const low = models.filter(({ inStock }) => inStock < args.below);
      return { fire: low.length > 0, data: { low } };
@@ -31,7 +31,16 @@ First choose the kind.
 
    To hear of something new, return what you have seen as `state`. The next check gets it as `state`, and the first one gets `null`: then return `fire: false`.
 
-   Return in `data` what you will want to tell the person. A check has no network and no files.
+   To watch an app from your list under "Apps", find the call with find_app_calls first. The check makes it with another tool, app_watch_app. If you don't have that one, this app has no address yet where LittleDB can reach it: say that, and write no check. The person has to hear when their sign-in there has ended:
+
+   ```ts
+   const { answer, signIn, error } = await tools.app_watch_app({ app: "depot", call: "look_up_stock", input: { model: args.model } }) as { answer?: { free: number }; signIn?: string; error?: string };
+   if (signIn) return { fire: true, data: { signIn } };
+   if (!answer) throw new Error(error);
+   return { fire: answer.free < args.below, data: answer };
+   ```
+
+   Return in `data` what you will want to tell the person. Its types are checked before it runs, so keep `Promise<TriggerCheckResult>`, and put only fields into `data` that always have a value: `{ state: order.state }`, and not an `order` that may lack some. A check has no network and no files.
 
 3. Beside it, write `/persistent/checks/<name>.cases.json` with at least one case that should fire and one that should not.
 

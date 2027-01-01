@@ -44,7 +44,7 @@ export function Ability({ run, open, onOpenChange }: { run?: Runs; open: boolean
   </Dialog>;
 }
 
-const isNewest = ({ version, versions }: Page) => !versions[0] || versions[0].version === version;
+export const isNewest = ({ version, versions }: Page) => !versions[0] || versions[0].version === version;
 const titleOf = ({ reads, title }: Runs) => reads.length ? `Reads ${list(reads.map(({ name }) => name))}` : title;
 const limitOf = ({ knows, perPerson }: Runs) => knows ? "Knows who looks at it" : `At most every 5 seconds, for ${perPerson ? "each person apart" : "everyone together"}`;
 

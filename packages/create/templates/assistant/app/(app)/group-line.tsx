@@ -4,6 +4,7 @@ import { useGenerativeChat } from "@little-ui/react/chat";
 import { CircleSlashIcon, ReplyIcon, SquareIcon } from "lucide-react";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { startOf } from "@/agents/assistant/shared";
+import { AppName, useAppTags } from "@/components/app-tags";
 import { useAssistant, Whose } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { useGroups } from "@/components/groups";
@@ -80,6 +81,7 @@ type SaidProps = {
 
 function Said({ group, person, text, at, about, goesOn, live, action }: SaidProps) {
   const nameOf = useNames(group);
+  const apps = useAppTags({ group: group.id }, text.includes("@"));
   return <div className={cn("group/line relative flex gap-2.5", goesOn && "-mt-3", live && "arrive")}>
     {goesOn ? <span className="w-8 shrink-0" /> : <PersonAvatar name={person?.name ?? "?"} />}
     <div className="min-w-0 flex-1">
@@ -89,8 +91,8 @@ function Said({ group, person, text, at, about, goesOn, live, action }: SaidProp
       </div>}
       {about && <Quote group={group} about={about} />}
       <p className={cn("text-base leading-relaxed wrap-anywhere whitespace-pre-wrap md:text-[15px] md:leading-6", goesOn && "max-md:pr-9", !at && "opacity-60")}>
-        {piecesOf(text, group.assistants).map(({ text, tag, href }, index) => tag ? <span key={index} data-stone={tag.stone} className="rounded bg-assistant-soft px-1 font-medium text-assistant">{text}</span>
-          : href ? <a key={index} href={href} target="_blank" rel="noreferrer" className="underline underline-offset-3">{text}</a> : text)}
+        {piecesOf(text, [...group.assistants, ...apps]).map(({ text, tag, href }, index) => tag && "stone" in tag ? <span key={index} data-stone={tag.stone} className="rounded bg-assistant-soft px-1 font-medium text-assistant">{text}</span>
+          : tag ? <AppName key={index}>{text}</AppName> : href ? <a key={index} href={href} target="_blank" rel="noreferrer" className="underline underline-offset-3">{text}</a> : text)}
       </p>
     </div>
     <div className={cn("absolute right-0", goesOn ? "-top-1 max-md:-top-1.5" : "-top-1.5 max-md:-top-2", actions)}>{action}</div>
@@ -153,7 +155,7 @@ function Answer({ group, message, about, last, live, question, first, onReply, o
       {rowsOf(entries).map(([entry, ...more]) => {
         switch (entry.kind) {
           case "assistant": return <Markdown key={entry.id} writing={entry.writing}>{entry.text}</Markdown>;
-          case "did": case "thought": return <Did key={entry.id} entries={[entry, ...more]} before={there} />;
+          case "did": case "thought": return <Did key={entry.id} entries={[entry, ...more]} before={there} group={group.id} />;
           case "todos": return <Todos key={entry.id} entry={entry} still={there.has(entry.id)} />;
           case "view": return <Interface key={entry.id} entry={entry} ui={ui} chat={chat} />;
           case "ask": return <Ask key={entry.id} entry={entry} who={nameOf(asker)} onDecide={asker?.id === me.id ? allow => store.decide(group.id, id, entry.call, allow) : undefined} />;

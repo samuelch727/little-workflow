@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Here } from "../agents/assistant/local.ts";
 import { assistantIn, startOf, type SharedRole } from "../agents/assistant/shared.ts";
+import { yourApps } from "./built-apps/apps.ts";
 import { talkWith } from "./chats.ts";
 import { db } from "./db.ts";
 import { askerHere } from "./group-answers.ts";
@@ -109,20 +110,21 @@ export function answersHere(user: string, chat: string): Here {
   const there = askerHere(user, id);
   const person = there?.person ?? activePerson(user);
   if (!person) return {};
-  if (id === undefined) return { notes: notesOf(person.team), writers: writersInstead(person), who: whoOf(person) };
+  const mine = { who: whoOf(person), apps: yourApps(person) };
+  if (id === undefined) return { notes: notesOf(person.team), writers: writersInstead(person), ...mine };
   const found = there || assistantsOf(person).some(each => each.id === id) ? askedBy(person, id) : undefined;
-  return found ? { notes: notesOfAssistant(found.assistant), shared: { ...roleOf(found.assistant), group: there?.group }, writers: found.writers, by: person.id, ...!there && { who: whoOf(person) } } : {};
+  return found ? { notes: notesOfAssistant(found.assistant), shared: { ...roleOf(found.assistant), group: there?.group }, writers: found.writers, by: person.id, ...!there && mine } : {};
 }
 
 /** In bytes. The params travel in a token of at most 24,000. */
 const mostToSend = 10_000;
 
-/** What it knows, the newest first, as far as it fits into a turn's params. Null when the app can't open its memory. */
-export async function knownBy(person: Person, assistant: SharedAssistant) {
+/** What it knows, the newest first, as far as it fits into a turn's params beside the `other` part. Null when the app can't open its memory. */
+export async function knownBy(person: Person, assistant: SharedAssistant, other?: object) {
   const notes = await sharedNotes(person, notesOfAssistant(assistant));
   if (!notes) return null;
   const known: string[] = [];
-  let length = 0;
+  let length = other ? Buffer.byteLength(JSON.stringify(other)) : 0;
   for (const { line, text } of notes) {
     const note = text || line;
     if ((length += Buffer.byteLength(note)) > mostToSend) break;

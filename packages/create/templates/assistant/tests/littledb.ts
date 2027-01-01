@@ -1,8 +1,8 @@
 import type { Addition, AdditionBy, AdditionServerPolicy } from "@little-stack/littledb";
 
 type Offer = AdditionServerPolicy["list"][number];
-type Row = Addition & { text?: string; description?: string; files?: Record<string, string>; url?: string; listed?: string; signIn?: Offer["signIn"] };
-type Sent = Partial<Pick<Row, "name" | "title" | "kind" | "who" | "text" | "description" | "files" | "url" | "listed" | "signIn">> & { by?: AdditionBy; returnTo?: string; code?: string; key?: string };
+type Row = Addition & { text?: string; description?: string; files?: Record<string, string>; url?: string; listed?: string; signIn?: Offer["signIn"]; server?: string; hide?: string[] };
+type Sent = Partial<Pick<Row, "name" | "title" | "kind" | "who" | "text" | "description" | "files" | "url" | "listed" | "signIn" | "server" | "hide">> & { by?: AdditionBy; returnTo?: string; code?: string; key?: string };
 
 const problem = (status: number, code: string, message: string) => Response.json({ error: { code, message } }, { status });
 const now = () => new Date().toISOString();
@@ -17,11 +17,13 @@ export function skillsInLittleDB() {
   const policy: AdditionServerPolicy = { people: "listed", admins: "any", list: [] };
   /** Who is signed in to which app. Everybody shares the sign-in of a shared one. */
   const signedIn = new Map<string, true | "again">();
+  /** What each app can do, by its name. */
+  const calls: Record<string, string[]> = {};
   const begun = new Map<string, string>();
   const holder = (by: AdditionBy, row: Row) => `${row.id} ${row.signIn === "shared" && !row.who.person ? "shared" : `${by.groups.company} ${by.user}`}`;
   const reads = ({ groups, user }: AdditionBy, { who }: Row) => Object.entries(who).every(([name, value]) => ({ ...groups, person: user })[name] === value);
   const changes = (by: AdditionBy, { who, kind }: Row) => who.person !== undefined || who.team !== undefined && kind !== "server" || !!who.company && !!by.roles?.includes("admin");
-  const summary = ({ text: _text, description: _description, files: _files, url: _url, listed: _listed, ...row }: Row, by?: AdditionBy) => (
+  const summary = ({ text: _text, description: _description, files: _files, url: _url, listed: _listed, hide: _hide, ...row }: Row, by?: AdditionBy) => (
     { ...row, ...row.kind === "server" && by && row.signIn !== "none" && { connected: signedIn.get(holder(by, { ...row })) ?? false } }
   );
 
@@ -33,7 +35,7 @@ export function skillsInLittleDB() {
     if (!by) return problem(400, "bad_request", "Say for whom.");
     if (id === "servers") return Response.json(policy);
     if (!id && request.method === "GET") {
-      return Response.json({ additions: rows.filter(row => row.state === (searchParams.get("state") ?? "live") && reads(by, row)).map(row => summary(row, by)), nextCursor: null });
+      return Response.json({ additions: rows.filter(row => row.state === (searchParams.get("state") ?? "live") && row.kind === (searchParams.get("kind") ?? row.kind) && reads(by, row)).map(row => summary(row, by)), nextCursor: null });
     }
     if (!id) {
       const { by: _by, ...content } = sent;
@@ -57,6 +59,7 @@ export function skillsInLittleDB() {
       if (sent.key && sent.key.length < 8) return problem(400, "bad_request", "This key is too short or has characters that a key can't have.");
       return signedIn.set(mine, true), Response.json({ connected: true });
     }
+    if (action === "test") return Response.json(calls[row.name] ? { ok: true, tools: calls[row.name] } : { ok: false, code: "unreachable" });
     if (!changes(by, row)) return problem(403, "forbidden", "You can't change this for them.");
     if (request.method === "DELETE") row.state = "removed";
     else if (action === "approve") row.state = "live";
@@ -66,5 +69,5 @@ export function skillsInLittleDB() {
     }
     return Response.json({ addition: summary(row, by) });
   }
-  return { rows, policy, signedIn, answer };
+  return { rows, policy, signedIn, calls, answer };
 }

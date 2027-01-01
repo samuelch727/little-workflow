@@ -22,10 +22,13 @@ export type Handler = (request: Request, context: { params: Promise<object> }) =
 /** Finds the route of an address, the way Next.js does. */
 function routeOf(path: string): [file: string, params: object] {
   const [, name, ...rest] = path.split("/").slice(1).map(decodeURIComponent);
+  if (name === "built-apps" && rest[0] === "back") return ["api/built-apps/back/[[...state]]", { state: rest.slice(1) }];
+  if (name === "built-apps" && ["calls", "keys", "inside"].includes(rest[0]!)) return [`api/built-apps/${rest[0]}`, {}];
+  if (name === "built-apps" && rest.length) return [`api/built-apps/[id]${rest[1] ? `/${rest[1]}` : ""}`, { id: rest[0] }];
   if (name === "auth") return ["api/auth/[...all]", {}];
   if (name === "agent") return ["api/agent/[...path]", { path: rest }];
   if (name === "groups" && rest[0] === "live") return ["api/groups/live", {}];
-  if (name === "apps" && rest[1] === "sign-in") return ["api/apps/[id]/sign-in", { id: rest[0] }];
+  if (name === "apps" && rest[1]) return [`api/apps/[id]/${rest[1]}`, { id: rest[0] }];
   if (name === "documents" && rest[0] === "new") return ["api/documents/new", {}];
   if (name === "documents" && rest[2]) return ["api/documents/[id]/pictures/[picture]", { id: rest[0], picture: rest[2] }];
   if (name === "documents" && rest[1]) return [`api/documents/[id]/${rest[1]}`, { id: rest[0] }];

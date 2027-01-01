@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { createUIMessageStreamResponse, parseJsonEventStream, readUIMessageStream, uiMessageChunkSchema, type UIMessage, type UIMessageChunk } from "ai";
 import { z } from "zod";
+import { isHelper } from "../agents/assistant/helper-chat.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import { assistantOf } from "./assistants.ts";
 import { chatId, talkWith } from "./chats.ts";
@@ -125,8 +126,8 @@ async function talk(request: Request, person: User) {
       return createUIMessageStreamResponse({ stream: answer.read() });
     }
     if (!upstream.ok || !upstream.body) throw new Refused(502, "The assistant could not answer.");
-    // Here an answer ends with the page, or the assistant, that asked for it. On LittleDB it can go on.
-    request.signal.addEventListener("abort", () => void stop(session).catch(() => {}), { once: true });
+    // Here an answer ends with the page that asked for it, and only a helper goes on. On LittleDB every answer does.
+    if (!isHelper(chat)) request.signal.addEventListener("abort", () => void stop(session).catch(() => {}), { once: true });
     void pass(session, upstream.body, answer).then(() => over(), over);
   } catch (error) {
     over(error);

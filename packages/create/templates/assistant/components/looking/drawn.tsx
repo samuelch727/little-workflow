@@ -6,22 +6,25 @@ import type { Pages } from "./pages";
 
 export type Drawn = { box: HTMLElement; close(): void };
 
-/** Draws something where nobody sees it. It is in the window, because much waits with its work until somebody can see it. */
+/** Draws something where nobody sees it. It is in the window and not quite invisible, because much waits with its work until somebody can see it. */
 export function draw(node: ReactNode, { width, height = innerHeight, light = false }: { width: number; height?: number; light?: boolean }): Drawn {
   const box = document.createElement("div");
   box.inert = true;
   box.setAttribute("aria-hidden", "true");
-  box.style.cssText = `position: fixed; inset: 0 auto auto 0; width: ${width}px; height: ${height}px; overflow: auto; scrollbar-width: none; opacity: 0; pointer-events: none; z-index: -1; ${light ? "color-scheme: light" : ""}`;
+  box.style.cssText = `position: fixed; inset: 0 auto auto 0; width: ${width}px; height: ${height}px; overflow: auto; scrollbar-width: none; opacity: 0.001; pointer-events: none; z-index: -1; ${light ? "color-scheme: light" : ""}`;
   document.body.append(box);
   const root = createRoot(box);
   root.render(node);
   return { box, close: () => { root.unmount(); box.remove(); } };
 }
 
-const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+export const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
 /** Something that waits for its data says so, or it pulses. The place of a chart, an icon or a diagram is empty until its code is there. */
-const waits = (box: HTMLElement) => box.querySelector("[aria-busy=true], [role=status]:is([aria-label=Loading], .drawing *), figure > [dir=ltr]:empty, :is(.lui-icon, .diagram):empty") !== null
+export const waits = (box: HTMLElement) => box.querySelector("[aria-busy=true], [role=status]:is([aria-label=Loading], .drawing *), figure > [dir=ltr]:empty, :is(.lui-icon, .diagram):empty") !== null
   || box.getAnimations({ subtree: true }).some(each => each instanceof CSSAnimation && /pulse$/u.test(each.animationName));
+
+/** Nobody watches, so what slides or fades in is there at once. */
+export const finishMoves = (box: HTMLElement) => { for (const each of box.getAnimations({ subtree: true })) if (each.playState === "running" && Number.isFinite(each.effect?.getComputedTiming().endTime)) each.finish(); };
 
 /** Waits until all of it is there and nothing moves any more. False when a part still loads after 20 seconds. */
 export async function settled(box: HTMLElement, there: () => unknown = () => true) {
@@ -34,7 +37,7 @@ export async function settled(box: HTMLElement, there: () => unknown = () => tru
       await frame();
       const now = performance.now();
       if (now - begun > 20_000) return false;
-      for (const each of box.getAnimations({ subtree: true })) if (each.playState === "running" && Number.isFinite(each.effect?.getComputedTiming().endTime)) each.finish();
+      finishMoves(box);
       if (!there() || waits(box) || [...box.querySelectorAll("img")].some(({ complete }) => !complete) || now - changed < 300) continue;
       await document.fonts.ready;
       return true;

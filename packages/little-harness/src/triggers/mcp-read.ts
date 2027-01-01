@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { asSchema } from "ai";
 import { z } from "zod";
 import type { Json } from "../json-value.js";
-import { DEFAULT_CALL_TOOL_NAME, resolveHarnessMcpGateway, type HarnessMcpConfig, type ResolveHarnessMcpGatewayOptions } from "../mcp.js";
+import { aliasedServers, DEFAULT_CALL_TOOL_NAME, resolveHarnessMcpGateway, type HarnessMcpConfig, type ResolveHarnessMcpGatewayOptions } from "../mcp.js";
 import { mcpGateEffect } from "../tool-gate.js";
 
 /** `message` is for the owner of the check. It holds no credential. */
@@ -28,7 +28,8 @@ export function triggerMcpServers(config: HarnessMcpConfig | undefined, name: st
   const aliases = gateway?.aliases;
   if (!aliases) return [];
   const prefixes = typeof aliases.prefix === "object" ? aliases.prefix : {};
-  return servers.filter(({ id }) => name.startsWith(`${Object.hasOwn(prefixes, id) ? prefixes[id] : id}_`));
+  const hasAlias = aliasedServers(config);
+  return servers.filter(({ id }) => hasAlias(id) && name.startsWith(`${Object.hasOwn(prefixes, id) ? prefixes[id] : id}_`));
 }
 
 /**
@@ -42,7 +43,9 @@ export async function readTriggerMcpTool(
   if (config === undefined || servers.length === 0) return { status: "refused" };
   const { beforeCall, turn, ...connection } = options;
   let unavailable: string | undefined;
-  const gateway = await resolveHarnessMcpGateway({ ...config, servers }, {
+  // One server, asked as it is now: a check says at once that it can't be reached.
+  const { listTools: _listTools, ...asked } = config;
+  const gateway = await resolveHarnessMcpGateway({ ...asked, servers }, {
     ...connection, turn, onUnavailable: ({ server, reason }) => { unavailable = `MCP server ${server} is unavailable. ${reason}`; },
   });
   try {

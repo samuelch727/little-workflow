@@ -1,7 +1,7 @@
 {
   "name": "assistant",
   "title": "Team assistant",
-  "job": "Give each person at Pebble Bikes an assistant that remembers them and watches things for them.",
+  "job": "Give each person at a company an assistant that remembers them and watches things for them.",
   "runs": "managed",
   "shows": ["Managed agents", "Memory", "Pages", "Triggers", "Experiments"],
   "subjects": [{ "kind": "harness", "slug": "assistant" }],

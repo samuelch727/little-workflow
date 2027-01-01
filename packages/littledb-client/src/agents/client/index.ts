@@ -124,6 +124,13 @@ export type ChatOptions = {
   readonly tools?: PageTools | undefined;
   /** Sent with every message; the agent's code reads it as `extraBody` (a case id, the current page). */
   readonly context?: Readonly<Record<string, unknown>> | (() => Readonly<Record<string, unknown>>) | undefined;
+  /**
+   * Run `tools` also for a reply that `reconnectToStream` reads. Without it only the page that sent the message runs
+   * them, so a page that is loaded again doesn't run them twice. Turn it on where somebody else sent the message, such
+   * as in a server that runs the tools of a chat an agent started. The reply is read from its start, so a call that has
+   * its result already comes again: go by its `toolCallId`. The first result of a call counts.
+   */
+  readonly runToolsOnReconnect?: boolean | undefined;
 };
 
 /** The parts of an AI SDK `UIMessageChunk` this client reads. */
@@ -252,6 +259,8 @@ export type AgentWorkflow = {
   /** The name of its tool, such as `monday_briefing`. */
   readonly name: string;
   readonly id: string;
+  /** Says exactly which version this is. A better version that LittleDB proposes names in `from` the one that it improves. */
+  readonly hash?: string;
   readonly description: string;
   readonly revision: number;
   readonly changedAt: string;
@@ -591,6 +600,26 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     return () => signal?.removeEventListener("abort", onAbort);
   }
 
+  /** Runs the tools whose calls arrive in a reply, and posts their results. */
+  const toolRunner = (chatId: string, tools: PageTools, signal: AbortSignal | undefined, owner?: Session) => {
+    const runTool = async (chunk: UIMessageChunk, entry: PageTools[string]) => {
+      const toolCallId = String(chunk.toolCallId);
+      let result: Omit<ToolResultBody, "toolCallId">;
+      try {
+        const run = typeof entry === "function" ? entry : entry.run;
+        const input = typeof entry === "function" ? chunk.input : await validate(entry.input, chunk.input);
+        result = await answerOf(await run(input, { toolCallId, chatId, signal }));
+      } catch (error) {
+        result = { error: error instanceof Error ? error.message : String(error) };
+      }
+      await request(`/chats/${encodeURIComponent(chatId)}/tool-results`, { method: "POST", body: JSON.stringify({ toolCallId, ...result }) }, owner).catch(() => undefined);
+    };
+    return (chunk: UIMessageChunk) => {
+      const entry = chunk.type === "tool-input-available" && typeof chunk.toolName === "string" ? tools[chunk.toolName] : undefined;
+      if (entry !== undefined) void runTool(chunk, entry);
+    };
+  };
+
   /** Posts one turn and returns its chunks, running the page's tools as their calls arrive. */
   const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: Session, shown?: () => number): Promise<ReadableStream<UIMessageChunk>> => {
     const tools = chatOptions.tools ?? {};
@@ -610,26 +639,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     const owner = attachmentUser ?? await session();
     const ended = tellStop(chatId, signal, owner, () => ({ messageId: message.id, ...(shown ? { now: true, shown: shown() } : {}) }));
     const response = await requestForSession("/chat", init, owner, attachmentUser !== undefined, { chatId, source: "turn" });
-    const runTool = async (chunk: UIMessageChunk) => {
-      const toolName = String(chunk.toolName);
-      const toolCallId = String(chunk.toolCallId);
-      const entry = tools[toolName];
-      if (entry === undefined) return;
-      let result: Omit<ToolResultBody, "toolCallId">;
-      try {
-        const run = typeof entry === "function" ? entry : entry.run;
-        const input = typeof entry === "function" ? chunk.input : await validate(entry.input, chunk.input);
-        result = await answerOf(await run(input, { toolCallId, chatId, signal }));
-      } catch (error) {
-        result = { error: error instanceof Error ? error.message : String(error) };
-      }
-      await request(`/chats/${encodeURIComponent(chatId)}/tool-results`, { method: "POST", body: JSON.stringify({ toolCallId, ...result }) }, attachmentUser).catch(() => undefined);
-    };
-    return chatChunks(response, "/chat", chatId, signal, owner.user, ended, (chunk) => {
-      if (chunk.type === "tool-input-available" && typeof chunk.toolName === "string" && tools[chunk.toolName] !== undefined) {
-        void runTool(chunk);
-      }
-    });
+    return chatChunks(response, "/chat", chatId, signal, owner.user, ended, toolRunner(chatId, tools, signal, attachmentUser));
   };
 
   async function chats(options: ChatPageOptions): Promise<ChatPage> {
@@ -718,8 +728,9 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
           ended();
           return null;
         }
-        // A fresh page needs the full reply. Read its chunks without the send path's tool runner.
-        return chatChunks(response, path, chatId, abortSignal, owner.user, ended) as ReadableStream<AIUIMessageChunk>;
+        // A fresh page needs the full reply. The page that sent the message runs its tools, unless the app says otherwise.
+        const onChunk = chatOptions.runToolsOnReconnect ? toolRunner(chatId, chatOptions.tools ?? {}, abortSignal) : undefined;
+        return chatChunks(response, path, chatId, abortSignal, owner.user, ended, onChunk) as ReadableStream<AIUIMessageChunk>;
       },
     }),
     chat: (chatOptions = {}) => {

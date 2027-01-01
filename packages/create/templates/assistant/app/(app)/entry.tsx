@@ -31,6 +31,7 @@ import { ConnectCard } from "./connect";
 import { DocumentCard } from "./document-panel";
 import { SentDocuments, SentFiles } from "./files";
 import { Interface, PageCard } from "./interface";
+import { Offer } from "./offer";
 import { Rate } from "./rate";
 import { ThoughtLabel, ThoughtText } from "./thought";
 
@@ -151,6 +152,7 @@ export function Row({ entry, chat, ui, newest, current, onAsk }: RowProps) {
       </ItemContent>
       {onAsk && <ItemActions className="relative"><Button size="sm" variant="outline" onClick={() => onAsk(`Run my workflow "${entry.title}"`)}><PlayIcon />Run</Button></ItemActions>}
     </Item>;
+    case "offer": return <Offer entry={entry} onAsk={onAsk} />;
     case "step": return <Marker className="justify-end"><CheckIcon className="size-3.5!" /><MarkerContent>{entry.text}</MarkerContent></Marker>;
     case "app": return <AppCard id={entry.app} title={entry.title} />;
     case "app-sign-in": return <SignInCard id={entry.app} title={entry.title} chat={chat} current={current} />;

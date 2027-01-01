@@ -24,6 +24,7 @@ import { useWork } from "@/lib/send";
 import { askOwn } from "@/lib/places";
 import { cn } from "@/lib/utils";
 import { isWorkflowChat, sharingIn, tookWords, workflowTitle } from "@/lib/workflows";
+import { Better, useBetter } from "../better";
 import { Share, share } from "../share";
 import { useLoaded } from "../use-loaded";
 import { Value } from "../value";
@@ -60,6 +61,8 @@ function Open({ workflow, onChanged }: { workflow: AgentWorkflowDetails; onChang
   const { id, description, policy, from, builtIn, runs } = workflow;
   const [picked, setPicked] = useState<string>();
   const beside = useBeside();
+  const { of, again } = useBetter();
+  const better = of(workflow);
   // The newest run that got through says the most about the steps.
   const run = runs.find(run => run.id === picked) ?? runs.find(({ status }) => status === "completed" || status === "running") ?? runs[0];
   const steps = run?.planned ?? workflow.steps ?? [];
@@ -77,6 +80,7 @@ function Open({ workflow, onChanged }: { workflow: AgentWorkflowDetails; onChang
           <div className="grid max-w-2xl gap-2">
             <p className="text-[15px] text-pretty">{description}</p>
             <p className="text-sm text-muted-foreground">{builtIn ? `Comes with ${name}, for everyone` : from ? `From ${from.name ?? "somebody else"}` : `${name} made it for you`}</p>
+            {better && <div className="my-2"><Better key={better.id} better={better} workflow={workflow} onDone={async () => { await Promise.all([onChanged(), again()]); }} /></div>}
             {/* Written for the model, so a person sees them when they ask. */}
             {policy && <Collapsible className="text-sm text-muted-foreground">
               <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">Rules<ChevronRightIcon className="size-3.5 transition-transform group-data-panel-open:rotate-90" /></CollapsibleTrigger>

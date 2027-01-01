@@ -9,7 +9,7 @@ description: "Use when working with the little-workflow package, Little Workflow
 
 Use this skill to build, debug, or explain Little Workflow apps. Treat local docs and source as authoritative; the package is still moving and model memory is likely stale.
 
-This release: `@little-stack/workflow@0.2.0-alpha.54`. Harness and Workflow share the `@little-stack` scope and version line. It requires Node.js 22+ and **AI SDK 7**, and `ai` is a peer dependency (`^7.0.0`). Install with `pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/<provider>`. pnpm 10 apps must allow the `better-sqlite3` build (`"pnpm": { "onlyBuiltDependencies": ["better-sqlite3"] }`) when installing manually.
+This release: `@little-stack/workflow@0.2.0-alpha.55`. Harness and Workflow share the `@little-stack` scope and version line. It requires Node.js 22+ and **AI SDK 7**, and `ai` is a peer dependency (`^7.0.0`). Install with `pnpm add @little-stack/workflow@alpha ai@^7 zod @ai-sdk/<provider>`. pnpm 10 apps must allow the `better-sqlite3` build (`"pnpm": { "onlyBuiltDependencies": ["better-sqlite3"] }`) when installing manually.
 
 The npm package ships this skill. In a project that installs it, read `node_modules/@little-stack/workflow/skills/little-workflow/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/little-workflow/`; the package copy is made when the package is packed.
 
@@ -106,7 +106,7 @@ The same call takes the full config: several `model(...)` slots under `models`, 
 - A workflow tool returns `{ status, runId, outputSummary?, outputPath? }` to the calling model, not the typed output. `outputSummary` is a deterministic rendering of the whole output (a durable run: at most 4096 characters). Failures add `causeCode` and `message`.
 - Harness-composed workflow runs are stored at `<harness dataDir>/sessions/<session>/workflows` (default dataDir `.little-harness`); inspect with `little events <runId> --data-dir <that dir>`.
 - Workflow `input`/`output` schemas must fit the LWIR subset. These are accepted: `.describe()`/`title`/`examples`, `min`/`max`, enums, `z.record(z.string()|z.enum([...]), V)`. These are rejected: `.positive()`/`.gt()` (exclusive bounds), `.regex()`, `.email()`/`format`, `.default()`, `z.record(z.number(), V)`. LWIR also rejects non-empty `permissions.secrets`/`permissions.network`, `repair.mode: "escalate"`, `repair.model`, and step `cache` (`schema.unimplemented_field`).
-- A parallel step fans out over at most 100 items (`maxBranches` ≤ 100); more fails the run.
+- A parallel step runs every item of its list. `maxBranches` is optional: with it, a longer list fails the run.
 - When writing direct AI SDK 7 calls in examples, use `instructions` (not `system`) for `generateText`/`streamText`, `isStepCount` (not `stepCountIs`), `onStepEnd`/`onEnd`, and the `context` tool-execute option (not `experimental_context`). Little Workflow's own option names (`planner.system`) are unchanged.
 - Use registry model ids in examples so `costUsd` is non-null (for example `openai/gpt-4o-mini`, `openai/gpt-5`, `anthropic/claude-sonnet-4-6`, `anthropic/claude-opus-4-7`, `deepseek/deepseek-v4-flash`); see `src/model-registry.json`.
 - `output` takes a plain schema (array/object/text inferred) or an explicit `output.*` mode.

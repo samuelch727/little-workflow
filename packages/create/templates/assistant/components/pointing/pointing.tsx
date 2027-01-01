@@ -18,11 +18,13 @@ type Picked = { parts: Element[]; level: number; x: number; y: number };
 
 type Props = Pick<Pointed, "at" | "title"> & {
   on: boolean;
-  /** The assistant works, so the part it was asked about glows. */
+  /** The assistant works, so the parts it was asked about glow. */
   working?: boolean;
   /** What a bar that floats over the page holds while the person doesn't point. Without it, there is a bar only while they do. */
   bar?: ReactNode;
   onLeave: () => void;
+  /** Hears when the person begins to write about a part, and when they are done. Until then, what they point at has to stay. */
+  onSaying?: (saying: boolean) => void;
   /** Gets the message for the assistant. */
   onSay: (text: string) => void;
 };
@@ -31,12 +33,12 @@ type Props = Pick<Pointed, "at" | "title"> & {
  * Lets the person point at a part of what the assistant drew and say what should be different. It lies over the
  * interface beside it, so both stand in a place that is `relative`.
  */
-export function Pointing({ at, title, on, working = false, bar, onLeave, onSay }: Props) {
+export function Pointing({ at, title, on, working = false, bar, onLeave, onSaying, onSay }: Props) {
   const place = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const [over, setOver] = useState<Element>();
   const [picked, setPicked] = useState<Picked>();
-  const [asked, setAsked] = useState<Element>();
+  const [asked, setAsked] = useState<Element[]>([]);
   const [words, setWords] = useState("");
   const look = (x: number, y: number) => partsAt(place.current!.parentElement!.querySelector(".interface")!, x, y);
   const part = picked?.parts[picked.level];
@@ -56,7 +58,9 @@ export function Pointing({ at, title, on, working = false, bar, onLeave, onSay }
     window.addEventListener("keydown", press, true);
     return () => window.removeEventListener("keydown", press, true);
   }, [on]);
-  useEffect(() => { if (!working) setAsked(undefined); }, [working]);
+  useEffect(() => { if (!working) setAsked([]); }, [working]);
+  const saying = !!picked;
+  useEffect(() => onSaying?.(saying), [saying]);
 
   function pick({ clientX: x, clientY: y }: { clientX: number; clientY: number }) {
     const parts = look(x, y);
@@ -65,7 +69,7 @@ export function Pointing({ at, title, on, working = false, bar, onLeave, onSay }
   function say() {
     if (!picked || !words.trim()) return;
     onSay(withPointed({ at, title, ...describe(picked.parts, picked.level, picked) }, words.trim()));
-    setAsked(part);
+    setAsked([...asked, part!]);
     setWords("");
     onLeave();
   }
@@ -82,7 +86,8 @@ export function Pointing({ at, title, on, working = false, bar, onLeave, onSay }
   return <><div ref={place} className={cn("absolute inset-0 z-30 flex flex-col justify-end", on ? "cursor-crosshair" : "pointer-events-none")}
     onPointerMove={event => { if (on && !picked && event.pointerType === "mouse") setOver(look(event.clientX, event.clientY)[0]); }}
     onPointerLeave={() => setOver(undefined)} onClick={event => { if (on) pick(event); }}>
-    <Outline part={on ? part ?? over : asked} className={on ? cn("bg-assistant/8 transition-all duration-100 ease-out motion-reduce:transition-none", part ? "ring-2" : "ring-[1.5px]") : "animate-pulse bg-assistant/8 ring-2"} />
+    {on ? <Outline part={part ?? over} className={cn("bg-assistant/8 transition-all duration-100 ease-out motion-reduce:transition-none", part ? "ring-2" : "ring-[1.5px]")} />
+      : asked.map((part, index) => <Outline key={index} part={part} asked className="animate-pulse bg-assistant/8 ring-2" />)}
     {on && !picked && !bar && <div className="arrive sticky bottom-4 z-10 mx-auto mb-4 flex max-w-full cursor-default items-center gap-1 rounded-full bg-popover py-1 pr-1 pl-4 text-sm shadow-floating" onClick={event => event.stopPropagation()} onPointerMove={event => { event.stopPropagation(); setOver(undefined); }}>{asking}</div>}
     {picked && part && <Popover.Root open onOpenChange={open => { if (!open) setPicked(undefined); }}>
       <Popover.Portal>
@@ -119,15 +124,16 @@ function noteAt(part: Element, { x, y }: Picked) {
 }
 
 /** Follows its part, also while the page scrolls or changes. */
-function Outline({ part, className }: { part?: Element; className?: string }) {
+function Outline({ part, asked, className }: { part?: Element; /** Only until the part says something else. */ asked?: boolean; className?: string }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!part) return;
     let next = 0;
+    const words = part.textContent;
     const follow = () => {
       if (!box.current) return;
       const { style, parentElement } = box.current, from = parentElement!.getBoundingClientRect(), { left, top, width, height } = part.getBoundingClientRect();
-      Object.assign(style, { opacity: part.isConnected ? "" : "0", left: `${left - from.left - 4}px`, top: `${top - from.top - 4}px`, width: `${width + 8}px`, height: `${height + 8}px` });
+      Object.assign(style, { opacity: part.isConnected && !(asked && part.textContent !== words) ? "" : "0", left: `${left - from.left - 4}px`, top: `${top - from.top - 4}px`, width: `${width + 8}px`, height: `${height + 8}px` });
       next = requestAnimationFrame(follow);
     };
     follow();

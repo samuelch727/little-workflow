@@ -157,7 +157,6 @@ const VALID_OUTPUT_MODES = new Set<LwirOutputMode>([
 ]);
 const STEP_ID_PATH_DELIMITER_PATTERN = /[.[\]]/u;
 const STEP_ID_RESERVED_ATTEMPT_PATTERN = /@attempt_/u;
-const ALPHA_MAX_BRANCHES = 100;
 const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
 const VALID_JSON_SCHEMA_TYPES = new Set([
   "array",
@@ -1741,16 +1740,12 @@ function validateParallelStep(
 
   const maxBranches = config.maxBranches;
   const maxConcurrency = config.maxConcurrency;
-  if (
-    !Number.isInteger(maxBranches) ||
-    (maxBranches as number) < 1 ||
-    (maxBranches as number) > ALPHA_MAX_BRANCHES
-  ) {
+  if (maxBranches !== undefined && (!Number.isInteger(maxBranches) || (maxBranches as number) < 1)) {
     findings.push(
       finding(
         "parallel.invalid_branches",
         `${stepPath}.with.maxBranches`,
-        `maxBranches must be an integer between 1 and ${ALPHA_MAX_BRANCHES}.`,
+        "maxBranches must be an integer of at least 1. Leave it out for any number of items.",
       ),
     );
   }
@@ -1763,7 +1758,7 @@ function validateParallelStep(
       finding(
         "parallel.invalid_concurrency",
         `${stepPath}.with.maxConcurrency`,
-        "maxConcurrency must be an integer between 1 and maxBranches.",
+        "maxConcurrency must be an integer of at least 1, and no more than maxBranches when that is given.",
       ),
     );
   }

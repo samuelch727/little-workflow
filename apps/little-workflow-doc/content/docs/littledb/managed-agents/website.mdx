@@ -494,6 +494,18 @@ The agent's work ends ten seconds after a stop, so a person who comes back at on
 still gets the rest. A new message in the chat also ends an earlier reply that no page
 shows. A page tool can't run while no page is open, and the agent is told so.
 
+Your server can run the tools then, or those of a chat that another agent started. It
+follows the reply as that person:
+
+```ts
+const transport = agent.transport({ tools, runToolsOnReconnect: true });
+const reply = await transport.reconnectToStream({ chatId });
+if (reply) for await (const chunk of reply); // Read it to its end.
+```
+
+The reply is read from its start, so a call that has its result already comes again.
+Go by the `toolCallId` in a tool's second argument to do each call once.
+
 ## Earlier chats
 
 `agent.chats({})` lists the person's earlier conversations with this agent. The

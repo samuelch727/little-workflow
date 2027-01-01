@@ -1,7 +1,7 @@
-import type { Addition, AdditionBy, AdditionServerPolicy } from "@little-stack/littledb";
+import type { Addition, AdditionBy, AdditionServerPolicy, AdditionTry, AdditionWorkflow } from "@little-stack/littledb";
 
 type Offer = AdditionServerPolicy["list"][number];
-type Row = Addition & { text?: string; description?: string; files?: Record<string, string>; url?: string; listed?: string; signIn?: Offer["signIn"]; server?: string; hide?: string[] };
+type Row = Addition & { text?: string; description?: string; files?: Record<string, string>; url?: string; listed?: string; signIn?: Offer["signIn"]; server?: string; hide?: string[]; workflow?: AdditionWorkflow; tries?: AdditionTry[] };
 type Sent = Partial<Pick<Row, "name" | "title" | "kind" | "who" | "text" | "description" | "files" | "url" | "listed" | "signIn" | "server" | "hide">> & { by?: AdditionBy; returnTo?: string; code?: string; key?: string };
 
 const problem = (status: number, code: string, message: string) => Response.json({ error: { code, message } }, { status });
@@ -23,7 +23,7 @@ export function skillsInLittleDB() {
   const holder = (by: AdditionBy, row: Row) => `${row.id} ${row.signIn === "shared" && !row.who.person ? "shared" : `${by.groups.company} ${by.user}`}`;
   const reads = ({ groups, user }: AdditionBy, { who }: Row) => Object.entries(who).every(([name, value]) => ({ ...groups, person: user })[name] === value);
   const changes = (by: AdditionBy, { who, kind }: Row) => who.person !== undefined || who.team !== undefined && kind !== "server" || !!who.company && !!by.roles?.includes("admin");
-  const summary = ({ text: _text, description: _description, files: _files, url: _url, listed: _listed, hide: _hide, ...row }: Row, by?: AdditionBy) => (
+  const summary = ({ text: _text, description: _description, files: _files, url: _url, listed: _listed, hide: _hide, workflow: _workflow, tries: _tries, ...row }: Row, by?: AdditionBy) => (
     { ...row, ...row.kind === "server" && by && row.signIn !== "none" && { connected: signedIn.get(holder(by, { ...row })) ?? false } }
   );
 
@@ -49,6 +49,10 @@ export function skillsInLittleDB() {
     }
     const row = rows.find(each => each.id === id && each.state !== "removed" && reads(by, each));
     if (!row) return problem(404, "not_found", "Not here.");
+    if (action === "tries") {
+      if (row.who.person !== by.user) return problem(403, "forbidden", "These chats are not all yours.");
+      return Response.json({ runs: row.tries?.length ?? 0, tries: (row.tries ?? []).map(each => ({ ...each, scoring: false, worker: null, checks: [] })) });
+    }
     if (request.method === "GET") return Response.json({ addition: { ...row, ...summary(row, by), selectedVersion: row.version }, versions: [{ number: row.version }] });
     if (action === "sign-in") {
       const mine = holder(by, row);

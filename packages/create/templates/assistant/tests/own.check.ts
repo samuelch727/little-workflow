@@ -62,7 +62,7 @@ console.log(JSON.stringify({ company, tools: await tools() }));
   assert.equal(types.stdout, "");
   assert.match(tests.stdout, /^# fail 0$|ℹ fail 0/mu, tests.stdout);
   assert.deepEqual(JSON.parse(look.stdout.trim().split("\n").at(-1)!), {
-    company: "Fern & Co", tools: ["ask_helper", "build_app", "call_app", "change_document", "edit_ui", "find_app_calls", "find_documents", "keep_file", "look", "make_document", "open_page", "read_document", "read_function", "read_web_page", "save_page", "search_web", "show_ui", "try_page", "write_function", "write_todos"],
+    company: "Fern & Co", tools: ["ask_helper", "build_app", "call_app", "change_document", "edit_ui", "find_app_calls", "find_documents", "keep_file", "look", "make_document", "offer_workflow", "open_page", "read_document", "read_files", "read_function", "read_web_page", "save_page", "search_web", "show_ui", "try_page", "write_function", "write_todos"],
   });
   await assert.rejects(node("dev.ts"), /No model answers here yet/u);
 });

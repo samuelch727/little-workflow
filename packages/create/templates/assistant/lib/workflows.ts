@@ -1,4 +1,5 @@
 import type { AgentWorkflow, AgentWorkflowRun, AgentWorkflowRunStep, AgentWorkflowStep } from "@little-stack/littledb/agents/client";
+import type { Tries } from "./better-workflows.ts";
 import type { Sharing } from "./roles.ts";
 
 // What the pages show of a workflow. LittleDB keeps the workflows, their steps and their runs.
@@ -65,3 +66,14 @@ export function askedParts(asked: string): { text: string; from: boolean }[] {
     return kind ? { text: workflowTitle(name || "input"), from: true } : { text: piece, from: false };
   });
 }
+
+/** What a better version comes from, and how much of that it was tried on. */
+export function betterWords({ learnedFrom, tries }: Tries) {
+  const from = `Learned from ${learnedFrom === 1 ? "one" : learnedFrom} of your conversations.`;
+  const done = tries.filter(({ state }) => state === "done").length;
+  if (tries.some(({ state }) => state === "running")) return `${from} It is being tried there now.`;
+  return !done ? from : done < learnedFrom ? `${from} Tried on ${done} of them first.` : `${from} Tried there first.`;
+}
+
+/** A text in sentences, to find what is new in another version of it. */
+export const sentencesOf = (text: string) => text.split(/\n+|(?<=[.!?])\s+|(?<=[。！？])/u).map(each => each.trim()).filter(Boolean);

@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/app-shell";
 import { useAssistant } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { LoadingRows } from "@/components/loading-rows";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { assistant as name } from "@/lib/brand";
@@ -15,6 +16,7 @@ import { inSentence, momentWords } from "@/lib/dates";
 import { askOwn } from "@/lib/places";
 import { cn } from "@/lib/utils";
 import { workflowPage, workflowTitle } from "@/lib/workflows";
+import { useBetter } from "./better";
 import { useLoaded } from "./use-loaded";
 import { whoCanRun } from "./share";
 
@@ -29,6 +31,7 @@ export function Workflows() {
 function List() {
   const { assistant } = useAssistant();
   const { again, ...loaded } = useLoaded(assistant.workflows);
+  const better = useBetter();
   if (loaded.state === "loading") return <LoadingRows />;
   if (loaded.state === "failed") return <Failed onAgain={again} />;
   const groups = [
@@ -41,19 +44,19 @@ function List() {
     <div className="mx-auto grid w-full max-w-3xl gap-8 px-4 py-6">
       {groups.filter(([, workflows]) => workflows.length).map(([title, workflows]) => <section key={title} className="grid gap-2">
         <h2 className="px-1 text-sm text-muted-foreground">{title}</h2>
-        <ul className="divide-y overflow-hidden rounded-xl bg-card shadow-raised">{workflows.map(workflow => <Row key={workflow.name} workflow={workflow} />)}</ul>
+        <ul className="divide-y overflow-hidden rounded-xl bg-card shadow-raised">{workflows.map(workflow => <Row key={workflow.name} workflow={workflow} better={!!better.of(workflow)} />)}</ul>
       </section>)}
     </div>
   </div>;
 }
 
-function Row({ workflow }: { workflow: AgentWorkflow }) {
+function Row({ workflow, better }: { workflow: AgentWorkflow; better: boolean }) {
   const { me } = useAssistant();
   const { id, description, from, builtIn, shared, lastRun } = workflow;
   const { icon: Icon, label } = whoCanRun(workflow, me.team);
   return <li><Link href={workflowPage(workflow.name)} className="flex items-center gap-4 px-4 py-3.5 outline-none hover:bg-muted/50 focus-visible:bg-muted">
     <span className="grid min-w-0 flex-1 gap-1">
-      <span className="font-medium">{workflowTitle(id)}</span>
+      <span className="flex flex-wrap items-center gap-2 font-medium">{workflowTitle(id)}{better && <Badge className="bg-assistant-soft text-assistant">Better version</Badge>}</span>
       <span className="line-clamp-2 text-sm text-pretty text-muted-foreground">{description}</span>
       <span className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
         <span className="flex items-center gap-1.5">{from && !builtIn ? `From ${from.name ?? "somebody else"}` : <><Icon className="size-3.5" />{label}</>}</span>

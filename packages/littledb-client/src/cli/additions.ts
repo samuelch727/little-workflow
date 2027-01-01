@@ -240,6 +240,11 @@ function serverLines({ url, listed, header, description, tools }: Extract<Additi
     tools?.include && `Only these tools: ${tools.include.join(", ")}`, tools?.exclude && `Not these tools: ${tools.exclude.join(", ")}`].filter(line => typeof line === "string" && line !== "") as string[];
 }
 
+function workflowLines({ handle, changes, description, policy, tools }: Extract<AdditionDetail["addition"], { kind: "workflow" }>["workflow"]) {
+  return [`A better version of ${handle}:`, ...changes.map(change => `- ${change}`), "", description, ...(policy ? ["", "Its rules", policy] : []),
+    "", tools.length ? `Its tools: ${tools.join(", ")}` : "It uses no tools."];
+}
+
 const words = (value: unknown) => (typeof value === "string" ? value : value == null ? "Nothing recorded" : JSON.stringify(value));
 const TRYING = { held: "Waits for room under the spending limit.", waiting: "Starting.", running: "Answering.", canceled: "Stopped before it answered." };
 function tryLines({ of, traceId, status, scoring, error, worker, asked, before, after, checks }: z.infer<typeof triesResponse>["tries"][number]) {
@@ -262,7 +267,8 @@ export async function runAdditions(argv: string[], write: (line: string) => void
     "Adding without --for is for everyone. A skill folder needs SKILL.md with name and description.",
     "Use --title for a display name. Set --clear-title to remove it. A title change needs no new content.",
     "Only show reads rule text or files. Approval is a separate command. The server checks access.",
-    "A rule or skill that waits for a yes is tried on the chats that led to it: tries shows each answer before and with it, and try runs the missing ones.",
+    "A review can also propose a better version of a workflow that the agent made in a chat. Approve uses it, and remove keeps the workflow as it is.",
+    "What waits for a yes is tried on the chats that led to it: tries shows each answer before and with it, and try runs the missing ones.",
     "Read a later page with --cursor and the same filters. Terminal sign-ins need a current project admin.",
   ].join("\n"));
   const connection = await connectionFor(command.project);
@@ -309,7 +315,7 @@ export async function runAdditions(argv: string[], write: (line: string) => void
     const { addition, versions } = response.data;
     if (command.version && addition.selectedVersion !== command.version) throw invalid();
     return print(response.data, [describe(addition), `Showing v${addition.selectedVersion}. Versions: ${versions.map(item => item.number).join(", ")}`,
-      ...(addition.kind === "rule" ? [addition.text, ...(addition.hide?.length ? [`Hides these tools: ${addition.hide.join(", ")}`] : [])].filter(Boolean) : addition.kind === "server" ? serverLines(addition) : [addition.description, terminalJson(JSON.stringify(addition.files, null, 2))])]);
+      ...(addition.kind === "rule" ? [addition.text, ...(addition.hide?.length ? [`Hides these tools: ${addition.hide.join(", ")}`] : [])].filter(Boolean) : addition.kind === "server" ? serverLines(addition) : addition.kind === "workflow" ? workflowLines(addition.workflow) : [addition.description, terminalJson(JSON.stringify(addition.files, null, 2))])]);
   }
   if (command.action === "tries") {
     const response = triesResponse.safeParse(result);

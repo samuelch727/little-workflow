@@ -8,10 +8,10 @@ const words: Record<string, string> = {
 };
 
 /** Calls one of this app's routes from the page. When the route refuses, the error has the sentence to show. */
-export async function send<Answer>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body: object = {}): Promise<Answer> {
+export async function send<Answer>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body: object = {}, more?: RequestInit): Promise<Answer> {
   let response: Response;
   try {
-    response = await fetch(path, { method, headers: { "content-type": "application/json" }, ...method !== "GET" && { body: JSON.stringify(body) } });
+    response = await fetch(path, { method, headers: { "content-type": "application/json" }, ...method !== "GET" && { body: JSON.stringify(body) }, ...more });
   } catch {
     throw new Error("The app did not answer. Check your connection and try again.");
   }

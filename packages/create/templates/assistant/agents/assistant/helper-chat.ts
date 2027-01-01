@@ -12,7 +12,7 @@ export const helperChat = (from: string, toolCallId: string, again?: string) =>
 /** On your computer the person's name stands in front, as in `ada.helper-…`. */
 export const isHelper = (session: string) => /^(?:[\w-]+\.)?(?:with-[a-z\d]+-)?helper-/u.test(session);
 
-/** What a helper hears when it wants something that the person's page does, such as writing a document. */
+/** What a helper hears when it wants something that only the assistant can do, or something to keep while the person is away. */
 export const notForHelpers = { error: "Helpers can't do this. Write in your answer what the assistant needs for it, and it does it." };
 
 /** The assistant's messages to a helper. The others there are from the person. */
@@ -33,7 +33,15 @@ const isPersons = (message: UIMessage) => message.role === "user" && !isTask(mes
 const textOf = ({ parts }: UIMessage) => parts.map(part => part.type === "text" ? part.text : "").join("");
 
 /** What came of a task. Without an `answer` the helper has none yet, or never gives one: then `error` says why. */
-export type Result = { answer?: string; /** What the person told the helper meanwhile. */ personSaid?: string[]; error?: string };
+export type Result = {
+  answer?: string;
+  /** What the person told the helper meanwhile. */
+  personSaid?: string[];
+  error?: string;
+  /** What it made or changed, as it was at the end. */
+  pages?: { pageId: string; title: string; version: number }[];
+  documents?: { document: string; name: string; did: "made" | "changed" }[];
+};
 export const noAnswer = "The helper gave no answer.";
 /** LittleDB says so on the message whose answer the person stopped, and gave up. */
 const isStopped = ({ metadata }: UIMessage) => (metadata as { littledb?: { stopped?: boolean } } | undefined)?.littledb?.stopped === true;
@@ -47,7 +55,19 @@ export function resultOf(messages: UIMessage[], task: string): Result {
   const personSaid = since.filter(isPersons).map(textOf);
   const asked = since.findLastIndex(({ role }) => role === "user");
   const answer = since.slice(asked + 1).findLast(({ role }) => role === "assistant")?.parts.findLast(part => part.type === "text")?.text;
-  return { ...personSaid.length && { personSaid }, ...isStopped(since[asked]!) ? { error: "The person stopped this helper before it had an answer." } : answer && { answer } };
+  return { ...madeIn(since), ...personSaid.length && { personSaid }, ...isStopped(since[asked]!) ? { error: "The person stopped this helper before it had an answer." } : answer && { answer } };
+}
+
+/** The pages that a helper saved, and the documents that it wrote in. */
+function madeIn(messages: UIMessage[]): Pick<Result, "pages" | "documents"> {
+  const pages = new Map<string, NonNullable<Result["pages"]>[number]>(), documents = new Map<string, NonNullable<Result["documents"]>[number]>();
+  for (const part of messages.flatMap(({ parts }) => parts.filter(isToolUIPart))) {
+    if (part.state !== "output-available") continue;
+    const tool = getToolName(part), { pageId, title, version, document, name } = (part.output ?? {}) as Record<string, never>;
+    if (tool === "save_page" && pageId) pages.set(pageId, { pageId, title, version });
+    if ((tool === "make_document" || tool === "change_document") && document) documents.set(document, { document, name, did: tool === "make_document" ? "made" : documents.get(document)?.did ?? "changed" });
+  }
+  return { ...pages.size && { pages: [...pages.values()] }, ...documents.size && { documents: [...documents.values()] } };
 }
 
 // While a person is there, the assistant doesn't wait for its helpers. They go on by themselves, and the person goes on
@@ -55,7 +75,7 @@ export function resultOf(messages: UIMessage[], task: string): Result {
 // that nobody wrote. The person's page sends it, or the app when no page is open, in `lib/reports.ts`.
 
 /** Helpers that the assistant asked in one answer. `id` is that of the message that brings their results. */
-export type Job = { id: string; helpers: { chat: string; task: string; name: string }[] };
+export type Job = { id: string; helpers: { chat: string; /** The message with the task. */ task: string; name: string; /** The task in words. */ about: string }[] };
 
 export const isReport = ({ id }: { id: string }) => id.startsWith("helpers-");
 
@@ -72,8 +92,8 @@ export function jobsIn(chat: string, messages: UIMessage[]): Job[] {
     const id = jobIn(message);
     if (!id || messages.some(message => message.id === id)) return [];
     return [{ id, helpers: startedIn(message).map(({ toolCallId, input }) => {
-      const { name, helper } = input as { name: string; helper?: string };
-      return { chat: helperChat(chat, toolCallId, helper), task: taskMessage(toolCallId), name };
+      const { name, task: about, helper } = input as { name: string; task: string; helper?: string };
+      return { chat: helperChat(chat, toolCallId, helper), task: taskMessage(toolCallId), name, about };
     }) }];
   });
 }

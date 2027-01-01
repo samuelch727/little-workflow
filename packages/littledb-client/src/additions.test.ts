@@ -424,3 +424,24 @@ test("titles cannot grant authority, bypass strict edits or be reflected in diag
   });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+test("a better version of a workflow: a list never says what is in it, and its person reads the tries", async () => {
+  const { liveVersion: _live, ...row } = { ...addition, kind: "workflow", name: "applicant-report", state: "proposed", from: "reviewer" };
+  const workflow = {
+    handle: "applicant_report", from: "a".repeat(64), revision: 2, changes: ["It says why somebody is not invited."], id: "applicant.report",
+    description: "Reads every CV in a zip.", inputSchema: { type: "object" }, outputSchema: { type: "string" }, tools: ["read_files"],
+  };
+  const asked = { id: "exp_1", status: "done", error: null, of: "trc_1", traceId: "trc_2", asked: "Who?", before: "Ana.", after: "Ana. Not Max." };
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ additions: [row] }))
+    .mockResolvedValueOnce(Response.json({ additions: [{ ...row, workflow }] }))
+    .mockResolvedValueOnce(Response.json({ addition: { ...row, selectedVersion: 2, workflow }, versions: [{ number: 2 }] }))
+    .mockResolvedValueOnce(Response.json({ runs: 1, tries: [{ ...asked, scoring: false, worker: null, checks: [] }] }));
+  const { additions } = client(fetch);
+  expect(await additions.list({ by, kind: "workflow", state: "proposed" })).toEqual([row]);
+  await expect(additions.list({ by, kind: "workflow", state: "proposed" })).rejects.toThrow("invalid addition response");
+  expect((await additions.get(row.id, { by })).addition).toEqual({ ...row, selectedVersion: 2, workflow });
+  expect(await additions.tries(row.id, { by })).toEqual({ runs: 1, tries: [asked] });
+  const last = new URL(String(fetch.mock.lastCall![0]));
+  expect([last.pathname, JSON.parse(last.searchParams.get("by")!)]).toEqual([`/v1/additions/${row.id}/tries`, by]);
+});

@@ -13,17 +13,18 @@ const FINAL_EVENT_NAME = /^\d{10,}\.json$/u;
 export function filesystemEventStorage(fs: IFileSystem, dataDir: string): EventStorage {
   const eventsDir = posix.join(dataDir, "events");
   const runDir = (runId: string) => posix.join(eventsDir, runId);
-  const finalNames = async (runId: string): Promise<string[]> => {
+  const sequenceOf = (name: string) => Number(name.slice(0, -5));
+  const finalNames = async (runId: string, after = 0): Promise<string[]> => {
     const dir = runDir(runId);
     if (!(await fs.exists(dir))) return [];
     return [...await fs.readdir(dir)]
-      .filter(name => FINAL_EVENT_NAME.test(name))
-      .sort((left, right) => Number(left.slice(0, -5)) - Number(right.slice(0, -5)));
+      .filter(name => FINAL_EVENT_NAME.test(name) && sequenceOf(name) > after)
+      .sort((left, right) => sequenceOf(left) - sequenceOf(right));
   };
-  const list = async (runId: string): Promise<EventEnvelope[]> =>
-    Promise.all((await finalNames(runId)).map(async name => {
+  const list = async (runId: string, after = 0): Promise<EventEnvelope[]> =>
+    Promise.all((await finalNames(runId, after)).map(async name => {
       const event = JSON.parse(await fs.readFile(posix.join(runDir(runId), name))) as EventEnvelope;
-      if (event.runId !== runId || event.sequence !== Number(name.slice(0, -5))) {
+      if (event.runId !== runId || event.sequence !== sequenceOf(name)) {
         throw new Error(`Event file does not match its run and sequence: ${runId}/${name}`);
       }
       return event;
@@ -34,7 +35,7 @@ export function filesystemEventStorage(fs: IFileSystem, dataDir: string): EventS
     },
     async maxSequence(runId) {
       const names = await finalNames(runId);
-      return names.length === 0 ? 0 : Number(names[names.length - 1]!.slice(0, -5));
+      return names.length === 0 ? 0 : sequenceOf(names[names.length - 1]!);
     },
     async insert(event) {
       const dir = runDir(event.runId);
@@ -55,11 +56,7 @@ export function filesystemEventStorage(fs: IFileSystem, dataDir: string): EventS
       return ids.sort();
     },
     async deleteAfter(runId, sequence) {
-      for (const name of await finalNames(runId)) {
-        if (Number(name.slice(0, -5)) > sequence) {
-          await fs.rm(posix.join(runDir(runId), name));
-        }
-      }
+      for (const name of await finalNames(runId, sequence)) await fs.rm(posix.join(runDir(runId), name));
     },
   };
 }

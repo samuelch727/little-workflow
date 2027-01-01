@@ -281,6 +281,7 @@ export async function assembleTurnTools<TExtraBody>(
         agentWorkflowsDataDir: agentWorkflowsDataPath(options),
         records: offered.offers,
         takenToolNames: () => new Set(Object.keys(turnTools)),
+        replaced: new Map(),
       };
     }
     const dynamicWorkflowTools = dynamicWorkflowConfig === undefined

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { jsonSchema, tool } from "ai";
+import { toolEffect, withEffect } from "../tool-effects.js";
 import { mergedTurnTools } from "../execution/turn-tools.js";
 import {
   createAgentWorkflowTools,
@@ -92,6 +93,7 @@ function config(
     records: [],
     takenToolNames: () => new Set(["lookup", "run_ad_hoc_plan", "search_authored_plans", "define_workflow"]),
     nowIso: () => "2026-10-14T01:00:00.000Z",
+    replaced: new Map(),
     ...overrides,
   };
 }
@@ -251,6 +253,41 @@ describe("define_workflow with a registry", () => {
     ]);
   });
 
+  it("warns when the definition speaks of a tool that its steps don't get", async () => {
+    const base = config(stubFactory().factory);
+    const { define_workflow } = createDefineWorkflowTool({ ...base, parentSnapshot: { ...base.parentSnapshot, tools: { lookup, read_files: lookup, search: lookup } } });
+    const define = async (args: Record<string, unknown>) =>
+      await define_workflow!.execute!({ ...definition, ...args } as never, { toolCallId: "c1", files: fileStub() } as never) as Record<string, unknown>;
+    const path = { type: "object", properties: { zip: { type: "string", description: "Unzip it if read_files can't open it." } } };
+    expect((await define({ inputSchema: path })).warning).toContain("speaks of read_files");
+    expect(await define({ inputSchema: path, tools: ["lookup", "read_files"] })).not.toHaveProperty("warning");
+    expect(await define({ description: "A search in the applications." })).not.toHaveProperty("warning");
+  });
+
+  it("requires every part of the result unless the definition says what is required", async () => {
+    const files = fileStub();
+    const { define_workflow } = createDefineWorkflowTool(config(stubFactory().factory));
+    const person = { type: "object", properties: { name: { type: "string" }, why: { type: "string" } } };
+    const outputSchema = {
+      type: "object",
+      properties: {
+        people: { type: "array", items: person },
+        required: { type: "string" },
+        notes: { type: "object", properties: { scan: { type: "string" } }, required: [] },
+      },
+    };
+    await define_workflow!.execute!({ ...definition, outputSchema } as never, { toolCallId: "c1", files } as never);
+    expect((await readAgentWorkflows(files, HARNESS_DIR))[0]!.outputSchema).toEqual({
+      type: "object",
+      properties: {
+        people: { type: "array", items: { ...person, required: ["name", "why"] } },
+        required: { type: "string" },
+        notes: outputSchema.properties.notes,
+      },
+      required: ["people", "required", "notes"],
+    });
+  });
+
   it("says when a definition becomes a tool", async () => {
     const described = (registry: AgentWorkflowRegistry) => {
       const base = config(stubFactory().factory);
@@ -335,6 +372,39 @@ describe("createAgentWorkflowTools", () => {
     expect(stub.runs[0]?.dataDir).toBe("/host/agent-workflows");
     // The factory is told which revision it builds.
     expect(stub.built[0]?.bindings.record).toEqual({ handle: "lending_preapproval", revision: 3 });
+  });
+
+  it("counts as a read when none of its tools can change anything, so a safe test runs it", () => {
+    const base = config(stubFactory().factory, { records: [record({ tools: ["lookup", "search"] })] });
+    const effectOf = (lookupEffect?: "read" | "write") => {
+      const own = { lookup: lookupEffect ? withEffect(lookup, lookupEffect) : lookup, search: withEffect(lookup, "read") };
+      return toolEffect(createAgentWorkflowTools({ ...base, parentSnapshot: { ...base.parentSnapshot, tools: own } }).tools, "lending_preapproval");
+    };
+    expect([effectOf("read"), effectOf("write"), effectOf()]).toEqual(["read", "write", "write"]);
+  });
+
+  it.each([
+    { registry: undefined, ran: 2, note: "The tool lending_preapproval runs this revision from now on." },
+    { registry: { resolve: (records: readonly AgentWorkflowRecord[]) => records }, ran: 1, note: "From your next message on, call it as the tool lending_preapproval." },
+  ])("runs a changed definition in the turn that changed it, unless the host reviews it", async ({ registry, ran, note }) => {
+    const ranRevisions: (number | undefined)[] = [];
+    const stub = stubFactory();
+    const factory = { ...stub.factory, define(definition: AgentWorkflowDefinition, bindings: AgentWorkflowBindings) {
+      const built = stub.factory.define(definition, bindings);
+      const run = built.workflow.runForHarness;
+      built.workflow.runForHarness = async (input, ctx) => { ranRevisions.push(bindings.record?.revision); return run(input, ctx); };
+      return built;
+    } };
+    const files = fileStub();
+    await writeAgentWorkflow(files, HARNESS_DIR, record());
+    const base = config(factory, { records: [record()] });
+    const turn = { ...base, dynamic: { ...base.dynamic, ...(registry && { registry }) } };
+    const { tools } = createAgentWorkflowTools(turn);
+    const { define_workflow } = createDefineWorkflowTool(turn);
+    const changed = await define_workflow!.execute!({ ...definition, policy: "Three weeks at most." }, { toolCallId: "call_0", files } as never);
+    expect(changed).toMatchObject({ revision: 2, note });
+    await tools.lending_preapproval!.execute!({ applicationId: "APP-1" }, { toolCallId: "call_1", files } as never);
+    expect(ranRevisions).toEqual([ran]);
   });
 
   it("gives the same tool call different run ids in different sessions", async () => {

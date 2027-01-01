@@ -37,6 +37,6 @@ export const documentTools = {
   }), "write"),
   keep_file: withEffect(tool({
     description: "Keep a file that the person gave you in this conversation as a document, such as a PDF to fill in, a photo to put into a letter or a CSV file to work on. A CSV file becomes a workbook.",
-    inputSchema: z.object({ name: z.string().describe("The name of the file, as it is in the message.") }),
+    inputSchema: z.object({ name: z.string().describe("The name of the file, as it is in the message. For one in a zip, applicants.zip/Ada_CV.pdf.") }),
   }), "write"),
 };

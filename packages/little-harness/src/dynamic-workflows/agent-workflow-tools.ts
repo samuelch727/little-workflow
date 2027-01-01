@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { jsonSchema, tool, type JSONSchema7, type ToolExecutionOptions, type ToolSet } from "ai";
-import { withEffect } from "../tool-effects.js";
+import { toolEffect, withEffect } from "../tool-effects.js";
 import { HarnessInputError } from "../errors.js";
 import { dynamicAllowedCapabilities, RUNTIME_RESERVED_TOOL_NAMES } from "../execution/turn-tools.js";
 import type { HarnessWarning } from "../types.js";
@@ -45,6 +45,8 @@ export type AgentWorkflowToolsConfig = DynamicWorkflowToolsConfig & {
   readonly records: readonly AgentWorkflowOffer[];
   /** Every tool name the turn offers, read when `define_workflow` runs. */
   readonly takenToolNames: () => ReadonlySet<string>;
+  /** The turn's workflows that `define_workflow` replaced, by tool name. Their tools run the new revision at once. */
+  readonly replaced: Map<string, HarnessWorkflow>;
 };
 
 type DefineInput = {
@@ -82,12 +84,14 @@ function defineInputSchema(toolNames: readonly string[], modelSlots: readonly st
       },
       outputSchema: {
         type: "object",
-        description: "JSON Schema of the workflow's result.",
+        description:
+          "JSON Schema of the workflow's result. An object that does not say what is `required` requires all of its properties; `required: []` makes them optional.",
       },
       tools: {
         type: "array",
         items: { type: "string", ...(toolNames.length > 0 ? { enum: [...toolNames] } : {}) },
-        description: "The tools the workflow's steps may call: some or all of your own.",
+        description:
+          "The tools the workflow's steps may call: some or all of your own. A step has no others, so name each one the job needs, such as the one that reads the files in its input.",
       },
       policy: {
         type: "string",
@@ -133,10 +137,11 @@ export function createDefineWorkflowTool(config: AgentWorkflowToolsConfig): Tool
   const allowedTools = dynamicAllowedCapabilities(config.parentSnapshot, config.dynamic.exclude).tools;
   const modelSlots = modelSlotsOf(config);
   const ownHandles = new Set(config.records.map((record) => record.handle));
+  const reviewed = config.dynamic.registry?.resolve !== undefined && config.dynamic.registry.reviews !== false;
 
   return {
     [DEFINE_WORKFLOW_TOOL_NAME]: withEffect(tool({
-      description: defineDescription(modelSlots, config.dynamic.registry?.resolve !== undefined && config.dynamic.registry.reviews !== false),
+      description: defineDescription(modelSlots, reviewed),
       inputSchema: defineInputSchema(allowedTools, modelSlots),
       execute: async (args, executeOptions: ToolExecutionOptions<unknown> & { files?: unknown }) => {
         const handle = handleFor(args.id);
@@ -161,7 +166,7 @@ export function createDefineWorkflowTool(config: AgentWorkflowToolsConfig): Tool
           id: args.id,
           description: args.description,
           inputSchema: args.inputSchema,
-          outputSchema: args.outputSchema,
+          outputSchema: requireAll(args.outputSchema),
           tools: [...new Set(args.tools)],
           ...(args.policy === undefined || args.policy.trim() === "" ? {} : { policy: args.policy }),
           ...(args.models === undefined ? {} : { models: [...new Set(args.models)] }),
@@ -187,30 +192,43 @@ export function createDefineWorkflowTool(config: AgentWorkflowToolsConfig): Tool
         await writeAgentWorkflow(files, harnessDir, record);
         const registered = await registerDefinition(config, record);
 
-        // The run `runWith` starts is built for the stored revision, with what the registry said
-        // about it, so a host that traces runs knows which revision ran.
-        let workflow = built.workflow;
-        if (args.runWith !== undefined) {
-          const rebuilt = define(definition, {
-            ...bindingsFor(config, definition),
-            record: buildRecord({ ...record, ...(registered.metadata === undefined ? {} : { metadata: registered.metadata }) }),
-          });
-          if (rebuilt.ok) workflow = rebuilt.workflow;
-        }
+        // What runs is built for the stored revision, with what the registry said about it, so a
+        // host that traces runs knows which revision ran.
+        const rebuilt = define(definition, {
+          ...bindingsFor(config, definition),
+          record: buildRecord({ ...record, ...(registered.metadata === undefined ? {} : { metadata: registered.metadata }) }),
+        });
+        const workflow = rebuilt.ok ? rebuilt.workflow : built.workflow;
+        // A host that reviews definitions decides when the new revision runs.
+        const atOnce = ownHandles.has(handle) && !reviewed;
+        if (atOnce) config.replaced.set(handle, workflow);
         const run = args.runWith === undefined
           ? undefined
           : await runAgentWorkflow(config, workflow, handle, args.runWith, executeOptions);
+        const unnamed = namedButNotGiven(definition, allowedTools);
         return {
           status: "defined",
           id: record.id,
           tool: handle,
           revision: record.revision,
-          note: registered.note ?? `From your next message on, call it as the tool ${handle}.`,
+          ...(unnamed.length === 0 ? {} : {
+            warning: `Your definition speaks of ${unnamed.join(", ")}, but \`tools\` does not name it, so no step can use it. If a step needs it, define the workflow again with it in \`tools\`.`,
+          }),
+          note: registered.note ?? (atOnce
+            ? `The tool ${handle} runs this revision from now on.`
+            : `From your next message on, call it as the tool ${handle}.`),
           ...(run === undefined ? {} : { run }),
         };
       },
     }), "write"),
   };
+}
+
+/** The agent's tools that a definition's own text names although its steps don't get them. One-word names may be plain words, so they don't count. */
+function namedButNotGiven(definition: AgentWorkflowDefinition, toolNames: readonly string[]): readonly string[] {
+  const { tools, ...text } = definition;
+  const words = new Set(JSON.stringify(text).match(/[A-Za-z0-9_-]+/gu));
+  return toolNames.filter((name) => name.includes("_") && words.has(name) && !tools.includes(name));
 }
 
 /**
@@ -278,8 +296,8 @@ export function createAgentWorkflowTools(
           "Its first run planned the steps; later runs reuse them.)",
         inputSchema: jsonSchema(record.inputSchema as JSONSchema7),
         execute: async (input, executeOptions) =>
-          runAgentWorkflow(config, workflow, record.handle, input, executeOptions),
-      }), "write");
+          runAgentWorkflow(config, config.replaced.get(record.handle) ?? workflow, record.handle, input, executeOptions),
+      }), readsOnly(config, record) ? "read" : "write");
     } catch (error) {
       skip(record, error instanceof Error ? error.message : String(error));
     }
@@ -355,6 +373,12 @@ function bindingsFor(config: AgentWorkflowToolsConfig, definition: AgentWorkflow
     models: Object.fromEntries(slots.filter((slot) => slot in models).map((slot) => [slot, models[slot]])),
     planner: config.model,
   };
+}
+
+/** Steps that can only read change nothing, so a test run with safe tools runs the workflow for real. */
+function readsOnly(config: AgentWorkflowToolsConfig, { tools }: AgentWorkflowDefinition): boolean {
+  const own = { ...(config.parentSnapshot.mcpTools ?? {}), ...(config.parentSnapshot.tools ?? {}) } as ToolSet;
+  return tools.every((name) => toolEffect(own, name) === "read");
 }
 
 function modelSlotsOf(config: AgentWorkflowToolsConfig): readonly string[] {
@@ -446,6 +470,27 @@ function handleFor(id: string): string | { readonly message: string } {
   if (handle.startsWith("start_")) return { message: "id cannot begin with `start.` or `start_`; those names are reserved." };
   if (RUNTIME_RESERVED_TOOL_NAMES.has(handle)) return { message: `id '${id}' makes the tool name '${handle}', which is reserved.` };
   return handle;
+}
+
+/**
+ * In JSON Schema, properties are optional unless `required` names them. An agent that leaves `required` out
+ * seldom means that, and a model step then leaves out parts of the result.
+ */
+function requireAll(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(requireAll);
+  if (typeof schema !== "object" || schema === null) return schema;
+  const each = (value: unknown) =>
+    Object.fromEntries(Object.entries(value as object).map(([name, inner]) => [name, requireAll(inner)]));
+  const whole: Record<string, unknown> = { ...schema };
+  for (const key of ["items", "prefixItems", "additionalProperties", "anyOf", "oneOf", "allOf"]) {
+    if (key in whole) whole[key] = requireAll(whole[key]);
+  }
+  for (const key of ["properties", "$defs", "definitions"]) {
+    if (typeof whole[key] === "object" && whole[key] !== null) whole[key] = each(whole[key]);
+  }
+  return whole.required === undefined && typeof whole.properties === "object" && whole.properties !== null
+    ? { ...whole, required: Object.keys(whole.properties) }
+    : whole;
 }
 
 function isObjectSchema(value: unknown): boolean {

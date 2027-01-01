@@ -129,6 +129,26 @@ export class Workbook {
   }
 }
 
+/** Every cell as it was saved, without working out a formula again. For that there is `sheetText`, which needs a program that only the server has. */
+export function savedCells(bytes: Uint8Array) {
+  const book = new Workbook(bytes);
+  return book.sheets.map(sheet => {
+    const rows = new Map<number, string[]>();
+    for (const { row, column, element } of sheet.cells()) {
+      const value = sheet.value(element);
+      if (value === null || value === "") continue;
+      const shown = typeof value === "number" && book.styles.isDate(Number(element.getAttribute("s") ?? 0)) ? dayOf(book.is1904 ? value + 1462 : value) : String(value).replace(/\s*\n\s*/gu, "⏎");
+      rows.set(row, [...rows.get(row) ?? [], `${lettersOf(column)}: ${shown}`]);
+    }
+    return [`## ${sheet.name}`, ...[...rows].map(([row, cells]) => `${row} | ${cells.join(" | ")}`)].join("\n");
+  }).join("\n\n");
+}
+/** Excel counts days, and the time is a part of a day. */
+function dayOf(number: number) {
+  const [day, time] = new Date(Math.round((number - 25_569) * 86_400) * 1000).toISOString().slice(0, 16).split("T");
+  return number < 1 ? time! : time === "00:00" ? day! : `${day} ${time}`;
+}
+
 /** A formula after a sheet got another name. */
 export function renamedIn(formula: string, old: string, name: string) {
   const quoted = /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) && !rangeAt(name) ? name : `'${name.replaceAll("'", "''")}'`;
@@ -634,6 +654,18 @@ class Styles {
   #looks = () => kid(this.#root, "x:cellXfs")!;
   #look = (number: number) => kids(this.#looks(), "x:xf")[number] ?? kids(this.#looks(), "x:xf")[0]!;
   isGeneral = (number: number) => (this.#look(number).getAttribute("numFmtId") ?? "0") === "0";
+  #dates = new Map<number, boolean>();
+  /** Whether a number in such a cell is a day or a time. */
+  isDate(number: number) {
+    const known = this.#dates.get(number) ?? this.#showsDate(number);
+    this.#dates.set(number, known);
+    return known;
+  }
+  #showsDate(number: number) {
+    const id = Number(this.#look(number).getAttribute("numFmtId") ?? 0), holds = kid(this.#root, "x:numFmts");
+    const code = holds && kids(holds).find(each => Number(each.getAttribute("numFmtId")) === id)?.getAttribute("formatCode");
+    return code ? /[dmyhs]/iu.test(code.replace(/"[^"]*"|\\.|\[[^\]]*\]/gu, "").replace(/General/giu, "")) : id >= 14 && id <= 22 || id >= 27 && id <= 36 || id >= 45 && id <= 47 || id >= 50 && id <= 58;
+  }
   isBold = (number: number) => { const bold = kid(kids(kid(this.#root, "x:fonts")!)[Number(this.#look(number).getAttribute("fontId") ?? 0)], "x:b"); return bold !== undefined && bold.getAttribute("val") !== "0"; };
 
   /** What decides how high a row has to be. */

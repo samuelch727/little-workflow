@@ -1,4 +1,4 @@
-import { createUIMessageStreamResponse, readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
+import { createUIMessageStreamResponse, readUIMessageStream, simulateReadableStream, type UIMessage, type UIMessageChunk } from "ai";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { littleAgent, LittleAgentError, MessageBuilder, type AgentTrigger, type AgentWorkflow, type AgentWorkflowDetails, type ChatPage, type ChatSummary, type ChatUpdate, toolContent } from "./index.js";
 import { MAX_TOOL_INPUT_PREVIEW_LENGTH } from "./partial-json.js";
@@ -271,6 +271,34 @@ describe("managed chat reconnect", () => {
     await expect(agent.transport().reconnectToStream({ chatId: "chat:one", abortSignal: signal })).resolves.toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ signal }));
+  });
+
+  it("runs the tools of a reply that somebody else started, when asked to", async () => {
+    const chunks: UIMessageChunk[] = [
+      { type: "start", messageId: "assistant-1" },
+      { type: "tool-input-available", toolCallId: "call-1", toolName: "showNote", input: { text: "Hi" }, dynamic: true },
+      { type: "tool-input-available", toolCallId: "call-2", toolName: "breaks", input: {}, dynamic: true },
+      { type: "tool-input-available", toolCallId: "call-3", toolName: "of the agent", input: {}, dynamic: true },
+      { type: "finish", finishReason: "stop" },
+    ];
+    const results: unknown[] = [];
+    const { agent } = fakeAgent(async request => {
+      if (request.method === "GET") return createUIMessageStreamResponse({ stream: simulateReadableStream({ chunks }) });
+      expect(request.url).toBe(`${connection}/chats/chat-1/tool-results`);
+      results.push(await request.json());
+      return Response.json({ delivered: true });
+    });
+    const tools = {
+      showNote: ({ text }: { text: string }, { toolCallId, chatId }: { toolCallId: string; chatId: string }) => [text, toolCallId, chatId],
+      breaks: () => { throw new Error("No room."); },
+    };
+    const reply = await agent.transport({ tools, runToolsOnReconnect: true }).reconnectToStream({ chatId: "chat-1" });
+    expect((await readAssistant(reply!))?.parts).toHaveLength(3);
+    await vi.waitFor(() => expect(results).toHaveLength(2));
+    expect(results).toEqual(expect.arrayContaining([
+      { toolCallId: "call-1", output: ["Hi", "call-1", "chat-1"] },
+      { toolCallId: "call-2", error: "No room." },
+    ]));
   });
 
   it("replays and follows a running reply with the same message and no extra tool call", async () => {
@@ -609,7 +637,7 @@ describe("the signed-in user's triggers", () => {
 
 it("lists, opens and removes the signed-in user's workflows", async () => {
   const workflow = {
-    name: "monday_briefing", id: "monday.briefing", description: "Last week's sales", revision: 2, changedAt: "2026-12-27T01:00:00.000Z", tools: ["sales"],
+    name: "monday_briefing", id: "monday.briefing", hash: "a".repeat(64), description: "Last week's sales", revision: 2, changedAt: "2026-12-27T01:00:00.000Z", tools: ["sales"],
     lastRun: { at: "2026-12-27T02:00:00.000Z", status: "completed" }, agent: "assistant", from: null, shared: { people: { team: "office" }, agents: [], revision: 2 },
   } satisfies AgentWorkflow;
   const details = { ...workflow, inputSchema: {}, outputSchema: {}, steps: [{ id: "sales", uses: "tool.call", needs: [], tool: "sales" }], runs: [] } satisfies AgentWorkflowDetails;

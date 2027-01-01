@@ -117,6 +117,56 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.55] - 2027-01-01
+
+### Little Harness
+
+- **Fixed:** when an assistant changes a workflow with `define_workflow`, the next run in the same turn uses the new
+  version. It used the old one until the next message.
+- **Added:** `define_workflow` says so when a definition speaks of a tool that is not in its `tools`, such as `read_files`.
+  Before, such a workflow ran without the tool and came back empty.
+- **Changed:** a result schema in `define_workflow` that does not say what is `required` requires all of its properties.
+  Before, a run could leave parts of the result out. `required: []` makes them optional.
+- **Changed:** a workflow that the assistant made counts as a tool that only reads when all of its own tools only read. So
+  a test run with safe tools runs it for real, without a stand-in.
+
+### LittleDB client
+
+- **Added:** additions have a new kind, `workflow`: a better version of a workflow that the agent made in a chat. Only a review
+  writes one, and it waits for a yes. `additions.get` and `littledb additions show` say what changes in it, and
+  `additions.tries` has the answers before and with it, for the person whose chats they are. `agent.workflows` gives each
+  workflow's `hash`, which says whether a better version still fits. Clients up to alpha.54 refuse a list with one in it, so
+  update your app before the LittleDB server.
+- **Added:** `runToolsOnReconnect` in the options of a chat transport. With it, `tools` also run for a reply that somebody
+  else started and this code only reads, such as on a server that goes on with an agent's work after the page was closed.
+
+### Little Workflow
+
+- **Changed:** the planner gives each item of a list a step of its own, with a `parallel` step, when the same work is done on
+  every one of them. Before, one model step often got the whole list, and could leave items out.
+- **Changed:** `maxBranches` of a `parallel` step is optional, and the limit of 100 is gone. Without it, the step runs every
+  item of the list.
+- **Fixed:** a run got slower with every step, because it read all of its earlier events again each time. It now reads each one
+  once. For a list of 100 files, the work of the workflow itself went from more than 250 seconds to 18.
+
+### Little Stack Create
+
+- **Added:** the Team assistant offers to make a workflow when a person asks for the same kind of job again and again, such as
+  a report on each week's applicants. The offer is a card under the answer, with Make it a workflow and Not now. Each job is
+  offered once.
+- **Added:** the Team assistant's workflows get better with use. When LittleDB's review finds a better version, the page of the
+  workflow shows it on a card, with what it answers in the person's earlier conversations. The person uses it or keeps
+  their own. This needs a LittleDB server with the same change.
+- **Added:** the assistant reads the words of PDF, Word, Excel and PowerPoint files with one tool, `read_files`. It takes a
+  file, a folder, or a zip with all that is in it. Workflows and helpers can use it too.
+- **Added:** `keep_file` and `look` also take a file inside a zip that the person sent.
+- **Changed:** helpers make and change pages and documents, also when you point at a part of a page. So the assistant is free
+  again within seconds, and you can send one change after another. Two changes to the same page take turns, and neither is
+  lost. Helpers finish when you close the app, as long as its server runs. In our tests with Claude Sonnet 5.5 the assistant
+  answered another question 6 seconds after it was asked, while two helpers changed a page. An app that exists already needs
+  the new files `lib/helper-work.ts`, `lib/calls.ts` and `lib/document-tools.ts`, the changes around them, this version of
+  `@little-stack/littledb`, and `npm run deploy`.
+
 ## [0.2.0-alpha.54] - 2027-01-01
 
 ### Little Harness

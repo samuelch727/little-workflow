@@ -55,4 +55,34 @@ describe("virtual World publication", () => {
     expect(next.sequence).toBe(3);
     expect((await reopened.listEvents("run_publication")).map(entry => entry.sequence)).toEqual([1, 2, 3]);
   });
+
+  it("reads each event of a long run once, and all of it again for somebody new", async () => {
+    const backing = new InMemoryFs();
+    const reads: string[] = [];
+    const counting = (target: IFileSystem): IFileSystem => new Proxy(target, {
+      get(files, property) {
+        if (property === "readFile") return (path: string) => { reads.push(path); return files.readFile(path); };
+        const value = Reflect.get(files, property);
+        return typeof value === "function" ? value.bind(files) : value;
+      },
+    });
+    const world = virtualWorld({ fs: counting(backing), dataDir: "/runs" });
+    const run = "run_long";
+    await world.appendEvent(run, { type: "RunStarted", payload: { at: 1 } });
+    for (let at = 2; at <= 50; at += 1) {
+      await world.appendEvent(run, { type: "StepScheduled", payload: { at } });
+      // A step that runs beside others reads at the same time as they do.
+      const [one, other] = await Promise.all([world.listEvents(run), world.listEvents(run)]);
+      expect(one.map(({ payload }) => payload.at)).toEqual(Array.from({ length: at }, (_, index) => index + 1));
+      expect(other).toEqual(one);
+    }
+    expect(new Set(reads).size).toBe(50);
+    expect(reads.length).toBeLessThanOrEqual(100);
+
+    const reopened = virtualWorld({ fs: counting(backing), dataDir: "/runs" });
+    expect(await reopened.listEvents(run)).toEqual(await world.listEvents(run));
+    // What another one wrote is read too.
+    await reopened.appendEvent(run, { type: "RunCompleted", payload: { at: 51 } });
+    expect((await world.listEvents(run)).at(-1)).toMatchObject({ sequence: 51, type: "RunCompleted" });
+  });
 });

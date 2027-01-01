@@ -332,7 +332,7 @@ type ParallelConfig = {
   readonly cardinality: {
     readonly kind: "matches_items";
   };
-  readonly maxBranches: number;
+  readonly maxBranches: number | undefined;
   readonly maxConcurrency: number;
   readonly failureMode: "fail_fast" | "all_settled";
   readonly fanIn: {
@@ -645,7 +645,6 @@ function raceSignal<T>(
 }
 
 const DEFAULT_MAX_ATTEMPTS = 1;
-const ALPHA_MAX_BRANCHES = 100;
 const LOCK_OWNER_GRACE_MS = 30_000;
 const INLINE_OUTPUT_THRESHOLD_BYTES = 256_000;
 const activeRunExecutions = new Set<string>();
@@ -8296,14 +8295,11 @@ function parallelConfigFor(step: LwirStep): ParallelConfig {
     typeof config.itemKey !== "string" ||
     !isRecord(cardinality) ||
     cardinality.kind !== "matches_items" ||
-    typeof maxBranches !== "number" ||
-    !Number.isInteger(maxBranches) ||
-    maxBranches < 1 ||
-    maxBranches > ALPHA_MAX_BRANCHES ||
+    (maxBranches !== undefined && (typeof maxBranches !== "number" || !Number.isInteger(maxBranches) || maxBranches < 1)) ||
     typeof maxConcurrency !== "number" ||
     !Number.isInteger(maxConcurrency) ||
     maxConcurrency < 1 ||
-    maxConcurrency > maxBranches ||
+    (maxBranches !== undefined && maxConcurrency > maxBranches) ||
     (config.failureMode !== "fail_fast" && config.failureMode !== "all_settled") ||
     !isRecord(fanIn) ||
     (fanIn.order !== "input" && fanIn.order !== "itemKey") ||
@@ -8351,7 +8347,7 @@ async function parallelBranchesFor(
       `Parallel step '${step.id}' items expression must resolve to an array.`,
     );
   }
-  if (items.length > config.maxBranches) {
+  if (config.maxBranches !== undefined && items.length > config.maxBranches) {
     throw new RuntimeConfigError(
       `Parallel step '${step.id}' resolved ${items.length} item(s), exceeding maxBranches ${config.maxBranches}.`,
     );

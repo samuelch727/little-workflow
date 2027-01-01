@@ -19,13 +19,20 @@ import { tryTools } from "./try.ts";
 export type HelperAccess = { url: string; token: string; here?: boolean };
 
 /**
- * The tools that the person's page answers. A helper can't use them, also while the person has its conversation open: what
- * the person sees comes from the assistant that they talk to. It has the tools all the same, because without them the
- * model would read something else from the start.
+ * The tools that have no code here. For the assistant itself the person's page does them. For a helper the app does, in
+ * `lib/helper-work.ts`, so the person can go on talking or close the page.
  */
 export const onThePage = ["save_page", "open_page", ...Object.keys({ ...functionTools, ...documentTools, ...lookTools, ...tryTools, ...builtAppTools }), ...asksFirst];
-export const helperGate: ToolGate = ({ name }) => onThePage.includes(name) ? { action: "stub", result: notForHelpers, reason: "helper" } : { action: "run" };
-/** LittleDB gives the model only the tools that come with a message. Nobody calls these. */
+/**
+ * What belongs to the conversation with the person: their files there, the apps of their own, and their yes. A helper has
+ * the tools all the same, because without them the model would read something else from the start.
+ */
+export const notHelpers = ["keep_file", ...Object.keys(builtAppTools), ...asksFirst];
+export const helperGate: ToolGate = ({ name }) => notHelpers.includes(name) ? { action: "stub", result: notForHelpers, reason: "helper" } : { action: "run" };
+/**
+ * LittleDB gives the model only the tools that come with a message. These answer while the assistant waits for its helper,
+ * because nobody is there then. What a helper makes, the person has to see.
+ */
 const tools = Object.fromEntries(onThePage.map(name => [name, () => notForHelpers]));
 
 /**
@@ -42,13 +49,13 @@ const tools = Object.fromEntries(onThePage.map(name => [name, () => notForHelper
 export function helperTool(accessOf: (context: HarnessToolExecutionContext) => HelperAccess | undefined) {
   return withMock(withEffect(tool({
     description: "Give longer work, or one part of it, to a helper. A helper is another assistant with your tools and your memory, and it works on its own. "
-      + "It is for a briefing, a comparison, a look through many records or research on the web, never for what a look or two would tell you. "
+      + "It is for a page or a document to make or change, a briefing, a comparison, a look through many records or research on the web, never for what a look or two would tell you. "
       + "To have several parts done at the same time, call this once for each part, all in the same step. "
       + "A helper sees only the task you write, not this conversation. The person can open a helper and write to it; the result says what they told it. "
       + "When the result says that it has started, the helper works on its own, and its answer comes into this conversation later.",
     inputSchema: z.object({
-      name: z.string().describe("What the helper looks into, in two or three words, such as Stock levels. The person sees it."),
-      task: z.string().describe("Everything the helper needs to know, in two to five sentences: what to find out, for which days, and what its answer should hold"),
+      name: z.string().describe("What the helper does, in two or three words, such as Stock levels or Cities in the chart. The person sees it."),
+      task: z.string().describe("Everything the helper needs to know, in two to five sentences: what to find out, for which days, and what its answer should hold. Or what to make or change, in the person's own words, with the link of the page or the document."),
       helper: z.string().optional().describe("Only to go on with a helper you asked before: the `helper` from its result"),
     }),
     execute: async ({ name, task, helper }, options) => {
@@ -60,6 +67,8 @@ export function helperTool(accessOf: (context: HarnessToolExecutionContext) => H
       const agent = littleAgent(access.url, { user: access.token });
       const message: UIMessage = { id: taskMessage(options.toolCallId), role: "user", parts: [{ type: "text", text: taskPrompt(task) }] };
       try {
+        // It would begin with this only after what it does now, and the assistant would wait for that.
+        if (helper && access.here && await isAnswering(agent, chat, options.abortSignal)) return { error: "This helper still works, and its answer comes by itself. Give this to another one: leave out `helper`." };
         const answer = await send(agent, chat, message, options.abortSignal);
         if (!access.here || isAlone(options.messages)) return { helper: chat, ...await finish(agent, chat, name, message.id, answer, options.abortSignal) };
         // It goes on without a reader.
@@ -132,5 +141,11 @@ export async function read(answer: ReadableStream<{ type: string }>) {
 export async function readAlong(agent: LittleAgent, chatId: string, abortSignal?: AbortSignal) {
   const answer = await agent.transport().reconnectToStream({ chatId, abortSignal });
   if (answer) await read(answer);
+  return answer !== null;
+}
+
+async function isAnswering(agent: LittleAgent, chatId: string, abortSignal?: AbortSignal) {
+  const answer = await agent.transport().reconnectToStream({ chatId, abortSignal });
+  await answer?.cancel();
   return answer !== null;
 }

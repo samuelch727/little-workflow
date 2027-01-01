@@ -11,9 +11,10 @@ import { db } from "./db.ts";
 import type { Found, Order, Report } from "./function-runner.ts";
 import { mayOpen, type Viewer } from "./page-access.ts";
 import type { Person } from "./people.ts";
+import { Refused } from "./refused.ts";
 import { roles } from "./roles.ts";
 import { functionAnswer, page, pageFunction, pageVersion } from "./schema.ts";
-import { forgetStores, sizeOf, storeFile, storeNamed, tryOut } from "./stores.ts";
+import { forgetStores, sizeOf, storeFile, storeName, storeNamed, tryOut } from "./stores.ts";
 import { whoOf } from "./who.ts";
 
 // The functions that the assistant writes for its pages. They run here and never in the browser, in a program of their
@@ -99,6 +100,15 @@ export function findFunction(viewer: Viewer, id: string): Fn | undefined {
   const shown = db().select({ id: page.id }).from(pageVersion).innerJoin(page, eq(page.id, pageVersion.page))
     .where(and(mayOpen(viewer), sql`instr(${pageVersion.source}, ${id}) > 0`)).limit(1).get();
   return shown && fn;
+}
+
+/** What the assistant wrote before, so it can change it. */
+export function readFunction(viewer: Viewer, id: string) {
+  const fn = findFunction(viewer, id);
+  if (!fn) throw new Refused(404, `There is no function ${id}.`);
+  if (!mayRead(viewer, fn)) throw new Refused(403, "Only the person whose assistant wrote this function can read it, because it runs for each person apart. Write a new one.");
+  const { title, code, input, perPerson, wakes, schedule, store } = fn;
+  return { title, code, input: JSON.parse(input) as unknown, perPerson, ...wakes && { wakes }, ...schedule && { schedule }, ...store && { store: storeName(store) } };
 }
 
 /** Whether this person, and their assistant, can read the code of a function that they may run. */

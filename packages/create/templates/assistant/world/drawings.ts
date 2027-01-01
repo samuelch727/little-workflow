@@ -90,6 +90,38 @@ const first = [...rows].sort((a, b) => a.lasts - b.lasts)[0]
 />}
 `;
 
+/** Draws what the function gives that notifies people. */
+export const stockPage = `<script>
+const [turn, setTurn] = useState(0)
+useEffect(() => {
+  const timer = setInterval(() => setTurn((turn) => turn + 1), 300000)
+  return () => clearInterval(timer)
+}, [])
+const { data, error } = useQuery("run", { function: "fn_000000000000", turn })
+</script>
+
+{error && <Callout tone="warning">{error}</Callout>}
+{!data && !error && <Skeleton height={320} />}
+
+<script>
+const models = [...(data?.answer.models ?? [])].sort((a, b) => a.inStock / a.full - b.inStock / b.full)
+const low = models.filter((model) => model.inStock < 10)
+</script>
+
+{low.length > 0 && <Callout tone="warning">Fewer than 10 left: {low.map((model) => model.model).join(", ")}</Callout>}
+
+{data && <Stack gap="lg">
+  <Grid columns={4}>
+    {models.map((model) => <Stat label={model.model} value={model.inStock} change={"of " + model.full} tone={model.inStock < 10 ? "warning" : "neutral"} />)}
+  </Grid>
+  <Card title="How full the shelves are">
+    <Stack>
+      {models.map((model) => <Progress label={model.model} value={Math.round(model.inStock / model.full * 100)} tone={model.inStock < 10 ? "warning" : "neutral"} />)}
+    </Stack>
+  </Card>
+</Stack>}
+`;
+
 /** Draws what the function of the live-pages skill keeps. */
 export const historyPage = `<script>
 const [time, setTime] = useState("Day")

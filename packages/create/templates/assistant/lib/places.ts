@@ -20,3 +20,6 @@ export const chatPage = (chat: string, say?: string) => `/c/${chat}${saying(say)
 const saying = (say?: string) => say ? `?${new URLSearchParams({ say })}` : "";
 
 export const groupPage = (group: string) => `/g/${group}`;
+
+/** A page by itself, without the rest of the app. This is what people put on a Home Screen. */
+export const appPath = (page: string) => `/pages/${page}/app`;

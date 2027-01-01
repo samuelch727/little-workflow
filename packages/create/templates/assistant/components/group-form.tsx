@@ -57,7 +57,7 @@ function Fields({ group, onDone }: Pick<Props, "group"> & { onDone: () => void }
       <Field><FieldLabel htmlFor="group-name">Name</FieldLabel><Input id="group-name" required maxLength={60} placeholder="Spring campaign" value={form.name} onChange={event => fill({ name: event.target.value })} /></Field>
       <FieldSet className="gap-2">
         <FieldLegend variant="label">People</FieldLegend>
-        <PeoplePicker label="People" from={everyone} first={me} people={form.people} whole={false} onPick={({ people }) => fill({ people })} />
+        <PeoplePicker label="People" from={everyone} first={me} people={form.people} teams={[]} onPick={({ people }) => fill({ people })} />
       </FieldSet>
       <FieldSet className="gap-2">
         <FieldLegend variant="label">Assistants</FieldLegend>

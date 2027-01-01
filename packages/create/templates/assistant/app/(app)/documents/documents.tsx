@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDownIcon, LockIcon, SearchIcon, UploadIcon } from "lucide-react";
+import { ChevronDownIcon, SearchIcon, UploadIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type DragEvent } from "react";
@@ -66,13 +66,13 @@ export function Documents({ documents, search }: { documents: Document[]; search
   </div>;
 }
 
-function Line({ document: { url, title, kind, sharing, owner, updatedAt, by } }: { document: Document }) {
-  const { label, icon: Icon } = sharingOf({ sharing, owner }), when = dayWords(updatedAt);
+function Line({ document: { url, title, kind, shared, owner, updatedAt, by } }: { document: Document }) {
+  const { label, icon: Icon } = sharingOf({ shared, owner }), when = dayWords(updatedAt);
   return <Link href={url} className="flex min-h-14 items-center gap-3 rounded-lg px-2 py-2 outline-none hover:bg-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50">
     <DocumentIcon kind={kind} />
     <span className="grid min-w-0 flex-1 leading-snug"><span className="truncate font-medium">{title}</span>
       <span className="truncate text-xs text-muted-foreground md:hidden" suppressHydrationWarning>{kinds[kind].label}, {inSentence(when)}</span></span>
-    <span className="flex w-36 shrink-0 items-center gap-1.5 text-sm text-muted-foreground max-md:w-auto">{sharing === "me" ? <LockIcon className="size-3.5" aria-label={label} /> : <Icon className="size-3.5" />}<span className="truncate max-md:hidden">{owner.me ? label : owner.name}</span></span>
+    <span className="flex w-36 shrink-0 items-center gap-1.5 text-sm text-muted-foreground max-md:w-auto"><Icon className="size-3.5" aria-label={owner.me ? label : undefined} /><span className="truncate max-md:hidden">{owner.me ? label : owner.name}</span></span>
     <span className="w-44 shrink-0 truncate text-right text-sm text-muted-foreground max-md:hidden" suppressHydrationWarning>{when}{by !== owner.name || !owner.me ? `, ${by}` : ""}</span>
   </Link>;
 }

@@ -12,7 +12,7 @@ import type { Found, Order, Report } from "./function-runner.ts";
 import { mayOpen, type Viewer } from "./page-access.ts";
 import type { Person } from "./people.ts";
 import { roles } from "./roles.ts";
-import { functionAnswer, page, pageFunction, pageVersion, user } from "./schema.ts";
+import { functionAnswer, page, pageFunction, pageVersion } from "./schema.ts";
 import { forgetStores, sizeOf, storeFile, storeNamed, tryOut } from "./stores.ts";
 import { whoOf } from "./who.ts";
 
@@ -32,10 +32,10 @@ export type ReadSource = (source: string, query: unknown) => Promise<unknown>;
 
 /** The assistant's new function. It is kept only when it works, also once it gets its own last answer back. */
 export async function writeFunction(writer: Person, draft: FunctionDraft & { timeZone?: string }, read: ReadSource) {
-  const { title, code, input = {}, perPerson = false, wakes = null, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = draft;
+  const { title, code, input = {}, perPerson = false, wakes = null, notifies = null, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = draft;
   const schedule = !draft.schedule ? null : "at" in draft.schedule ? { ...draft.schedule, timeZone } : draft.schedule;
   const store = draft.store === undefined ? undefined : storeNamed(writer.id, draft.store);
-  const fn = { id: `fn_${randomBytes(6).toString("hex")}`, owner: writer.id, title, code, input: named(input), perPerson, wakes, schedule, timeZone, store: store?.id ?? null };
+  const fn = { id: `fn_${randomBytes(6).toString("hex")}`, owner: writer.id, title, code, input: named(input), perPerson, wakes, notifies, schedule, timeZone, store: store?.id ?? null };
   const person = perPerson ? writer.id : everyone;
   const viewer = perPerson ? whoOf(writer) : undefined;
   const trial = store && await tryOut(storeFile(store.id));
@@ -46,6 +46,7 @@ export async function writeFunction(writer: Person, draft: FunctionDraft & { tim
     const answer = await execute(fn, { input, last: first, scheduled: schedule !== null, viewer, store: trial?.file }, read)
       .catch((error: Error) => { throw new Error(`The second run, which got the first answer as \`last\`${schedule ? " and `scheduled`" : ""}: ${error.message}`); });
     if (wakes && !(answer !== null && typeof answer === "object" && "wake" in answer)) throw new Error("The answer has no `wake`. Say there what you should know when it wakes you, or null.");
+    if (notifies) checkNotify(first, answer);
     const others = viewer && goesByViewer(code) && await Promise.all(somebodyElse(viewer).map(async other => {
       const result = execute(fn, { input, scheduled: false, viewer: other, store: trial?.file, readOnly: true }, read);
       return { viewer: { role: other.role, team: other.team }, ...await result.then(answer => ({ answer: shortened(answer, 1500) }), (error: Error) => ({ error: error.message })) };
@@ -54,7 +55,7 @@ export async function writeFunction(writer: Person, draft: FunctionDraft & { tim
     trial?.begin();
     db().insert(pageFunction).values(fn).run();
     const now = new Date();
-    db().insert(functionAnswer).values({ function: fn.id, input: fn.input, person, answer, at: now, ranAt: now, ...schedule && { plannedAt: now, wake: wakeOf(answer) } }).run();
+    db().insert(functionAnswer).values({ function: fn.id, input: fn.input, person, answer, at: now, ranAt: now, ...schedule && { plannedAt: now, ...saysNow(answer) } }).run();
     return { function: fn.id, answer: shortened(answer), ...others && { others } };
   } catch (error) {
     return { error: (error as Error).message };
@@ -63,7 +64,21 @@ export async function writeFunction(writer: Person, draft: FunctionDraft & { tim
   }
 }
 
-const wakeOf = (answer: unknown) => (answer as { wake?: unknown }).wake ?? null;
+/** What an answer has for the assistant and for people's devices. */
+export function saysNow(answer: unknown): { wake: unknown; notify: string | null } {
+  const { wake = null, notify } = answer as { wake?: unknown; notify?: unknown };
+  return { wake, notify: typeof notify === "string" && notify.trim() ? notify.trim() : null };
+}
+
+/** Of two runs, a second apart. */
+function checkNotify(...answers: unknown[]) {
+  const [first, second] = answers.map(answer => {
+    const notify = answer !== null && typeof answer === "object" && "notify" in answer ? answer.notify : undefined;
+    if (notify !== null && (typeof notify !== "string" || !notify.trim())) throw new Error("The answer has no `notify`. Give one short sentence there, which people get as it stands, or null.");
+    return notify;
+  });
+  if (first && second && first !== second) throw new Error(`\`notify\` said "${first}" and a second later "${second}". People get a notification for each new sentence, so say the same one while nothing new happened.`);
+}
 
 /** Enough to see what the answer looks like. */
 function shortened(answer: unknown, most = 4000) {
@@ -81,7 +96,7 @@ const somebodyElse = ({ role, team }: Who): Who[] => [...roles.filter(other => o
 export function findFunction(viewer: Viewer, id: string): Fn | undefined {
   const fn = db().select().from(pageFunction).where(eq(pageFunction.id, id)).get();
   if (!fn || fn.owner === viewer.id) return fn;
-  const shown = db().select({ id: page.id }).from(pageVersion).innerJoin(page, eq(page.id, pageVersion.page)).innerJoin(user, eq(user.id, page.owner))
+  const shown = db().select({ id: page.id }).from(pageVersion).innerJoin(page, eq(page.id, pageVersion.page))
     .where(and(mayOpen(viewer), sql`instr(${pageVersion.source}, ${id}) > 0`)).limit(1).get();
   return shown && fn;
 }
@@ -89,8 +104,8 @@ export function findFunction(viewer: Viewer, id: string): Fn | undefined {
 /** Whether this person, and their assistant, can read the code of a function that they may run. */
 export const mayRead = ({ id }: Pick<Viewer, "id">, { perPerson, owner }: Fn) => !perPerson || owner === id;
 
-/** What a page runs, for the list under it. */
-export type Runs = Pick<Fn, "id" | "title" | "perPerson" | "wakes" | "schedule"> & {
+/** What a page runs, for its menu. */
+export type Runs = Pick<Fn, "id" | "title" | "perPerson" | "wakes" | "notifies" | "schedule"> & {
   /** One that runs for each person apart shows it only to whoever wrote it, since it can say what others may not see. */
   code?: string;
   /** It goes by who looks. */
@@ -109,14 +124,14 @@ export function runsIn(source: string, owner: string, viewer: Pick<Viewer, "id">
   if (!ids.length) return [];
   const found = db().select().from(pageFunction).where(inArray(pageFunction.id, ids)).all();
   return ids.flatMap(id => found.find(fn => fn.id === id) ?? []).map(fn => {
-    const { id, title, code, input, perPerson, wakes, schedule, store } = fn;
+    const { id, title, code, input, perPerson, wakes, notifies, schedule, store } = fn;
     const text = `${code}\n${input}`;
     const reads: Runs["reads"] = addresses.filter(({ url }) => text.includes(new URL(url).host)).map(({ name, url }) => ({ name, url }));
     if (perPerson) for (const [, name] of code.matchAll(/\bdata\.(\w+)/gu)) if (!reads.some(each => each.name === name)) reads.push({ name: name! });
     const person = perPerson ? owner : everyone;
     const last = schedule && db().select().from(functionAnswer).where(answerTo({ function: id, input, person })).get();
     return {
-      id, title, ...mayRead(viewer, fn) && { code }, perPerson, knows: perPerson && goesByViewer(code), wakes, schedule, reads, ...store && { stored: sizeOf(storeFile(store)) },
+      id, title, ...mayRead(viewer, fn) && { code }, perPerson, knows: perPerson && goesByViewer(code), wakes, notifies, schedule, reads, ...store && { stored: sizeOf(storeFile(store)) },
       ...last?.plannedAt && { planned: { at: last.plannedAt.toISOString(), ...last.error !== null && { error: last.error } } },
     };
   });
@@ -150,9 +165,9 @@ function runOnce(fn: Fn, key: Key, scheduled: boolean, person: Person, read: Rea
   const began = new Date();
   // Somebody could otherwise write down what a function reads as another person, and read it themselves later.
   const readOnly = fn.perPerson && fn.owner !== person.id;
-  const order = { input: JSON.parse(key.input), last: lastAnswer(key)?.answer ?? undefined, scheduled, viewer: fn.perPerson ? whoOf(person) : undefined, store: fn.store ? storeFile(fn.store) : undefined, readOnly };
+  const order = { input: JSON.parse(key.input), last: lastAnswer(key)?.answer ?? undefined, scheduled: scheduled && !(readOnly && fn.store), viewer: fn.perPerson ? whoOf(person) : undefined, store: fn.store ? storeFile(fn.store) : undefined, readOnly };
   const run = execute(fn, order, read)
-    .then(answer => ({ answer, at: new Date(), error: null, ...scheduled && { wake: wakeOf(answer) } }), (error: Error) => ({ error: error.message }))
+    .then(answer => ({ answer, at: new Date(), error: null, ...scheduled && saysNow(answer) }), (error: Error) => ({ error: error.message }))
     .then(result => {
       const set = { ...result, ranAt: new Date(), ...scheduled && { plannedAt: began } };
       db().insert(functionAnswer).values({ ...key, ...set }).onConflictDoUpdate({ target: [functionAnswer.function, functionAnswer.input, functionAnswer.person], set }).run();

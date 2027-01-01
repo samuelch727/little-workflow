@@ -1,6 +1,6 @@
 ---
 name: live-pages
-description: Make a page that reads a server and keeps itself up to date, such as a dashboard of a model server. It can keep a history, do something every minute or every day while nobody looks, and wake you. Read it before you call write_function.
+description: Make a page that reads a server and keeps itself up to date, such as a dashboard of a model server. It can keep a history, do something every minute or every day while nobody looks, wake you, and notify people on their phone, iPad or computer. Read it before you call write_function.
 ---
 
 You write a small function. The app runs it, and the page asks it for new numbers. You have no part in that, so it costs nothing and goes on when you are not here.
@@ -147,7 +147,7 @@ const points = (data?.answer.points ?? []).slice(-90).map((point) => ({ ...point
 
 - Ask again as often as the thing changes: every 5 seconds for requests, every few minutes for a disk. What seldom changes needs only the Refresh button.
 - A button can write to you with `sendMessage("…")`, in the person's own conversation. Give one where they would want to ask you something about what they see. Write the message as they would say it, and so that it makes sense without the page.
-- The app writes under the page what it reads, how often, whether it goes on while nobody looks, and when it last did. So the page says nothing about that.
+- The menu of the page (⋯ at the top) says what it reads, how often, whether it goes on while nobody looks, and when it last did. So the page says nothing about that.
 
 Then keep it with save_page.
 
@@ -189,15 +189,36 @@ export default async ({ input, db, scheduled }) => {
 - With `perPerson` the schedule runs it as the person you write it for, and only that is written down. The others read the same history, so return only what `viewer` may see of it.
 - The history begins now. Say so, and show from when it is until there is enough for the whole chart.
 
-It costs nothing, so it is on from the start. The person can stop it under the page and in Watching. To tell the person of the numbers, see "A report" below. When it has nothing to do with a server, it is a reminder: read the watch-something skill.
+It costs nothing, so it is on from the start. The person can stop it in the ⋯ menu of the page and in Watching. To tell the person of the numbers, see "A report" below. When it has nothing to do with a server, it is a reminder: read the watch-something skill.
 
 ## Let it wake you
 
 When the person wants to hear of something, such as "tell me when requests keep waiting", give write_function `wakes`, and return `wake`: what you need to know to tell them, or null while all is well. Decide with `last` that it goes on for a while, so one busy moment is no news.
 
-It is off until the person switches it on under the page, so say that in one sentence. From then on the function runs once a minute, also when the page is closed, or by its `schedule` when it has one. You are woken once when it begins, and at most once an hour. With a schedule at a time of day you are woken each time that `wake` is there.
+It is off until the person switches it on in the ⋯ menu at the top of the page, so say that in one sentence. From then on the function runs once a minute, also when the page is closed, or by its `schedule` when it has one. You are woken once when it begins, and at most once an hour. With a schedule at a time of day you are woken each time that `wake` is there.
 
 **A report**, such as "every morning at 9, tell me how many tokens the servers made the day before", is a second function on the page that keeps the numbers. It has the same `store`, `schedule: { at: "09:00" }` and `wakes: { when: "the numbers of the day before are there", rule: "Every day at 9" }`. It adds the day up from `db` and returns it as `wake`. Show it on the page too, since a page runs only what it draws. Make no reminder for this: at 9 your shell may not reach the server, and the numbers are in the page.
+
+## Let it notify people
+
+A notification goes to the phone, iPad or computer of whoever switched it on, in your words, and you have no part in it. So it costs nothing. Use it when one sentence says it all, such as "notify me when a server is down", and in a page that people use as an app. `wakes` is for what you should look into and explain. A page can have both.
+
+```ts
+export default async () => {
+  const up = await fetch("http://192.168.1.20:8000/health").then(({ ok }) => ok, () => false);
+  return { up, notify: up ? null : "vLLM doesn't answer" };
+};
+```
+
+Give write_function `notifies: { when: "vLLM stops answering", rule: "/health gives no answer" }`.
+
+- `notify` is one short sentence that makes sense on a locked screen, or null while all is well. The title of the page stands above it.
+- People get each sentence once, and a new one within a minute. So leave out what changes all the time, such as the exact number or the time.
+- With `perPerson` each person gets their own sentence, with only what they may see. Otherwise everybody gets the same.
+- The app looks once a minute, also when nobody has the page open, or by its `schedule`. With a time of day they get it each time that `notify` is there, such as `schedule: { at: "09:00" }` for a sentence every morning.
+- Show what it is about on the page, since a press on the notification opens it, and a page runs only what it draws.
+
+It is off until each person switches it on in the ⋯ menu of the page, on each device. An iPad and an iPhone notify only from an installed page: "Install as an app" stands in the same menu. Say both in one or two sentences.
 
 ## Change
 

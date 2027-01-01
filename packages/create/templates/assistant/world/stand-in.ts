@@ -5,7 +5,7 @@ import { addresses } from "../agents/assistant/network.ts";
 import type { Who } from "../agents/assistant/who.ts";
 import staff from "../agents/assistant/world/people.json" with { type: "json" };
 import { budget, offer, plan, meeting as slidesForMeeting } from "./documents.ts";
-import { bikeGame, byCity, customerMap, historyPage, orderPlan, weeklySales } from "./drawings.ts";
+import { bikeGame, byCity, customerMap, historyPage, orderPlan, stockPage, weeklySales } from "./drawings.ts";
 
 /**
  * A stand-in for a language model, so the app runs with no keys. It follows the small script in
@@ -267,6 +267,13 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 2) return { tool: "save_page", input: { uiId: result.uiId, title } };
     return "Each of you sees only their own target, and admins see all of them. I made the numbers up, so tell me yours. Share the page with the button on it.";
   }],
+  [/\bpage\b.*\bnotif(?:y|ies)\b.*\b(?:bikes?|left|stock|low)\b/iu, ({ step, result }) => {
+    const title = "Stock";
+    if (step === 0) return { tool: "write_function", input: { title: "What is left", code: runsLow, perPerson: true, notifies: { when: "a bike runs low", rule: "Fewer than 10 left" } } };
+    if (step === 1) return result.function ? { tool: "show_ui", input: { title, source: stockPage.replace("fn_000000000000", result.function) } } : `The function doesn't work. ${result.error}`;
+    if (step === 2) return { tool: "save_page", input: { uiId: result.uiId, title } };
+    return "The page shows what is left of each bike. To get a notification when one runs low, open the ⋯ menu of the page. On an iPad or iPhone, choose \"Install as an app\" there first.";
+  }],
   // The function and the page are those of the live-pages skill, for the servers in `network.ts`.
   [/\bhistory\b.*\bmodel servers\b/iu, ({ step, result }) => {
     if (!addresses.length) return "I can't read any server yet. Put its address into agents/assistant/network.ts, and start me again.";
@@ -281,7 +288,7 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 0) return { tool: "write_function", input: { title: "Model servers", code, wakes: { when: "requests keep waiting", rule: "More than 5, for a minute" } } };
     if (step === 1) return result.function ? { tool: "show_ui", input: { title: "Model servers", source: page.replace("fn_000000000000", result.function) } } : `The function doesn't work. ${result.error}`;
     if (step === 2) return { tool: "save_page", input: { uiId: result.uiId, title: "Model servers" } };
-    return "The page reads both servers every 5 seconds by itself. I can also tell you when requests keep waiting. Switch that on under the page.";
+    return "The page reads both servers every 5 seconds by itself. I can also tell you when requests keep waiting. Switch that on in the ⋯ menu of the page.";
   }],
   [/\bhow busy\b.*\bmodel servers\b/iu, ({ step, result }) => {
     if (!addresses.length) return "I can't read any server yet.";
@@ -426,6 +433,14 @@ function modelServers() {
   const code = addresses.reduce((code, { name, url }) => code.replace(new RegExp(`(name: "${name}", url: )"[^"]*"`, "u"), `$1${JSON.stringify(url.replace(/\/$/u, ""))}`), first!);
   return { page: page!, code, history: code.slice(0, code.indexOf("export default")) + keeping! };
 }
+
+const runsLow = `
+export default async ({ data }) => {
+  const { models } = await data.stock({});
+  const low = models.filter(({ inStock }) => inStock < 10).map(({ model }) => model);
+  return { models, notify: low.length ? "Fewer than 10 left: " + low.join(", ") : null };
+};
+`;
 
 const refused = ({ message }: { message?: string }) => `I couldn't set that up. ${message ?? ""}`.trim();
 

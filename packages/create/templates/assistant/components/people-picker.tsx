@@ -10,9 +10,9 @@ import {
 import type { Colleague } from "@/lib/assistants";
 import { cn } from "@/lib/utils";
 
-/** What a person can pick: a colleague, everyone who is in a team now, or their own team with whoever joins it later. */
-type Choice = { id: string; name: string } & ({ kind: "person"; team: string } | { kind: "team"; people: string[] } | { kind: "whole" });
-export type Picked = { people: string[]; whole: boolean };
+/** What a person can pick: a colleague, several at once, or a team with whoever joins it later. */
+type Choice = { id: string; name: string } & ({ kind: "person"; team: string } | { kind: "several"; people: string[] } | { kind: "team"; team: string });
+export type Picked = { people: string[]; teams: string[] };
 
 /** The list holds this many. The person finds the others by name. */
 const most = 100;
@@ -22,38 +22,42 @@ type Props = Picked & {
   from: Colleague[];
   /** Is always in it. */
   first?: { id: string; name: string };
-  /** The team that can be picked as a whole. */
-  team?: string;
+  /** The teams that can be picked with whoever joins later. Of another one, the people who are in it now are picked. */
+  whole?: string[];
+  /** Others who belong together, such as the people of an assistant. */
+  several?: { name: string; people: string[] }[];
   label: string;
   onPick: (picked: Picked) => void;
 };
 
 /** Finds people by name or team, however many work here. */
-export function PeoplePicker({ from, people, whole, first, team, label, onPick }: Props) {
+export function PeoplePicker({ from, people, teams, first, whole = [], several = [], label, onPick }: Props) {
   const { me } = useAssistant();
   const box = useComboboxAnchor();
   const [words, setWords] = useState("");
   const colleagues = from.filter(({ id }) => id !== first?.id).map(({ id, name, team }): Choice & { kind: "person" } => ({ kind: "person", id, name, team }))
     .sort((a, b) => Number(b.team === me.team) - Number(a.team === me.team) || a.name.localeCompare(b.name));
-  const ownTeam: Choice[] = team ? [{ kind: "whole", id: "whole team", name: `Everyone in ${team}` }] : [];
-  const teams = [...Map.groupBy(colleagues, ({ team }) => team)].flatMap(([name, those]): Choice[] =>
-    name !== team && those.length > 1 ? [{ kind: "team", id: `team ${name}`, name, people: those.map(({ id }) => id) }] : []);
+  const all = whole.map((team): Choice & { kind: "team" } => ({ kind: "team", id: `team ${team}`, name: `Everyone in ${team}`, team }));
+  const now = [...Map.groupBy(colleagues, ({ team }) => team)].flatMap(([name, those]): Choice[] =>
+    !whole.includes(name) && those.length > 1 ? [{ kind: "several", id: `now ${name}`, name, people: those.map(({ id }) => id) }] : []);
+  const others = several.map(({ name, people }): Choice & { kind: "several" } => ({ kind: "several", id: `several ${name}`, name, people: people.filter(id => colleagues.some(each => each.id === id)) })).filter(({ people }) => people.length > 0);
 
   const looked = words.trim().toLowerCase();
   const has = (...names: string[]) => names.join(" ").toLowerCase().includes(looked);
   // A name that begins with what the person typed comes before one that only has it somewhere.
   const begins = (name: string) => ` ${name.toLowerCase()}`.includes(` ${looked}`);
-  const found = [...ownTeam.filter(({ name }) => has(name)), ...looked ? teams.filter(({ name }) => has(name)) : [],
+  const found = [...all.filter(({ name, team }) => looked ? has(name) : team === me.team), ...others.filter(({ name }) => has(name)), ...looked ? now.filter(({ name }) => has(name)) : [],
     ...colleagues.filter(({ name, team }) => has(name, team)).sort((a, b) => Number(begins(b.name)) - Number(begins(a.name)))];
-  const picked = whole ? ownTeam : colleagues.filter(({ id }) => people.includes(id));
+  const picked = [...all.filter(({ team }) => teams.includes(team)), ...colleagues.filter(({ id }) => people.includes(id))];
   /** So many that they scroll. The field stays in sight below them. */
   const many = picked.length > 6;
 
   function pick(choices: Choice[]) {
     setWords("");
-    if (!whole && choices.some(({ kind }) => kind === "whole")) return onPick({ people, whole: true });
-    const ids = choices.flatMap(choice => choice.kind === "person" ? choice.id : choice.kind === "team" ? choice.people : []);
-    onPick({ whole: false, people: [...new Set(whole ? [...people, ...ids] : ids)] });
+    onPick({
+      teams: choices.flatMap(choice => choice.kind === "team" ? choice.team : []),
+      people: [...new Set(choices.flatMap(choice => choice.kind === "person" ? choice.id : choice.kind === "several" ? choice.people : []))],
+    });
   }
 
   return <Combobox multiple autoHighlight items={found} filter={null} value={picked} inputValue={words} onInputValueChange={setWords}
@@ -71,7 +75,7 @@ export function PeoplePicker({ from, people, whole, first, team, label, onPick }
         {found.slice(0, most).map(choice => <ComboboxItem key={choice.id} value={choice} className="min-h-9 max-md:min-h-11">
           {choice.kind === "person" ? <PersonAvatar name={choice.name} size="sm" /> : <span className="grid size-6 place-items-center"><UsersIcon className="size-4" /></span>}
           <span className="truncate">{choice.name}</span>
-          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{choice.kind === "person" ? choice.team : choice.kind === "team" ? `${choice.people.length} people` : ""}</span>
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{choice.kind === "person" ? choice.team : choice.kind === "several" ? `${choice.people.length} people` : ""}</span>
         </ComboboxItem>)}
         {found.length > most && <p className="p-2 text-xs text-muted-foreground">{found.length - most} more. Type a name to find them.</p>}
       </ComboboxList>

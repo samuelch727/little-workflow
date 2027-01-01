@@ -371,16 +371,51 @@ test("the instructions carry the assistant's name, what it is for and who can up
   assert.doesNotMatch(about(), promise, "without a key the app has nothing to tell");
 });
 
-test("the conversation a person had open before there were shared assistants is still open", () => {
+test("a page has a list of its own, whoever has the assistant that made it", async () => {
+  const id = await make(tao.cookie, { people: [una.id] });
+  const his = await open(tao.cookie);
+  await his.say(his.main(id), "Remember that travel costs need a receipt from 50 euros");
+  const card = (await his.say(his.main(id), "Make me a page of our sales, week by week")).find(({ kind }) => kind === "page")!;
+  assert(card.kind === "page");
+  const opens = () => Promise.all([una, eva].map(({ cookie }) => status("GET", `/api/pages/${card.page}`, cookie)));
+  assert.deepEqual(await opens(), [404, 404], "Una has the assistant, and not his page");
+  await status("PATCH", `/api/pages/${card.page}`, tao.cookie, { shared: { people: [eva.id] } });
+  assert.deepEqual(await opens(), [404, 200]);
+
+  assert(!assistantsOf(await as(eva.cookie)).some(each => each.id === id), "Eva has the page, and not the assistant");
+  assert.equal(await status("GET", `/api/assistants/${id}`, eva.cookie), 404);
+  assert.deepEqual(await (await call("GET", `/api/agent/chats/${his.main(id)}`, { cookie: eva.cookie })).json(), { messages: [] });
+  const page = await (await call("GET", `/api/pages/${card.page}`, { cookie: eva.cookie })).text();
+  for (const secret of [id, his.main(id), "receipt"]) assert(!page.includes(secret), `the page says nothing of ${secret}`);
+});
+
+/** A database as it was before a change to its tables, and what brings it up to date. */
+function databaseBefore(change: string) {
   const folder = mkdtempSync(join(tmpdir(), "migrations-"));
   const all = readdirSync(join(root, "drizzle")).filter(name => /^\d/u.test(name)).sort();
-  const last = all.findIndex(name => name.endsWith("_shared_assistants"));
-  for (const name of all.slice(0, last)) cpSync(join(root, "drizzle", name), join(folder, name), { recursive: true });
+  for (const name of all.slice(0, all.findIndex(name => name.endsWith(change)))) cpSync(join(root, "drizzle", name), join(folder, name), { recursive: true });
   const client = new DatabaseSync(":memory:");
   const db = drizzle({ client });
   migrate(db, { migrationsFolder: folder });
+  return { client, update: () => migrate(db, { migrationsFolder: join(root, "drizzle") }) };
+}
+
+test("what was shared with a team or with everyone still is, now that there is a list", () => {
+  const { client, update } = databaseBefore("_sharing_lists");
+  client.exec(`insert into user (id, name, email, email_verified, role, team, created_at, updated_at) values ('u1', 'Una', 'una@pebble-bikes.example', 1, 'member', 'Workshop', 0, 0);`);
+  for (const sharing of ["me", "team", "all"]) client.exec(`insert into page (id, owner, sharing) values ('page-${sharing}', 'u1', '${sharing}'); insert into document (id, owner, name, sharing, created_at) values ('document-${sharing}', 'u1', 'A.md', '${sharing}', 0);`);
+  update();
+  const rows = (sql: string) => client.prepare(sql).all().map(row => ({ ...row }));
+  for (const kept of ["page", "document"]) {
+    assert.deepEqual(rows(`select id, everyone from ${kept} order by id`), ["all", "me", "team"].map(was => ({ id: `${kept}-${was}`, everyone: Number(was === "all") })));
+    assert.deepEqual(rows(`select ${kept} as id, person, team from share where ${kept} is not null`), [{ id: `${kept}-team`, person: null, team: "Workshop" }]);
+  }
+});
+
+test("the conversation a person had open before there were shared assistants is still open", () => {
+  const { client, update } = databaseBefore("_shared_assistants");
   client.exec(`insert into user (id, name, email, email_verified, role, team, created_at, updated_at) values ('u1', 'Una', 'una@pebble-bikes.example', 1, 'member', 'Workshop', 0, 0);`);
   client.exec(`insert into main_chat (person, number, notes, since) values ('u1', 2, 'Office', 1700000000000);`);
-  migrate(db, { migrationsFolder: join(root, "drizzle") });
+  update();
   assert.deepEqual({ ...client.prepare("select person, assistant, chat, notes, since, looked from talk").get() }, { person: "u1", assistant: "own", chat: "main-2", notes: "Office", since: 1700000000000, looked: null });
 });

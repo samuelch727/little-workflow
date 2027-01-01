@@ -36,7 +36,7 @@ const run = async (cookie: string, id: string, more: object = {}) => {
   return status === 200 ? body.value.answer : { status, error: JSON.stringify(body) };
 };
 const pageOf = async (cookie: string, id: string) => (await json(call("GET", `/api/pages/${id}`, { cookie }))).body;
-const share = (cookie: string, id: string) => call("PATCH", `/api/pages/${id}`, { cookie, body: { sharing: "all" } });
+const share = (cookie: string, id: string) => call("PATCH", `/api/pages/${id}`, { cookie, body: { shared: { everyone: true } } });
 /** Everyone can open the page, so everyone can run the function. */
 async function shared(cookie: string, id: string) {
   const page = await signedIn.run(cookie, () => pagesOf.save({ title: "A test", source: `<script>\nconst { data } = useQuery("run", { function: "${id}" })\n</script>\n\n<Text>{data?.at}</Text>` }));

@@ -16,9 +16,8 @@ import { withHeights, Workbook } from "./office/sheet.ts";
 import { changeSlides, makeSlides, slidesText } from "./office/slides.ts";
 import { Unreadable } from "./office/unreadable.ts";
 import { changeWord, makeWord, plainWord, wordMarkdown, wordText } from "./office/word.ts";
-import { mayOpen, type Viewer } from "./page-access.ts";
+import { mayOpen, sharedWith, shareWith, type Shared, type SharedForm, type Viewer } from "./page-access.ts";
 import { Refused } from "./refused.ts";
-import type { Sharing } from "./roles.ts";
 import { roomOf, whileClosed, type Rewrite } from "./rooms.ts";
 import { document, documentPicture, documentVersion, user } from "./schema.ts";
 
@@ -34,7 +33,7 @@ export type Document = {
   size: number;
   createdAt: string;
   updatedAt: string;
-  sharing: Sharing;
+  shared: Shared;
   /** Whoever can open it can also change it. */
   open: boolean;
   owner: { id: string; name: string; team: string; me: boolean };
@@ -52,7 +51,7 @@ const stretch = 15 * 60_000;
 export function findDocument(viewer: Viewer, id: string): Document | undefined {
   const found = db().select({ document, owner: user }).from(document).innerJoin(user, eq(user.id, document.owner)).where(and(eq(document.id, id), mayOpen(viewer, document))).get();
   if (!found) return;
-  const { document: { name, sharing, open, createdAt }, owner: { id: owner, name: ownerName, team } } = found, me = owner === viewer.id, mayChange = me || open;
+  const { document: { name, everyone, open, createdAt }, owner: { id: owner, name: ownerName, team } } = found, me = owner === viewer.id, mayChange = me || open;
   const saved = db().select({ version: documentVersion.version, at: documentVersion.at, assistant: documentVersion.assistant, person: user.name, size: documentVersion.size })
     .from(documentVersion).leftJoin(user, eq(user.id, documentVersion.person)).where(eq(documentVersion.document, id)).orderBy(desc(documentVersion.version)).all();
   const versions = saved.map(({ version, at, assistant, person }) => ({ version, at: at.toISOString(), by: assistant ? assistantName : person ?? "Somebody" }));
@@ -60,7 +59,7 @@ export function findDocument(viewer: Viewer, id: string): Document | undefined {
   if (!newest) return;
   return {
     id, name, title: titleOf(name), kind: documentKind(name)!, url: documentAddress(id), version: newest.version, size: saved[0]!.size, createdAt: createdAt.toISOString(), updatedAt: newest.at,
-    sharing, open, owner: { id: owner, name: ownerName, team, me }, mayChange, by: newest.by, versions: mayChange ? versions : [],
+    shared: sharedWith(viewer, document, { id, owner, everyone }), open, owner: { id: owner, name: ownerName, team, me }, mayChange, by: newest.by, versions: mayChange ? versions : [],
   };
 }
 export const documentAddress = (id: string) => `/documents/${id}`;
@@ -123,7 +122,7 @@ type NewPicture = typeof documentPicture.$inferInsert;
 async function add(viewer: Viewer, name: string, data: Uint8Array, { id = randomUUID(), pictures = [], assistant = false }: { id?: string; pictures?: NewPicture[]; assistant?: boolean } = {}): Promise<Document> {
   const at = new Date(), words = await wordsOf(documentKind(name)!, data), file = await keepFile(data);
   db().transaction(tx => {
-    tx.insert(document).values({ id, owner: viewer.id, name, sharing: "me", words, createdAt: at }).run();
+    tx.insert(document).values({ id, owner: viewer.id, name, words, createdAt: at }).run();
     tx.insert(documentVersion).values({ document: id, version: 1, file, size: data.length, person: viewer.id, assistant, begun: at, at }).run();
     if (pictures.length) tx.insert(documentPicture).values(pictures).run();
   });
@@ -207,10 +206,14 @@ export async function replaceDocument(viewer: Viewer, id: string, data: Uint8Arr
   return rewrite(viewer, id, () => data);
 }
 
-export async function changeDetails(viewer: Viewer, id: string, { name, sharing, open }: { name?: string; sharing?: Sharing; open?: boolean }) {
-  const found = mine(viewer, id, { owner: sharing !== undefined || open !== undefined });
-  db().update(document).set({ ...name !== undefined && { name: named(name, endingOf(found.name)) }, ...sharing !== undefined && { sharing }, ...open !== undefined && { open } }).where(eq(document.id, id)).run();
-  if (sharing !== undefined) (await roomOf(id))?.check(viewer => findDocument(viewer, id) !== undefined);
+export async function changeDetails(viewer: Viewer, id: string, { name, shared, open }: { name?: string; shared?: SharedForm; open?: boolean }) {
+  const found = mine(viewer, id, { owner: shared !== undefined || open !== undefined });
+  const set = { ...name !== undefined && { name: named(name, endingOf(found.name)) }, ...open !== undefined && { open } };
+  if (Object.keys(set).length) db().update(document).set(set).where(eq(document.id, id)).run();
+  if (shared) {
+    shareWith(document, { id, owner: viewer.id }, shared);
+    (await roomOf(id))?.check(viewer => findDocument(viewer, id) !== undefined);
+  }
   return findDocument(viewer, id)!;
 }
 

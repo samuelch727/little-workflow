@@ -2,7 +2,7 @@ import type { HarnessNetworkPolicy } from "@little-stack/harness";
 
 /** An address that the assistant can read, such as a server of yours. */
 export type Address = {
-  /** What people call it. It stands under a page that reads it. */
+  /** What people call it. It stands in the menu of a page that reads it. */
   name: string;
   /** Where it is. Everything under this address can be read, and nothing beside it. */
   url: string;

@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckIcon, CloudAlertIcon, CloudUploadIcon, CopyIcon, DownloadIcon, FileTextIcon, HashIcon, HistoryIcon, ImageIcon, MoreHorizontalIcon, PencilIcon, PresentationIcon, PrinterIcon, SheetIcon, StickyNoteIcon, Trash2Icon, type LucideIcon } from "lucide-react";
+import { CheckIcon, CloudAlertIcon, CloudUploadIcon, CopyIcon, DownloadIcon, FileTextIcon, HashIcon, ImageIcon, MoreHorizontalIcon, PencilIcon, PresentationIcon, PrinterIcon, SheetIcon, StickyNoteIcon, Trash2Icon, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type ComponentProps } from "react";
 import { useWho } from "@/components/assistant";
@@ -10,7 +10,7 @@ import { Deleting, Versions } from "@/components/page-actions";
 import { PersonAvatar } from "@/components/person";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import type { DocumentKind } from "@/lib/document-kinds";
@@ -61,7 +61,7 @@ export function DocumentMenu({ document, onVersion, onChanged, onDeleted, onPrin
   const [open, setOpen] = useState<"name" | "delete">();
   const [title, setTitle] = useState(document.title);
   const { busy, error, run } = useWork();
-  const { id, mayChange, owner, versions } = document;
+  const { id, mayChange, owner } = document;
   return <>
     {/* Others save versions too, so the list is a new one each time. */}
     <DropdownMenu onOpenChange={open => { if (open) onChanged(); }}>
@@ -74,10 +74,7 @@ export function DocumentMenu({ document, onVersion, onChanged, onDeleted, onPrin
           const { document: made } = await send<{ document: Document }>("POST", "/api/documents/new", { name: `${document.title} (copy)`, copy: id });
           router.push(made.url);
         })}><CopyIcon />Make a copy</DropdownMenuItem>
-        {versions.length > 1 && <DropdownMenuSub>
-          <DropdownMenuSubTrigger><HistoryIcon />Earlier versions</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="max-h-96 w-72 overflow-y-auto"><Versions page={document} onVersion={onVersion} /></DropdownMenuSubContent>
-        </DropdownMenuSub>}
+        <Versions page={document} onVersion={onVersion} />
         {owner.me && <><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" onClick={() => setOpen("delete")}><Trash2Icon />Delete</DropdownMenuItem></>}
       </DropdownMenuContent>
     </DropdownMenu>

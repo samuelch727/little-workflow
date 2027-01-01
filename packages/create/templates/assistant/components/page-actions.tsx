@@ -1,30 +1,37 @@
 "use client";
 
-import { Building2Icon, CheckIcon, LockIcon, MoreHorizontalIcon, UsersIcon } from "lucide-react";
+import { Building2Icon, CheckIcon, DownloadIcon, HistoryIcon, LockIcon, MoreHorizontalIcon, Trash2Icon, UsersIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { Abilities, Ability, useSchedule } from "@/components/abilities";
+import { useAssistant } from "@/components/assistant";
+import { useColleagues } from "@/components/assistant-form";
+import { Either } from "@/components/either";
+import { Install } from "@/components/install";
+import { PeoplePicker } from "@/components/people-picker";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/components/ui/field";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { inSentence, momentWords } from "@/lib/dates";
 import type { Document } from "@/lib/documents";
+import type { Runs } from "@/lib/functions";
+import { namesOf } from "@/lib/names";
+import type { SharedForm } from "@/lib/page-access";
 import type { Page } from "@/lib/pages";
-import { sharings, type Sharing } from "@/lib/roles";
 import { send, useWork } from "@/lib/send";
 
-/** Who can open a page, in words. A team is called by the name of the page's owner's. */
-export function sharingOf({ sharing, owner }: Pick<Page, "sharing" | "owner">) {
-  return {
-    me: { label: "Only me", who: "Nobody else can open it.", icon: LockIcon },
-    team: { label: owner.team, who: "Everyone in your team.", icon: UsersIcon },
-    all: { label: "Everyone", who: "The whole company.", icon: Building2Icon },
-  }[sharing];
+/** Who can open it, in words. Somebody else's says only how it came to this person. */
+export function sharingOf({ shared: { everyone, teams, people }, owner }: Pick<Page, "shared" | "owner">) {
+  if (everyone) return { label: "Everyone", icon: Building2Icon };
+  if (!owner.me) return { label: teams[0] ?? "Shared with you", icon: UsersIcon };
+  const list = [...teams.map(name => ({ name })), ...people];
+  return list.length ? { label: namesOf(list, 1), icon: UsersIcon } : { label: "Only me", icon: LockIcon };
 }
+export const isShared = ({ shared: { everyone, teams, people } }: Pick<Page, "shared">) => everyone || teams.length + people.length > 0;
 
 /** What a person keeps here: a page or a document. Both are shared and have versions in the same way. */
 type Kept = Page | Document;
@@ -35,46 +42,55 @@ const routeOf = (kept: Kept) => `/api/${wordOf(kept)}s/${kept.id}`;
 /** Says who can open it, and lets its owner change that. */
 export function Share({ page, small, onChanged }: { page: Kept; onChanged: () => void; small?: boolean }) {
   const [open, setOpen] = useState(false);
-  const [to, setTo] = useState(page.sharing);
-  const [change, setChange] = useState(isDocument(page) && page.open);
-  const { busy, error, run } = useWork();
   const { label, icon: Icon } = sharingOf(page);
   if (!page.owner.me) return null;
   return <>
-    <Button variant={small ? "ghost" : "outline"} aria-label={`Share. Now: ${label}`} onClick={() => { setTo(page.sharing); setChange(isDocument(page) && page.open); setOpen(true); }}><Icon /><span className="max-md:hidden">{label}</span></Button>
+    <Button variant={small ? "ghost" : "outline"} aria-label={`Share. Now: ${label}`} onClick={() => setOpen(true)}><Icon /><span className="max-w-48 truncate max-md:hidden">{label}</span></Button>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent>
-        <DialogHeader><DialogTitle>Who can open this {wordOf(page)}?</DialogTitle>{!isDocument(page) && <DialogDescription>Each person sees only the data they are allowed to see.</DialogDescription>}</DialogHeader>
-        <RadioGroup aria-label={`Who can open this ${wordOf(page)}?`} value={to} onValueChange={value => setTo(value as Sharing)}>
-          {sharings.map(sharing => {
-            const { label, who, icon: Icon } = sharingOf({ ...page, sharing });
-            return <FieldLabel key={sharing} htmlFor={`share-${sharing}`}>
-              <Field orientation="horizontal">
-                <Icon className="size-4 self-center text-muted-foreground" />
-                <FieldContent><FieldTitle>{label}</FieldTitle><FieldDescription>{who}</FieldDescription></FieldContent>
-                <RadioGroupItem value={sharing} id={`share-${sharing}`} />
-              </Field>
-            </FieldLabel>;
-          })}
-        </RadioGroup>
-        {isDocument(page) && to !== "me" && <Field orientation="horizontal"><FieldLabel htmlFor="share-change" className="flex-1">They can change it</FieldLabel><Switch id="share-change" checked={change} onCheckedChange={setChange} /></Field>}
-        <FieldError>{error}</FieldError>
-        <DialogFooter><Button disabled={busy} onClick={() => void run(async () => {
-          await send("PATCH", routeOf(page), { sharing: to, ...isDocument(page) && { open: change && to !== "me" } });
-          setOpen(false);
-          onChanged();
-        })}>Save</Button></DialogFooter>
-      </DialogContent>
+      <DialogContent className="sm:max-w-md"><Sharing page={page} onDone={() => { setOpen(false); onChanged(); }} /></DialogContent>
     </Dialog>
   </>;
 }
 
-/** The versions that are kept, in a menu. */
+/** The list of who can open it. It is the page's own, whichever assistant made it. */
+function Sharing({ page, onDone }: { page: Kept; onDone: () => void }) {
+  const { state, me } = useAssistant();
+  const { people: colleagues } = useColleagues();
+  const { busy, error, run } = useWork();
+  const [form, setForm] = useState<SharedForm>(() => ({ ...page.shared, people: page.shared.people.map(({ id }) => id) }));
+  const [change, setChange] = useState(isDocument(page) && page.open);
+  const title = `Who can open this ${wordOf(page)}?`;
+  const fill = (change: Partial<SharedForm>) => setForm({ ...form, ...change });
+  const others = form.everyone || form.teams.length + form.people.length > 0;
+  return <form className="contents" onSubmit={event => {
+    event.preventDefault();
+    void run(async () => { await send("PATCH", routeOf(page), { shared: form, ...isDocument(page) && { open: change && others } }); onDone(); });
+  }}>
+    <DialogHeader><DialogTitle>{title}</DialogTitle>{!isDocument(page) && <DialogDescription>They get only the page, not your chats or your assistants. Each person sees only the data they are allowed to see.</DialogDescription>}</DialogHeader>
+    <div className="grid gap-2">
+      <Either name="everyone" value={form.everyone} options={[["Only these people", false], ["Everyone", true]]} onChange={everyone => fill({ everyone })} />
+      {form.everyone ? <FieldDescription>The whole company, and whoever joins later.</FieldDescription>
+        : <PeoplePicker label={title} from={colleagues} first={me} whole={[...new Set(colleagues.map(({ team }) => team))]} people={form.people} teams={form.teams} onPick={fill}
+          several={state.assistants.flatMap(({ name, team, people }) => team === undefined && people.length > 1 ? { name: `Everyone who has ${name}`, people: people.map(({ id }) => id) } : [])} />}
+    </div>
+    {isDocument(page) && others && <Field orientation="horizontal"><FieldLabel htmlFor="share-change" className="flex-1">They can change it</FieldLabel><Switch id="share-change" checked={change} onCheckedChange={setChange} /></Field>}
+    <FieldError>{error}</FieldError>
+    <DialogFooter><Button type="submit" disabled={busy}>Save</Button></DialogFooter>
+  </form>;
+}
+
+/** The versions that are kept, in a menu of their own. */
 export function Versions({ page, onVersion }: { page: Kept; onVersion: (version: number) => void }) {
-  return page.versions.map(kept => <DropdownMenuItem key={kept.version} onClick={() => onVersion(kept.version)}>
-    {"by" in kept ? <>{momentWords(kept.at)}<span className="ml-auto max-w-28 truncate text-muted-foreground">{kept.by}</span></> : <>Version {kept.version}<span className="ml-auto text-muted-foreground">{momentWords(kept.at)}</span></>}
-    <CheckIcon className={kept.version === page.version ? undefined : "invisible"} />
-  </DropdownMenuItem>);
+  if (page.versions.length < 2) return null;
+  return <DropdownMenuSub>
+    <DropdownMenuSubTrigger><HistoryIcon />Earlier versions</DropdownMenuSubTrigger>
+    <DropdownMenuSubContent className="max-h-96 w-72 overflow-y-auto">
+      {page.versions.map(kept => <DropdownMenuItem key={kept.version} onClick={() => onVersion(kept.version)}>
+        {"by" in kept ? <>{momentWords(kept.at)}<span className="ml-auto max-w-28 truncate text-muted-foreground">{kept.by}</span></> : <>Version {kept.version}<span className="ml-auto text-muted-foreground">{momentWords(kept.at)}</span></>}
+        <CheckIcon className={kept.version === page.version ? undefined : "invisible"} />
+      </DropdownMenuItem>)}
+    </DropdownMenuSubContent>
+  </DropdownMenuSub>;
 }
 
 /** Asks before something is gone for good. */
@@ -82,7 +98,7 @@ export function Deleting({ page, open, onOpenChange, onDeleted, children }: { pa
   const { busy, error, run } = useWork();
   return <AlertDialog open={open} onOpenChange={onOpenChange}>
     <AlertDialogContent>
-      <AlertDialogHeader><AlertDialogTitle>Delete "{page.title}"?</AlertDialogTitle><AlertDialogDescription>{children}{page.sharing !== "me" && ", for everyone who can open it"}.</AlertDialogDescription></AlertDialogHeader>
+      <AlertDialogHeader><AlertDialogTitle>Delete "{page.title}"?</AlertDialogTitle><AlertDialogDescription>{children}{isShared(page) && ", for everyone who can open it"}.</AlertDialogDescription></AlertDialogHeader>
       <FieldError>{error}</FieldError>
       <AlertDialogFooter>
         <AlertDialogCancel>Keep it</AlertDialogCancel>
@@ -96,23 +112,32 @@ export function Deleting({ page, open, onOpenChange, onDeleted, children }: { pa
   </AlertDialog>;
 }
 
-/** The versions of the page, and how to delete it. Only its owner has this menu. */
-export function PageMenu({ page, onVersion, onDeleted }: { page: Page; onVersion: (version: number) => void; onDeleted: () => void }) {
+/** What the page does by itself, and a way to install it, for everyone who can open it. Its owner also has its versions here, and can delete it. */
+export function PageMenu({ page, onVersion, onChanged, onDeleted }: { page: Page; onVersion: (version: number) => void; onChanged: () => void; onDeleted: () => void }) {
   const [deleting, setDeleting] = useState(false);
-  if (!page.owner.me) return null;
+  const [installing, setInstalling] = useState(false);
+  const [run, setRun] = useState<Runs>();
+  const [reading, setReading] = useState(false);
+  const { failed } = useSchedule(page);
+  const { owner, runs } = page;
   return <>
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Versions and more" className="max-md:size-10" />}><MoreHorizontalIcon /></DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-64">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Versions</DropdownMenuLabel>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label={failed ? "More. The last run failed" : "More"} className="relative max-md:size-10" />}>
+        <MoreHorizontalIcon />{failed && <span className="absolute top-1 right-1 size-2 rounded-full bg-destructive max-md:top-2 max-md:right-2" />}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className={runs.length ? "w-80" : "w-52"}>
+        <Abilities page={page} onOpen={run => { setRun(run); setReading(true); }} />
+        {runs.length > 0 && <DropdownMenuSeparator />}
+        <DropdownMenuItem onClick={() => setInstalling(true)}><DownloadIcon />Install as an app</DropdownMenuItem>
+        {owner.me && <>
           <Versions page={page} onVersion={onVersion} />
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onClick={() => setDeleting(true)}>Delete</DropdownMenuItem>
+          <DropdownMenuItem variant="destructive" onClick={() => setDeleting(true)}><Trash2Icon />Delete</DropdownMenuItem>
+        </>}
       </DropdownMenuContent>
     </DropdownMenu>
-    <Deleting page={page} open={deleting} onOpenChange={setDeleting} onDeleted={onDeleted}>All its versions {page.runs.some(({ stored }) => stored !== undefined) && "and what it keeps "}are gone after that</Deleting>
+    <Install page={page} alone={owner.me && !isShared(page)} open={installing} onOpenChange={setInstalling} onChanged={onChanged} />
+    <Ability run={run} open={reading} onOpenChange={setReading} />
+    <Deleting page={page} open={deleting} onOpenChange={setDeleting} onDeleted={onDeleted}>All its versions {runs.some(({ stored }) => stored !== undefined) && "and what it keeps "}are gone after that</Deleting>
   </>;
 }
 

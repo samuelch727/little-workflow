@@ -11,7 +11,7 @@ export const dates = z.object({
 
 export const calendar = remoteTool({
   name: "company_calendar",
-  description: "Dates at Pebble Bikes: the company's and the person's own team's.",
+  description: "The company's dates and those of the person's own team.",
   inputSchema: dates,
   outputSchema: z.object({
     today: z.string(),

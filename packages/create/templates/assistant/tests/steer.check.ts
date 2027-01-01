@@ -35,7 +35,7 @@ let stop = async () => {};
 let ada = "";
 before(async () => {
   stop = await startLocalAssistant(model);
-  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
 });
 afterEach(goOn);
 after(() => stop());

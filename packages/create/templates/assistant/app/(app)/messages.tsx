@@ -39,7 +39,7 @@ export function Messages({ id, messages, entries, busy, closed, away, onSend }: 
   // What was there when the page opened is simply there. What comes after it moves in.
   const [before] = useState(() => new Set(entries.map(({ id }) => id)));
   const lastReply = entries.findLast(({ kind }) => kind === "assistant")?.id;
-  const lastAsked = entries.findLastIndex(({ kind }) => kind === "you");
+  const lastAsked = entries.findLastIndex(({ kind }) => kind === "you" || kind === "step");
   // The one row the page moves to. A mark on older rows makes the scroller jump back to them.
   const anchor = entries.findLast(entry => entry.kind === "you" && !entry.waits || entry.kind === "away")?.id;
   // What the assistant drew. A button in it can write to the assistant for the person.
@@ -54,7 +54,7 @@ export function Messages({ id, messages, entries, busy, closed, away, onSend }: 
               : entry.kind === "todos" ? <Todos entry={entry} still={before.has(entry.id)} />
                 // An answer brings its own words in, one after the other.
                 : <div className={cn(!before.has(entry.id) && !(entry.kind === "assistant" && busy) && "arrive")}>
-                  <Row entry={entry} chat={id} ui={ui} newest={!busy && entry.id === lastReply} onAsk={closed || busy || entries.indexOf(entry) < lastAsked ? undefined : onSend} />
+                  <Row entry={entry} chat={id} ui={ui} newest={!busy && entry.id === lastReply} current={!closed && entries.indexOf(entry) > lastAsked} onAsk={closed || busy || entries.indexOf(entry) < lastAsked ? undefined : onSend} />
                 </div>}
           </MessageScrollerItem>)}
         </MessageScrollerContent>

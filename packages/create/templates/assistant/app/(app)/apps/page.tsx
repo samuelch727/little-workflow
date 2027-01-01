@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { appsPage } from "@/lib/apps";
+import { appsPage, builtApps, onlyBuilt } from "@/lib/apps";
 import { memberPage } from "@/lib/session";
 import { AppsPage } from "./apps";
 
@@ -11,5 +11,6 @@ type Props = { searchParams: Promise<{ team?: string | string[]; failed?: string
 export default async function Page({ searchParams }: Props) {
   const person = await memberPage();
   const { team, failed } = await searchParams;
-  return <AppsPage apps={await appsPage(person, typeof team === "string" ? team : undefined)} failed={typeof failed === "string" ? failed : undefined} />;
+  const wanted = typeof team === "string" ? team : undefined, connected = await appsPage(person, wanted), apps = connected ?? onlyBuilt(person, wanted);
+  return <AppsPage apps={apps} built={builtApps(person, apps)} on={connected !== null} failed={typeof failed === "string" ? failed : undefined} />;
 }

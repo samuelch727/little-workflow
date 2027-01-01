@@ -38,9 +38,9 @@ if (!existsSync("own")) throw new Error("The sample company is gone already. The
 const company = await nameOfCompany();
 if (!company) throw new Error('Say what your company is called: npm run own -- "Acme"');
 
-change("lib/brand.ts", [/"Pebble Bikes"/u, JSON.stringify(company)]);
+change("lib/brand.ts", [/"Pebble Assistant"/u, JSON.stringify(company)]);
 change("package.json", [/ *"practice": .*\n/u, ""], [/ *"own": .*\n/u, ""]);
-change("README.md", [/^# Pebble Bikes/u, `# ${company}`], [/<!-- sample -->[\s\S]*?<!-- \/sample -->\n*/gu, ""]);
+change("README.md", [/^# Pebble Assistant/u, `# ${company} team assistant`], [/<!-- sample -->[\s\S]*?<!-- \/sample -->\n*/gu, ""]);
 change("tsconfig.json", [/,\s*"own"/u, ""]);
 change(".env.example", [/# Allows `npm run practice`.*\n# LITTLEDB_PRACTICE_URL=\n\n/u, ""]);
 for (const each of gone) rmSync(each, { recursive: true, force: true });

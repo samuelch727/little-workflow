@@ -180,15 +180,18 @@ configured. Rename configured or discovered tools that use them. See
 `HarnessMcpConfig`
 
 Configure MCP servers with `servers`, an optional `gateway` for tool names and aliases,
-and an `auth` resolver when a server declares sign-in. Each server has an `id`, a
+an optional `listTools` with lists of tools that you keep, and an `auth` resolver when a
+server declares sign-in. Each server has an `id`, a
 `description`, a `transport` (`http`, `sse`, or `stdio`), optional tool policies and guide,
 and an optional `auth` declaration for an agent account or each user's account.
 HTTP and SSE transports accept `fetch`.
 
-The default gateway tools are `mcp_list_tools` and `mcp_call_tool`. Their calls use the
+The default gateway tools are `mcp_find_tools`, which finds tools by words, and
+`mcp_call_tool`. `gateway.aliases` gives the model one tool for each tool of its `servers`,
+or of all servers. Calls use the
 same tracing, replay, Runtime Tool Bridge, and result spooling as app tools. Little Harness
 stages server guide skills under `.agents/skills/<server-id>-mcp/SKILL.md`. For remote
-configuration and the per-turn resolver, see [Connect MCP servers](/docs/harness/v0.1.0-alpha/build-agents/mcp-servers).
+configuration, kept lists and the per-turn resolver, see [Connect MCP servers](/docs/harness/v0.1.0-alpha/build-agents/mcp-servers).
 
 ### `toolResultSpooling`
 

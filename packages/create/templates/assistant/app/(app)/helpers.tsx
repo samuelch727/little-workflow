@@ -2,11 +2,12 @@
 
 import { useChat, type Chat } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
-import { CheckIcon, ChevronRightIcon, CircleSlashIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon, CircleSlashIcon, SquareIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useAssistant, useWho } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { closeBeside, showBeside, SidePanel, useBeside } from "@/components/side-panel";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cutOff, isClosed } from "@/lib/assistant";
 import { entriesOf, helperName, type Entry } from "@/lib/entries";
@@ -19,23 +20,33 @@ type HelperEntry = Extract<Entry, { kind: "helper" }>;
 
 /** The helpers that work at the same time. Each line opens the conversation the assistant has with that helper. */
 export function Helpers({ entries, before }: { entries: Entry[]; before: Set<string> }) {
-  return <ul aria-label="Helpers" className={cn("max-w-xl divide-y overflow-hidden rounded-xl bg-card shadow-raised", !before.has(entries[0]!.id) && "arrive")}>
-    {entries.map(entry => <Helper key={entry.id} entry={entry as HelperEntry} />)}
-  </ul>;
+  const { assistant } = useAssistant();
+  const helpers = entries as (HelperEntry & { id: string })[];
+  const atWork = helpers.filter(({ now, beside }) => now && beside);
+  return <div className={cn("grid max-w-xl gap-1.5", !before.has(entries[0]!.id) && "arrive")}>
+    <ul aria-label="Helpers" className="divide-y overflow-hidden rounded-xl bg-card shadow-raised">
+      {helpers.map(entry => <Helper key={entry.id} entry={entry} />)}
+    </ul>
+    {atWork.length > 0 && <div className="flex items-center justify-between gap-3 pl-3.5 text-[13px] text-muted-foreground">
+      You can go on writing meanwhile.
+      <Button variant="ghost" size="sm" className="text-muted-foreground max-md:h-9" onClick={() => atWork.forEach(({ chat }) => assistant.stop(chat))}><SquareIcon className="size-2.5! fill-current" />Stop</Button>
+    </div>}
+  </div>;
 }
 
-function Helper({ entry: { chat: id, task, name, answer, now } }: { entry: HelperEntry }) {
+function Helper({ entry: { chat: id, task, name, answer, now, beside: alone } }: { entry: HelperEntry }) {
   const { assistant, state } = useAssistant();
   const { stone } = useWho();
   const beside = useBeside();
   const open = beside?.kind === "helper" && beside.id === id;
   const opened = now ? state.opened[id] : undefined;
   useEffect(() => {
-    if (!now) return;
+    // The assistant on this page reads those that it has to bring the results of.
+    if (!now || alone) return;
     const gone = new AbortController();
     assistant.follow(id, task, gone.signal).catch(() => {});
     return () => gone.abort();
-  }, [assistant, id, task, now]);
+  }, [assistant, id, task, now, alone]);
   return <li>
     <button type="button" aria-expanded={open} onClick={() => open ? closeBeside() : showBeside("helper", id)}
       className={cn("flex w-full items-center gap-3 px-3.5 py-2.5 text-left text-sm outline-none transition-colors duration-100 hover:bg-muted/50 focus-visible:bg-muted", open && "bg-muted/60")}>
@@ -87,7 +98,7 @@ function Talk({ chat, from }: { chat: Chat<UIMessage>; from: Chat<UIMessage> }) 
   const title = helperName(asking, id) ?? "Helper";
   const busy = state.working.includes(id);
   const closed = isClosed(state, id);
-  const entries = entriesOf(messages, { chat: id, asked: call => call in state.questions, working: busy, held: state.held[id] });
+  const entries = entriesOf(messages, { chat: id, asked: call => state.questions[call]?.asks ?? call in state.questions, working: busy, held: state.held[id] });
   const tell = (text: string) => { if (!closed && text.trim()) void assistant.tell(id, text.trim()).catch(() => {}); };
   const note = busy ? "Working" : error ? "It couldn't answer" : cutOff(messages) ? "Stopped" : `Its answer is with ${name}`;
   return <SidePanel title={title} note={note} footer={!closed && <div className="grid gap-2.5">

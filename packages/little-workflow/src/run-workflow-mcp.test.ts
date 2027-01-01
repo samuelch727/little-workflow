@@ -102,7 +102,7 @@ function mockResolvedMcp(
         }),
         execute: callToolExecute,
       }),
-      mcp_list_tools: tool({
+      mcp_find_tools: tool({
         description: "List visible MCP tools.",
         inputSchema: z.object({}),
       }),
@@ -120,7 +120,7 @@ function mockResolvedMcp(
       },
     ],
     manifest: {
-      gateway: { listToolName: "mcp_list_tools", callToolName: "mcp_call_tool" },
+      gateway: { findToolName: "mcp_find_tools", callToolName: "mcp_call_tool" },
       servers: [
         {
           id: "figma",

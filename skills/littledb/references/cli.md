@@ -247,6 +247,12 @@ it with `servers allow <name> --url <url>`, `servers disallow <name>` and
 list only on explicit request. In the app's code use `db.additions.servers`, `create`,
 `signIn`, `finishSignIn`, `signOut` and `test` with the verified `by`.
 
+A rule can be about one server: `littledb additions add rule <name> --server <server name>
+--text <text>` says what these people use it for or how to use it well, and the agent
+reads it beside that server. `--hide <tool>`, which can repeat, takes a tool of the server away
+from their chats, and `set <id> --hide-none` gives all of them back. Such rules add up
+across audiences. Keep the text short: it is in every request.
+
 Use `littledb memory pin <file>` and `littledb memory unpin <file>` with the memory file ID from `memory list`. Pass `--env <name>` for a test copy.
 
 For `<layer>` or `--layer`, use the ID or exact `slug` from `littledb memory layers`

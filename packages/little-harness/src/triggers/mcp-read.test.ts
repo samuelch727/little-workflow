@@ -42,7 +42,7 @@ describe("an MCP tool in a trigger's check", () => {
   it("is called by the name the model sees, on its own server only", async () => {
     expect(await read("git_list_pulls")).toEqual({ status: "ok", value: answer });
     expect(await read("marked_list_pulls")).toEqual({ status: "ok", value: answer });
-    expect(await read("mcp_call_tool", { server: "git", tool: "list_pulls", args: { repo: "bikes/shop" } })).toEqual({ status: "ok", value: answer });
+    expect(await read("mcp_call_tool", { server: "git", tool: "list_pulls", args: { repo: "bikes/shop" } }, { servers: config.servers })).toEqual({ status: "ok", value: answer });
     expect(calls).toEqual(Array(3).fill({ repo: "bikes/shop" }));
     expect(connected).toEqual(["git", "marked", "git"]);
     expect(close).toHaveBeenCalledTimes(3);
@@ -55,6 +55,8 @@ describe("an MCP tool in a trigger's check", () => {
       ["mcp_call_tool", { server: "git", tool: "absent" }], ["mcp_call_tool", { server: "nobody", tool: "list_pulls" }], ["mcp_call_tool", null],
     ] as const) expect(await read(name, input), name).toEqual({ status: "refused" });
     expect(await read("git_list_pulls", {}, { servers: config.servers })).toEqual({ status: "refused" });
+    expect(await read("git_list_pulls", {}, { ...config, gateway: { aliases: { servers: ["plain"] } } })).toEqual({ status: "refused" });
+    expect(await read("mcp_call_tool", { server: "git", tool: "merge_pull" }, { servers: config.servers })).toEqual({ status: "refused" });
     expect(await readTriggerMcpTool(undefined, "git_list_pulls", {}, { turn })).toEqual({ status: "refused" });
     expect(calls).toEqual([]);
   });

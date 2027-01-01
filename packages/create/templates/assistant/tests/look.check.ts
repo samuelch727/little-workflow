@@ -3,6 +3,8 @@ import test, { after, before } from "node:test";
 import { toolContent } from "@little-stack/littledb/agents/client";
 import type { Part, Sight } from "../components/looking/look.ts";
 import { numbersIn } from "../components/looking/pages.ts";
+import { difference } from "../components/trying/told.ts";
+import type { Thing, Way } from "../components/trying/try.ts";
 import { call, cookieOf, member } from "./app.ts";
 import { open, startLocalAssistant } from "./browser.ts";
 
@@ -10,13 +12,14 @@ const { standInModel } = await import("../world/stand-in.ts");
 
 // The harness shows pictures to models that can see them, and it knows those by their provider.
 const model = Object.assign(standInModel(), { provider: "anthropic.messages" }), stream = model.doStream;
-/** What the model was asked last, and what it asks to see when somebody says "Look at …". */
+/** What the model was asked last, and what it asks for when somebody says "Look at …" or "Try …". */
 let prompt: Awaited<Parameters<typeof stream>[0]>["prompt"] = [];
 model.doStream = async options => {
   prompt = options.prompt;
-  const said = prompt.at(-1)!, asked = said.role === "user" && /Look at (\S+)/u.exec(said.content.map(part => part.type === "text" ? part.text : "").join(""));
+  const said = prompt.at(-1)!, asked = said.role === "user" && /(Look at|Try) (\S+)/u.exec(said.content.map(part => part.type === "text" ? part.text : "").join(""));
   if (!asked) return stream(options);
-  const call = { type: "tool-call" as const, toolCallId: `look-${asked[1]}`, toolName: "look", input: JSON.stringify({ at: asked[1], phone: true }) };
+  const [, does, at] = asked, [toolName, input] = does === "Try" ? ["try_page", { at, steps: [{ press: "Euros" }, { look: true }] }] : ["look", { at, phone: true }];
+  const call = { type: "tool-call" as const, toolCallId: `${toolName}-${at}`, toolName, input: JSON.stringify(input) };
   const none = { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 };
   const parts = [{ type: "stream-start" as const, warnings: [] }, call, { type: "finish" as const, finishReason: { unified: "tool-calls" as const, raw: undefined }, usage: { inputTokens: none, outputTokens: { total: 1, text: 1, reasoning: 0 } } }];
   return { stream: new ReadableStream({ start(controller) { for (const part of parts) controller.enqueue(part); controller.close(); } }) };
@@ -25,7 +28,7 @@ model.doStream = async options => {
 let ada = "", stop = async () => {};
 before(async () => {
   stop = await startLocalAssistant(model);
-  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
 });
 after(() => stop());
 
@@ -39,7 +42,7 @@ function painter() {
 const answer = () => { const last = prompt.at(-1)!; assert(last.role === "tool"); const part = last.content[0]!; assert(part.type === "tool-result"); return part.output; };
 
 test("the assistant sees the document that it made", async () => {
-  const { drawn, look } = painter(), page = await open(ada, undefined, look);
+  const { drawn, look } = painter(), page = await open(ada, undefined, { look });
   const screen = await page.say(page.main(), "Write an offer for Mori Cycles");
   assert.deepEqual(screen.map(({ kind }) => kind), ["you", "document", "did", "assistant"]);
   const [seen] = drawn;
@@ -53,7 +56,7 @@ test("the assistant sees the document that it made", async () => {
 });
 
 test("it sees what it drew, a page, and nothing that this person can't open", async () => {
-  const { drawn, look } = painter(), page = await open(ada, undefined, look), id = page.main();
+  const { drawn, look } = painter(), page = await open(ada, undefined, { look }), id = page.main();
   await page.say(id, "Show me our sales as a chart");
   const { output } = page.state.opened[id]!.chat.messages.at(-1)!.parts.find(({ type }) => type === "tool-show_ui") as unknown as { output: { uiId: string } };
   await page.say(id, `Look at ${output.uiId}`);
@@ -64,12 +67,34 @@ test("it sees what it drew, a page, and nothing that this person can't open", as
   assert.deepEqual(drawn.map(({ kind, name, phone }) => [kind, name, phone]), [["interface", "What you drew", true], ["interface", 'The page "Weekly sales"', true]]);
   assert(drawn.every(sight => sight.kind === "interface" && /Chart/u.test(sight.source)));
 
-
   const { document } = await (await call("POST", "/api/documents/new", { cookie: ada, body: { name: "Only Ada's", markdown: "# Mine" } })).json() as { document: { id: string } };
-  const { cookie } = await member(ada, "Lea"), hers = painter(), other = await open(cookie, undefined, hers.look);
+  const { cookie } = await member(ada, "Lea"), hers = painter(), other = await open(cookie, undefined, { look: hers.look });
   await other.say(other.main(), `Look at ${document.id}`);
   assert.match(JSON.stringify(answer()), /There is no document, page or interface .* that this person can open/u);
   assert.equal(hers.drawn.length, 0);
+});
+
+test("it uses a page that this person can open, and nobody else's", async () => {
+  const tried: (Thing & Way)[] = [], tryOut = async (thing: Thing, way: Way) => { tried.push({ ...thing, ...way }); return toolContent([{ type: "text", text: "Nothing changed in the page." }]); };
+  const page = await open(ada, undefined, { tryOut }), id = page.main();
+  await page.say(id, "Make me a page of our sales, week by week");
+  const card = page.screen(id).findLast(({ kind }) => kind === "page")!;
+  assert(card.kind === "page");
+  await page.say(id, `Try /pages/${card.page}`);
+  assert.deepEqual(tried.map(({ name, steps }) => [name, steps]), [['The page "Weekly sales"', [{ press: "Euros" }, { look: true }]]]);
+  assert.match(JSON.stringify(answer()), /Nothing changed in the page/u);
+
+  const { cookie } = await member(ada, "Tom"), other = await open(cookie, undefined, { tryOut });
+  await other.say(other.main(), `Try /pages/${card.page}`);
+  assert.match(JSON.stringify(answer()), /There is no page or interface .* that this person can open/u);
+  assert.equal(tried.length, 1);
+});
+
+test("it hears what changed in the page, and nothing else", () => {
+  assert.deepEqual(difference(["Name | Hours", "Mia | 4", "Ben | 7", "Total 11"], ["Name | Hours", "Mia | 4", "Total 4"]), ["- Ben | 7", "- Total 11", "+ Total 4"]);
+  assert.deepEqual(difference(["Remove", "Remove"], ["Remove"]), ["- Remove"]);
+  assert.deepEqual(difference(["Mia", "Ben"], ["Ben", "Mia"]), ["The same things are there in another order."]);
+  assert.equal(difference(["Mia"], ["Mia"]), undefined);
 });
 
 test("it asks for pages by their number", () => {

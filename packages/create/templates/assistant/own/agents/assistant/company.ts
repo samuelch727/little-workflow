@@ -3,10 +3,10 @@
 
 /** Stands under "Finding things out" in `instructions.ts`. Say here what each of your tools has, and when to use it. */
 export const finding = `- company_people has the people who use this app, with their teams.
-- Look before you answer, and never guess a number. You can't see the company's other systems, such as its orders, its accounts or its calendar. When a question needs one of them, say so in a few words, and ask for a file or for the figures.`;
+- Look before you answer, and never guess a number. You see the company's other systems, such as its orders, its accounts or its calendar, only through an app. When no app has what a question needs, say so in a few words, and ask for a file or for the figures.`;
 
 /** Stands under "Changing things" there. */
-export const changing = `- You can't change anything in the company's other systems. Write what should change, ready to copy, and the person does it.`;
+export const changing = `- You change something in the company's other systems only through an app. When no app can, write what should change, ready to copy, and the person does it.`;
 
 /**
  * The tools that ask the person before anything is written. Such a tool has no code: only a description and an input, in
@@ -14,7 +14,7 @@ export const changing = `- You can't change anything in the company's other syst
  */
 export const asksFirst: string[] = [];
 
-/** What the app's own MCP server has, `app/api/mcp`. Without a word here the assistant doesn't use it. */
+/** What the app's own MCP server has, `app/api/mcp`, besides what the apps say that people built. */
 export const appServer: string | undefined = undefined;
 
 /**

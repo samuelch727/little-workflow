@@ -379,6 +379,29 @@ test("ignores future response fields without exposing them or accepting malforme
   }
 });
 
+test("a rule about a server says its words or the tools it hides, and a list says only which server", async () => {
+  const row = { ...addition, server: "hr-app" };
+  const note = { ...detail, addition: { ...detail.addition, ...row, text: "", hide: ["delete_person"] } };
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ addition: row }, { status: 201 }))
+    .mockResolvedValueOnce(Response.json({ additions: [row] }))
+    .mockResolvedValueOnce(Response.json(note))
+    .mockResolvedValueOnce(Response.json({ addition: row }));
+  const db = client(fetch);
+  const input = { by, kind: "rule", name: "check", server: "hr-app", who, hide: ["delete_person"] } as const;
+  expect(await db.additions.create(input)).toEqual(row);
+  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toEqual(input);
+  expect(await db.additions.list({ by })).toEqual([row]);
+  expect((await db.additions.get(addition.id, { by })).addition).toMatchObject({ server: "hr-app", text: "", hide: ["delete_person"] });
+  await db.additions.update(addition.id, { by, hide: [] });
+  expect(JSON.parse(String(fetch.mock.calls[3]![1]?.body))).toEqual({ by, hide: [] });
+  // @ts-expect-error A rule that says nothing about its server.
+  await expect(db.additions.create({ by, kind: "rule", name: "check", server: "hr-app", who })).rejects.toThrow(TypeError);
+  // @ts-expect-error Whose tools?
+  await expect(db.additions.create({ by, kind: "rule", name: "check", who, text: "a", hide: ["x"] })).rejects.toThrow(TypeError);
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
 test("titles cannot grant authority, bypass strict edits or be reflected in diagnostics", async () => {
   const title = "私密標題";
   const fetch = vi.fn<typeof globalThis.fetch>();

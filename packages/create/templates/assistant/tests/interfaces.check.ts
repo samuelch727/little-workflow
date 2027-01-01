@@ -9,6 +9,7 @@ import { call, cookieOf, find, member, site } from "./app.ts";
 const { agentFolder, localAssistant } = await import("../agents/assistant/local.ts");
 const { Assistant } = await import("../lib/assistant.ts");
 const { entriesOf } = await import("../lib/entries.ts");
+const { pointedIn, withPointed, wordsIn } = await import("../lib/pointed.ts");
 const { assistantFolder, pageAnswer, saveTriggerAnswer } = await import("../lib/local.ts");
 const { standInModel } = await import("../world/stand-in.ts");
 
@@ -93,6 +94,35 @@ test("the assistant makes a page, and changes it from another conversation witho
   assert.equal((await back.json() as SavedPage).version, 3);
   assert.equal((await read(ada, card.page)).source, first.source);
   assert.deepEqual((await read(ada, card.page)).versions.map(({ version }) => version), [3, 2, 1]);
+});
+
+test("the person points at a part of a page or of a chart, and the assistant changes that one", async () => {
+  const card = (await (await open(ada, "topic-point")).say("Make me a page of our sales, week by week"))[1]!;
+  assert(card.kind === "page");
+  const part = { at: `/pages/${card.page}`, title: "Weekly sales", label: "Sales by week", about: 'the chart "Sales by week".' };
+  const later = await open(ada, "topic-point-later"), changed = await later.say(withPointed(part, "Show the cities too"));
+  assert.deepEqual(kinds(changed), ["you", "did", "page", "assistant"]);
+  assert.match((await read(ada, card.page)).source, /label: "City"/u);
+  assert(changed[0]!.kind === "you");
+  assert.deepEqual(pointedIn(changed[0]!.text), [{ part, words: "Show the cities too" }]);
+
+  const chart = await open(ada, "topic-point-chart"), view = (await chart.say("Show me our sales as a chart"))[1]!;
+  assert(view.kind === "view");
+  const next = await chart.say(withPointed({ ...part, at: `#${view.ui}` }, "Show the cities too"));
+  assert.deepEqual(kinds(next), ["you", "view", "assistant", "you", "view", "assistant"]);
+});
+
+test("what the person pointed at keeps its words, also when two messages went out as one", () => {
+  const week = { at: "#ui_abc", title: 'The "best" [week]', label: "31\n+24%", about: 'the part "31\n+24%"' };
+  const city = { at: "/pages/4f1c02d7-0000-4000-8000-000000000000", title: "Sales", label: "City", about: "the heading" };
+  const text = `Two things.\n\n${withPointed(week, "Without refunds\n\nand in euros")}\n\n${withPointed(city, "Larger")}`;
+  assert.deepEqual(pointedIn(text), [
+    { words: "Two things." },
+    { part: { at: "#ui_abc", title: "The best week", label: "31 +24%", about: 'the part "31 +24%"' }, words: "Without refunds\n\nand in euros" },
+    { part: city, words: "Larger" },
+  ]);
+  assert.equal(wordsIn(text), "Two things.\n\nWithout refunds\n\nand in euros\n\nLarger");
+  for (const own of ["[a link](https://example.com): words", '[x](/documents/3f9a51c0 "x"): words', ""]) assert.equal(wordsIn(own), own);
 });
 
 test("the assistant makes a 3D game and a street map, and a game can be a page", async () => {

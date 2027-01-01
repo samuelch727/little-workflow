@@ -62,7 +62,7 @@ async function step<T>(name: string, work: () => Promise<T>) {
 /** The project is called like this folder, so two copies of the app don't share one. */
 const project = process.env.LITTLEDB_PROJECT ?? (basename(process.cwd()).toLowerCase().replace(/[^a-z\d]+/gu, "-").replace(/^-+|-+$/gu, "") || "team-assistant");
 const here = ["--project", project];
-const name = `${company} assistant`;
+const name = sample ? company : `${company} assistant`;
 const own = `http://127.0.0.1:${port}`;
 
 /**

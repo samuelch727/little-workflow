@@ -4,21 +4,24 @@ import { ExternalLinkIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { isNewest } from "@/components/abilities";
+import { useAssistant } from "@/components/assistant";
 import { LivePage } from "@/components/live-page";
-import { EarlierVersion, PageMenu, Share, sharingOf } from "@/components/page-actions";
+import { barButton, EarlierVersion, PageMenu, Share, sharingOf } from "@/components/page-actions";
+import { EditButton, Pointing } from "@/components/pointing/pointing";
 import { useFills } from "@/components/scene";
 import { closeBeside, showBeside, SidePanel } from "@/components/side-panel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { pageAddress } from "@/lib/assistant";
+import { isClosed, pageAddress } from "@/lib/assistant";
 import type { Page } from "@/lib/pages";
 import { cn } from "@/lib/utils";
 
 /** On the whole screen a page doesn't get wider than what reads well. */
 const wide = "in-[.full-screen]:mx-auto in-[.full-screen]:w-full in-[.full-screen]:max-w-7xl";
 
-/** A page beside the conversation. `address` is its id and a version, such as `4f1c@2`. */
-export function PagePanel({ address }: { address: string }) {
+/** A page beside a conversation. `address` is its id and a version, such as `4f1c@2`. Over a page of the person's own floats a bar to share it and, beside their own `chat`, to change it. */
+export function PagePanel({ address, chat }: { address: string; chat?: string }) {
   const [id = "", version] = address.split("@");
   const [page, setPage] = useState<Page | null>();
   const load = useCallback(async () => {
@@ -31,6 +34,8 @@ export function PagePanel({ address }: { address: string }) {
     return () => { here = false; };
   }, [load]);
 
+  const { assistant, state } = useAssistant();
+  const [pointing, setPointing] = useState(false);
   const fills = useFills(page?.source);
   const router = useRouter();
   const path = usePathname();
@@ -41,14 +46,22 @@ export function PagePanel({ address }: { address: string }) {
       : <div role="status" aria-label="Loading" className="grid gap-5 p-6"><Skeleton className="h-8 w-1/2" /><Skeleton className="h-24" /><Skeleton className="h-56" /></div>}
   </SidePanel>;
   const { label, icon: Icon } = sharingOf(page);
+  const mine = page.owner.me && isNewest(page), open = chat !== undefined && !isClosed(state, chat);
   return <SidePanel fills={fills} title={page.title} note={page.owner.me ? `Version ${page.version}` : <><Icon className="size-3" />{label}, by {page.owner.name}</>} actions={<>
-    <Share small page={page} onChanged={() => void load().then(setPage)} />
     <Button variant="ghost" size="icon" aria-label="Open on its own" nativeButton={false} className="max-md:size-10" render={<Link href={page.url} />}><ExternalLinkIcon /></Button>
     <PageMenu page={page} onVersion={onVersion} onChanged={() => void load().then(setPage)} onDeleted={closeBeside} />
   </>}>
-    <div className="flex min-h-full flex-col">
+    <div className="relative flex min-h-full flex-col">
       <EarlierVersion page={page} onVersion={onVersion} />
-      <LivePage page={page} className={cn(wide, "p-4 md:p-6")} onMessage={say => router.replace(`${path}?${new URLSearchParams([...params, ["say", say]])}`)} />
+      <LivePage page={page} className={cn(wide, "p-4 md:p-6", mine && "pb-20 md:pb-20")} onMessage={say => router.replace(`${path}?${new URLSearchParams([...params, ["say", say]])}`)} />
+      {mine && <Pointing at={page.url} title={page.title} on={pointing && open} working={open && state.working.includes(chat)} bar={<>
+        {open && <EditButton on={false} onChange={setPointing} className={barButton} />}
+        <Share inBar page={page} onChanged={() => void load().then(setPage)} />
+      </>} onLeave={() => setPointing(false)} onSay={text => {
+        void assistant.tell(chat!, text);
+        // On a small screen the conversation is under the panel, and the answer comes there.
+        if (!matchMedia("(min-width: 64rem)").matches) closeBeside();
+      }} />}
     </div>
   </SidePanel>;
 }

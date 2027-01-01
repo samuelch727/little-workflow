@@ -11,7 +11,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
@@ -24,6 +24,7 @@ import { send, useWork } from "@/lib/send";
 import { cn } from "@/lib/utils";
 
 const roles: Record<Role, string> = { admin: "Admin", member: "Member" };
+const roleOf = ({ role, builds }: Person) => role !== "admin" && builds ? `${roles[role]}, builds apps` : roles[role];
 const states: Record<Person["state"], string | null> = { active: null, invited: "Invited", blocked: "Blocked", removing: "Not removed yet" };
 
 type Open = { kind: "invite" } | { kind: "link"; email: string; link: string; sent: boolean } | { kind: "edit" | "remove"; person: Person };
@@ -37,12 +38,12 @@ export function People({ people, me }: { people: Person[]; me: string }) {
   const show = (next: Open) => { setDialog(next); setOpen(true); };
   const isOpen = (kind: Open["kind"]) => ({ open: open && dialog?.kind === kind, onOpenChange: setOpen });
 
-  const invite = async ({ email, role, team }: Record<string, string>) => {
+  const invite = async ({ email, role, team }: { [field: string]: string } | Person) => {
     const made = await send<{ link: string; sent: boolean }>("POST", "/api/people", { email, role, team });
     show({ kind: "link", email: email!, ...made });
     router.refresh();
   };
-  const change = async (person: Person, changes: { role?: string; team?: string; blocked?: boolean }) => {
+  const change = async (person: Person, changes: { role?: string; team?: string; blocked?: boolean; builds?: boolean }) => {
     // Blocking can succeed while pausing the person's triggers does not, so the list is read again either way.
     await send("PATCH", `/api/people/${person.id}`, changes).finally(() => router.refresh());
     setOpen(false);
@@ -63,11 +64,11 @@ export function People({ people, me }: { people: Person[]; me: string }) {
                   <div className="grid min-w-0 gap-0.5">
                     <span className="flex items-center gap-2 font-medium">{person.name}{person.id === me && <span className="font-normal text-muted-foreground">you</span>}{states[person.state] && <Badge variant="outline">{states[person.state]}</Badge>}</span>
                     <span className="truncate text-muted-foreground max-sm:hidden">{person.email}</span>
-                    <span className="text-muted-foreground sm:hidden">{person.team}, {roles[person.role].toLowerCase()}</span>
+                    <span className="text-muted-foreground sm:hidden">{person.team}, {roleOf(person).toLowerCase()}</span>
                   </div>
                 </div>
               </TableCell>
-              <TableCell className="max-sm:hidden">{roles[person.role]}</TableCell>
+              <TableCell className="max-sm:hidden">{roleOf(person)}</TableCell>
               <TableCell className="max-sm:hidden">{person.team}</TableCell>
               <TableCell className="w-10 text-right">
                 {person.id !== me && <DropdownMenu>
@@ -75,6 +76,8 @@ export function People({ people, me }: { people: Person[]; me: string }) {
                   <DropdownMenuContent align="end" className="w-44">
                     {person.state === "invited" && <DropdownMenuItem onClick={() => void run(() => invite(person))}>Invite again</DropdownMenuItem>}
                     {person.state !== "removing" && <DropdownMenuItem onClick={() => show({ kind: "edit", person })}>Change role or team</DropdownMenuItem>}
+                    {/* An admin always can. */}
+                    {person.role !== "admin" && (person.state === "active" || person.state === "blocked") && <DropdownMenuCheckboxItem closeOnClick checked={person.builds} onCheckedChange={builds => void run(() => change(person, { builds }))}>Can build apps</DropdownMenuCheckboxItem>}
                     {person.state === "active" && <DropdownMenuItem onClick={() => void run(() => change(person, { blocked: true }))}>Block sign-in</DropdownMenuItem>}
                     {person.state === "blocked" && <DropdownMenuItem onClick={() => void run(() => change(person, { blocked: false }))}>Allow sign-in</DropdownMenuItem>}
                     {person.state !== "removing" && <DropdownMenuSeparator />}

@@ -148,7 +148,7 @@ describe("manifest builders", () => {
 
   it("hashes sanitized MCP capability manifests without serializing the raw manifest", () => {
     const mcpCapabilities = {
-      gateway: { listToolName: "mcp_list_tools", callToolName: "mcp_call_tool" },
+      gateway: { findToolName: "mcp_find_tools", callToolName: "mcp_call_tool" },
       servers: [
         {
           id: "figma",

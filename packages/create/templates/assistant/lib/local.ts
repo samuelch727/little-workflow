@@ -3,6 +3,8 @@ import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { UIMessage } from "ai";
 import { asc, desc, eq, max, min, sql } from "drizzle-orm";
+import { watchTool } from "../agents/assistant/app-words.ts";
+import type { TriggerAnswer } from "../agents/assistant/local.ts";
 import { dataFolder, db } from "./db.ts";
 import { filesOf } from "./files.ts";
 import { localAnswer, localFile, localMessage, localName } from "./schema.ts";
@@ -27,9 +29,9 @@ export function markStopped(session: string, id: string) {
 }
 
 /** Saves what the assistant wrote on its own, after a trigger. */
-export function saveTriggerAnswer({ session, trigger, label, text }: { session: string; trigger: string; label?: string; text: string }) {
+export function saveTriggerAnswer({ session, trigger, label, text, signIn }: TriggerAnswer) {
   const message: LocalMessage = {
-    id: randomUUID(), role: "assistant", parts: [{ type: "text", text }],
+    id: randomUUID(), role: "assistant", parts: [...signIn ? [{ type: `tool-${watchTool}` as const, toolCallId: signIn.call, state: "output-available" as const, input: signIn.input, output: signIn.output }] : [], { type: "text", text }],
     metadata: { trigger: { id: trigger, ...label && { label } } },
   };
   saveMessage(session, message);

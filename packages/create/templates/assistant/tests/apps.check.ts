@@ -10,7 +10,7 @@ const { skillsPage } = await import("../lib/skills.ts");
 type Member = Awaited<ReturnType<typeof member>>;
 let ada = "", tao: Member, una: Member, eva: Member;
 before(async () => {
-  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
   [tao, una, eva] = [await member(ada, "Tao"), await member(ada, "Una"), await member(ada, "Eva", { team: "Field" })];
 });
 
@@ -100,6 +100,75 @@ test("skills and apps each have a page of their own", async t => {
   assert.deepEqual((await apps(tao.cookie)).yours, ["Calendar: connect"]);
 });
 
+test("people say what they use an app for, each for those they may speak for", async t => {
+  inLittleDB(t);
+  littledb.policy.list = [calendar];
+  littledb.calls["hr-app"] = ["find_leave", "delete_person"];
+  const company = { kind: "company" };
+  type Note = { id: string; owner: object; text: string; hidden: string[]; by?: string; waiting?: true; change: boolean };
+  const hr = (await post("/api/apps", ada, { owner: company, address: "https://hr.example/mcp", title: "HR app", signIn: "none", use: "Leave days and who works where." })).id!;
+  const notes = async (cookie: string, id = hr) => (await (await call("GET", `/api/apps/${id}/notes?kind=company&team=Workshop`, { cookie })).json() as { notes: Note[] }).notes;
+  const short = async (cookie: string) => (await notes(cookie)).map(({ owner, text, hidden, change }) => [Object.values(owner).join(" "), text, hidden, change]);
+  const say = (cookie: string, to: object, more: object, id = hr) => status("POST", `/api/apps/${id}/notes`, cookie, { owner: company, for: to, text: "", hidden: [], ...more });
+  assert.deepEqual(await short(ada), [["company", "Leave days and who works where.", [], true]]);
+
+  assert.equal(await say(tao.cookie, company, { text: "Lunch" }), 403);
+  assert.equal(await say(tao.cookie, workshop, {}), 400, "it says something, or hides a call");
+  assert.equal(await say(tao.cookie, workshop, { text: "Our shifts are under Rota." }), 200);
+  assert.equal(await say(tao.cookie, mine(una), { text: "Lunch" }), 403);
+  assert.equal(await say(una.cookie, mine(una), { hidden: ["delete_person"] }), 200);
+  assert.deepEqual(await short(una.cookie), [["company", "Leave days and who works where.", [], false], ["team Workshop", "Our shifts are under Rota.", [], true], [`person ${una.id}`, "", ["delete_person"], true]]);
+  assert.deepEqual([(await notes(una.cookie)).map(({ by }) => by), (await short(tao.cookie)).length, (await short(eva.cookie)).length], [["Ada Spoke", "Tao", undefined], 2, 1], "nobody else sees a person's own");
+  assert.deepEqual(await (await call("GET", `/api/apps/${hr}/calls?kind=company`, { cookie: una.cookie })).json(), { calls: ["find_leave", "delete_person"] });
+
+  // Changed in its place, also by somebody who doesn't name it. Like a skill, it goes with a yes or a no to /api/skills.
+  const ours = (await notes(una.cookie))[1]!.id;
+  assert.equal(await say(una.cookie, workshop, { text: "Shifts are under Rota.", note: ours }), 200);
+  assert.equal(await say(tao.cookie, workshop, { text: "Shifts: Rota.", hidden: ["delete_person"] }), 200);
+  assert.deepEqual((await short(tao.cookie))[1], ["team Workshop", "Shifts: Rota.", ["delete_person"], true]);
+  assert.equal(await say(ada, company, { text: "Lunch", note: hr }), 404, "an app is no note");
+  assert.equal(await status("DELETE", `/api/skills/${ours}`, tao.cookie, { owner: workshop }), 200);
+
+  // What it learned waits for a yes, beside the apps and not among the skills.
+  const learned = { id: "add_learned", name: "rota", kind: "rule", title: "Shifts are under Rota", who: { company: "main", team: "Workshop" }, server: "hr-app", text: "Shifts are under Rota.", state: "proposed", version: 1, from: "reviewer" };
+  littledb.rows.push({ ...littledb.rows[0]!, by: undefined, ...learned } as never);
+  const [parts, skills] = await Promise.all([page(tao.cookie), personFrom(new Headers({ cookie: tao.cookie })).then(person => skillsPage(person!))]);
+  assert.deepEqual([parts.team.learned, parts.team.change, parts.team.connect, skills!.team.skills], [[{ id: "add_learned", title: "Shifts are under Rota", server: "hr-app" }], true, false, []]);
+  assert.equal((await notes(tao.cookie))[1]!.waiting, true);
+  assert.equal(await status("PATCH", "/api/skills/add_learned", tao.cookie, { owner: workshop, use: true }), 200);
+  assert.deepEqual([(await page(tao.cookie)).team.learned, (await notes(tao.cookie))[1]!.waiting], [[], undefined]);
+
+  // What its owner said goes with the app.
+  assert.equal(await status("DELETE", `/api/apps/${hr}`, ada, { owner: company }), 200);
+  assert.deepEqual(littledb.rows.filter(({ state, server }) => state === "live" && server).map(({ who }) => who.person ?? who.team), [una.id, "Workshop"]);
+});
+
+test("a person tags an app in a chat, and only one that they can use there", async t => {
+  inLittleDB(t);
+  littledb.policy.list = [calendar];
+  const company = { kind: "company" };
+  const tags = async (cookie: string, where = "") => {
+    const response = await call("GET", `/api/apps${where}`, { cookie });
+    return response.ok ? (await response.json() as { apps: { name: string; signIn?: true }[] }).apps.map(({ name, signIn }) => signIn ? `${name}: sign in` : name) : response.status;
+  };
+  await post("/api/apps", tao.cookie, { owner: mine(tao), address: "https://hr.example/mcp", title: "HR app", signIn: "none" }).then(({ status }) => assert.equal(status, 403));
+  const hr = (await post("/api/apps", ada, { owner: company, address: "https://hr.example/mcp", title: "HR app", signIn: "none" })).id!;
+  const shared = (await post("/api/apps", ada, { owner: company, ...books })).id!;
+  await post("/api/apps", tao.cookie, { owner: mine(tao), listed: "calendar" });
+  assert.deepEqual([await tags(tao.cookie), await tags(una.cookie)], [["Calendar: sign in", "HR app"], ["HR app"]], "nobody has signed in to Books yet");
+  await post(`/api/apps/${shared}/sign-in`, ada, { owner: company, key: "a long enough key" });
+  assert.deepEqual(await tags(una.cookie), ["Books", "HR app"]);
+
+  // In a group chat only what needs nobody's own sign-in.
+  const { id: assistant } = await (await call("POST", "/api/assistants", { cookie: tao.cookie, body: { name: "Finance", does: "", stone: 1, people: [], team: false, writers: null } })).json() as { id: string };
+  const { id: group } = await (await call("POST", "/api/groups", { cookie: tao.cookie, body: { name: "Month end", people: [una.id], assistants: [assistant] } })).json() as { id: string };
+  assert.deepEqual([await tags(una.cookie, `?group=${group}`), await tags(eva.cookie, `?group=${group}`), await tags(tao.cookie, `?assistant=${assistant}`), await tags(una.cookie, `?assistant=${assistant}`)],
+    [["Books", "HR app"], 404, ["Books", "Calendar: sign in", "HR app"], 404]);
+  assert.equal(await status("DELETE", `/api/apps/${hr}`, ada, { owner: company }), 200);
+  assert.deepEqual(await tags(una.cookie), ["Books"]);
+});
+
 test("without LittleDB there are no apps to show", async () => {
   assert.equal(await appsPage((await personFrom(new Headers({ cookie: tao.cookie })))!), null);
+  assert.deepEqual(await (await call("GET", "/api/apps", { cookie: tao.cookie })).json(), { apps: [] });
 });

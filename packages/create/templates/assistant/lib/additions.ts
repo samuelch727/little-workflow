@@ -50,11 +50,20 @@ export type Parts<Part> = {
 /** `given` is what the project itself gives everyone, or everyone with a language or a plan. It is shown with the company's. */
 type PartOf<Part> = (owner: Owner, theirs: Addition[], given: Addition[], names: Map<string, string>) => Part;
 
-/** Everything that this person's chats get, by who has it. `wanted` is the team to show, their own without it. */
-export async function partsFor<Part>(person: Person, wanted: string | undefined, partOf: PartOf<Part>): Promise<Parts<Part>> {
+/** The team that a page shows this person, their own without `wanted`. */
+export function teamShown(person: Person, wanted?: string): Pick<Parts<unknown>, "shown" | "choices" | "readers"> {
   const may = (id: string) => access(person, { kind: "team", id }) !== "none";
-  const own = notesOf(person.team);
+  const own = notesOf(person.team), teams = listTeams();
   const shown = wanted && may(wanted) ? wanted : own;
+  return {
+    shown, choices: [...new Set([own, shown, ...teams.map(({ notes }) => notes)])].filter(may).sort(),
+    readers: teams.filter(({ notes }) => notes === shown).map(({ team }) => team),
+  };
+}
+
+/** Everything that this person's chats get, by who has it. */
+export async function partsFor<Part>(person: Person, wanted: string | undefined, partOf: PartOf<Part>): Promise<Parts<Part>> {
+  const teams = teamShown(person, wanted), { shown } = teams;
   const names = new Map(listPeople().map(({ id, name }) => [id, id === person.id ? "You" : name]));
   const load = (team: string) => found(by(person, team));
   const [mine, ...others] = await Promise.all([load(shown), ...assistantsOf(person).filter(({ team }) => team === undefined).map(async assistant => ({ assistant, theirs: await load(notesOfAssistant(assistant)) }))]);
@@ -66,8 +75,7 @@ export async function partsFor<Part>(person: Person, wanted: string | undefined,
     yours: part({ kind: "person", id: person.id }, mine), team: part({ kind: "team", id: shown }, mine),
     company: part({ kind: "company" }, mine, mine.filter(({ who }) => !Object.hasOwn(who, "company"))),
     assistants: others.map(({ assistant, theirs }) => ({ ...part({ kind: "assistant", id: assistant.id }, theirs), assistant })),
-    shown, choices: [...new Set([own, shown, ...listTeams().map(({ notes }) => notes)])].filter(may).sort(),
-    readers: listTeams().filter(({ notes }) => notes === shown).map(({ team }) => team),
+    ...teams,
   };
 }
 
@@ -97,9 +105,6 @@ export async function one(person: Person, owner: Owner, id: string) {
 export function mayChange(person: Person, owner: Owner) {
   if (access(person, owner) !== "forget") throw new Refused(403, owner.kind === "company" ? "Only an admin can do this for everyone." : "You can't change this one.");
 }
-
-/** "order-more-tyres" is "Order more tyres". */
-export const titled = (name: string) => name.replaceAll("-", " ").replace(/^./u, first => first.toUpperCase());
 
 /** The name in LittleDB, which has only small letters. A title in another script gets one of its own. */
 export function nameOf(title: string) {

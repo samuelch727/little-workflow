@@ -51,16 +51,19 @@ export type AdditionList = AsPerson & {
   readonly person?: string;
 };
 type Edits = AsPerson & { readonly note?: string };
-type Rule = { readonly text: string; readonly description?: never; readonly files?: never };
-type Skill = { readonly text?: never; readonly description: string; readonly files: Readonly<Record<string, string>> };
-type Server = AdditionServerContent & { readonly text?: never; readonly files?: never; readonly listed?: never };
+type Rule = { readonly text: string; readonly description?: never; readonly files?: never; readonly hide?: never };
+type Skill = { readonly text?: never; readonly description: string; readonly files: Readonly<Record<string, string>>; readonly hide?: never };
+type Server = AdditionServerContent & { readonly text?: never; readonly files?: never; readonly listed?: never; readonly hide?: never };
 /** A server of the project's list. The list says all about it, also when it changes later. */
-type Listed = { readonly listed: string } & { readonly [K in "text" | "files" | keyof AdditionServerContent]?: never };
+type Listed = { readonly listed: string } & { readonly [K in "text" | "files" | "hide" | keyof AdditionServerContent]?: never };
+/** What to know about an MCP server, and its tools that these chats don't get. One of the two is enough. An update keeps what it leaves out. */
+type Note = { readonly description?: never; readonly files?: never } &
+  ({ readonly text: string; readonly hide?: readonly string[] } | { readonly text?: string; readonly hide: readonly string[] });
 export type AdditionCreate = Edits & {
   readonly name: string; readonly title?: string; readonly who: AdditionWho; readonly agent?: string;
-} & ((Rule & { readonly kind: "rule" }) | (Skill & { readonly kind: "skill" }) | ((Server | Listed) & { readonly kind: "server" }));
+} & ((Rule & { readonly kind: "rule"; readonly server?: never }) | (Note & { readonly kind: "rule"; /** The name of the server that it is about. */ readonly server: string }) | (Skill & { readonly kind: "skill" }) | ((Server | Listed) & { readonly kind: "server" }));
 export type AdditionUpdate = Edits & (
-  | ((Rule | Skill | Server | Listed) & { readonly title?: string | null })
+  | ((Rule | Note | Skill | Server | Listed) & { readonly title?: string | null })
   | { readonly title: string | null; readonly note?: never; readonly text?: never; readonly description?: never; readonly files?: never; readonly url?: never; readonly listed?: never }
 );
 
@@ -80,9 +83,11 @@ const summary = z.object({
   agent: slug.nullish(), fixed: z.boolean().optional(), liveVersion: number.nullish(),
 });
 const server = summary.extend({ kind: z.literal("server"), ...serverStatus });
+/** Only of a rule: the name of the MCP server that it is about. */
+const about = { server: z.string().optional() };
 // Keep opaque tokens safe to copy from CLI output. Only the server validates their scope.
 export const additionCursor = z.string().max(256).regex(/^[A-Za-z0-9_][A-Za-z0-9._~+-]*$/);
-const metadata = withoutFields("text", "files", "description", "hash", "selectedVersion", "authorId", "createdBy").pipe(summary);
+const metadata = withoutFields("text", "files", "description", "hash", "selectedVersion", "authorId", "createdBy").pipe(summary.extend(about));
 // The same for a server: a list never says where it is.
 const serverMetadata = withoutFields("url", "header", "tools", "description", "listed", "selectedVersion", "authorId", "createdBy", "holder").pipe(server);
 const readable = z.union([metadata, serverMetadata]);
@@ -92,7 +97,7 @@ const receipt = z.strictObject({ ok: z.literal(true), id: additionId });
 export const mutationResponse = z.union([created, receipt]);
 export const detailResponse = z.object({
   addition: z.discriminatedUnion("kind", [
-    summary.extend({ kind: z.literal("rule"), selectedVersion: number, text: z.string() }),
+    summary.extend({ kind: z.literal("rule"), selectedVersion: number, text: z.string(), ...about, hide: z.array(z.string()).optional() }),
     summary.extend({ kind: z.literal("skill"), selectedVersion: number, description: z.string(), files, hash: z.string().optional() }),
     server.extend({ selectedVersion: number, ...serverContent, listed: additionName.optional() }),
   ]),
@@ -213,10 +218,12 @@ const edits = asPerson.extend({ note: z.string().max(1000).optional() });
 const create = edits.extend({ name: additionName, title: additionTitle.optional(), agent: slug.optional(), who: audience });
 const rule = { text: z.string().refine(text => !!text.trim() && new TextEncoder().encode(text).length <= 65536) };
 const skill = { description: z.string().min(1).max(1024), files };
-const creating = z.union([create.extend({ kind: z.literal("rule"), ...rule }), create.extend({ kind: z.literal("skill"), ...skill }),
+const note = { text: z.string().optional(), hide: z.array(z.string()).optional() };
+const says = ({ text, hide }: { text?: string | undefined; hide?: string[] | undefined }) => text !== undefined || hide !== undefined;
+const creating = z.union([create.extend({ kind: z.literal("rule"), ...rule }), create.extend({ kind: z.literal("rule"), server: z.string().min(1), ...note }).refine(says), create.extend({ kind: z.literal("skill"), ...skill }),
   create.extend({ kind: z.literal("server"), ...serverContent }), create.extend({ kind: z.literal("server"), listed: additionName })]);
 const change = edits.extend({ title: additionTitle.nullable().optional() });
-const updating = z.union([change.extend(rule), change.extend(skill), change.extend(serverContent), change.extend({ listed: additionName }), asPerson.extend({ title: additionTitle.nullable() })]);
+const updating = z.union([change.extend(rule), change.extend(skill), change.extend(serverContent), change.extend({ listed: additionName }), change.extend(note).refine(says), asPerson.extend({ title: additionTitle.nullable() })]);
 
 function input<T extends z.ZodType>(schema: T, data: unknown): z.output<T> {
   const result = schema.safeParse(data);

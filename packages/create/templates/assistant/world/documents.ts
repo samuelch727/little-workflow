@@ -32,9 +32,9 @@ Half is due when you order, and the other half when the bikes arrive. The offer 
 
 We look forward to working with you.
 
-**Pebble Bikes**
+**The sales team**
 `,
-    page: { footer: "Pebble Bikes", pageNumbers: true },
+    page: { footer: "Offer for Mori Cycles", pageNumbers: true },
   },
 };
 

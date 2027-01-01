@@ -87,7 +87,7 @@ await runWorkflow(workflow, input, { tools });
 await atlasClient.close();
 ```
 
-The declarative gateway tools are normally `mcp_list_tools` and `mcp_call_tool`; include those names in the workflow's `tools` when worker steps need MCP access.
+The declarative gateway tools are normally `mcp_find_tools` and `mcp_call_tool`; include those names in the workflow's `tools` when worker steps need MCP access.
 
 ## Authoring
 

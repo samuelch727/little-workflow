@@ -1,4 +1,4 @@
-# Pebble Bikes team assistant
+# Pebble Assistant
 
 An app where each person at a company has an assistant. The assistant remembers the person, looks things up for them, and watches things while they are away. People can also make assistants for each other, such as one for finance, that remember what anyone there tells them, and take them into group chats. The app has its own accounts, an admin who invites people, and teams.
 
@@ -121,11 +121,15 @@ Everyone in a group chat can change its name, people and assistants, and leave. 
 
 **Thinking.** While the assistant works, the page shows what the model thinks, as it comes. Then it folds into "Thought for 5s", and a click opens all of it. GPT, Claude and Gemini send a summary of their thoughts, and DeepSeek and other open models send them all. They can repeat what a tool found or what the assistant remembers, and in a group chat everyone sees them. To leave them out everywhere, remove `sendReasoning` in `agents/assistant/agent.ts`. To leave them out of group chats only, see `slim` in `lib/group-answers.ts`.
 
-**To-do list.** For a longer job, the assistant writes down its steps first. The list stands in the conversation and changes in place: what is done gets a tick and a line through it, and what it does now has a turning circle. A list of more than six shows the five around the current one, and "Show 4 more" opens the rest. A short question gets no list. The model decides that, and keeps the list up to date itself. The tool `agents/assistant/tools/write_todos.ts` tells it how.
+**To-do list.** For a longer job that it does itself, such as a page or a document, the assistant writes down its steps first. The list stands in the conversation and changes in place: what is done gets a tick and a line through it, and what it does now has a turning circle. A list of more than six shows the five around the current one, and "Show 4 more" opens the rest. A short question gets no list. The model decides that, and keeps the list up to date itself. The tool `agents/assistant/tools/write_todos.ts` tells it how.
 
 **Watching** shows what the assistant looks after for this person. They can pause or remove each watch, and ask the assistant to change one. The app tells the assistant the browser's time zone, so "at 9" means 9 where the person is.
 
 **Pages.** The assistant can answer with a live view: a chart, a table, or something to try, such as how many weeks of stock to cover. "Save as a page" under it keeps it, and the assistant does the same when asked for a page. A page opens beside the conversation, reads its data again each time, and keeps every version. At first only its maker can open it. They share it with people, teams or everyone, and each person who opens it sees only the data they may see. This list belongs to the page alone. A page made with a shared assistant can go to people who don't have that assistant. They get the page, and not the assistant, its memory or the conversation. People who do have the assistant don't get the page by themselves. More under [Pages](#pages).
+
+Over each page of your own floats a small bar with "Edit" and "Share". It stands at the bottom in the middle. Drag it to any corner, or move it with the arrow keys, and it stays there on all your pages. Nobody else sees it: on somebody else's page, "Make my own version" gives you a copy to change.
+
+Something on a page isn't right? Press "Edit", press the part, and say what should be different. It can be one number, a chart, or all of it. The assistant gets your words together with the part and changes that one, and the earlier version stays. This also works on a phone, and for a view in the conversation, which has "Edit" under it. Group chats don't have it. Inside a game or a map, the assistant only learns the place you pressed.
 
 Pull the edge of the panel beside the conversation to make it wider or narrower. Two clicks on the edge put it back. The button with four corners shows a page, or a view in the conversation, on the whole screen.
 
@@ -137,9 +141,13 @@ Pull the edge of the panel beside the conversation to make it wider or narrower.
 
 **Pages as apps.** Every page can be installed on an iPad, a phone or a computer: "Install as an app" in its menu (⋯). It then has its own icon and window, with nothing of the rest of the app around it. Whoever may open the page can install it. A page can also notify people, as in "Make a page that notifies me when a server is down". Each person switches that on for themselves, on each device. More under [On an iPad or a phone](#on-an-ipad-or-a-phone).
 
-**Writing while it answers.** Send a message at any time. The assistant leaves what it writes and goes on from your new words. If it is in the middle of a tool, or its helpers are at work, your message waits as "Up next" until that is done, or until you press "Send now". Stop ends the answer and its helpers.
+**Writing while it answers.** Send a message at any time. The assistant leaves what it writes and goes on from your new words. If it is in the middle of a tool, your message waits as "Up next" until that is done, or until you press "Send now". Stop ends the answer and the helpers that it has just started. Helpers at work also have a Stop of their own, below their list.
 
-**Helpers.** The assistant shares out a larger job. Each helper is another copy of it that does one part, and they work at the same time. A list in the conversation shows what each one does. Click one to open its conversation beside yours, read along, and tell it something else while it works. The assistant goes on with what you told it. A helper has no helpers of its own. The tool is `agents/assistant/helpers.ts`. LittleDB counts each helper as a turn of the person who asked, so the first deploy sets the limit to 60 turns a minute (`connect.ts`).
+**Helpers.** The assistant you talk to answers short questions itself, and gives longer work to helpers: a briefing, a comparison, what is behind a number, research on the web. Each helper is another copy of it in a conversation of its own, and they work at the same time. The assistant doesn't wait for them, so you can go on talking with it about something else. When all helpers of a job are done, it writes its answer by itself. What they read on the way doesn't fill up your conversation. A list in the conversation shows what each one does. Click one to open its conversation beside yours, read along, and tell it something else while it works. The assistant goes on with what you told it. When you stop all helpers of a job, no answer comes, until you tell one of them something else. A helper has no helpers of its own. It doesn't get the files and documents of your conversation, and it makes no documents or pages: it reports to the assistant, which does that. The tool is `agents/assistant/helpers.ts`. LittleDB counts each helper as a turn of the person who asked, so the first deploy sets the limit to 60 turns a minute (`connect.ts`).
+
+Your page brings the results to the assistant as a message that you don't see. When you have closed the page, the app does that, in `lib/reports.ts`, so the answer is there when you come back. That works while the app's server runs. If it restarts in the middle of a job, your page brings the results the next time you open it. When nobody may be there, such as for a reminder or a page that woke the assistant, it waits for its helpers and answers at the end.
+
+When to hand work over stands under "Sharing out the work" in `agents/assistant/instructions.ts`, and LittleDB can improve it like the rest of the instructions. The eval `evals/hands-over-longer-work.json` has a model read some of the conversations and say whether the right work went to helpers. In a test of a change no helper starts: the assistant hears that, and does the work itself.
 
 **Workflows.** Ask the assistant to make a workflow of a job you repeat. It writes down what goes in, what comes out and which tools the job uses, runs it once, and shows a card with a Run button. The workflow is there in the person's conversation with each assistant, and a watch can run it at set times. The first run plans the steps, which takes about 40 seconds. Later runs follow the same steps. `agents/assistant/made-workflows.ts` lists the tools a workflow can't use, such as those that need an answer on the page. It runs on [Little Workflow](https://little-stack.dev).
 
@@ -164,12 +172,18 @@ Nobody else sees a person's own memory in this app, an admin included. `lib/memo
 
 **Skills** say how somebody wants a thing done. A person writes one on the Skills page for themselves, their team or a shared assistant, and an admin for the whole company. It says when the assistant needs it, or holds in every chat, such as "answer in two sentences". Who may change one is the same as in the table above. LittleDB gives each chat only the skills of its person, team and company, so the page works once LittleDB runs the assistant. What LittleDB's reviewer learns for one team waits at the top of the page until somebody of that team says yes. Skills in `agents/assistant/skills/` are for everyone, and only you change them.
 
-**Apps** are what the assistant can look things up in, such as a calendar or a project board. Each is an [MCP server](https://modelcontextprotocol.io). A person connects one for themselves on the Apps page, and an admin for a team or the whole company. With an app for others, either each person signs in for themselves, or the admin signs in once for all, who then see what the admin can see there. An app that a person hasn't signed in to yet asks for it in the chat. LittleDB keeps the sign-ins and this app never sees one. Admins can connect any app and everybody else only those from your list, which is empty at first. Put one on it, or change who may connect what:
+**Apps** are what the assistant can look things up in, such as a calendar or a project board. Each is an [MCP server](https://modelcontextprotocol.io). A person connects one for themselves on the Apps page, and an admin for a team or the whole company. With an app for others, either each person signs in for themselves, or the admin signs in once for all, who then see what the admin can see there. An app that a person hasn't signed in to yet asks for it in the chat. LittleDB keeps the sign-ins and this app never sees one. The assistant sees one line for each app and finds its calls when it needs them, so a hundred apps fit in one chat. An @ with the name of an app in a message, such as @Calendar, sends it to that app first.
+
+Say what you use an app for when you connect it, or later on its own page under Apps. "Leave days, and who works where" is enough for the assistant to pick the right one of a hundred. An admin says it for everyone, people of a team can add what their team does there, and a person what holds only for them. Each of them can also switch off calls that the assistant shouldn't make in their chats, such as "Delete person". Notes add up: one for a team replaces none for everyone. What LittleDB's reviewer learns about an app waits at the top of the page for a yes, like a skill.
+
+Admins can connect any app and everybody else only those from your list, which is empty at first. Put one on it, or change who may connect what:
 
 ```sh
 npx littledb additions servers allow calendar --url https://calendar.example.com/mcp --sign-in person --title Calendar
 npx littledb additions servers set --people any
 ```
+
+**Apps of your own.** When a system of yours has an API and no MCP server, build an app for it in the chat: "Build an app" on the Apps page, or tell Pebble "Connect https://api.example.com/docs". Pebble reads what the API can do, asks how people sign in, tries it with you, and then you choose who gets it. From then on it is in the chats of those people, without any code. Admins build apps, and so can everyone whom an admin lets do it on the People page. This works without LittleDB too. More under [Your own apps](#your-own-apps).
 
 An admin can let a team share another team's memory and skills, on the Teams tab. LittleDB keeps a conversation on the memory it began with, so everyone in that team then gets a new conversation with their assistant. They can still read the old one.
 
@@ -195,7 +209,7 @@ It takes the made-up company out: its orders, stock, staff and calendar, the too
 
 1. The assistant's name and your company's are in `lib/brand.ts`, the icon is in `lib/company.ts`, and the colors are in `app/globals.css`. The components come from [shadcn/ui](https://ui.shadcn.com) and are yours to edit.
 2. Say in `agents/assistant/company.ts` what the assistant can find out and what it can change. The rest of what it is told is in `agents/assistant/instructions.ts`. Write the company's rules about money, dates and promises in `agents/assistant/policy.md`, which LittleDB's reviewer goes by. LittleDB improves the instructions too. So once it runs the assistant, a change you deploy waits there as the proposal "Changed in code" until you approve it. `npm run deploy` puts everything you changed in `agents/assistant` into LittleDB.
-3. Give it tools for your own systems. There are three ways:
+3. Give it tools for your own systems. Most begin with no code: tell the assistant where the API is, and it makes [an app](#your-own-apps). In code there are three ways:
    - A file in `agents/assistant/tools/`. It runs inside the assistant. Mark it with `withEffect` as a read or a write. A check can use only reads.
    - A tool that runs in this app, next to your database. Its contract is in `agents/assistant/contracts.ts` and its answer in `lib/company-data.ts`. Each call proves which person it is for. The assistant has it once LittleDB knows [the app's address](#the-apps-address).
    - An MCP server, in `agents/assistant/agent.ts`. The assistant uses MCP servers once LittleDB runs it, and not with `npm run dev` alone. One is this app's own, `app/api/mcp/route.ts`, for what each person saved here. Its tools are in `addTools` in `lib/company-data.ts`, and it is on when `appServer` in `agents/assistant/company.ts` says what it has. The app signs a key for each person itself, so LittleDB holds no secret of yours for it. One more is there, switched off: a server that needs your company's own account.
@@ -286,6 +300,8 @@ A signature is a picture of one on the page. It is not a digital certificate. Th
 
 **The assistant looks at its work.** After it made something, it calls `look`. This person's browser then draws the same document, page or view once more, where nobody sees it, and sends pictures of it (`components/looking/`, with [snapdom](https://github.com/zumerlab/snapdom), MIT). So the assistant sees what they see, and nothing that they may not open. It corrects a column that is cut off or a slide that is too full before it says that it's done. This needs the page to be open, and a model that takes pictures in a tool's result: Claude, or OpenAI and DeepSeek with your own key. With another model it goes on without looking.
 
+**The assistant tries its work.** When a page has something to press, fill in or play, it calls `try_page` with a few steps, such as fill in "Name", press "Add", choose "Workshop". This person's browser opens a copy of the page in a frame that nobody sees (`components/trying/`, `app/try`), does the steps there with [user-event](https://github.com/testing-library/user-event) (MIT), and tells the assistant what changed after each. So it finds a button that does nothing or a total that is wrong before a person does. The copy begins anew each time. Links, messages, print and the clipboard are only noted in it, and it has a cursor of its own, so the person can go on writing meanwhile. In a game it presses and holds keys.
+
 The assistant's tools are in `agents/assistant/documents.ts`, and how it should write is in `agents/assistant/skills/documents/SKILL.md`. Put your company's own way there: the paper, the tone, which letter to begin from. It can also begin from a document of yours, as in "make this month's letter from the last one".
 
 ### Your own servers
@@ -322,6 +338,44 @@ The list counts for the assistant's shell and for the functions it writes for a 
 
 The app's data is in one SQLite file, through [Drizzle](https://orm.drizzle.team). `npx drizzle-kit studio` shows what is in it. Drizzle is pinned to a release candidate, because its stable version can't open the SQLite that comes with Node.js.
 
+### Your own apps
+
+An app is an API or an MCP server of yours that the assistant can use. You build it in the chat, and the panel beside it shows the result: the address, how people sign in, who has it, each call, and a log of how the calls went.
+
+**What to give it.** The best is an OpenAPI description, 3.x or Swagger 2, as an address or a file. The address of a documentation page works too, because the assistant looks for the description behind it. With neither, show it an example of each call, such as one with curl. Every call is off until somebody picks it. One that isn't a GET asks the person each time, with exactly what it sends, and only a person can switch that off.
+
+**How people sign in.** The assistant asks, and fills in a form that you check:
+
+| | What happens |
+| --- | --- |
+| Your own sign-in page | It opens your page with the address to come back to. Your page sends a token there, or a one-time code that the app swaps for one |
+| OAuth | The standard way, with PKCE. Give your side the address that the form shows |
+| Name and password | They are swapped for a token once, and not kept |
+| A key for each person | Everyone pastes their own once. With HTTP Basic it is their `name:password` |
+| One key for all | You type it in once. Everyone then sees what this key can see |
+| The assistant's app says who asks | Nobody signs in. Each call has a signed token with the person's email, name, team and role. Your API checks it with the public key at `/api/built-apps/keys` |
+| None | The API is open |
+
+When a token ends, the app renews it where your side offers that. Otherwise the chat shows a button to sign in again, and the assistant goes on from there.
+
+**Your sign-in page.** The app opens it in a window of its own, with the address to come back to in `redirect_uri`, or wherever you put `{back}`. That address is different each time, and works once. Send the token there with a form (`POST`), which is the safest way without a second call:
+
+```html
+<form method="post" action="(the address from redirect_uri)">
+  <input type="hidden" name="token" value="…">
+</form>
+```
+
+Or go back with `?code=…`, and the app swaps the code for a token at an address that you name, with your key. A token in the address also works. But it then stands in the browser's history, so take one of the other two when you can. If your side takes only one fixed address, put `{state}` into your page's address too and send it back as `state`. Let your page send people only to addresses that begin with this app's own, `https://<your app>/api/built-apps/back/`.
+
+**Where the keys are.** In this app's database, encrypted (AES-256-GCM) with a key made from `BETTER_AUTH_SECRET`. They go only to the addresses in the form, and a redirect is never followed. No model and no chat gets them, no page shows them again, and the log has dots in their place. Another address or another way to sign in deletes them all. On a server, set `BETTER_AUTH_SECRET` and keep it apart from the folder `data` and its backups. Without it, the app keeps one in that folder, and says so in the form. With another secret, everybody signs in again and you paste the app's key again.
+
+**Inside your network.** This app makes the calls, so it reaches what its computer reaches. An address inside the network needs the yes of an admin: in the chat when an admin builds the app, and otherwise at the top of their Apps page.
+
+**While nobody is there.** A watch and a workflow can use the calls that only read. If somebody's sign-in has ended by then, the assistant tells them in the chat, with the button beside it.
+
+The code is in `lib/built-apps`, and how the assistant goes about it is in `agents/assistant/skills/build-apps`. Group chats have no apps.
+
 ## Connect LittleDB
 
 LittleDB runs the assistant for you, keeps its memory and triggers, and improves its instructions. It needs a LittleDB account, for now by invitation. `npm start` does steps 1 to 4 the first time, in a new project with the name of your folder. Set `LITTLEDB_PROJECT` for another name. If something stops it halfway, `npm run connect` goes on from there. These are the same steps by hand.
@@ -353,7 +407,7 @@ npx littledb groups adopt company main
 ```
 
 <!-- sample -->
-Everybody in Pebble Bikes is made up, so their chats may improve the assistant for everyone too. This command asks for that in your browser. `npm start` has done it already in a project it made.
+Everybody in the sample company is made up, so their chats may improve the assistant for everyone too. This command asks for that in your browser. `npm start` has done it already in a project it made.
 
 ```sh
 npx littledb groups open company main
@@ -402,7 +456,7 @@ Six made-up people ask 26 questions. A script knows the right answers and gives 
 
 ### The mistake we planted
 
-The assistant counts refunded orders as sales. Its instructions say "Every customer order in those days counts as a sale", and Pebble Bikes gave the money back for some of them. Ask "How many bikes did we sell last week?" It says 25, and the right answer is 23. `find_orders` shows which orders were refunded, so a few words in the instructions put it right.
+The assistant counts refunded orders as sales. Its instructions say "Every customer order in those days counts as a sale", and the company gave the money back for some of them. Ask "How many bikes did we sell last week?" It says 25, and the right answer is 23. `find_orders` shows which orders were refunded, so a few words in the instructions put it right.
 
 The company's own rule is in `agents/assistant/policy.md`: a refunded order is no sale. LittleDB's reviewer goes by that file, and the assistant doesn't get it. Without a written rule the reviewer guesses nothing about money: it asks you on the issue, and goes on with your answer.
 
@@ -432,7 +486,7 @@ The app can email people what the assistant wrote to them after a reminder or a 
 npx littledb settings set assistant --turn-callback-url <APP_URL>/api/assistant-acted
 ```
 
-On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`, and keep that folder between releases. [Documents](#documents) can be in storage of their own. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.
+On a server, run `npm run build` and `npm run serve`, and also set `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and `DATA_FOLDER`. Keep that folder between releases, and keep the secret apart from it, because it opens the keys and sign-ins in there. [Documents](#documents) can be in storage of their own. When an admin removes a person, the app also deletes their chats, files, triggers and memory in LittleDB.
 
 <!-- sample -->
 ## What you should see

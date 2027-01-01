@@ -1,8 +1,9 @@
 import type { UIMessage } from "ai";
 import { blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import type { Input, Places, SignIn } from "../agents/assistant/built-apps.ts";
 import type { FunctionDraft, Schedule } from "../agents/assistant/functions.ts";
 import type { PageIcon } from "./page-icons.ts";
-import type { Role } from "./roles.ts";
+import type { Role, Sharing } from "./roles.ts";
 
 // Every table of this app. After a change here, run `npm run db:generate`. It writes the change to
 // `drizzle/`, and the app makes it in its database the next time it starts.
@@ -26,6 +27,8 @@ export const user = sqliteTable("user", {
   banned: integer("banned", { mode: "boolean" }).notNull().default(false),
   banReason: text("ban_reason"),
   banExpires: moment("ban_expires"),
+  /** An admin lets them build apps. An admin always can. See `built-apps/apps.ts`. */
+  builds: integer("builds", { mode: "boolean" }).notNull().default(false),
   /** Unique, so the database itself refuses a second first account. */
   firstAccount: text("first_account").unique(),
   ...times,
@@ -335,6 +338,99 @@ export const share = sqliteTable("share", {
   /** Whoever is in it now, and whoever joins it later. */
   team: text("team"),
 }, table => [index("share_page").on(table.page), index("share_document").on(table.document)]);
+
+// Apps that people here built, by describing an API or an MCP server in a chat. See `built-apps/apps.ts`.
+
+export const builtApp = sqliteTable("built_app", {
+  /** A short name such as `depot`. The assistant calls it by this. */
+  id: text("id").primaryKey(),
+  /** Who built it. Admins look after one whose owner was removed. */
+  owner: text("owner").references(() => user.id, { onDelete: "set null" }),
+  kind: text("kind").$type<"api" | "mcp">().notNull(),
+  title: text("title").notNull(),
+  url: text("url").notNull(),
+  /** Who uses it for what here, in one line. The assistant has it in every conversation of whoever has the app. */
+  about: text("about").notNull().default(""),
+  /** How to use it. The assistant reads this when it looks for a call. */
+  note: text("note").notNull().default(""),
+  /** How people sign in, and how the assistant wants that to be. A person has to say yes to it. Neither has a secret in it. */
+  signIn: text("sign_in", { mode: "json" }).$type<SignIn>(),
+  wanted: text("wanted", { mode: "json" }).$type<SignIn>(),
+  /** The app's own key, sealed. */
+  secret: text("secret"),
+  /** Who has it. Nobody but its owner while it is a draft. */
+  sharing: text("sharing").$type<Sharing>(),
+  team: text("team"),
+  /** This app's own address when it was built, where the other side sends people back to. */
+  site: text("site").notNull(),
+  createdAt: moment("created_at").notNull().$defaultFn(() => new Date()),
+}, table => [index("built_app_owner").on(table.owner)]);
+
+/** Everything that a built app can do. The assistant uses only what is `on`. */
+export const builtCall = sqliteTable("built_call", {
+  app: text("app").notNull().references(() => builtApp.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  title: text("title").notNull(),
+  about: text("about").notNull().default(""),
+  method: text("method").notNull(),
+  /** Under the app's address. A call of an MCP server has none. */
+  path: text("path").notNull(),
+  input: text("input", { mode: "json" }).$type<Input>().notNull(),
+  /** Where each part of the input goes. */
+  places: text("places", { mode: "json" }).$type<Places>().notNull(),
+  /** Only with a person's yes. */
+  asks: integer("asks", { mode: "boolean" }).notNull(),
+  on: integer("on", { mode: "boolean" }).notNull().default(false),
+  /** It stood in the description of the API, so it goes when it is not there any more. */
+  found: integer("found", { mode: "boolean" }).notNull(),
+  /** In the order of the description. */
+  place: integer("place").notNull(),
+}, table => [primaryKey({ columns: [table.app, table.name] })]);
+
+/** A person's sign-in to a built app. What the app gave them is sealed. */
+export const builtSignIn = sqliteTable("built_sign_in", {
+  app: text("app").notNull().references(() => builtApp.id, { onDelete: "cascade" }),
+  person: text("person").notNull().references(() => user.id, { onDelete: "cascade" }),
+  sealed: text("sealed").notNull(),
+  until: moment("until"),
+  /** The app didn't take it any more, and it couldn't be renewed. */
+  over: integer("over", { mode: "boolean" }).notNull().default(false),
+  at: moment("at").notNull(),
+}, table => [primaryKey({ columns: [table.app, table.person] })]);
+
+/** A person who is on the sign-in page of a built app now. */
+export const begunSignIn = sqliteTable("begun_sign_in", {
+  /** The hash of what stands in the address they come back to. */
+  state: text("state").primaryKey(),
+  app: text("app").notNull().references(() => builtApp.id, { onDelete: "cascade" }),
+  person: text("person").notNull().references(() => user.id, { onDelete: "cascade" }),
+  /** Sealed: what only this app knows of it, and what the sign-in page sent, until the person is back. */
+  sealed: text("sealed").notNull(),
+  at: moment("at").notNull(),
+});
+
+/** What was asked of a built app. `asked` and `answer` are kept only of its owner's own calls. */
+export const builtLog = sqliteTable("built_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  app: text("app").notNull().references(() => builtApp.id, { onDelete: "cascade" }),
+  person: text("person").references(() => user.id, { onDelete: "set null" }),
+  at: moment("at").notNull(),
+  what: text("what").notNull(),
+  /** The HTTP status, when there was an answer. */
+  status: integer("status"),
+  ms: integer("ms"),
+  problem: text("problem"),
+  asked: text("asked"),
+  answer: text("answer"),
+}, table => [index("built_log_app").on(table.app, table.id)]);
+
+/** An address inside the company's network that somebody wants to build an app with. Only an admin allows one. */
+export const insideAddress = sqliteTable("inside_address", {
+  host: text("host").primaryKey(),
+  wantedBy: text("wanted_by").references(() => user.id, { onDelete: "set null" }),
+  allowed: integer("allowed", { mode: "boolean" }).notNull(),
+  at: moment("at").notNull(),
+});
 
 /** The assistant's turns that a person got an email about, so nobody gets the same one twice. */
 export const mailedTurn = sqliteTable("mailed_turn", { id: text("id").primaryKey() });

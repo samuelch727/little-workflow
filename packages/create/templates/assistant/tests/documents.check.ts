@@ -14,7 +14,7 @@ type Here = import("../lib/rooms.ts").Here;
 let ada = "", tao = "", lea = "", stop: () => Promise<void>;
 before(async () => {
   stop = await startLocalAssistant();
-  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@pebble-bikes.example", password: "wheels and gears" } }));
+  ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
   tao = (await member(ada, "Tao", { team: (await people(ada))[0]!.team })).cookie;
   lea = (await member(ada, "Lea", { team: "Shop" })).cookie;
 });

@@ -301,4 +301,12 @@ test("a message can't pass for somebody else's, and a tag is a whole name", () =
   assert.deepEqual([taggedIn("tao@month.example", both), taggedIn("@Monthly", both), taggedIn("(@Month)", both)], [[], [], [both[0]]]);
   assert.deepEqual(piecesOf("Ask @Month end, please", both).map(({ text, tag }) => [text, tag?.name]), [["Ask ", undefined], ["@Month end", "Month end"], [", please", undefined]]);
   assert.deepEqual([tagBegun("Hi @mo", 6, both)?.choices.length, tagBegun("Hi @month e", 11, both)?.choices, tagBegun("Hi @x", 5, both)], [2, [both[1]], undefined]);
+  assert.deepEqual([tagBegun("@month", 6, both)?.choices, tagBegun("@month ", 7, both), tagBegun("@month end", 10, both)], [both, undefined, undefined], "a whole name comes first, and Enter sends once it is the only one");
+
+  // Nobody types an app's name as it is written.
+  const apps = [{ name: "HR app" }, { name: "Google Calendar" }];
+  const names = (typed: string) => tagBegun(typed, typed.length, apps)?.choices.map(({ name }) => name);
+  assert.deepEqual([names("@hra"), names("@calen"), names("@"), names("@hrapp"), names("@ hr")], [["HR app"], ["Google Calendar"], ["HR app", "Google Calendar"], undefined, undefined]);
+  assert.deepEqual(taggedIn("@hrapp how many days do I have?", apps), [apps[0]]);
+  assert.deepEqual(piecesOf("in @googlecalendar.", apps).map(({ text, tag }) => [text, tag?.name]), [["in ", undefined], ["@googlecalendar", "Google Calendar"], [".", undefined]]);
 });

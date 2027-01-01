@@ -13,7 +13,7 @@ function notYourself(id: string, person: { id: string }) {
 
 export const PATCH = adminOnly<Params>(async (request, person, { id }) => {
   notYourself(id, person);
-  await changePerson(id, await read(request, z.object({ role, team, blocked: z.boolean() }).partial()), request.headers);
+  await changePerson(id, await read(request, z.object({ role, team, blocked: z.boolean(), builds: z.boolean() }).partial()), request.headers);
   return Response.json({});
 });
 

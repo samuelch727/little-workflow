@@ -842,7 +842,7 @@ describe("generateHarness", () => {
             inputSchema: z.object({}),
             execute: async () => ({ ok: true }),
           }),
-          mcp_list_tools: tool({
+          mcp_find_tools: tool({
             description: "List MCP server tools.",
             inputSchema: z.object({}),
             execute: async () => ({ servers: [] }),
@@ -900,7 +900,7 @@ describe("generateHarness", () => {
         onUnavailable: expect.any(Function),
         onCredentialNotSearched: expect.any(Function),
       });
-      expect(seenToolNames).toEqual(expect.arrayContaining(["mcp_call_tool", "mcp_list_tools"]));
+      expect(seenToolNames).toEqual(expect.arrayContaining(["mcp_call_tool", "mcp_find_tools"]));
       expect(seenPrompt).toContain("Configured body.");
       expect(seenPrompt).toContain("MCP guide body.");
       expect(close).toHaveBeenCalledTimes(1);

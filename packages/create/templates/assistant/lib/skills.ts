@@ -1,10 +1,12 @@
 import { littleDBFromEnv, type Addition } from "@little-stack/littledb";
-import { additions, ask, by, found, mayChange, nameOf, one, partsFor, same, titled, whenOn, whoIn } from "./additions.ts";
+import { additions, ask, by, found, mayChange, nameOf, one, partsFor, same, whenOn, whoIn } from "./additions.ts";
+import { isNote } from "./app-notes.ts";
 import { isAssistantNotes, notesOfAssistant, type SharedAssistant } from "./assistants.ts";
 import { connection } from "./littledb.ts";
 import { access, type Owner } from "./memory-access.ts";
 import type { Person } from "./people.ts";
 import { Refused } from "./refused.ts";
+import { titled } from "./tags.ts";
 
 /** How a person, a team or the company wants something done. The assistant reads it when it fits, or keeps to it in every chat. */
 export type Skill = {
@@ -32,7 +34,8 @@ export const skillsPage = (person: Person, wanted?: string) => whenOn(() => part
   ],
 })));
 
-const isSkill = ({ kind }: Addition) => kind !== "server";
+// What people say about an app is on the Apps page, beside the app.
+const isSkill = (each: Addition) => each.kind !== "server" && !isNote(each);
 
 function skillOf(each: Addition, names: Map<string, string>): Skill {
   const { id, kind, name, title, who, state, from, updatedAt, createdAt } = each;

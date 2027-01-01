@@ -236,7 +236,7 @@ Important fields:
 | `model` | AI SDK language model used by `generateHarness` and `streamHarness`. |
 | `system` | Optional system prompt as a string or model messages. |
 | `tools` | AI SDK `ToolSet`; user tool names must match `[A-Za-z_][A-Za-z0-9_-]{0,63}` and cannot be `bash`, `checkpoint`, or one of the five Agent Group tool names, even when `checkpoints` or `agentGroups` is not configured. |
-| `mcp` | Declarative MCP server config. Little Harness exposes configured servers through ordinary gateway tools, usually `mcp_list_tools` and `mcp_call_tool`. |
+| `mcp` | Declarative MCP server config. Little Harness exposes configured servers through ordinary gateway tools, usually `mcp_find_tools` and `mcp_call_tool`. |
 | `skills` | Skill directories, inline skill files, or `skill(...)` values staged under `.agents/skills/<name>/`. |
 | `inputTypes` | Named input adapters created with `inputType(...)`. |
 | `persistentDirs` | Developer-backed directories mounted under `/persistent/...`. |
@@ -884,7 +884,7 @@ const harness = createHarness({
         },
         guide: {
           description: "Use when a task depends on live Figma design context.",
-          body: "Call `mcp_list_tools`, then `mcp_call_tool` with server `figma`.",
+          body: "Look at the frame's variables before its screenshot.",
         },
       },
     ],
@@ -892,7 +892,11 @@ const harness = createHarness({
 });
 ```
 
-By default the gateway tools are named `mcp_list_tools` and `mcp_call_tool`. They use the same model tool-call path, Runtime Tool Bridge path, trace events, abort signal, durability replay, and `toolResultSpooling` behavior as any other configured tool.
+By default the gateway tools are named `mcp_find_tools` and `mcp_call_tool`. The first finds tools by words and returns their input schemas. The second calls one tool of one server. With few tools, the model sees all of them from the start. With many, it sees one line for each server, so write in `description` who uses the server for what. `gateway: { aliases: { servers: ["figma"] } }` gives the model a tool of its own for each tool of these servers, and without `servers` for each tool of all.
+
+`mcp.listTools` can answer with lists of tools that you keep. Little Harness then connects to a server only when the agent calls one of its tools.
+
+The gateway tools use the same model tool-call path, Runtime Tool Bridge path, trace events, abort signal, durability replay, and `toolResultSpooling` behavior as any other configured tool.
 
 When `guide` is enabled, Little Harness stages a guide skill under `.agents/skills/<server-id>-mcp/SKILL.md`. That skill is guidance only; it does not grant MCP access. Tool availability is controlled by the `mcp` config and normal tool visibility.
 

@@ -94,6 +94,28 @@ test("adds for everyone and narrows the audience without claiming to be the pers
   expect(request).toHaveBeenCalledTimes(3);
 });
 
+test("says something about a server, and hides its tools", async () => {
+  const note = { ...item, server: "hr-app" };
+  request.mockResolvedValueOnce(Response.json({ addition: note }, { status: 201 }));
+  await run("add", "rule", "check", "--server", "hr-app", "--text", "Dates as 31.12.2026.", "--hide", "delete_person", "--hide", "edit_person");
+  expect(sent().body).toEqual({ kind: "rule", name: "check", who: {}, server: "hr-app", text: "Dates as 31.12.2026.", hide: ["delete_person", "edit_person"] });
+  expect(output).toContain("about hr-app");
+  for (const [args, body] of [[["--hide", "delete_person"], { hide: ["delete_person"] }], [["--hide-none"], { hide: [] }]] as const) {
+    request.mockResolvedValueOnce(Response.json({ addition: note }));
+    await run("set", item.id, ...args);
+    expect(sent().body).toEqual(body);
+  }
+  output = "";
+  request.mockResolvedValueOnce(Response.json({ addition: { ...note, selectedVersion: 1, text: "", hide: ["delete_person"] }, versions: [{ number: 1 }] }));
+  await run("show", item.id);
+  expect(output).toContain("Hides these tools: delete_person");
+  request.mockClear();
+  await expect(run("add", "rule", "check", "--hide", "x", "--text", "a")).rejects.toThrow("--server");
+  await expect(run("set", item.id, "--hide", "x", "--hide-none")).rejects.toThrow();
+  await expect(run("add", "rule", "check", "--server", "hr-app")).rejects.toThrow();
+  expect(request).not.toHaveBeenCalled();
+});
+
 test("only reads the supplied folder, skips private names and links, and sends the same files on set", async () => {
   const dir = join(config.home, "Fixture Directory");
   await mkdir(join(dir, "references"), { recursive: true });

@@ -33,19 +33,23 @@ export function sharingOf({ shared: { everyone, teams, people }, owner }: Pick<P
 }
 export const isShared = ({ shared: { everyone, teams, people } }: Pick<Page, "shared">) => everyone || teams.length + people.length > 0;
 
+/** A button in the bar that floats over a page. */
+export const barButton = "rounded-full px-3 max-md:h-10";
+
 /** What a person keeps here: a page or a document. Both are shared and have versions in the same way. */
 type Kept = Page | Document;
 const isDocument = (kept: Kept): kept is Document => "kind" in kept;
 const wordOf = (kept: Kept) => isDocument(kept) ? "document" : "page";
 const routeOf = (kept: Kept) => `/api/${wordOf(kept)}s/${kept.id}`;
 
-/** Says who can open it, and lets its owner change that. */
-export function Share({ page, small, onChanged }: { page: Kept; onChanged: () => void; small?: boolean }) {
+/** Says who can open it, and lets its owner change that. `inBar` is for the bar that floats over a page, which has words for everything. */
+export function Share({ page, small, inBar, onChanged }: { page: Kept; onChanged: () => void; small?: boolean; inBar?: boolean }) {
   const [open, setOpen] = useState(false);
   const { label, icon: Icon } = sharingOf(page);
   if (!page.owner.me) return null;
   return <>
-    <Button variant={small ? "ghost" : "outline"} aria-label={`Share. Now: ${label}`} onClick={() => setOpen(true)}><Icon /><span className="max-w-48 truncate max-md:hidden">{label}</span></Button>
+    {inBar ? <Button variant="ghost" title={`Now: ${label}`} className={barButton} onClick={() => setOpen(true)}><Icon />Share</Button>
+      : <Button variant={small ? "ghost" : "outline"} aria-label={`Share. Now: ${label}`} onClick={() => setOpen(true)}><Icon /><span className="max-w-48 truncate max-md:hidden">{label}</span></Button>}
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="sm:max-w-md"><Sharing page={page} onDone={() => { setOpen(false); onChanged(); }} /></DialogContent>
     </Dialog>

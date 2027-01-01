@@ -117,6 +117,67 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.54] - 2027-01-01
+
+### Little Harness
+
+- **Breaking:** an agent with MCP servers gets two tools, however many servers there are: `mcp_find_tools` finds tools by
+  words, in one server or in all, and returns them with their input schemas, and `mcp_call_tool` calls one. `mcp_list_tools`
+  is gone, so code, instructions and a workflow's `tools` that name it have to change. Before, every server's tools were in
+  two descriptions, which stopped working at about 25 servers.
+- **Added:** `gateway.aliases.servers` names the servers whose tools get names of their own. `mcp.listTools` can answer
+  with lists that the app keeps, so that a server is connected to, and signed in to, only when one of its tools is called.
+
+### LittleDB client
+
+- **Added:** a rule can be about one MCP server: `server` in `additions.create`, and `littledb additions add rule <name>
+  --server <name>`. `hide` (`--hide <tool>`) takes tools of that server away from those chats, and `additions set` takes
+  `--hide` and `--hide-none`. This needs a LittleDB from 1 January 2027 or later.
+
+### Little Stack Create
+
+- **Changed:** the Team assistant gives longer work to helpers by itself: a briefing, a comparison, what is behind a number,
+  research on the web. It still answers short questions alone. In our tests with Claude Sonnet 5.5, 17 of 17 such jobs went
+  to helpers, and none before. The first words came after about 6 seconds and not after 30 to 40, and the conversation
+  stayed smaller. The finished answer came 4 to 13 seconds later and cost up to half more. Research on the web took 45
+  seconds longer and cost about twice as much.
+  The new words are in `instructions.ts`. In an assistant that LittleDB already improves, they wait as the proposal
+  "Changed in code" until you approve it.
+- **Changed:** a helper starts with the same text and tools as the assistant that asked it, so a model provider with a prompt
+  cache reads them from there. With Claude Sonnet 5.5 each helper costs about 8 cents less.
+- **Added:** the eval "Hands over longer work" says whether the right work went to helpers. When LittleDB tests a change, no
+  helper starts: the assistant hears that and does the work itself, so a better hand-over no longer loses a test.
+- **Added:** in the Team assistant, a person can point at a part of a page, or of a view in the conversation, and say what
+  should be different. The assistant gets the words together with the part, and changes that one.
+- **Added:** the Team assistant uses what it made before it says that it's done. It presses, fills in, chooses and, in a
+  game, holds keys, in a copy of the page that nobody sees, and hears after each step what changed. So it finds a button
+  that does nothing or a total that is wrong. Nothing in the copy is sent or opened for real. An app you already made
+  needs `npm install` and `npm run deploy` with the new code.
+- **Added:** over a page of one's own in the Team assistant floats a bar with "Edit" and "Share", at the bottom in the
+  middle. A person drags it to any corner. It takes the place of the buttons above the page, and only the page's owner has it.
+- **Changed:** the Team assistant's app is called Pebble Assistant, with a stone beside the name. It had the name of its
+  sample company, Pebble Bikes. An app that has your company's name keeps it.
+- **Added:** apps of your own in the Team assistant, built in the chat. Give Pebble the address of an API or its
+  documentation, or of an MCP server. It finds the calls, asks how people sign in, tries them with you, and you choose who
+  gets the app. People then use it in their chats, and a call that changes something asks them first. Seven ways to sign
+  in, among them your own sign-in page, which sends a token back. When a token ends, the chat asks the person to sign in
+  again. Keys and tokens are kept encrypted in the app's own database, and no model and no chat gets them. Admins build
+  apps, and so can the people they choose on the People page. Run `npm run deploy` for the new tools and the new skill.
+- **Changed:** you can go on talking with the Team assistant while its helpers work. It no longer waits for them: its answer
+  ends once they have started, and when all of them are done it writes again by itself, also after you closed the page.
+  "Stop" below the list of helpers ends them. An app that exists already needs the new files `lib/reports.ts` and
+  `app/api/helpers/route.ts`, and the changes in `agents/assistant/`, `lib/assistant.ts`, `lib/entries.ts`,
+  `lib/littledb.ts`, `lib/local-agent.ts`, `app/api/agent-token/route.ts`, `app/(app)/helpers.tsx`,
+  `app/(app)/conversation.tsx` and `dev.ts`.
+- **Fixed:** when you asked a helper for a document, the page made one although helpers make none, and the assistant made a
+  second. Only the assistant makes it now.
+- **Added:** the Team assistant works with about 100 connected apps. It looks up the right call first, and an @ with an
+  app's name in a message sends it to that app. The chat shows which app was used.
+- **Added:** connecting an app in the Team assistant asks "What do you use it for?". The app's page shows what everyone, a
+  team and a person say about it, and what LittleDB's reviewer learned waits there for a yes. Saving it needs a LittleDB
+  from 1 January 2027 or later.
+- **Fixed:** the buttons of a long form in the Team assistant stay in view.
+
 ## [0.2.0-alpha.53] - 2027-01-01
 
 ### Little Stack Create

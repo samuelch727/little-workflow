@@ -1,6 +1,6 @@
 ---
 name: sales-numbers
-description: How Pebble Bikes counts sales. Read it before you add up bikes or money.
+description: How the company counts sales. Read it before you add up bikes or money.
 ---
 
 - A sale is an order from a customer. An order placed with a supplier is a purchase and never counts as a sale.

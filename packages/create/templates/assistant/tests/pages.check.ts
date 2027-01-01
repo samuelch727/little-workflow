@@ -66,6 +66,8 @@ test("a thought is the same line from before its first word until the answer beg
 });
 
 test("an app that the person is not signed in to is a card in the conversation, and a group gets none", async () => {
+  const used = (state: string, working = false) => entriesOf([{ id: "a", role: "assistant", parts: [{ type: "tool-mcp_call_tool", toolCallId: "c1", state, input: { server: "hr-app", tool: "days_left" }, output: {} }] }] as unknown as UIMessage[], { asked: () => false, working }).flatMap(entry => entry.kind === "did" ? entry.text : []);
+  assert.deepEqual([used("input-available", true), used("output-available"), used("input-available")], [["Using Hr app"], ["Used Hr app"], []]);
   const output = { type: "little.mcp.connect", server: "calendar", title: "Calendar", host: "calendar.example", ref: "add_1" };
   const drawn = (output: object) => entriesOf([{ id: "a", role: "assistant", parts: [{ type: "tool-connect_calendar", toolCallId: "c1", state: "output-available", input: {}, output }] }] as UIMessage[], { asked: () => false });
   assert.deepEqual(drawn(output), [{ id: "a-0", kind: "connect", app: "add_1", title: "Calendar" }]);
@@ -73,8 +75,9 @@ test("an app that the person is not signed in to is a card in the conversation, 
   const ends = (output: object) => cutOff([{ id: "q", role: "user", parts: [] }, { id: "a", role: "assistant", parts: [{ type: "tool-connect_calendar", toolCallId: "c1", state: "output-available", input: {}, output }] }] as never);
   assert.deepEqual([ends(output), ends({})], [false, true], "the answer is not cut off, it waits for the person");
   const { groupGate } = await import("../agents/assistant/group.ts");
-  const gate = (name: string) => (groupGate as (call: { name: string }) => { action: string })({ name }).action;
-  assert.deepEqual(["connect_calendar", "set_trigger", "find_orders"].map(gate), ["stub", "stub", "run"]);
+  const gate = (name: string, input: object = {}) => (groupGate as (call: { name: string; input: object }) => { action: string })({ name, input }).action;
+  assert.deepEqual(["connect_calendar", "set_trigger", "find_orders"].map(name => gate(name)), ["stub", "stub", "run"]);
+  assert.deepEqual(["connect_calendar", "list_events"].map(tool => gate("mcp_call_tool", { server: "calendar", tool })), ["stub", "run"]);
 });
 
 test("each assistant has one conversation, and one from before can only be read", async () => {

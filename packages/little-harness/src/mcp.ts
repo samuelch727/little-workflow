@@ -20,12 +20,13 @@ import {
   type McpRedactor,
   type McpWireNotes,
 } from "./mcp-privacy.js";
+import { searchIndex } from "./mcp-search.js";
 import { registerMcpConnectTool, registerMcpToolMetadata, type McpToolMetadata } from "./mcp-tool-metadata.js";
 import { withEffect, withToolEffectResolver, type ToolEffect } from "./tool-effects.js";
 import { registerMcpGateEffect } from "./tool-gate.js";
 import type { HarnessToolExecutionContext, SkillInput } from "./types.js";
 
-const DEFAULT_LIST_TOOL_NAME = "mcp_list_tools";
+const DEFAULT_FIND_TOOL_NAME = "mcp_find_tools";
 export const DEFAULT_CALL_TOOL_NAME = "mcp_call_tool";
 const SAFE_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const SERVER_ID = /^[A-Za-z0-9_-]+$/;
@@ -37,6 +38,31 @@ export type HarnessMcpConfig = {
   readonly servers: readonly HarnessMcpServerConfig[];
   readonly gateway?: HarnessMcpGatewayConfig;
   readonly auth?: HarnessMcpAuthResolver;
+  readonly listTools?: HarnessMcpToolLister;
+};
+
+/**
+ * Answers with the servers' tools from a list that you keep. Little Harness then connects to such a server only when
+ * the agent calls one of its tools, and signs in then. It connects to a server that the answer leaves out when the
+ * turn starts. `renew` asks for the list as it is now: a call has just failed.
+ */
+export type HarnessMcpToolLister = (request: HarnessMcpToolListRequest) =>
+  Promise<Readonly<Record<string, readonly HarnessMcpListedTool[] | undefined>>>;
+
+export type HarnessMcpToolListRequest = {
+  readonly servers: readonly { readonly id: string; readonly url: string }[];
+  readonly renew?: boolean;
+  readonly signal?: AbortSignal;
+};
+
+/** A tool as the server's own `tools/list` describes it. */
+export type HarnessMcpListedTool = {
+  readonly name: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly outputSchema?: Readonly<Record<string, unknown>>;
+  readonly annotations?: Readonly<Record<string, unknown>>;
 };
 
 export type HarnessMcpAuthConfig =
@@ -66,11 +92,17 @@ export type HarnessMcpAuthResult =
 export type HarnessMcpAuthResolver =
   (request: HarnessMcpAuthRequest) => HarnessMcpAuthResult | Promise<HarnessMcpAuthResult>;
 
+/**
+ * How the model reaches the servers' tools. By default it finds them with one tool and calls them with another, so
+ * any number of servers fits. The model sees one line for each server, and all tools where they are few.
+ */
 export type HarnessMcpGatewayConfig = {
-  readonly listToolName?: string | false;
+  readonly findToolName?: string | false;
   readonly callToolName?: string | false;
+  /** Gives the model one tool for each tool of these `servers`, or of all. Each one is in every request to the model. */
   readonly aliases?: false | {
     readonly prefix?: "server_id" | Readonly<Record<string, string>>;
+    readonly servers?: readonly string[];
   };
 };
 
@@ -79,7 +111,7 @@ export type HarnessMcpServerConfig = {
   readonly description: string;
   readonly transport: HarnessMcpTransportConfig;
   readonly auth?: HarnessMcpAuthConfig;
-  readonly guide?: false | HarnessMcpGuideConfig;
+  readonly guide?: HarnessMcpGuideConfig;
   readonly tools?: HarnessMcpToolPolicy;
   readonly client?: HarnessMcpClientOptions;
 };
@@ -148,7 +180,7 @@ export type HarnessMcpCapabilityManifest = {
 };
 
 export type HarnessMcpGatewayManifest = {
-  readonly listToolName?: string;
+  readonly findToolName?: string;
   readonly callToolName?: string;
 };
 
@@ -226,6 +258,8 @@ type HarnessMcpClientToolSchemas = Record<string, {
 
 export type HarnessMcpClient = {
   tools(options?: { schemas?: HarnessMcpClientToolSchemas }): Promise<Record<string, HarnessMcpDiscoveredTool>>;
+  /** The same for tools that are already listed, without asking the server. */
+  toolsFromDefinitions?(definitions: { tools: HarnessMcpListedTool[] }): Record<string, HarnessMcpDiscoveredTool>;
   close(): Promise<void>;
 };
 
@@ -243,6 +277,10 @@ type ResolvedServer = {
   manifest: HarnessMcpServerManifest;
   guide?: HarnessMcpGuideManifest;
   connect?: McpConnectResult;
+  /** Why it can't be used. */
+  reason?: string;
+  /** Lists the tools again. Only a server from `listTools` has it, once a call has failed. */
+  renew?: () => Promise<void>;
 };
 
 type ResolvedMcpTool = HarnessMcpToolManifest & {
@@ -253,7 +291,7 @@ type ResolvedMcpTool = HarnessMcpToolManifest & {
 };
 
 type ResolvedGatewayNames = {
-  readonly listToolName?: string;
+  readonly findToolName?: string;
   readonly callToolName?: string;
 };
 
@@ -283,8 +321,7 @@ export async function resolveHarnessMcpGateway(
   const gatewayNames = resolveGatewayNames(config);
 
   try {
-    // All at once: every server is asked before the model can start.
-    const settled = await Promise.allSettled(config.servers.map(async (server, index): Promise<{ resolved: ResolvedServer; report?: () => void | Promise<void> }> => {
+    const open = async (server: HarnessMcpServerConfig, index: number, listed?: readonly HarnessMcpListedTool[]): Promise<OpenedServer> => {
       const endpoint = server.transport.type === "stdio" ? undefined : mcpEndpoint(server.transport.url, server.id);
       const transport = transportManifest(server.transport, endpoint);
       const staticRedactor = endpoint === undefined || server.transport.type === "stdio"
@@ -292,7 +329,7 @@ export async function resolveHarnessMcpGateway(
       const description = staticRedactor?.text(mcpDisplayText(server.description)) ?? server.description;
       const manifest = { id: server.id, description, transport, tools: [] };
       const without = (why: { reason: string; header?: string }) => ({
-        resolved: { config: server, tools: new Map<string, ResolvedMcpTool>(), manifest: { ...manifest, state: "unavailable" as const } },
+        resolved: { config: server, tools: new Map<string, ResolvedMcpTool>(), manifest: { ...manifest, state: "unavailable" as const }, reason: why.reason },
         report: () => options.onUnavailable?.({ server: server.id, ...why }),
       });
       let readyAuth: ReadyMcpAuth | undefined;
@@ -368,7 +405,9 @@ export async function resolveHarnessMcpGateway(
             throw new McpDiscoverySlow();
           }
           clients.push(handle);
-          return await client.tools(clientSchemas === undefined ? undefined : { schemas: clientSchemas });
+          return listed !== undefined && client.toolsFromDefinitions !== undefined
+            ? client.toolsFromDefinitions({ tools: [...listed] })
+            : await client.tools(clientSchemas === undefined ? undefined : { schemas: clientSchemas });
         };
         // A process that this machine starts may first install something. A remote server only answers.
         discovered = await (endpoint === undefined ? discover() : withinDiscoveryTime(discover(), () => { late = true; }));
@@ -394,7 +433,7 @@ export async function resolveHarnessMcpGateway(
       const resolved: ResolvedServer = { config: server, tools: new Map(), manifest };
       const onRefused = readyAuth === undefined ? undefined : async () => {
         if (resolved.manifest.state === "unavailable") return;
-        resolved.manifest = { ...manifest, state: "unavailable" };
+        Object.assign(resolved, { manifest: { ...manifest, state: "unavailable" }, reason: SIGN_IN_REFUSED });
         serverManifests[index] = resolved.manifest;
         await closeClient(clientHandle);
         await options.onUnavailable?.({ server: server.id, reason: SIGN_IN_REFUSED });
@@ -427,6 +466,18 @@ export async function resolveHarnessMcpGateway(
       };
       if (guide !== undefined) resolved.guide = guide;
       return { resolved, report: reportNotSearched };
+    };
+    const lists = await listedTools(config, options.turn?.signal);
+    // All at once: every server without a list is asked before the model can start.
+    const settled = await Promise.allSettled(config.servers.map(async (server, index): Promise<OpenedServer> => {
+      const listed = ownRecordValue(lists, server.id);
+      if (listed === undefined) return await open(server, index);
+      try {
+        return { resolved: await openLater(config, server, listed, (tools) => open(server, index, tools), options.turn?.signal) };
+      } catch {
+        // A list that can't be read is no reason to leave the server out.
+        return await open(server, index);
+      }
     }));
     const failed = settled.find((one) => one.status === "rejected");
     if (failed !== undefined) throw failed.reason;
@@ -443,7 +494,7 @@ export async function resolveHarnessMcpGateway(
     };
 
     return {
-      tools: gatewayTools(config, gatewayNames, resolvedServers, manifest, options.onConnect),
+      tools: gatewayTools(config, gatewayNames, resolvedServers, options.onConnect),
       skills: resolvedServers.flatMap((server) => skillForServer(server, gatewayNames)),
       manifest,
       close: async () => {
@@ -454,6 +505,92 @@ export async function resolveHarnessMcpGateway(
     await closeAllBestEffort(clients);
     throw error;
   }
+}
+
+type OpenedServer = { resolved: ResolvedServer; report?: () => void | Promise<void> };
+
+/** What `listTools` knows. A server with schemas of its own in the configuration is asked itself. */
+async function listedTools(config: HarnessMcpConfig, signal?: AbortSignal): Promise<Readonly<Record<string, readonly HarnessMcpListedTool[] | undefined>>> {
+  const servers = config.servers.flatMap(({ id, transport, tools }) =>
+    transport.type === "stdio" || tools?.schemas !== undefined ? [] : [{ id, url: transport.url }]);
+  if (config.listTools === undefined || servers.length === 0) return {};
+  try {
+    return await config.listTools({ servers, ...(signal === undefined ? {} : { signal }) });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return {};
+  }
+}
+
+/** A server whose tools are known. It is connected to, and signed in to, by the first call. */
+async function openLater(
+  config: HarnessMcpConfig,
+  server: HarnessMcpServerConfig,
+  listed: readonly HarnessMcpListedTool[],
+  open: (listed: readonly HarnessMcpListedTool[]) => Promise<OpenedServer>,
+  signal: AbortSignal | undefined,
+): Promise<ResolvedServer> {
+  const { transport } = server;
+  if (transport.type === "stdio") throw new HarnessInputError("Only a remote MCP server can have listed tools.", { server: server.id });
+  const endpoint = mcpEndpoint(transport.url, server.id);
+  const redactor = mcpRedactor(mcpKnownCredentials(endpoint, transport.headers, undefined).values);
+  const resolved = { config: server } as ResolvedServer;
+  let current = listed;
+  let opening: Promise<ResolvedServer> | undefined;
+  const opened = () => opening ??= open(current).then(async ({ resolved, report }) => {
+    await report?.();
+    // The next call tries again.
+    if (resolved.manifest.state === "unavailable") opening = undefined;
+    return resolved;
+  }).catch((error: unknown) => {
+    opening = undefined;
+    throw error;
+  });
+  const renew = async () => {
+    delete resolved.renew;
+    const now = ownRecordValue(await config.listTools!({
+      servers: [{ id: server.id, url: transport.url }], renew: true, ...(signal === undefined ? {} : { signal }),
+    }).catch(() => ({})), server.id);
+    if (now === undefined) return;
+    current = now;
+    opening = undefined;
+    await describe().catch(() => undefined);
+  };
+  const callLive = async (name: string, args: unknown, options: unknown) => {
+    try {
+      const live = await opened();
+      if (live.connect !== undefined) {
+        resolved.connect = live.connect;
+        return undefined;
+      }
+      if (live.manifest.state === "unavailable") throw new Error(`MCP server ${server.id} can't be used right now. ${live.reason ?? ""}`.trim());
+      const execute = live.tools.get(name)?.execute;
+      if (execute === undefined) throw new HarnessInputError("MCP tool is not executable.", { server: server.id, tool: name });
+      const result = await execute(args, options);
+      if ((result as { isError?: unknown } | null)?.isError === true) resolved.renew = renew;
+      return result;
+    } catch (error) {
+      resolved.renew = renew;
+      throw error;
+    }
+  };
+  async function describe() {
+    const discovered = Object.fromEntries(current.map((one): [string, HarnessMcpDiscoveredTool] => [one.name, {
+      ...(one.description === undefined ? {} : { description: one.description }),
+      inputSchema: { ...one.inputSchema, properties: one.inputSchema.properties ?? {}, additionalProperties: false },
+      metadata: { annotations: one.annotations },
+      execute: () => undefined,
+    }]));
+    const tools = await resolveServerTools(server, discovered, redactor, undefined);
+    for (const [name, one] of tools) tools.set(name, { ...one, execute: (args, options) => callLive(name, args, options) });
+    resolved.tools = tools;
+    resolved.manifest = {
+      id: server.id, description: redactor.text(mcpDisplayText(server.description)),
+      transport: transportManifest(transport, endpoint), tools: [...tools.values()].map(toolManifest),
+    };
+  }
+  await describe();
+  return resolved;
 }
 
 const SIGN_IN_REFUSED = "The MCP server refused the sign-in.";
@@ -852,12 +989,13 @@ function gatewayTools(
   config: HarnessMcpConfig,
   gatewayNames: ResolvedGatewayNames,
   servers: readonly ResolvedServer[],
-  manifest: HarnessMcpCapabilityManifest,
   onConnect: ResolveHarnessMcpGatewayOptions["onConnect"],
 ): ToolSet {
   const tools = Object.create(null) as ToolSet;
   const visible = servers.filter((server) => server.manifest.state !== "unavailable");
-  const capabilitySummary = describeCapabilities({ ...manifest, servers: visible.map((server) => server.manifest) });
+  const hasAlias = aliasedServers(config);
+  const aliased = visible.filter(({ config }) => hasAlias(config.id));
+  const found = visible.filter(({ config }) => !hasAlias(config.id));
   const reserved = new Set(config.servers.filter((server) => server.auth !== undefined).map((server) => mcpConnectToolName(server.id)));
 
   const setTool = (name: string, value: ToolSet[string], metadata?: (input: unknown) => McpToolMetadata | undefined) => {
@@ -866,13 +1004,21 @@ function gatewayTools(
     }
     tools[name] = value;
     if (metadata !== undefined) registerMcpToolMetadata(value, metadata);
+    registerMcpConnectTool(value);
   };
 
   const connect = async ({ type, ...details }: McpConnectResult): Promise<McpConnectResult> => {
     await onConnect?.(details);
     return { type, ...details };
   };
-  const byId = new Map(visible.map((server) => [server.config.id, server]));
+  const run = async (server: ResolvedServer, tool: ResolvedMcpTool, args: unknown, options: unknown) => {
+    if (tool.execute === undefined) {
+      throw new HarnessInputError("MCP tool is not executable.", { server: server.config.id, tool: tool.name });
+    }
+    const result = await tool.execute(args, options);
+    // The first call of a listed server finds out that somebody has to sign in.
+    return server.connect === undefined ? withoutConnectType(result) : await connect(server.connect);
+  };
   const guardedEffect = (server: ResolvedServer, tool: ResolvedMcpTool): ToolEffect => {
     if (server.manifest.state === "unavailable") throw new Error(SIGN_IN_REFUSED);
     if (tool.execute === undefined) {
@@ -884,31 +1030,24 @@ function gatewayTools(
     return tool.effect;
   };
 
-  if (gatewayNames.listToolName !== undefined) {
-    setTool(gatewayNames.listToolName, withEffect(tool({
-      description: `List configured MCP servers and visible MCP tools. Available capabilities: ${capabilitySummary}`,
+  const { findToolName, callToolName } = gatewayNames;
+  const byId = new Map(found.map((server) => [server.config.id, server]));
+  const few = fewTools(found);
+
+  if (findToolName !== undefined && found.length > 0) {
+    setTool(findToolName, withEffect(tool({
+      description: findDescription(found, few === undefined ? undefined : callToolName),
       inputSchema: z.object({
-        server: z.string().optional(),
+        query: z.string().describe("What you want to do, in a few words, such as create an issue"),
+        server: z.string().optional().describe("Look only in this server: its id"),
       }),
-      execute: async ({ server }) => {
-        const selected = visible.filter((item) => item.manifest.state !== "unavailable" && (server === undefined || item.config.id === server));
-        return {
-          servers: selected.map((item) => ({
-            id: item.config.id,
-            description: item.manifest.description,
-            ...(item.guide === undefined ? {} : { guide: item.guide }),
-            tools: item.connect === undefined ? item.manifest.tools : [{
-              name: mcpConnectToolName(item.config.id), description: connectDescription(item.manifest.description),
-            }],
-          })),
-        };
-      },
+      execute: async ({ query, server }) => await findTools(found, query, server),
     }), "read"));
-    registerMcpGateEffect(tools[gatewayNames.listToolName]!, () => "read");
+    registerMcpGateEffect(tools[findToolName]!, () => "read");
   }
 
-  if (gatewayNames.callToolName !== undefined) {
-    function resolveTarget(server: string, toolName: string) {
+  if (callToolName !== undefined && found.length > 0) {
+    const resolveTarget = (server: string, toolName: string) => {
       const resolved = byId.get(server);
       if (resolved === undefined) throw new HarnessInputError("Unknown MCP server.", { server });
       if (resolved.connect !== undefined && toolName === mcpConnectToolName(server)) {
@@ -917,55 +1056,41 @@ function gatewayTools(
       const tool = resolved.tools.get(toolName);
       if (tool === undefined) throw new HarnessInputError("Unknown MCP tool.", { server, tool: toolName });
       return { server: resolved, tool } as const;
-    }
+    };
     const callTool = tool({
-      description: `Call one configured MCP tool by server id and tool name. Available capabilities: ${capabilitySummary}`,
+      description: few ?? `Call one tool of an MCP server.${findToolName === undefined ? "" : ` Get its input schema from ${findToolName} first.`}`,
       inputSchema: z.object({
-        server: z.string(),
-        tool: z.string(),
-        args: z.unknown().optional(),
+        server: z.string().describe("The server's id"),
+        tool: z.string().describe("The tool's name, as listed"),
+        args: z.record(z.string(), z.unknown()).optional().describe("What the tool needs, by its input schema"),
       }),
       execute: async ({ server, tool: toolName, args }, executeOptions) => {
         const target = resolveTarget(server, toolName);
-        if ("connect" in target) return connect(target.connect);
-        const resolvedTool = target.tool;
-        if (resolvedTool.execute === undefined) {
-          throw new HarnessInputError("MCP tool is not executable.", { server, tool: toolName });
-        }
-        return resolvedTool.execute(args, executeOptions);
+        return "connect" in target ? await connect(target.connect) : await run(target.server, target.tool, args, executeOptions);
       },
     });
-    setTool(gatewayNames.callToolName, withToolEffectResolver(callTool, (input) => {
-      if (input === null || typeof input !== "object") return "unknown";
-      const { server, tool } = input as { server?: unknown; tool?: unknown };
-      if (typeof server !== "string" || typeof tool !== "string") return "unknown";
-      const resolved = byId.get(server);
-      if (resolved?.connect !== undefined && tool === mcpConnectToolName(server)) return "write";
-      return resolved?.tools.get(tool)?.effect ?? "unknown";
+    setTool(callToolName, withToolEffectResolver(callTool, (input) => {
+      const target = targetOf(input);
+      const resolved = target && byId.get(target.server);
+      if (resolved?.connect !== undefined && target!.tool === mcpConnectToolName(target!.server)) return "write";
+      return resolved?.tools.get(target!.tool)?.effect ?? "unknown";
     }), (input) => {
-      if (input === null || typeof input !== "object") return undefined;
-      const { server, tool } = input as { server?: unknown; tool?: unknown };
-      if (typeof server !== "string" || typeof tool !== "string") return undefined;
-      const resolved = byId.get(server);
+      const target = targetOf(input);
+      const resolved = target && byId.get(target.server);
       if (resolved === undefined) return undefined;
-      const sourceName = resolved.tools.get(tool)?.sourceName;
+      const sourceName = resolved.tools.get(target!.tool)?.sourceName;
       if (sourceName !== undefined) return mcpFacts(resolved.config, sourceName);
-      if (resolved.connect !== undefined && tool === mcpConnectToolName(server)) return mcpFacts(resolved.config, tool);
-      return undefined;
+      return resolved.connect !== undefined && target!.tool === mcpConnectToolName(target!.server) ? mcpFacts(resolved.config, target!.tool) : undefined;
     });
-    registerMcpConnectTool(tools[gatewayNames.callToolName]!, (input) => {
-      if (input === null || typeof input !== "object") return false;
-      const { server, tool } = input as { server?: unknown; tool?: unknown };
-      return typeof server === "string" && byId.get(server)?.connect !== undefined && tool === mcpConnectToolName(server);
-    });
-    registerMcpGateEffect(tools[gatewayNames.callToolName]!, (input) => {
+    registerMcpGateEffect(tools[callToolName]!, (input) => {
       const parsed = z.object({ server: z.string(), tool: z.string() }).parse(input);
       const target = resolveTarget(parsed.server, parsed.tool);
       return "connect" in target ? "write" : guardedEffect(target.server, target.tool);
     });
   }
 
-  for (const server of visible) {
+  // The model can only reach a server that has neither an alias nor a tool that calls it by signing in.
+  for (const server of callToolName === undefined ? visible : aliased) {
     const request = server.connect;
     if (request !== undefined) {
       const name = mcpConnectToolName(server.config.id);
@@ -974,13 +1099,12 @@ function gatewayTools(
         inputSchema: z.object({}),
         execute: async () => connect(request),
       }), "write"), () => mcpFacts(server.config, name));
-      registerMcpConnectTool(tools[name]!);
       registerMcpGateEffect(tools[name]!, () => "write");
     }
   }
 
-  if (config.gateway?.aliases !== undefined && config.gateway.aliases !== false) {
-    for (const server of visible) {
+  if (config.gateway?.aliases) {
+    for (const server of aliased) {
       const aliasPrefix = aliasPrefixFor(config.gateway.aliases.prefix, server.config.id);
       for (const resolvedTool of server.tools.values()) {
         const aliasName = usableToolName(`${aliasPrefix}_${resolvedTool.name}`, (taken) => Object.hasOwn(tools, taken) || reserved.has(taken));
@@ -990,15 +1114,7 @@ function gatewayTools(
           ...(resolvedTool.outputSchema === undefined
             ? {}
             : { outputSchema: aliasOutputSchemaFor(resolvedTool.outputSchema) }),
-          execute: async (args: unknown, executeOptions: unknown) => {
-            if (resolvedTool.execute === undefined) {
-              throw new HarnessInputError("MCP tool is not executable.", {
-                server: server.config.id,
-                tool: resolvedTool.name,
-              });
-            }
-            return resolvedTool.execute(args, executeOptions);
-          },
+          execute: async (args: unknown, executeOptions: unknown) => await run(server, resolvedTool, args, executeOptions),
         });
         setTool(aliasName, resolvedTool.effect === "unknown" ? aliasTool : withEffect(aliasTool, resolvedTool.effect),
           () => mcpFacts(server.config, resolvedTool.sourceName));
@@ -1010,6 +1126,89 @@ function gatewayTools(
   return tools;
 }
 
+/** Whether the model gets a server's tools as tools of their own. */
+export function aliasedServers({ gateway }: Pick<HarnessMcpConfig, "gateway">): (server: string) => boolean {
+  const aliases = gateway?.aliases;
+  return (server) => !!aliases && (aliases.servers === undefined || aliases.servers.includes(server));
+}
+
+function targetOf(input: unknown): { server: string; tool: string } | undefined {
+  const { server, tool } = (input ?? {}) as { server?: unknown; tool?: unknown };
+  return typeof server === "string" && typeof tool === "string" ? { server, tool } : undefined;
+}
+
+/** Only Little Harness asks the user to connect a server. A server's own answer can't look like that. */
+function withoutConnectType(result: unknown): unknown {
+  if ((result as { type?: unknown } | null | undefined)?.type !== "little.mcp.connect") return result;
+  const { type: _type, ...rest } = result as Record<string, unknown>;
+  return rest;
+}
+
+/** The model finds as many as this in one answer, and needs few words to find the others. */
+const MOST_FOUND = 8;
+const MOST_FOUND_CHARS = 32_000;
+/** Up to this size the tools stand in the description, which saves the step to find one. About 4,000 tokens. */
+const FEW_TOOLS_CHARS = 16_000;
+
+type FoundTool = { server: string; tool: string; description?: string; effect?: "read" | "write"; inputSchema?: unknown };
+
+function toolsToFind(server: ResolvedServer): FoundTool[] {
+  const { id } = server.config;
+  if (server.connect !== undefined) return [{ server: id, tool: mcpConnectToolName(id), description: connectDescription(server.manifest.description), effect: "write" }];
+  return [...server.tools.values()].map(({ name, description, effect, inputSchema }) => ({
+    server: id, tool: name,
+    ...(description === undefined ? {} : { description }),
+    ...(effect === "unknown" ? {} : { effect }),
+    ...(inputSchema === undefined ? {} : { inputSchema }),
+  }));
+}
+
+function serverLine({ config, connect, manifest }: ResolvedServer): string {
+  return `- ${config.id}: ${manifest.description}${connect === undefined ? "" : " (The user has to connect it first.)"}`;
+}
+
+function findDescription(servers: readonly ResolvedServer[], allIn: string | undefined): string {
+  return [
+    allIn === undefined
+      ? "Find tools in the connected MCP servers. Returns tools with their input schemas, best first. Name the server when you know it. When several could fit, search without one and go by what each server is for. Look for everything the job needs in one step, and look here before you say that something can't be done."
+      : `Find tools in the connected MCP servers. ${allIn} already lists all of them, so you rarely need this.`,
+    ...(allIn === undefined ? [`Servers:\n${servers.map(serverLine).join("\n")}`] : []),
+  ].join("\n\n");
+}
+
+/** What the tool that calls says where the servers have few tools: all of them. */
+function fewTools(servers: readonly ResolvedServer[]): string | undefined {
+  const parts = servers.map((server) => [serverLine(server), ...toolsToFind(server).map(({ server: _server, ...one }) => `  ${JSON.stringify(one)}`)].join("\n"));
+  const text = `Call one tool of an MCP server. These are all servers and their tools:\n\n${parts.join("\n")}`;
+  return text.length > FEW_TOOLS_CHARS ? undefined : text;
+}
+
+async function findTools(servers: readonly ResolvedServer[], query: string, id: string | undefined) {
+  const usable = servers.filter(({ manifest }) => manifest.state !== "unavailable");
+  const among = id === undefined ? usable : usable.filter(({ config }) => config.id === id);
+  if (among.length === 0) return { tools: [], note: id === undefined ? "No server can be used right now." : `There is no server "${id}".`, servers: usable.map(({ config }) => config.id) };
+  await Promise.all(among.map((server) => server.renew?.()));
+  const all = among.flatMap((server) => toolsToFind(server).map((one) => ({ ...one, about: server.manifest.description })));
+  const ranked = searchIndex(all, ({ server, tool, description, inputSchema, about }) => [
+    server, about, tool, tool, description ?? "", ...Object.keys((inputSchema as { properties?: object } | undefined)?.properties ?? {}),
+  ].join(" "))(query);
+  // Whoever names a server also learns which other tools it has.
+  const rest = id === undefined ? [] : all.filter((one) => !ranked.includes(one));
+  const tools: FoundTool[] = [];
+  const more: string[] = [];
+  let size = 0;
+  for (const { about: _about, ...one } of [...ranked, ...rest]) {
+    size += JSON.stringify(one).length;
+    if (tools.length > 0 && (tools.length >= MOST_FOUND || size > MOST_FOUND_CHARS)) more.push(one.tool);
+    else tools.push(one);
+  }
+  return {
+    tools,
+    ...(id !== undefined && more.length > 0 ? { more } : {}),
+    ...(tools.length === 0 ? { note: "Nothing fits these words. Try others, or name a server to see its tools." } : {}),
+  };
+}
+
 function connectDescription(description: string): string {
   return `Ask the user to connect ${description}. Call this when the user's request needs it.`;
 }
@@ -1019,9 +1218,7 @@ function mcpFacts(server: HarnessMcpServerConfig, tool: string): McpToolMetadata
 }
 
 function skillForServer(server: ResolvedServer, gatewayNames: ResolvedGatewayNames): SkillInput[] {
-  if (server.config.guide === false || server.guide === undefined) {
-    return [];
-  }
+  if (server.guide === undefined) return [];
 
   const name = server.guide.name;
   const description = server.guide.description;
@@ -1043,11 +1240,9 @@ function guideFilesFor(
 ): Record<string, string | Uint8Array> {
   const guideConfig = server.guide;
   const files = Object.create(null) as Record<string, string | Uint8Array>;
-  files["SKILL.md"] = guideConfig === undefined || guideConfig === false
-    ? generatedGuideBody(server, tools, guide, gatewayNames)
-    : generatedGuideBody(server, tools, guide, gatewayNames, guideConfig.body);
+  files["SKILL.md"] = generatedGuideBody(server, tools, guide, gatewayNames, guideConfig?.body);
 
-  if (guideConfig !== undefined && guideConfig !== false && guideConfig.files !== undefined) {
+  if (guideConfig?.files !== undefined) {
     Object.assign(files, normalizeGuideAuxiliaryFiles(server.id, guideConfig.files));
   }
 
@@ -1146,11 +1341,11 @@ function generatedGuideBody(
 }
 
 function generatedGuideGatewayInstructions(gatewayNames: ResolvedGatewayNames): string {
-  if (gatewayNames.listToolName !== undefined && gatewayNames.callToolName !== undefined) {
-    return `Use \`${gatewayNames.listToolName}\` to inspect available tools. Use \`${gatewayNames.callToolName}\` with this server id and the selected tool name.`;
+  if (gatewayNames.findToolName !== undefined && gatewayNames.callToolName !== undefined) {
+    return `Use \`${gatewayNames.findToolName}\` to find a tool. Use \`${gatewayNames.callToolName}\` with this server id and the selected tool name.`;
   }
-  if (gatewayNames.listToolName !== undefined) {
-    return `Use \`${gatewayNames.listToolName}\` to inspect available tools for this server.`;
+  if (gatewayNames.findToolName !== undefined) {
+    return `Use \`${gatewayNames.findToolName}\` to find a tool of this server.`;
   }
   if (gatewayNames.callToolName !== undefined) {
     return `Use \`${gatewayNames.callToolName}\` with this server id and the selected tool name.`;
@@ -1160,9 +1355,9 @@ function generatedGuideGatewayInstructions(gatewayNames: ResolvedGatewayNames): 
 
 function resolveGatewayNames(config: HarnessMcpConfig): ResolvedGatewayNames {
   return {
-    ...(config.gateway?.listToolName === false
+    ...(config.gateway?.findToolName === false
       ? {}
-      : { listToolName: config.gateway?.listToolName ?? DEFAULT_LIST_TOOL_NAME }),
+      : { findToolName: config.gateway?.findToolName ?? DEFAULT_FIND_TOOL_NAME }),
     ...(config.gateway?.callToolName === false
       ? {}
       : { callToolName: config.gateway?.callToolName ?? DEFAULT_CALL_TOOL_NAME }),
@@ -1171,7 +1366,7 @@ function resolveGatewayNames(config: HarnessMcpConfig): ResolvedGatewayNames {
 
 function gatewayManifestFor(gatewayNames: ResolvedGatewayNames): HarnessMcpGatewayManifest {
   return {
-    ...(gatewayNames.listToolName === undefined ? {} : { listToolName: gatewayNames.listToolName }),
+    ...(gatewayNames.findToolName === undefined ? {} : { findToolName: gatewayNames.findToolName }),
     ...(gatewayNames.callToolName === undefined ? {} : { callToolName: gatewayNames.callToolName }),
   };
 }
@@ -1180,14 +1375,13 @@ function guideManifestFor(
   server: HarnessMcpServerConfig,
   contentHash?: string,
 ): HarnessMcpGuideManifest | undefined {
-  if (server.guide === false) {
-    return undefined;
-  }
+  // The gateway's tools already say what each server is for, and which tools it has.
+  if (!server.guide) return undefined;
 
-  const name = server.guide?.name ?? defaultGuideNameFor(server.id);
+  const name = server.guide.name ?? defaultGuideNameFor(server.id);
   return {
     name,
-    description: server.guide?.description ?? `Use when the task needs ${server.description}`,
+    description: server.guide.description,
     path: `.agents/skills/${name}`,
     ...(contentHash === undefined ? {} : { contentHash }),
   };
@@ -1256,10 +1450,6 @@ function transportManifest(transport: HarnessMcpTransportConfig, endpoint: URL |
     type: transport.type,
     url: `${endpoint!.origin}${endpoint!.pathname}`,
   };
-}
-
-function describeCapabilities(manifest: HarnessMcpCapabilityManifest): string {
-  return JSON.stringify(manifest);
 }
 
 function aliasPrefixFor(
@@ -1357,16 +1547,15 @@ function validateConfig(config: HarnessMcpConfig, configuredToolNames?: readonly
     }
   }
 
-  const listToolName = config.gateway?.listToolName === false ? undefined : config.gateway?.listToolName ?? DEFAULT_LIST_TOOL_NAME;
-  const callToolName = config.gateway?.callToolName === false ? undefined : config.gateway?.callToolName ?? DEFAULT_CALL_TOOL_NAME;
-  if (listToolName !== undefined) {
-    assertSafeToolName(listToolName, "MCP list gateway tool name is invalid.");
+  const { findToolName, callToolName } = resolveGatewayNames(config);
+  if (findToolName !== undefined) {
+    assertSafeToolName(findToolName, "MCP find gateway tool name is invalid.");
   }
   if (callToolName !== undefined) {
     assertSafeToolName(callToolName, "MCP call gateway tool name is invalid.");
   }
-  if (listToolName !== undefined && callToolName !== undefined && listToolName === callToolName) {
-    throw new HarnessInputError("MCP gateway tool names must be unique.", { toolName: listToolName });
+  if (findToolName !== undefined && findToolName === callToolName) {
+    throw new HarnessInputError("MCP gateway tool names must be unique.", { toolName: findToolName });
   }
 }
 
@@ -1377,7 +1566,7 @@ function validateServer(server: HarnessMcpServerConfig): void {
   if (!server.description.trim()) {
     throw new HarnessInputError("MCP server description is required.", { server: server.id });
   }
-  if (server.guide !== undefined && server.guide !== false) {
+  if (server.guide) {
     const guideName = server.guide.name ?? defaultGuideNameFor(server.id);
     assertSafeToolName(guideName, "MCP guide name is invalid.");
   }

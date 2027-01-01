@@ -6,6 +6,7 @@ import { addressHere, cannotCall, passesOn, passOn } from "./connect.ts";
 import { signAppToken } from "./lib/app-token.ts";
 import { answersHere } from "./lib/assistants.ts";
 import { company } from "./lib/brand.ts";
+import { watchApp } from "./lib/built-apps/watch.ts";
 import { db } from "./lib/db.ts";
 import { connection } from "./lib/littledb.ts";
 import { noteTaught } from "./lib/local-memory.ts";
@@ -46,7 +47,8 @@ if (!connection()) {
       company, model: answering,
       answers: answersHere,
       onTaught: noteTaught,
-      helpers: person => ({ url: `${process.env.APP_URL}/api/agent`, token: signAppToken(person) }),
+      helpers: person => ({ url: `${process.env.APP_URL}/api/agent`, token: signAppToken(person), here: true }),
+      watchApp,
       askPage: pageAnswer,
       onAnswer: saveTriggerAnswer,
     }),

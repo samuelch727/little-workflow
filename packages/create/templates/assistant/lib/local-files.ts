@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { isToolUIPart, type FileUIPart, type UIMessage } from "ai";
 import { and, eq } from "drizzle-orm";
-import { isTask, taskPrompt } from "../agents/assistant/helper-chat.ts";
 import { db } from "./db.ts";
 import { filesOf, isPicture, mediaTypeOf } from "./files.ts";
 import { messagesIn } from "./local.ts";
@@ -74,7 +73,6 @@ const stoppedNote = "[The user stopped your answer to this message. Leave it, un
 export function readUpTo(session: string, answers: string): UIMessage[] {
   const room = { seen, opened };
   const read = (message: UIMessage): UIMessage["parts"] => message.parts.flatMap((part): UIMessage["parts"] => {
-    if (part.type === "text" && message.role === "user" && isTask(message)) return [{ type: "text", text: taskPrompt(part.text) }];
     if (part.type !== "file") return isToolUIPart(part) && !part.state.startsWith("output") ? [] : [part];
     const name = `File ${JSON.stringify(part.filename ?? "without a name")}`;
     const file = fileOf(session, part);

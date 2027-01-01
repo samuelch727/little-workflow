@@ -15,9 +15,10 @@ import { ruleFile, skillFolder, terminalJson } from "./skills.js";
 export const additionsUsage = [
   "additions [--for <group>=<value> ...] [--agent <slug>] [--proposed] [--cursor <token>]",
   "additions add rule <name> (--text <text> | --file <path>) [--for <group>=<value> ...] [--agent <slug>] [--fixed] [--title <text>]",
+  "additions add rule <name> --server <name> [--text <text> | --file <path>] [--hide <tool> ...] [--for <group>=<value> ...] [--agent <slug>]",
   "additions add skill <folder> [--for <group>=<value> ...] [--agent <slug>] [--fixed] [--title <text>]",
   "additions show <id> [--version <n>]",
-  "additions set <id> [--text <text> | --file <path> | <folder>] [--title <text> | --clear-title]",
+  "additions set <id> [--text <text> | --file <path> | <folder>] [--hide <tool> ... | --hide-none] [--title <text> | --clear-title]",
   "additions tries <id>",
   "additions try <id>",
   "additions approve <id>",
@@ -69,6 +70,7 @@ function parse(argv: string[]): Command | ServerCommand | undefined {
     parsed = parseArgs({ args: argv, allowPositionals: true, tokens: true, options: {
       ...common, ...serverOptions, for: { ...string, multiple: true }, person: string, agent: string, proposed: boolean, cursor: string,
       fixed: boolean, file: string, text: string, version: string, title: string, "clear-title": boolean,
+      server: string, hide: { ...string, multiple: true }, "hide-none": boolean,
     } });
   } catch {
     // Node's argument diagnostics can contain the supplied rule.
@@ -77,14 +79,16 @@ function parse(argv: string[]): Command | ServerCommand | undefined {
   const { positionals, values, tokens } = parsed;
   if (values.help) return;
   const [action = "list", id, target] = positionals;
-  const { agent, proposed, fixed, version, text, file, project, json } = values;
+  const { agent, proposed, fixed, version, text, file, project, json, server } = values;
+  if (values.hide && values["hide-none"]) throw usage();
+  const hide = values["hide-none"] ? [] : values.hide;
   const check = (length: number, ...allowed: string[]) => {
     const seen = new Set<string>();
     if (positionals.length !== length || positionals.some(arg => !arg.trim())) throw usage();
     for (const token of tokens) {
       if (token.kind !== "option") continue;
       if ((!Object.hasOwn(common, token.name) && !allowed.includes(token.name)) ||
-          (token.name !== "for" && token.name !== "scope" && seen.has(token.name))) throw usage();
+          (!["for", "scope", "hide"].includes(token.name) && seen.has(token.name))) throw usage();
       seen.add(token.name);
     }
   };
@@ -115,16 +119,20 @@ function parse(argv: string[]): Command | ServerCommand | undefined {
       path: path + (action === "preview" ? "/preview" : "") + (query.size ? `?${query}` : "") };
   }
   const readRule = async () => {
+    if (text === undefined && file === undefined) return {};
     const content = text ?? await ruleFile(file!);
     if (!content.trim() || Buffer.byteLength(content) > 65536) throw new CliError("Supply a non-empty rule of at most 64 KiB.");
     return { text: content };
   };
   const checkRule = () => {
+    // What is said of a server, or which of its tools to hide, is enough.
+    if (hide && text === undefined && file === undefined) return;
     if ((text === undefined) === (file === undefined) || file === "-" || file === "" || text?.trim() === "") throw usage();
   };
   if (action === "add") {
     if (id === "rule") {
-      check(3, "for", "agent", "fixed", "file", "text", "title");
+      check(3, "for", "agent", "fixed", "file", "text", "title", "server", "hide");
+      if (server === undefined ? hide : !server.trim()) throw new CliError("Say with --server whose tools to hide, or what the rule is about.");
       if (!additionName.safeParse(target).success) throw new CliError("Use 1–64 lowercase letters, digits or hyphens for the name.");
       checkRule();
     } else if (id === "skill") check(3, "for", "agent", "fixed", "title");
@@ -135,7 +143,7 @@ function parse(argv: string[]): Command | ServerCommand | undefined {
     const place = id === "server" ? serverPlace(values) : undefined;
     const body = async () => ({
       kind: id, who, agent, fixed, title,
-      ...(id === "skill" ? await readSkill(target!) : { name: target, ...(place ?? await readRule()) }),
+      ...(id === "skill" ? await readSkill(target!) : { name: target, ...(place ?? { server, ...await readRule(), hide }) }),
     });
     return { ...commonArgs, action, method: "POST", path, body };
   }
@@ -147,7 +155,7 @@ function parse(argv: string[]): Command | ServerCommand | undefined {
       if (place) check(2, "title", "clear-title", ...placeOptions);
       else if (target !== undefined) check(3, "title", "clear-title");
       else {
-        check(2, "text", "file", "title", "clear-title");
+        check(2, "text", "file", "title", "clear-title", "hide", "hide-none");
         if (text !== undefined || file !== undefined || title === undefined) checkRule();
       }
       const body = async () => {
@@ -156,7 +164,7 @@ function parse(argv: string[]): Command | ServerCommand | undefined {
           const { description, files } = await readSkill(target);
           return { description, files, title };
         }
-        if (text !== undefined || file !== undefined) return { ...await readRule(), title };
+        if (text !== undefined || file !== undefined || hide) return { ...await readRule(), hide, title };
         return { title };
       };
       return { ...commonArgs, action, method: "PATCH", path: item, body, id };
@@ -223,7 +231,7 @@ function describe(item: Addition) {
     const value = raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
     return `${name}=${value}`;
   }).join(", ") || "everyone";
-  return [item.id, item.kind, item.name, item.title, `for ${scope}`, item.agent && `agent ${item.agent}`, item.state,
+  return [item.id, item.kind, item.name, item.title, item.kind === "rule" && item.server && `about ${item.server}`, `for ${scope}`, item.agent && `agent ${item.agent}`, item.state,
     `v${item.version}`, item.fixed && "fixed", item.kind === "server" && connectionOf(item), item.problem].filter(Boolean).join(" · ");
 }
 
@@ -248,6 +256,7 @@ export async function runAdditions(argv: string[], write: (line: string) => void
     "A server's sign-in opens in your browser. With --key, type or pipe the key: it never stands in the command.",
     "With --sign-in shared, one sign-in serves everybody the server is for. With person, each person signs in, in your app.",
     "The servers in the list are what people who use your app may pick from.",
+    "With --server, a rule is about one MCP server: the agent reads it beside that server. --hide takes tools of the server away from these chats.",
     "Repeat --for to require all values. Use --for person=<id> with any groups your project requires.",
     "Preview needs --person <id> or at least one --for group=value.",
     "Adding without --for is for everyone. A skill folder needs SKILL.md with name and description.",
@@ -300,7 +309,7 @@ export async function runAdditions(argv: string[], write: (line: string) => void
     const { addition, versions } = response.data;
     if (command.version && addition.selectedVersion !== command.version) throw invalid();
     return print(response.data, [describe(addition), `Showing v${addition.selectedVersion}. Versions: ${versions.map(item => item.number).join(", ")}`,
-      ...(addition.kind === "rule" ? [addition.text] : addition.kind === "server" ? serverLines(addition) : [addition.description, terminalJson(JSON.stringify(addition.files, null, 2))])]);
+      ...(addition.kind === "rule" ? [addition.text, ...(addition.hide?.length ? [`Hides these tools: ${addition.hide.join(", ")}`] : [])].filter(Boolean) : addition.kind === "server" ? serverLines(addition) : [addition.description, terminalJson(JSON.stringify(addition.files, null, 2))])]);
   }
   if (command.action === "tries") {
     const response = triesResponse.safeParse(result);

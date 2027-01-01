@@ -19,7 +19,41 @@ const harness = createHarness({
 });
 ```
 
-The model discovers capabilities with `mcp_list_tools` and invokes a server tool with `mcp_call_tool`. Set `mcp.gateway.aliases` to expose names such as `catalog_search` directly. A server can also have a guide skill that explains when to use its tools.
+The model gets two tools, however many servers there are. `mcp_call_tool` calls one tool of one server. `mcp_find_tools` finds tools by words, such as "create an issue", in one server or in all, and returns them with their input schemas.
+
+The `description` of a server is what the model picks it by. Say who uses it for what, in one or two sentences. With up to about 16,000 characters of tools in all, the model sees every tool from the start. With more, it sees one line for each server and looks for the rest.
+
+## Give a server's tools names of their own
+
+Set `mcp.gateway.aliases` to give the model a tool such as `catalog_search` for each tool of a server. That saves a step, but each one is in every request to the model, and providers limit how many there can be. Name the servers that are worth it. The others stay with the two tools.
+
+```ts
+mcp: {
+  servers: [catalog, tasks, wiki],
+  gateway: { aliases: { servers: ["catalog"] } },
+}
+```
+
+Without `servers`, all of them get such names. `findToolName` and `callToolName` rename the two tools, and `false` leaves one out. A server can also have a `guide`, a skill that explains when to use its tools.
+
+## Keep the lists of tools
+
+By default Little Harness asks every server for its tools when a turn starts. With many servers that takes time, and the turn then often uses one of them. Supply `mcp.listTools` to answer from lists that you keep.
+
+```ts
+mcp: {
+  servers,
+  listTools: async ({ servers, renew }) => {
+    if (renew) await toolLists.refresh(servers);
+    return await toolLists.get(servers); // { catalog: [{ name, description, inputSchema, annotations }] }
+  },
+}
+```
+
+- Each tool is what the server's own `tools/list` says about it.
+- Little Harness connects to a server in the answer only when the agent calls one of its tools. It asks `mcp.auth` then, and not before.
+- A server that the answer leaves out is asked when the turn starts. So are `stdio` servers and servers with `tools.schemas`.
+- `renew` is `true` when a call of that server has just failed and the agent looks for its tools again. Ask the server then, because its tools may have changed.
 
 ## Mark individual tool effects
 
@@ -88,14 +122,14 @@ const harness = createHarness({
 The resolver returns one of three results.
 
 - `ready` opens the server for the turn. Resolver headers override matching transport headers. A resolver `fetch` replaces `transport.fetch` for that server and turn. Both HTTP and SSE accept a transport `fetch` for their MCP requests.
-- `connect` offers `connect_<server id>` in place of the server's tools and guide. The tool returns `{ type: "little.mcp.connect", server, title, host, ref? }`, emits `harness.mcp.connect_requested`, and stops the turn after the current step. `mcp_list_tools` lists the connect tool and `mcp_call_tool` can invoke it. Other configured servers remain available.
+- `connect` offers `connect_<server id>` in place of the server's tools and guide. The agent finds it with `mcp_find_tools` and calls it with `mcp_call_tool`. For a server with tool names of its own, it is a tool of its own too. It returns `{ type: "little.mcp.connect", server, title, host, ref? }`, emits `harness.mcp.connect_requested`, and stops the turn after the current step. A server from `listTools` is asked for at its first call, and that call then returns the same. Other configured servers remain available.
 - `unavailable` leaves the server out and records a warning and `harness.mcp.server_unavailable`. Use public text in the `reason` and any optional connect `title` or `host`. A resolver failure or an HTTP 401 or 403 after `ready` uses a generic sign-in refusal.
 
 The app owns sign-in and the token store. `ref` in `connect` is the app's own name for the connection, and comes back in the tool's answer, so that the app knows which sign-in to start. After a user connects through the app, a later turn resolves the server again.
 
 ## When a server is down
 
-Little Harness asks all servers at once for their tools when a turn starts. A server that can't answer is left out of that turn, with or without `auth`: it is down, the network fails, it answers with an HTTP error, or an HTTP or SSE server takes more than 30 seconds. The turn goes on with the other servers and gets the warning `mcp_server_unavailable` and the event `harness.mcp.server_unavailable`. The reason says `The MCP server answered HTTP 403 when asked for its tools.` or `The MCP server could not be reached.` A server that refuses a declared sign-in with 401 or 403 gets `The MCP server refused the sign-in.` instead. Only a stopped turn or a mistake in the configuration fails the turn.
+Little Harness asks all servers at once for their tools when a turn starts, except those that [`listTools`](#keep-the-lists-of-tools) knows. If one of those is down, the call fails with the reason, and the next call tries again. A server that can't answer is left out of that turn, with or without `auth`: it is down, the network fails, it answers with an HTTP error, or an HTTP or SSE server takes more than 30 seconds. The turn goes on with the other servers and gets the warning `mcp_server_unavailable` and the event `harness.mcp.server_unavailable`. The reason says `The MCP server answered HTTP 403 when asked for its tools.` or `The MCP server could not be reached.` A server that refuses a declared sign-in with 401 or 403 gets `The MCP server refused the sign-in.` instead. Only a stopped turn or a mistake in the configuration fails the turn.
 
 A server can also name a tool in a way that no model can call, such as `issues.search`, or with more than 64 characters. The model gets the closest name that works, here `issues_search`. `include`, `exclude`, `effects` and `rename` still use the server's own name.
 

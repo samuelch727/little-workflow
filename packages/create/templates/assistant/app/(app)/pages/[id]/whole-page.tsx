@@ -3,7 +3,6 @@
 import { MessageCircleIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef } from "react";
-import { Abilities } from "@/components/abilities";
 import { PageHeader } from "@/components/app-shell";
 import { DialogArea } from "@/components/dialog-area";
 import { FullScreenBar, FullScreenButton, useFullScreen } from "@/components/full-screen";
@@ -32,7 +31,7 @@ export function WholePage({ page }: { page: Page }) {
   const fills = useFills(page.source);
   return <DialogArea value={area}><div ref={area} className={cn("dialog-area relative flex min-h-0 flex-1 flex-col bg-background", full && "full-screen")}>
     {full ? <FullScreenBar title={title} onLeave={() => setFull(false)} /> : <PageHeader title={title} actions={<>
-      <PageMenu page={page} onVersion={onVersion} onDeleted={() => { router.replace("/pages"); router.refresh(); }} />
+      <PageMenu page={page} onVersion={onVersion} onChanged={() => router.refresh()} onDeleted={() => { router.replace("/pages"); router.refresh(); }} />
       {fills && <FullScreenButton full={false} onChange={setFull} className="max-md:hidden" />}
       <Share page={page} onChanged={() => router.refresh()} />
       <Button aria-label={label} onClick={() => router.push(askOwn(say))}><MessageCircleIcon /><span className="max-md:hidden">{label}</span></Button>
@@ -41,7 +40,6 @@ export function WholePage({ page }: { page: Page }) {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className={scene ? "flex h-full flex-col" : cn("mx-auto w-full px-4 py-6 md:px-8 md:py-10", full ? "max-w-7xl" : "max-w-4xl")}>
         <LivePage page={page} onMessage={text => router.push(askOwn(text))} />
-        <Abilities page={page} className={scene ? "m-4" : "mt-10"} />
         {!scene && <p className="mt-8 text-sm text-muted-foreground" suppressHydrationWarning>{owner.me ? "Yours" : `By ${owner.name}`}, changed {inSentence(dayWords(updatedAt))}</p>}
       </div>
     </div>

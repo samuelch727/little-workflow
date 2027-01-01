@@ -122,7 +122,7 @@ function PlannedRow({ planned: { page, title, schedules, paused, error } }: { pl
   </PageRow>;
 }
 
-/** It is switched on under the page, and has everything else there. */
+/** It is switched on in the menu of the page, and has everything else there. */
 function PageRow({ page, words, about, on, onChange, children }: { page: string; words: string; about: string; on: boolean; onChange: (on: boolean) => Promise<void>; children?: ReactNode }) {
   const { busy, error, run } = useWork();
   return <li>

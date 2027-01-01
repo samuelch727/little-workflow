@@ -1,9 +1,47 @@
-import { and, eq, or } from "drizzle-orm";
+import { and, asc, eq, exists, or } from "drizzle-orm";
+import { db } from "./db.ts";
 import type { Person } from "./people.ts";
-import { page, user, type document } from "./schema.ts";
+import { page, share, user, type document } from "./schema.ts";
+
+// Each page and each document has a list of its own of who can open it. The assistant that made it has nothing to do with
+// that: people on the list don't get the assistant, its memory or the conversation, and people with the assistant don't get the page.
 
 /** Somebody who looks at pages and documents. */
 export type Viewer = Pick<Person, "id" | "team">;
 
-/** A person opens their own pages, and what was shared with their team or with everyone. Documents have the same rule. Join `user` as the owner. */
-export const mayOpen = ({ id, team }: Viewer, { owner, sharing }: typeof page | typeof document = page) => or(eq(owner, id), eq(sharing, "all"), and(eq(sharing, "team"), eq(user.team, team)));
+/** Who can open something besides its owner. */
+export type Shared = { everyone: boolean; teams: string[]; people: { id: string; name: string }[] };
+/** The same as its owner picks it, with the ids of the people. */
+export type SharedForm = Omit<Shared, "people"> & { people: string[] };
+
+type Kept = typeof page | typeof document;
+const listOf = (kept: Kept) => kept === page ? share.page : share.document;
+
+/** A person opens what is their own, what everyone can open, and what was shared with them or with their team. */
+export const mayOpen = ({ id, team }: Viewer, kept: Kept = page) => or(eq(kept.owner, id), eq(kept.everyone, true),
+  exists(db().select({ id: share.id }).from(share).where(and(eq(listOf(kept), kept.id), or(eq(share.person, id), eq(share.team, team))))));
+
+/** Who else can open it, for its owner. Anybody else learns only that they have it through their team or everyone. */
+export function sharedWith(viewer: Viewer, kept: Kept, { id, owner, everyone }: { id: string; owner: string; everyone: boolean }): Shared {
+  const me = owner === viewer.id;
+  const list = db().select({ team: share.team, id: user.id, name: user.name }).from(share).leftJoin(user, eq(user.id, share.person)).where(eq(listOf(kept), id)).orderBy(asc(share.id)).all();
+  return {
+    everyone,
+    teams: list.flatMap(({ team }) => team !== null && (me || team === viewer.team) ? team : []),
+    people: list.flatMap(({ id, name }) => me && id !== null ? { id, name: name! } : []),
+  };
+}
+
+/** Puts a new list in the place of the one it had. Whoever is not here any more is left out. */
+export function shareWith(kept: Kept, { id, owner }: { id: string; owner: string }, { everyone, teams, people }: SharedForm) {
+  const here = db().select({ id: user.id, team: user.team }).from(user).all();
+  const list = [
+    ...[...new Set(teams)].filter(team => here.some(each => each.team === team)).map(team => ({ team })),
+    ...[...new Set(people)].filter(person => person !== owner && here.some(each => each.id === person)).map(person => ({ person })),
+  ].map(who => ({ ...who, [kept === page ? "page" : "document"]: id }));
+  db().transaction(tx => {
+    tx.update(kept).set({ everyone }).where(eq(kept.id, id)).run();
+    tx.delete(share).where(eq(listOf(kept), id)).run();
+    if (list.length) tx.insert(share).values(list).run();
+  });
+}

@@ -26,9 +26,9 @@ export function logAction(action: string, reply: string, chat: string) {
 }
 
 /** Signs out on this device and loads the app anew, so nothing of the person stays in the page. */
-export async function signOut() {
+export async function signOut(to = "/sign-in") {
   await send("POST", "/api/auth/sign-out");
-  window.location.assign("/sign-in");
+  window.location.assign(to);
 }
 
 /** Runs one piece of work at a time. While it runs `busy` is true, and `error` keeps what went wrong. */

@@ -13,16 +13,17 @@ import { BackToSignIn, Heading } from "./parts";
 type Fields = Record<string, string>;
 
 /** Loads the app anew, so nothing of the person before stays in the browser's memory. */
-async function openApp() {
+async function openApp(at = "/") {
   const picture = document.querySelector<HTMLCanvasElement>(".ripples");
   if (picture) await gather(picture);
-  window.location.assign("/");
+  window.location.assign(at);
 }
 
-export function SignInForm() {
+/** `to` is what opens after that. Without it, that is the assistant. */
+export function SignInForm({ to }: { to?: string }) {
   return <Form title="Sign in" button="Sign in" onSend={async fields => {
     await send("POST", "/api/auth/sign-in/email", fields);
-    await openApp();
+    await openApp(to);
   }}>
     {error => <>
       <EmailField />

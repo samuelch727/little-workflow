@@ -30,6 +30,11 @@ export async function personFrom(headers: Headers): Promise<Person | null> {
   return { id, name, email, role: role as Role, team, state: "active" };
 }
 
+/** The sign-in on this device. */
+export async function sessionFrom(headers: Headers) {
+  return (await auth().api.getSession({ headers, query: { disableRefresh: true } }))?.session.id;
+}
+
 export function hasAccounts() {
   return db().select().from(user).limit(1).get() !== undefined;
 }

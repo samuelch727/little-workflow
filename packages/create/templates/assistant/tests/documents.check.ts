@@ -95,7 +95,7 @@ test("two people write in the same text, and both end with all of it", async () 
   const text = await make(ada, { name: "Plan", markdown: "# Plan\n\nWe start in May.\n\nWe end in June.\n" });
   assert.deepEqual([text.name, text.kind, text.mayChange], ["Plan.md", "markdown", true]);
   assert.equal((await call("GET", `/api/documents/${text.id}`, { cookie: tao })).status, 404);
-  await change(ada, text, { sharing: "team", open: true });
+  await change(ada, text, { shared: { teams: ["Office"] }, open: true });
   const [a, b] = [await new Tab<string>(ada, text).open(), await new Tab<string>(tao, text).open()];
   await until(() => a.people.length === 2);
   assert.deepEqual(a.people.map(({ name }) => name), ["Ada Spoke", "Tao"]);
@@ -136,7 +136,7 @@ test("the assistant changes a document that somebody is writing in", async () =>
 
 test("what somebody writes while the line is cut is there when it comes back", async () => {
   const text = await make(ada, { name: "Away", markdown: "One.\n\nTwo.\n" });
-  await change(ada, text, { sharing: "team", open: true });
+  await change(ada, text, { shared: { teams: ["Office"] }, open: true });
   const [a, b] = [await new Tab<string>(ada, text).open(), await new Tab<string>(tao, text).open()];
   b.cut();
   await until(() => a.people.length === 1);
@@ -171,7 +171,7 @@ test("somebody who left while the app was still busy is not shown in the documen
 
 test("a Word document keeps what each of them changed in it", async () => {
   const word = await make(ada, { name: "Letter", word: { markdown: "# Letter\n\nDear all,\n\nWe open on Monday.\n" } });
-  await change(ada, word, { sharing: "team", open: true });
+  await change(ada, word, { shared: { teams: ["Office"] }, open: true });
   const tab = await new Tab<unknown>(tao, word).open();
   await ok(await call("POST", `/api/documents/${word.id}/changes`, { cookie: ada, body: { changes: [{ replace: "Monday", with: "Tuesday" }] } }));
   await ok(await call("POST", `/api/documents/${word.id}/changes`, { cookie: tao, body: { changes: [{ replace: "Dear all", with: "Dear friends" }] } }));
@@ -184,16 +184,20 @@ test("a Word document keeps what each of them changed in it", async () => {
 
 test("who may only read can't change it, and who may not open it any more leaves", async () => {
   const text = await make(ada, { name: "Rules", markdown: "Be kind.\n" });
-  await change(ada, text, { sharing: "all" });
+  await change(ada, text, { shared: { everyone: true } });
   const tab = await new Tab<string>(lea, text).open();
   assert.equal(tab.mayChange, false);
   tab.copy.change("Be late.\n");
   await assert.rejects(tab.send(), /Only Ada Spoke can change this/u);
   assert.equal(await textOf(ada, text), "Be kind.\n");
-  await change(ada, text, { sharing: "team" });
+  await change(ada, text, { shared: { teams: ["Office"] } });
   await until(() => tab.gone);
   assert.equal((await call("GET", `/api/documents/${text.id}/file`, { cookie: lea })).status, 404);
   tab.cut();
+  const { id } = (await people(ada)).find(({ name }) => name === "Lea")!;
+  await change(ada, text, { shared: { people: [id] }, open: true });
+  const { mayChange, shared } = await look(lea, text);
+  assert.deepEqual([mayChange, shared, (await call("GET", `/api/documents/${text.id}`, { cookie: tao })).status], [true, { everyone: false, teams: [], people: [] }, 404], "one person, and not their team or the owner's");
 });
 
 const letter = "# Offer\n\nThank you for your visit.\n\n## What you get\n\nTwelve City 2.\n\n## Delivery\n\nIn March.";

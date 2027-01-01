@@ -226,7 +226,9 @@ export async function connect() {
   await memory();
   await step("Let this app talk to it", async () => {
     const { allowedOrigins } = JSON.parse(await littledb(["settings", "show", agent, ...here])) as { allowedOrigins: string[] };
-    if (!allowedOrigins.includes(own)) await littledb(["origins", agent, [...allowedOrigins, own].join(","), ...here]);
+    // `BETTER_AUTH_URL` is there when other devices open the app too.
+    const missing = [own, setting("BETTER_AUTH_URL")].flatMap(address => address ? new URL(address).origin : []).filter(origin => !allowedOrigins.includes(origin));
+    if (missing.length) await littledb(["origins", agent, [...allowedOrigins, ...missing].join(","), ...here]);
     save({
       NEXT_PUBLIC_AGENT_URL: await littledb(["url", agent, ...here]),
       LITTLEDB_USER_SECRET: await littledb(["user-secret", agent, ...here]),

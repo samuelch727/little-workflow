@@ -1,7 +1,8 @@
 import type { UIMessage } from "ai";
 import { blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { FunctionDraft, Schedule } from "../agents/assistant/functions.ts";
-import type { Role, Sharing } from "./roles.ts";
+import type { PageIcon } from "./page-icons.ts";
+import type { Role } from "./roles.ts";
 
 // Every table of this app. After a change here, run `npm run db:generate`. It writes the change to
 // `drizzle/`, and the app makes it in its database the next time it starts.
@@ -191,9 +192,12 @@ export const allowed = sqliteTable("allowed", {
 export const page = sqliteTable("page", {
   id: text("id").primaryKey(),
   owner: text("owner").notNull().references(() => user.id, { onDelete: "cascade" }),
-  sharing: text("sharing").$type<Sharing>().notNull(),
+  /** The whole company can open it. Otherwise only its owner, and who stands in `share`. */
+  everyone: integer("everyone", { mode: "boolean" }).notNull().default(false),
   /** Its owner stopped what its functions do by themselves. */
   paused: integer("paused", { mode: "boolean" }).notNull().default(false),
+  /** What it has on a Home Screen, when its owner picked something. See `page-icons.ts`. */
+  icon: text("icon").$type<PageIcon>(),
 }, table => [index("page_owner").on(table.owner)]);
 
 /** Every version of a page, from 1. The newest one is the page. */
@@ -226,6 +230,7 @@ export const pageFunction = sqliteTable("page_function", {
   input: text("input").notNull(),
   perPerson: integer("per_person", { mode: "boolean" }).notNull(),
   wakes: text("wakes", { mode: "json" }).$type<FunctionDraft["wakes"]>(),
+  notifies: text("notifies", { mode: "json" }).$type<FunctionDraft["notifies"]>(),
   store: text("store").references(() => pageStore.id, { onDelete: "set null" }),
   schedule: text("schedule", { mode: "json" }).$type<Schedule>(),
   /** Of the person it was written for. Its days and hours are in this one. */
@@ -244,9 +249,10 @@ export const functionAnswer = sqliteTable("function_answer", {
   /** When it ran last, and what went wrong then. */
   ranAt: moment("ran_at").notNull(),
   error: text("error"),
-  /** When its schedule ran it last, and what it wanted to wake somebody for then. */
+  /** When its schedule ran it last, and what it wanted to wake somebody for or to tell people then. */
   plannedAt: moment("planned_at"),
   wake: text("wake", { mode: "json" }),
+  notify: text("notify"),
 }, table => [primaryKey({ columns: [table.function, table.input, table.person] })]);
 
 /** Whether a page may wake a person's assistant. See `waking.ts`. */
@@ -261,13 +267,32 @@ export const pageWake = sqliteTable("page_wake", {
   wokeAt: moment("woke_at"),
 }, table => [primaryKey({ columns: [table.person, table.page] })]);
 
+/** A device that gets the notifications of one page, for the person who allowed that there. See `notices.ts`. */
+export const pageDevice = sqliteTable("page_device", {
+  /** Where the browser is told something. It is another one for each page and device. */
+  endpoint: text("endpoint").primaryKey(),
+  person: text("person").notNull().references(() => user.id, { onDelete: "cascade" }),
+  page: text("page").notNull().references(() => page.id, { onDelete: "cascade" }),
+  /** The sign-in on that device. When the person signs out there, the device goes too. */
+  session: text("session").notNull(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  /** The app's address there, such as https://assistant.example.com. */
+  site: text("site").notNull(),
+  /** What it was told last, and whether that is over. */
+  said: text("said"),
+  saidAt: moment("said_at").notNull(),
+  over: integer("over", { mode: "boolean" }).notNull().default(false),
+}, table => [index("page_device_page").on(table.page), index("page_device_session").on(table.session)]);
+
 /** A file that people and the assistant work on: Word, Excel, PowerPoint, PDF or a picture. What is in it is in its versions. See `documents.ts`. */
 export const document = sqliteTable("document", {
   id: text("id").primaryKey(),
   owner: text("owner").notNull().references(() => user.id, { onDelete: "cascade" }),
   /** With its ending, which says what it is. */
   name: text("name").notNull(),
-  sharing: text("sharing").$type<Sharing>().notNull(),
+  /** The whole company can open it. Otherwise only its owner, and who stands in `share`. */
+  everyone: integer("everyone", { mode: "boolean" }).notNull().default(false),
   /** Whoever can open it can also change it. */
   open: integer("open", { mode: "boolean" }).notNull().default(false),
   /** What it says, to find it by. */
@@ -300,6 +325,16 @@ export const documentPicture = sqliteTable("document_picture", {
   mediaType: text("media_type").notNull(),
   createdAt: moment("created_at").notNull(),
 }, table => [index("document_picture_document").on(table.document)]);
+
+/** Who can open a page or a document besides its owner: one person or one team in each row. See `page-access.ts`. */
+export const share = sqliteTable("share", {
+  id: integer("id").primaryKey(),
+  page: text("page").references(() => page.id, { onDelete: "cascade" }),
+  document: text("document").references(() => document.id, { onDelete: "cascade" }),
+  person: text("person").references(() => user.id, { onDelete: "cascade" }),
+  /** Whoever is in it now, and whoever joins it later. */
+  team: text("team"),
+}, table => [index("share_page").on(table.page), index("share_document").on(table.document)]);
 
 /** The assistant's turns that a person got an email about, so nobody gets the same one twice. */
 export const mailedTurn = sqliteTable("mailed_turn", { id: text("id").primaryKey() });

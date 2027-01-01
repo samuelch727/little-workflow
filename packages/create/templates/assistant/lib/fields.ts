@@ -25,6 +25,8 @@ export const groupForm = z.object({
   name: z.string().trim().min(1, "Give it a name.").max(60, "This name is too long.").regex(/^\P{Cc}*$/u, "A name is one line."),
   people: z.array(z.string()), assistants: z.array(z.string()),
 });
+/** Who can open a page or a document besides its owner. */
+export const shared = z.object({ everyone: z.boolean().default(false), teams: z.array(z.string()).default([]), people: z.array(z.string()).default([]) });
 /** A name such as Europe/Paris. The assistant reads it, so nothing else gets through. */
 export const timeZone = z.string().refine(name => {
   try {

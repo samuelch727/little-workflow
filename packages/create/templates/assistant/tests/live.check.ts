@@ -106,7 +106,7 @@ test("the assistant makes a page that reads both servers by itself", async () =>
 });
 
 test("however many people look, a function runs once in five seconds", async t => {
-  await call("PATCH", `/api/pages/${dashboard}`, { cookie: ada, body: { sharing: "all" } });
+  await call("PATCH", `/api/pages/${dashboard}`, { cookie: ada, body: { shared: { everyone: true } } });
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 10_000 });
   const count = () => asked.filter(each => each.startsWith("GET vllm")).length;
   const first = count();
@@ -167,7 +167,7 @@ test("a function runs for its writer and for those who may open a page with it",
   await assert.rejects(save(tao, "Mine", source), /There is no function/u, "nobody gets at a function by its name");
   const { id: page } = await save(una, "Days", source);
   assert.equal((await run(tao, id)).status, 404);
-  await call("PATCH", `/api/pages/${page}`, { cookie: una, body: { sharing: "all" } });
+  await call("PATCH", `/api/pages/${page}`, { cookie: una, body: { shared: { everyone: true } } });
   assert.equal((await run(tao, id, { days: 7 })).status, 200);
   assert.equal((await json(call("GET", `/api/functions/${id}`, { cookie: tao }))).body.input.days, 7);
 
@@ -182,7 +182,7 @@ test("what belongs to a person is read as that person, and kept apart", async ()
   assert.match((await write(ada, code)).body.error, /perPerson/u);
   const { body } = await write(ada, code, { perPerson: true });
   const page = await save(ada, "Dates", `<script>\nconst { data } = useQuery("run", { function: "${body.function}" })\n</script>\n\n<Text>{data?.answer.events.length}</Text>`);
-  await call("PATCH", `/api/pages/${page.id}`, { cookie: ada, body: { sharing: "all" } });
+  await call("PATCH", `/api/pages/${page.id}`, { cookie: ada, body: { shared: { everyone: true } } });
   const [office, workshop] = [await run(tao, body.function), await run(una, body.function)];
   assert.deepEqual([office.status, workshop.status], [200, 200]);
   assert.notDeepEqual(office.answer, workshop.answer);
@@ -196,7 +196,7 @@ test("a page wakes the assistant of whoever switched it on, once when it begins"
     return { waiting, wake: waiting > 5 ? { waiting } : null };
   }`, { wakes: { when: "requests keep waiting", rule: "More than 5" } });
   const { id: queue } = await save(ada, "The queue", `<script>\nconst { data } = useQuery("run", { function: "${body.function}" })\n</script>\n\n<Text>{data?.answer.waiting}</Text>`);
-  await call("PATCH", `/api/pages/${queue}`, { cookie: ada, body: { sharing: "all" } });
+  await call("PATCH", `/api/pages/${queue}`, { cookie: ada, body: { shared: { everyone: true } } });
 
   const [mine, other] = [await open(una), await open(tao)];
   const woken = async (page: typeof mine) => {
@@ -270,7 +270,7 @@ test("the assistant makes a page that keeps a history, and it goes on while nobo
   assert.deepEqual((await kept()).map(({ rows }) => rows), [4, 4]);
 
   // Only its owner stops it.
-  await call("PATCH", `/api/pages/${card.page}`, { cookie: una, body: { sharing: "all" } });
+  await call("PATCH", `/api/pages/${card.page}`, { cookie: una, body: { shared: { everyone: true } } });
   assert.notEqual((await call("PATCH", `/api/pages/${card.page}`, { cookie: tao, body: { paused: true } })).status, 200);
   await page.as(() => page.assistant.letRun(card.page, false));
   assert.equal(page.state.planned[0]!.paused, true);
@@ -386,7 +386,7 @@ test("a server that is off is on the page as such, and what a removed person wro
   const ivo = await member(ada, "Ivo");
   const { body: { function: id } } = await write(ivo.cookie, "export default async () => ({ a: 1 })");
   const page = await save(ivo.cookie, "Ivo's", `<script>\nconst { data } = useQuery("run", { function: "${id}" })\n</script>\n\n<Text>{data?.answer.a}</Text>`);
-  await call("PATCH", `/api/pages/${page.id}`, { cookie: ivo.cookie, body: { sharing: "all" } });
+  await call("PATCH", `/api/pages/${page.id}`, { cookie: ivo.cookie, body: { shared: { everyone: true } } });
   assert.equal((await run(ada, id)).status, 200);
   await call("DELETE", `/api/people/${(await find(ada, ivo.email))!.id}`, { cookie: ada });
   assert.equal((await run(ada, id)).status, 404);

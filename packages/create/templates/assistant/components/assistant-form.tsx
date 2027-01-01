@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAssistant } from "@/components/assistant";
 import { AssistantMark, stones } from "@/components/assistant-mark";
-import { PeoplePicker } from "@/components/people-picker";
+import { PeoplePicker, type Picked } from "@/components/people-picker";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
@@ -42,6 +42,12 @@ function Fields({ assistant: shared, onDone }: Pick<Props, "assistant"> & { onDo
   const has = new Set([first.id, ...form.people]);
   const onlyThey = useWriters(shared ? shared.writers : ofTeam.writers);
 
+  /** An assistant is for a whole team or for people, because a team's memory is its own. What was picked last counts. */
+  function pick({ people, teams }: Picked) {
+    if (!form.team) return fill(teams.length ? { team: true, writers: ofTeam.writers?.map(({ id }) => id) ?? null } : { people });
+    fill({ team: false, writers: null, people: [...new Set([...form.people, ...people])] });
+  }
+
   async function save() {
     if (shared) await send("PATCH", `/api/assistants/${shared.id}`, form);
     const { id } = shared ?? await send<{ id: string }>("POST", "/api/assistants", form);
@@ -60,8 +66,7 @@ function Fields({ assistant: shared, onDone }: Pick<Props, "assistant"> & { onDo
       <Field><FieldLabel htmlFor="assistant-does">What it helps with</FieldLabel><Textarea id="assistant-does" rows={2} maxLength={500} placeholder="Invoices, payments and travel costs" value={form.does} onChange={event => fill({ does: event.target.value })} className="min-h-0 resize-none" /></Field>
       <FieldSet className="gap-2">
         <FieldLegend variant="label">Who can use it</FieldLegend>
-        {!shared?.team && <PeoplePicker label="Who can use it" from={everyone} first={first} team={shared ? undefined : me.team} people={form.people} whole={form.team}
-          onPick={({ people, whole }) => fill({ people, team: whole, ...whole !== form.team && { writers: whole ? ofTeam.writers?.map(({ id }) => id) ?? null : null } })} />}
+        {!shared?.team && <PeoplePicker label="Who can use it" from={everyone} first={first} whole={shared ? [] : [me.team]} people={form.team ? [] : form.people} teams={form.team ? [me.team] : []} onPick={pick} />}
         {form.team && <FieldDescription>{shared ? `Everyone in ${shared.team}, and whoever joins it.` : `Whoever joins ${me.team} gets it too.`} It has the memory of {shared?.team ?? me.team}.</FieldDescription>}
       </FieldSet>
       <FieldSet className="gap-2">

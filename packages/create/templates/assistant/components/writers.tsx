@@ -20,7 +20,7 @@ type Props = {
 export function Writers({ readers, first, writers, onChange }: Props) {
   return <>
     <Either name="writers" value={writers === null} options={[["Everyone", true], ["Only these people", false]]} onChange={everyone => onChange(everyone ? null : writers ?? [])} />
-    {writers && <PeoplePicker label="Who can update the memory" from={readers} people={writers} whole={false} first={first} onPick={({ people }) => onChange(people)} />}
+    {writers && <PeoplePicker label="Who can update the memory" from={readers} people={writers} teams={[]} first={first} onPick={({ people }) => onChange(people)} />}
   </>;
 }
 

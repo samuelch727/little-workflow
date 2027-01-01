@@ -19,13 +19,15 @@ function Word({ file }: { file: Uint8Array }) {
 export async function wordPages(file: Uint8Array): Promise<Pages> {
   drawWordCharts();
   const { box, close } = draw(<Word file={file} />, { width: 1400, light: true });
-  const pages = () => [...box.querySelectorAll<HTMLElement>(".docx-page")];
-  await settled(box, () => pages().length);
+  const pages = () => [...box.querySelectorAll<HTMLElement>(".docx-page[data-page-index]")];
+  // The first pages are there before the others, and the editor shows a sign below them until all are.
+  await settled(box, () => pages().length && !box.querySelector(".docx-editor__loading, .docx-opening-indicator"));
   return {
     count: pages().length, close, name: number => `Page ${number}`,
     page: async number => {
       pages()[number - 1]!.scrollIntoView({ block: "start" });
-      await settled(box);
+      // A page that is out of sight is empty.
+      await settled(box, () => pages()[number - 1]?.dataset["materialized"] !== "false");
       const page = pages()[number - 1]!;
       return pictureOf(page, { scale: pageWidth / page.offsetWidth });
     },

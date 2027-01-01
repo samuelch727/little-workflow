@@ -32,6 +32,7 @@ Open http://127.0.0.1:3000 and make the first account. It is the admin. On the P
 - Show me our sales as a chart
 - Make me a page that shows what to order
 - Make a page where each of us sees only their own target
+- Make a page that notifies me when a bike runs low
 - Get me ready for Monday's meeting
 - Write an offer for Mori Cycles as a Word document
 - Make slides for the Monday meeting
@@ -83,6 +84,7 @@ Email is off. Invitations and password links are printed in the terminal until y
 | `agents/assistant/cases/`, `evals/`, `guardrails/` | Questions with known answers, and how an answer is judged. They are never deployed with the assistant |
 | `app/` | The pages and routes |
 | `lib/` | Accounts, people, roles, the database and the connection to LittleDB |
+| `public/page-worker.js` | What an installed page runs in the background, to show notifications |
 | `drizzle/` | Each change to the tables, written by `npm run db:generate` |
 | `company/` | What everyone's assistant knows of the company while it runs on your computer |
 | `model.ts` | The model that answers without LittleDB |
@@ -107,7 +109,7 @@ Without LittleDB, the assistant opens any text over 100 KB in its shell too. A p
 
 **The web.** The assistant searches the public web and reads pages there. The chat shows the words it searched for, because they leave the company, and the answer links to its pages. [Parallel](https://parallel.ai) does the search. It gets those words and the addresses that the assistant opens, and nothing about who asks. That needs no account, and Parallel limits how much is free. For more, make a key there and set `PARALLEL_API_KEY` in `.env.local` and with `npx littledb secrets set assistant PARALLEL_API_KEY`. The assistant opens only addresses that stand in the conversation, so a web page can't make it carry something out in an address of its own. For the same reason a picture from the web is a link in the chat. To use another service, change `agents/assistant/web.ts`. To do without the web, delete `search_web.ts` and `read_web_page.ts` in `agents/assistant/tools/`.
 
-**Documents.** Word, Excel, PowerPoint, PDF and Markdown files open in the app, on a page of their own or beside the conversation, and people change them right there. What they open and save is the real file, so it goes to and from Microsoft Office as it is. At first only the person who added a document can open it. They share it with people, their team or everyone, to read or to change.
+**Documents.** Word, Excel, PowerPoint, PDF and Markdown files open in the app, on a page of their own or beside the conversation, and people change them right there. What they open and save is the real file, so it goes to and from Microsoft Office as it is. At first only the person who added a document can open it. They share it with people, teams or everyone, to read or to change.
 
 Several people can work in one document at a time, and each sees what the others do as it happens. The assistant is one of them: ask it to write an offer, make slides from last week's sales, fill in a form, or change the document that is open beside the conversation. What it writes arrives a paragraph, a table or a slide at a time, so nobody is interrupted by single letters. A document keeps its earlier versions, with who made them, and any of them can come back. More under [Documents](#documents).
 
@@ -123,15 +125,17 @@ Everyone in a group chat can change its name, people and assistants, and leave. 
 
 **Watching** shows what the assistant looks after for this person. They can pause or remove each watch, and ask the assistant to change one. The app tells the assistant the browser's time zone, so "at 9" means 9 where the person is.
 
-**Pages.** The assistant can answer with a live view: a chart, a table, or something to try, such as how many weeks of stock to cover. "Save as a page" under it keeps it, and the assistant does the same when asked for a page. A page opens beside the conversation, reads its data again each time, and keeps every version. At first only its maker can open it. They share it with their team or with everyone, and each person who opens it sees only the data they may see. More under [Pages](#pages).
+**Pages.** The assistant can answer with a live view: a chart, a table, or something to try, such as how many weeks of stock to cover. "Save as a page" under it keeps it, and the assistant does the same when asked for a page. A page opens beside the conversation, reads its data again each time, and keeps every version. At first only its maker can open it. They share it with people, teams or everyone, and each person who opens it sees only the data they may see. This list belongs to the page alone. A page made with a shared assistant can go to people who don't have that assistant. They get the page, and not the assistant, its memory or the conversation. People who do have the assistant don't get the page by themselves. More under [Pages](#pages).
 
 Pull the edge of the panel beside the conversation to make it wider or narrower. Two clicks on the edge put it back. The button with four corners shows a page, or a view in the conversation, on the whole screen.
 
 **Games, 3D and maps.** Ask "Make me a 3D game" or "Show me our customers on a map". A game, a 3D scene or a simulation is a small web page that the assistant writes for you, in a frame that is locked away from the app. A real model takes a minute or so for a game, and you can ask for changes, such as "make it night". It can be saved and shared as a page like anything else.
 
-**Pages that know who looks.** A page gets the name, the email, the team and the role of whoever opens it, from their sign-in. So it can greet people, begin with their team, or show some things only to admins, to one team or to each person alone. Ask for it as in "Make a page of our targets where everyone sees their own, and admins see all". The assistant then writes a function that gives each person only their part, checks what somebody else would get, and says under the page that it knows who looks at it. More under [Who sees what](#who-sees-what).
+**Pages that know who looks.** A page gets the name, the email, the team and the role of whoever opens it, from their sign-in. So it can greet people, begin with their team, or show some things only to admins, to one team or to each person alone. Ask for it as in "Make a page of our targets where everyone sees their own, and admins see all". The assistant then writes a function that gives each person only their part, and checks what somebody else would get. The menu of the page (⋯) says that it knows who looks at it. More under [Who sees what](#who-sees-what).
 
-**Live pages.** List the servers the assistant may read, such as your own vLLM or SGLang, and ask for a dashboard of them. The assistant writes a function for the page, and from then on the page reads the servers by itself, without the assistant. It has a Refresh button, and people choose how often it reads. What the page reads is listed under it, with the code. A page can also keep a history in a small database and go on every minute or every morning while nobody has it open, for as long as this app runs: ask "Keep a history of our model servers". A button in a page can write a question to the assistant, which the person sends or changes. And a page can wake the assistant when something is wrong: a switch under the page allows it, and Watching lists it too. More under [Your own servers](#your-own-servers).
+**Live pages.** List the servers the assistant may read, such as your own vLLM or SGLang, and ask for a dashboard of them. The assistant writes a function for the page, and from then on the page reads the servers by itself, without the assistant. It has a Refresh button, and people choose how often it reads. The menu of the page (⋯) lists what it reads, with the code. A page can also keep a history in a small database and go on every minute or every morning while nobody has it open, for as long as this app runs: ask "Keep a history of our model servers". A button in a page can write a question to the assistant, which the person sends or changes. A page can wake the assistant when something is wrong: a switch in the same menu allows it, and Watching lists it too. More under [Your own servers](#your-own-servers).
+
+**Pages as apps.** Every page can be installed on an iPad, a phone or a computer: "Install as an app" in its menu (⋯). It then has its own icon and window, with nothing of the rest of the app around it. Whoever may open the page can install it. A page can also notify people, as in "Make a page that notifies me when a server is down". Each person switches that on for themselves, on each device. More under [On an iPad or a phone](#on-an-ipad-or-a-phone).
 
 **Writing while it answers.** Send a message at any time. The assistant leaves what it writes and goes on from your new words. If it is in the middle of a tool, or its helpers are at work, your message waits as "Up next" until that is done, or until you press "Send now". Stop ends the answer and its helpers.
 
@@ -207,7 +211,7 @@ The assistant writes each view as a small program of components, with little-ui.
 1. `agents/assistant/interfaces.ts` lists the components, and `sources` in `agents/assistant/company.ts` the data. The assistant and the app both read them.
 2. The assistant calls `show_ui` with a program. The view appears in the chat while the assistant still writes it. If the program has a mistake, the assistant is told and corrects it.
 3. The view asks `app/api/ui/route.ts` for its data, as the person who looks. The answers are in `lib/company-data.ts`.
-4. A saved page goes into the tables `page` and `page_version`. `lib/pages.ts` decides who can open, change and share it.
+4. A saved page goes into the tables `page` and `page_version`. `lib/page-access.ts` decides who can open it, and `lib/pages.ts` who can change and share it.
 
 #### Who sees what
 
@@ -235,6 +239,25 @@ To let pages go by something else too, such as a job or a level of your own, add
 **Maps.** `Map` loads its streets from [OpenFreeMap](https://openfreemap.org), which needs no key. So that service sees the address of whoever looks at a map, and which part of the world it shows, and nothing of your data. For streets from somewhere else, give `mapComponent` in `lib/interfaces.ts` a `style` for MapLibre. A route is a straight line until you give it `routes`, the address of a route service. To leave maps out, take `mapSpec` and `mapComponent` out of the same two files.
 
 A view only reads. For something that changes data, let the assistant ask first.
+
+### On an iPad or a phone
+
+An iPad has to reach the app at an address with `https`. On a server the app has one. On your computer only you can open it at first. With [Tailscale](https://tailscale.com), your own devices can open it too, and nobody else:
+
+1. Install Tailscale on this computer and on the iPad, and sign in on both.
+2. Run `tailscale serve --bg 3000` on this computer. It prints the address, such as `https://my-computer.tail1234.ts.net`.
+3. Put it into `.env.local` as `BETTER_AUTH_URL`, start the app again, and from then on open it there on this computer too.
+4. If LittleDB runs the assistant, run `npm run connect`, so that the chat works at the new address. Pages work without this.
+
+Then choose "Install as an app" in the menu of a page (⋯), and point the iPad's camera at the code. On an iPad or iPhone, press Share and "Add to Home Screen". The first time, the person signs in once more in the installed page, because Apple keeps it apart from Safari. The page's owner picks the icon, before anybody installs it: a device keeps the one it began with, or takes days to change it.
+
+**What an installed page does.** It is the same page at an address of its own, `/pages/<id>/app`, and always the newest version. It needs the app to be on, and says so when it can't reach it. Nothing of the page stays on the device. When the page is no longer shared with somebody, it stops opening for them.
+
+**How a page notifies people.** One of its functions has a sentence for them, or none, and says which when it is written. `lib/notices.ts` asks it once a minute for each person who switched it on, also when nobody has the page open. One with a schedule runs by that instead. A new sentence goes out once. The same sentence comes again only after it was over and an hour has passed, or each time when the schedule is a time of day. No model is asked, so this costs nothing.
+
+- An iPad and an iPhone show notifications only from an installed page, from iOS 16.4. Android and computers also show them from the browser.
+- They go through the service of the browser's maker: Apple, Google, Mozilla or Microsoft. So the app needs a way out to the internet. The text is encrypted for the one device (`lib/push.ts`), and the service sees only that something came, when, and how long it is.
+- They stop on a device when the person signs out there, is blocked, or can't open the page any more.
 
 ### Documents
 
@@ -291,7 +314,7 @@ The list counts for the assistant's shell and for the functions it writes for a 
 
 - The schedule runs in this app (`lib/schedules.ts`), so it needs no browser and no model, and costs nothing. While the app is off or the computer sleeps, nothing runs. Afterwards it runs once, not for each time that it missed.
 - "At 9" and "yesterday" are those of the person it was written for, from their browser's time zone, wherever this app runs.
-- It is on as soon as the page is saved. The page's owner stops it with a switch under the page or in Watching.
+- It is on as soon as the page is saved. The page's owner stops it with a switch in the menu of the page (⋯) or in Watching. When the last run failed, the button of that menu has a red dot.
 - The database is a SQLite file for the function alone, in `data/pages`, and holds up to 1 GB. The function can't open any other file. Two servers written down every minute for three months are about 20 MB. When a page is changed, the new function goes on with the same database.
 - The database goes when its last page is deleted. Copy the whole `data` folder for a backup, while the app is off.
 

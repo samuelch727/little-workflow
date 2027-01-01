@@ -5,9 +5,9 @@ import type { Schedule } from "../agents/assistant/functions.ts";
 import { functionsIn } from "../agents/assistant/live.ts";
 import { db } from "./db.ts";
 import { findFunction, runsIn, type Runs } from "./functions.ts";
-import { mayOpen, type Viewer } from "./page-access.ts";
+import { mayOpen, sharedWith, shareWith, type Shared, type SharedForm, type Viewer } from "./page-access.ts";
+import { firstIcon, type PageIcon } from "./page-icons.ts";
 import { Refused } from "./refused.ts";
-import type { Sharing } from "./roles.ts";
 import { page, pageVersion, pageWake, user } from "./schema.ts";
 import { forgetStores } from "./stores.ts";
 
@@ -17,7 +17,7 @@ export type Page = Required<Pick<PageDraft, "id" | "title" | "source">> & Pick<P
   url: string;
   createdAt: string;
   updatedAt: string;
-  sharing: Sharing;
+  shared: Shared;
   /** Who made it. Only this person can change it. */
   owner: { id: string; name: string; team: string; me: boolean };
   /** All of them, the newest first. Only the person who made the page can go back to one. */
@@ -28,14 +28,16 @@ export type Page = Required<Pick<PageDraft, "id" | "title" | "source">> & Pick<P
   paused: boolean;
   /** It wakes this person's assistant. */
   wakes: boolean;
+  /** What it has on a Home Screen. */
+  icon: PageIcon;
 };
 
 /** The page in its newest version, or in an earlier one for its owner. Undefined when this person may not open it. */
 export function findPage(viewer: Viewer, id: string, version?: number): Page | undefined {
-  const found = db().select({ sharing: page.sharing, paused: page.paused, owner: user }).from(page).innerJoin(user, eq(user.id, page.owner))
+  const found = db().select({ everyone: page.everyone, paused: page.paused, icon: page.icon, owner: user }).from(page).innerJoin(user, eq(user.id, page.owner))
     .where(and(eq(page.id, id), mayOpen(viewer))).get();
   if (!found) return;
-  const { sharing, paused, owner: { id: owner, name, team } } = found;
+  const { everyone, paused, icon, owner: { id: owner, name, team } } = found;
   const me = owner === viewer.id;
   const saved = db().select().from(pageVersion).where(eq(pageVersion.page, id)).orderBy(asc(pageVersion.version)).all();
   const shown = version && me ? saved.find(each => each.version === version) : saved.at(-1);
@@ -43,9 +45,9 @@ export function findPage(viewer: Viewer, id: string, version?: number): Page | u
   const { title, source, data, at } = shown;
   return {
     id, title, source, ...data !== null && { data: data as PageDraft["data"] }, version: shown.version, url: `/pages/${id}`,
-    createdAt: saved[0]!.at.toISOString(), updatedAt: at.toISOString(), sharing, owner: { id: owner, name, team, me },
+    createdAt: saved[0]!.at.toISOString(), updatedAt: at.toISOString(), shared: sharedWith(viewer, page, { id, owner, everyone }), owner: { id: owner, name, team, me },
     versions: me ? saved.map(({ version, at }) => ({ version, at: at.toISOString() })).reverse() : [],
-    runs: runsIn(source, owner, viewer), paused, wakes: wakesFor(viewer.id, id),
+    runs: runsIn(source, owner, viewer), paused, wakes: wakesFor(viewer.id, id), icon: icon ?? firstIcon(id, source),
   };
 }
 
@@ -53,7 +55,7 @@ const wakesFor = (person: string, id: string) => db().select({ on: pageWake.on }
 
 /** Every page this person may open. The one that changed last is the first. */
 export function listPages(viewer: Viewer) {
-  const pages = db().select({ id: page.id }).from(page).innerJoin(user, eq(user.id, page.owner)).where(mayOpen(viewer)).all();
+  const pages = db().select({ id: page.id }).from(page).where(mayOpen(viewer)).all();
   return pages.map(({ id }) => findPage(viewer, id)!).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
@@ -71,7 +73,7 @@ export const pages: PageStore<Viewer> = {
     const unknown = functionsIn(source).find(id => !findFunction(viewer, id));
     if (unknown) throw new UIDataError(`There is no function ${unknown}. Write it first, with write_function.`, 400);
     const id = known ?? randomUUID();
-    if (!before) db().insert(page).values({ id, owner: viewer.id, sharing: "me" }).run();
+    if (!before) db().insert(page).values({ id, owner: viewer.id }).run();
     db().insert(pageVersion).values({ page: id, version: (before?.version ?? 0) + 1, title, source, data: data ?? null, at: new Date() }).run();
     return findPage(viewer, id);
   },
@@ -84,9 +86,16 @@ function ownPage(viewer: Viewer, id: string, version?: number) {
   return found;
 }
 
-export function sharePage(viewer: Viewer, id: string, sharing: Sharing) {
+/** Lets these people open it, and nobody else. */
+export function sharePage(viewer: Viewer, id: string, shared: SharedForm) {
   ownPage(viewer, id);
-  db().update(page).set({ sharing }).where(eq(page.id, id)).run();
+  shareWith(page, { id, owner: viewer.id }, shared);
+}
+
+/** Devices that have the page already keep the icon from before, or ask their person about the new one. */
+export function pickIcon(viewer: Viewer, id: string, icon: PageIcon) {
+  ownPage(viewer, id);
+  db().update(page).set({ icon }).where(eq(page.id, id)).run();
 }
 
 /** Makes an earlier version the newest one. Nothing is lost: the ones after it stay. */

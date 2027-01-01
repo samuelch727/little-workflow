@@ -1,5 +1,5 @@
 import "../office/sheet.css";
-import { useXlsxViewerController, XlsxViewer, type XlsxImageAnchor, type XlsxViewerController } from "@extend-ai/react-xlsx";
+import { useXlsxViewerController, XlsxViewer, type XlsxImageAnchor, type XlsxSheetData, type XlsxViewerController } from "@extend-ai/react-xlsx";
 import { lastColumn, lastRow, nameOfRange, rangeAt, type Range } from "@/lib/office/references";
 import { draw, pictureOf, settled } from "./drawn";
 import type { Pages } from "./pages";
@@ -29,8 +29,8 @@ export async function sheetPages(file: Uint8Array, { sheet, range }: { sheet?: s
     const wanted = asked && { from: asked.from, to: { row: asked.to.row === lastRow ? Math.max(asked.from.row, used?.to.row ?? 1) : asked.to.row, column: asked.to.column === lastColumn ? Math.max(asked.from.column, used?.to.column ?? 1) : asked.to.column } };
     if (!wanted) throw new Error(range === undefined ? "This sheet is empty." : `"${range}" is no range, such as "A1:F40".`);
 
-    const { colWidthOverridesPx, rowHeightOverridesPx, defaultColWidthPx, defaultRowHeightPx, hiddenCols = [], hiddenRows = [], freezePanes } = book.activeSheet!;
-    const columns = lengths(colWidthOverridesPx, defaultColWidthPx, hiddenCols), rows = lengths(rowHeightOverridesPx, defaultRowHeightPx, hiddenRows);
+    const { hiddenCols = [], hiddenRows = [], freezePanes } = book.activeSheet!, size = sizesOf(book.activeSheet!);
+    const columns = lengths(size.column, hiddenCols), rows = lengths(size.row, hiddenRows);
     // Rows and columns that stay in sight are on each picture.
     const across = partsOf(wanted.from.column, wanted.to.column, columns, freezePanes?.col ?? 0, largest.width - edge.width);
     const down = partsOf(wanted.from.row, wanted.to.row, rows, freezePanes?.row ?? 0, largest.height - edge.height);
@@ -43,15 +43,26 @@ export async function sheetPages(file: Uint8Array, { sheet, range }: { sheet?: s
         const { row, column } = parts[number - 1]!, grid = box.querySelector<HTMLElement>("[role=grid]")!;
         grid.scrollTo(column.start, row.start);
         await settled(box);
-        return pictureOf(grid, { part: { x: 0, y: 0, width: edge.width + column.length, height: edge.height + row.length } });
+        // The viewer pins what it draws to the part in sight, and the picture would move it once more.
+        for (const way of ["scrollLeft", "scrollTop"]) Object.defineProperty(grid, way, { value: 0, configurable: true });
+        try { return await pictureOf(grid, { part: { x: 0, y: 0, width: edge.width + column.length, height: edge.height + row.length } }); }
+        finally { Reflect.deleteProperty(grid, "scrollLeft"); Reflect.deleteProperty(grid, "scrollTop"); }
       },
     };
   } catch (error) { close(); throw error; }
 }
 
-const lengths = (own: Record<number, number>, usual: number, hidden: number[]) => {
+/** How large the viewer draws a column and a row. It measures the workbook's own font for that, and `colWidthOverridesPx` is a few pixels off. */
+function sizesOf({ officeLayout: drawn, colWidthOverridesPx, rowHeightOverridesPx, defaultColWidthPx, defaultRowHeightPx }: XlsxSheetData) {
+  return {
+    column: (at: number) => drawn ? drawn.columns[at]?.sizePx ?? drawn.defaultColumnPx : colWidthOverridesPx[at] ?? defaultColWidthPx,
+    row: (at: number) => drawn ? drawn.rows[at]?.sizePx ?? drawn.defaultRowPx : rowHeightOverridesPx[at] ?? defaultRowHeightPx,
+  };
+}
+
+const lengths = (size: (at: number) => number, hidden: number[]) => {
   const none = new Set(hidden);
-  return (from: number, to: number) => { let all = 0; for (let each = from; each <= to; each++) all += none.has(each - 1) ? 0 : own[each - 1] ?? usual; return all; };
+  return (from: number, to: number) => { let all = 0; for (let each = from; each <= to; each++) all += none.has(each - 1) ? 0 : size(each - 1); return all; };
 };
 
 type Part = { from: number; to: number; /** How far the grid is moved. */ start: number; length: number };
@@ -70,8 +81,8 @@ function partsOf(from: number, to: number, length: (from: number, to: number) =>
 
 /** From A1 to the last cell that has something in it or a chart over it. */
 function usedOf({ activeSheet, charts, images, shapes }: XlsxViewerController): Range | undefined {
-  const { maxUsedCol, maxUsedRow, defaultColWidthPx, defaultRowHeightPx } = activeSheet!;
-  const ends = [...charts, ...images, ...shapes].flatMap(({ anchor }) => endOf(anchor, defaultColWidthPx, defaultRowHeightPx) ?? []);
+  const { maxUsedCol, maxUsedRow } = activeSheet!, size = sizesOf(activeSheet!);
+  const ends = [...charts, ...images, ...shapes].flatMap(({ anchor }) => endOf(anchor, size.column(-1), size.row(-1)) ?? []);
   const row = Math.max(maxUsedRow, ...ends.map(end => end.row)), column = Math.max(maxUsedCol, ...ends.map(end => end.column));
   return row < 0 || column < 0 ? undefined : { from: { row: 1, column: 1 }, to: { row: row + 1, column: column + 1 } };
 }

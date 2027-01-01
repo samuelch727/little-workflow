@@ -25,7 +25,11 @@ export const functionDraft = z.object({
   wakes: z.object({
     when: z.string().describe('What ends the sentence "Wakes you when …", such as "requests keep waiting".'),
     rule: z.string().describe('The exact rule in a few words, such as "More than 5, for a minute".'),
-  }).optional().describe("Only when the person wants to hear of something. The answer then says in `wake` what you should know, or null."),
+  }).optional().describe("Only when the person wants to hear of something from you. The answer then says in `wake` what you should know, or null."),
+  notifies: z.object({
+    when: z.string().describe('What ends the sentence "Notifies you when …", such as "a server is down".'),
+    rule: z.string().describe('The exact rule in a few words, such as "No answer for a minute".'),
+  }).optional().describe("Only when people want a notification on their phone, tablet or computer. The answer then has it in `notify`, one short sentence that is sent as it stands, or null."),
 });
 export type FunctionDraft = z.infer<typeof functionDraft>;
 /** As it is kept. A time of day is one where the person is. */

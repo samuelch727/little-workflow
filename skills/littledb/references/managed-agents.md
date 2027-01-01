@@ -202,8 +202,9 @@ export function connectPage(connectionUrl: string, token: () => Promise<string>)
 
 A tool in the page can show the model pictures: return `toolContent([{ type: "text", text },
 { type: "file", data: blob }])` from `run`, with `toolContent` from the same import. Claude sees
-them, and OpenAI and DeepSeek with your own key. Others, and a chat where the user attached a
-file, get `[file not shown to the model: image/png]` in their place.
+them, and with your own key every other model that can see, also one on your own server.
+OpenAI and DeepSeek on credits, a text-only model, and a chat where the user attached a file
+get `[file not shown to the model: image/png]` in their place.
 
 List conversations with `agent.chats({})`. It returns `{ chats, cursor }`. Pass
 `{ cursor }` from the previous page to fetch more chats.

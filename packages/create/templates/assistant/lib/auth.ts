@@ -5,6 +5,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin } from "better-auth/plugins/admin";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
+import { eq } from "drizzle-orm";
 import { assistant } from "./brand.ts";
 import { dataFolder, db } from "./db.ts";
 import { sendMail } from "./mail.ts";
@@ -51,6 +52,12 @@ function create() {
         firstAccount: { type: "string", required: false, unique: true, input: false, returned: false },
       },
     },
+    databaseHooks: { session: { delete: {
+      // Whoever signs out on a device hears no more there. One whose sign-in only ran out does: see `deviceIsOn` in `notices.ts`.
+      async before({ id, expiresAt }) {
+        if (expiresAt > new Date()) db().delete(schema.pageDevice).where(eq(schema.pageDevice.session, id)).run();
+      },
+    } } },
     plugins: [admin({
       roles: { admin: adminAc, member: userAc },
       defaultRole: "member",

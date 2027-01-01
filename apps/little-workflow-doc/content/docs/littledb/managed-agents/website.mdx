@@ -391,12 +391,14 @@ saved chat and the trace hold its type, size and SHA-256, and never the picture.
 | --- | --- |
 | Claude | Yes |
 | OpenAI and DeepSeek with your own key | Yes |
+| Other providers with your own key, and your own model server | Yes, when the model can see |
 | OpenAI and DeepSeek on LittleDB credits | No |
-| Other providers and your own model server | No |
 
 A model that can't see it reads `[file not shown to the model: image/png]` in its
-place. So does every model in a chat where the user attached a file, and on a
-LittleDB version from before this. New pictures fit up to about 1 MB in a turn. The model
+place. So does a model in a chat where the user attached a file, and every model on a
+LittleDB version from before this. LittleDB finds out by itself whether the model on your
+own server can see: when the server refuses the picture, it sends the request again
+without it. New pictures fit up to about 1 MB in a turn. The model
 sees the ones of earlier turns too, until the oldest make room for new ones.
 
 ## 7. Handle errors

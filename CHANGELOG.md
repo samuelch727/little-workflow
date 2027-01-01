@@ -117,6 +117,26 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.53] - 2027-01-01
+
+### Little Stack Create
+
+- **Added:** each page of the Team assistant can be installed as an app on an iPad, a phone or a computer, with its own
+  icon and window: "Install as an app" in the page's menu (⋯). Whoever may open the page can install it.
+- **Added:** a page can notify people on their devices. Ask for "a page that notifies me when a server is down". A
+  function of the page decides, so it costs no model call, and each person switches it on for themselves on each device.
+  An iPad and an iPhone show notifications only from an installed page. For an iPad, the app needs an https address: see
+  "On an iPad or a phone" in the template's README. An app you already made needs `npm run deploy` with the new code.
+- **Added:** pages and documents of the Team assistant have a sharing list of their own: single people, whole teams, or
+  everyone. A page can be shared with people who don't have the assistant that made it. They get only the page, not the
+  assistant, its chats or its memory. What was shared before stays shared: updating adds a migration.
+- **Changed:** what a page of the Team assistant does by itself is in the page's menu (⋯) and no longer under the page: when
+  it runs, whether it may wake the assistant, and what it reads. Everyone who can open the page has that menu. When the
+  last run failed, its button has a red dot.
+- **Fixed:** what the Team assistant sees when it looks at a document. In a large sheet, each picture after the first showed
+  the wrong rows or columns. The last column of a sheet could be cut off. Of a long Word document it found only the first
+  page. In alpha.52 it can therefore describe such a document wrongly, or repair what was not broken.
+
 ## [0.2.0-alpha.52] - 2026-12-31
 
 ### LittleDB client

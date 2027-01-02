@@ -2,6 +2,7 @@ import type { UIMessage } from "ai";
 import { blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Input, Places, SignIn } from "../agents/assistant/built-apps.ts";
 import type { FunctionDraft, Schedule } from "../agents/assistant/functions.ts";
+import type { Shortcut } from "../agents/assistant/inputs.ts";
 import type { PageIcon } from "./page-icons.ts";
 import type { InPostgres } from "./postgres.ts";
 import type { Role, Sharing } from "./roles.ts";
@@ -267,9 +268,42 @@ export const pageFunction = sqliteTable("page_function", {
   schedule: text("schedule", { mode: "json" }).$type<Schedule>(),
   /** Examples of what a page sends to its `save`, when it has one. */
   saves: text("saves", { mode: "json" }).$type<FunctionDraft["saves"]>(),
+  /** Which input comes to its `receive`, when it has one. */
+  receives: text("receives", { mode: "json" }).$type<FunctionDraft["receives"]>(),
   /** Of the person it was written for. Its days and hours are in this one. */
   timeZone: text("time_zone"),
 });
+
+/** Something outside that sends to a person's page, such as a shortcut on their phone. It can be there before any page is, so the first that comes shows what it looks like. See `arrivals.ts`. */
+export const dataInput = sqliteTable("data_input", {
+  id: text("id").primaryKey(),
+  person: text("person").notNull().references(() => user.id, { onDelete: "cascade" }),
+  /** What comes, and what sends it, such as "Payments" from "Apple Pay". */
+  name: text("name").notNull(),
+  from: text("from").notNull(),
+  /** What the person does over there, in the assistant's words. */
+  steps: text("steps", { mode: "json" }).$type<string[]>().notNull(),
+  /** The one that comes with the app and that the person adds to their iPhone. */
+  shortcut: text("shortcut").$type<Shortcut>(),
+  /** The hash of the key in its address, and the key itself, sealed, for its person to copy again. Whoever has it can add, and read nothing. Null once it is switched off. */
+  key: text("key"),
+  sealed: text("sealed"),
+  createdAt: moment("created_at").notNull(),
+}, table => [uniqueIndex("data_input_key").on(table.key)]);
+
+/** What came in, as it was sent. */
+export const arrival = sqliteTable("arrival", {
+  input: text("input").notNull().references(() => dataInput.id, { onDelete: "cascade" }),
+  /** The hash of what was sent. A phone that got no answer sends the same once more. */
+  sent: text("sent").notNull(),
+  at: moment("at").notNull(),
+  what: text("what", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+  /** A page has it. Until then it waits. */
+  taken: integer("taken", { mode: "boolean" }).notNull().default(false),
+  /** The function that couldn't read it, and why. The next one tries it again. */
+  refusedBy: text("refused_by"),
+  problem: text("problem"),
+}, table => [primaryKey({ columns: [table.input, table.sent] })]);
 
 /** The last answer of a function to each input. It gets that back when it runs again. */
 export const functionAnswer = sqliteTable("function_answer", {

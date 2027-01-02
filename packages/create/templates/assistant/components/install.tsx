@@ -2,7 +2,7 @@
 
 import { CheckIcon, CopyIcon, ExternalLinkIcon } from "lucide-react";
 import { useState } from "react";
-import { renderSVG } from "uqr";
+import { AddressCode, onlyHere } from "@/components/address-code";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldError, FieldLegend, FieldSet } from "@/components/ui/field";
@@ -31,7 +31,6 @@ function Installing({ page, alone, onChanged }: { page: Page; alone: boolean; on
   const [copied, setCopied] = useState(false);
   const { busy, error, run } = useWork();
   const address = window.location.origin + appPath(page.id);
-  const onlyHere = /^(?:localhost|127\.0\.0\.1|\[::1\])$/u.test(window.location.hostname);
   const { drawing, color } = partsOf(icon)!;
   const pick = (icon: PageIcon) => {
     setIcon(icon);
@@ -56,10 +55,9 @@ function Installing({ page, alone, onChanged }: { page: Page; alone: boolean; on
       </div>
       <FieldError>{error}</FieldError>
     </FieldSet>}
-    {onlyHere ? <Field><p className="text-muted-foreground">Only this computer can open {name} now. For an iPad or a phone, give {name} an https address: the README says how, under "On an iPad or a phone".</p></Field>
+    {onlyHere() ? <Field><p className="text-muted-foreground">Only this computer can open {name} now. For an iPad or a phone, give {name} an https address: the README says how, under "On an iPad or a phone".</p></Field>
       : <div className="flex items-center gap-4 max-md:hidden">
-        {/* Always dark on white, or a camera can't read it. */}
-        <div className="size-32 shrink-0 rounded-lg bg-white p-1" role="img" aria-label="A code with the address of this page" dangerouslySetInnerHTML={{ __html: renderSVG(address, { border: 1 }) }} />
+        <AddressCode address={address} label="A code with the address of this page" />
         <p className="text-muted-foreground">Point the camera of the iPad or phone at this, and sign in there.{alone && " Others can do that once you share the page with them."}</p>
       </div>}
     <DialogFooter>

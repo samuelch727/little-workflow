@@ -26,6 +26,8 @@ export type Order = {
   remembers?: boolean;
   /** Runs its `save` in place of the function, and keeps what that writes, or only tries it. */
   save?: "keep" | "try";
+  /** What came in from outside goes to its `receive`, and not to its `save`. This is when it came. */
+  arrived?: number;
 };
 /** What people and their assistants do with a whole database. */
 export type Work =
@@ -44,10 +46,10 @@ export type Found = { read: number; value?: unknown; error?: string };
 
 /** Around the function: what it gets, and where its answer goes. A \`save\` gets neither the company's data nor the network: whoever made the page could else have it write down what others read. */
 const main = `import * as written from "./function.ts";
-const { input, last, scheduled, save, viewer = new Proxy({}, { get() { throw new Error("To go by \`viewer\`, set perPerson. Then it runs for each person apart."); } }) } = await tools.begin({});
+const { input, last, scheduled, save, arrived, viewer = new Proxy({}, { get() { throw new Error("To go by \`viewer\`, set perPerson. Then it runs for each person apart."); } }) } = await tools.begin({});
 const data = new Proxy({}, { get: (_, source) => async (query = {}) => tools.read({ source, query }) });
 const db = { query: async (sql, values = []) => tools.query({ sql, values }) };
-if (save) await tools.end(await (async () => written.save({ input, viewer, db }))().then((answer = null) => ({ answer }), (error) => ({ error: error?.message ?? String(error) })));
+if (save) await tools.end(await (async () => arrived ? written.receive({ input, at: arrived, viewer, db }) : written.save({ input, viewer, db }))().then((answer = null) => ({ answer }), (error) => ({ error: error?.message ?? String(error) })));
 else if (!written.default) throw new Error("The file has no default export.");
 else await tools.end({ answer: await written.default({ input, last, scheduled, viewer, data, db }) });`;
 
@@ -68,7 +70,7 @@ let count = 0;
 
 const open = (place: Place, options: Options, seconds: number): Store => typeof place === "string" ? new SqliteStore(place, options) : new PostgresStore(place, { ...options, seconds });
 
-async function run({ code, input, last, scheduled, viewer, network, seconds, store: place, readOnly = false, by, remembers, save }: Order) {
+async function run({ code, input, last, scheduled, viewer, network, seconds, store: place, readOnly = false, by, remembers, save, arrived }: Order) {
   let done: { answer?: unknown; error?: string } | undefined;
   const endless = new Set<string>();
   const store = place ? open(place, { readOnly, by, remembers }, seconds) : undefined;
@@ -76,7 +78,7 @@ async function run({ code, input, last, scheduled, viewer, network, seconds, sto
     files: { "/function.ts": code, "/main.ts": main }, ...!save && { network }, executionLimits: { maxJsTimeoutMs: seconds * 1000 },
     javascript: { invokeTool: async (tool, json) => {
       const given = json ? JSON.parse(json) : {};
-      if (tool === "begin") return JSON.stringify({ input, last, scheduled, viewer, save });
+      if (tool === "begin") return JSON.stringify({ input, last, scheduled, viewer, save, arrived });
       if (tool === "query") {
         if (!store) throw new Error("This function has no database. Give it a `store`.");
         if (isEndless(given.sql)) endless.add(given.sql);

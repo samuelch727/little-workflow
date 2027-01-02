@@ -4,8 +4,11 @@ import { addInterfaces, withInterfaces } from "@little-ui/ai-sdk/client";
 import { isToolUIPart, type UIMessage } from "ai";
 import { functionDraft } from "../agents/assistant/functions.ts";
 import { read } from "../agents/assistant/helpers.ts";
+import { inputDraft } from "../agents/assistant/inputs.ts";
 import { catalog, pageActions } from "../agents/assistant/interfaces.ts";
+import { describeInput } from "./arrivals.ts";
 import { Calls } from "./calls.ts";
+import { listInputs, makeInput } from "./data-inputs.ts";
 import { writeDocument } from "./document-drafts.ts";
 import { askDatabase, describeDatabases } from "./databases.ts";
 import { answered, documentCalls } from "./document-tools.ts";
@@ -125,6 +128,8 @@ function handOf(person: Person, helper: string, seen: Map<string, number>, timeZ
   const own = {
     write_function: (draft: object) => { const writer = asNow(person); return writeFunction(writer, { ...parse(functionDraft, draft), timeZone }, readFor(writer)); },
     read_function: ({ function: id, input }: { function: string; input?: object }) => { const reader = asNow(person); return readFunction(reader, id, readFor(reader), input); },
+    make_input: (draft: object) => makeInput(asNow(person), parse(inputDraft, draft)),
+    read_input: ({ input }: { input?: string }) => input ? describeInput(asNow(person), input) : { inputs: listInputs(asNow(person)) },
     find_databases: ({ database }: { database?: string }) => describeDatabases(asNow(person), database),
     ask_database: async ({ database, ...question }: { database: string; sql: string; excel?: string }) => answered(await askDatabase(asNow(person), database, { ...question, timeZone })),
     ...documentCalls({

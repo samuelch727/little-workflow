@@ -111,6 +111,24 @@ npx @little-stack/littledb@alpha models use default --agent support --for custom
 
 A change replaces the entire choice. An omitted model or reasoning level clears that part of the previous choice. The service validates whether the model supports the chosen level. The possible levels are `default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. With audience selectors, omit `--now`, `--branch` and `--message`.
 
+## Compare models for a group or person
+
+Model fits compare answers from the agent's current model and a candidate for one audience. Use a management key with access to the project. Add `--project <slug>` to select a project and `--json` for structured output.
+
+In `ask` mode, `--yes developer` lets the developer decide, and `--yes app` lets an admin for that audience decide in your app. In `auto` mode, LittleDB switches to the candidate and goes back if outcomes get worse.
+
+| Syntax | What you get |
+| --- | --- |
+| `models fit <agent>` | Shows the settings, available groups and models, and a table of comparisons with reasoning levels by audience. |
+| `models fit <agent> [--mode off\|ask\|auto] [--yes developer\|app] [--each <group\|person>] [--may <model> ...] [--max-cost <number\|any>]` | Updates the supplied settings. Repeat `--may` to replace the entire candidate list. The minimum cost ratio is `1`, which allows the candidate to cost as much as the current model. Use `any` to clear the ceiling. |
+| `models fit <agent> --for <group>=<value> [--person <id>]` | Starts one comparison for the chosen audience. Repeat `--for` to require every group value. Use `--person` for one person and include any groups the project requires. |
+| `models fit show <id>` | Shows both answers for each compared chat, who answered, and any available monitoring results or reason for going back. The output, including JSON, contains chat text. |
+| `models fit yes <id>` | Approves the candidate for the audience. Use `yes` after `no` to restore the candidate's model override. |
+| `models fit no <id>` | Declines the candidate. Use `no` on a live fit to remove the candidate's model override. |
+| `models fit stop <id>` | Stops the comparison. |
+
+For an agent named `show`, `yes`, `no` or `stop`, qualify its name, for example `models fit harness:show`. Run `models fit --help` for the full syntax.
+
 ## Manage context and output settings
 
 Use `context [--agent <name>] [--json]` to read the effective settings and their sources. The terminal shows the first 80 characters of summary instructions and their total length. Use `--json` for the full text. For an agent, a project setting or LittleDB’s default is used where the agent’s code sets none.

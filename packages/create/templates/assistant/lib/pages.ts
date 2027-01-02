@@ -3,6 +3,8 @@ import { UIDataError, type PageDraft, type PageStore } from "@little-ui/ai-sdk";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Schedule } from "../agents/assistant/functions.ts";
 import { functionsIn, readsCompany } from "../agents/assistant/live.ts";
+import { takeWhatWaits } from "./arrivals.ts";
+import { forgetInputs, inputsOf } from "./data-inputs.ts";
 import { db } from "./db.ts";
 import { findFunction, runsIn, type Runs } from "./functions.ts";
 import { countUploads } from "./page-files.ts";
@@ -83,6 +85,8 @@ export const pages: PageStore<Viewer> = {
     if (!before) db().insert(page).values({ id, owner: viewer.id }).run();
     db().insert(pageVersion).values({ page: id, version: (before?.version ?? 0) + 1, title, source, data: data ?? null, at: new Date() }).run();
     db().update(pageStore).set({ paged: true }).where(inArray(pageStore.id, db().select({ id: pageFunction.store }).from(pageFunction).where(inArray(pageFunction.id, functionsIn(source))))).run();
+    // What came before this page could read it. That can take a while, and the page shows it as it comes.
+    for (const input of inputsOf(functionsIn(source))) void takeWhatWaits(input).catch(error => console.error("What came in could not be given to its page.", error));
     return findPage(viewer, id);
   },
 };
@@ -130,8 +134,12 @@ export function plannedPages(viewer: Viewer): Planned[] {
   });
 }
 
-/** What people entered in it stays, and stands under Databases from then on. The photos and files that they put into it go some days later. */
+/**
+ * What people entered in it stays, and stands under Databases from then on. The photos and files that they put into it
+ * go some days later. What sent something to it has no address any more.
+ */
 export function deletePage(viewer: Viewer, id: string) {
-  ownPage(viewer, id);
+  const inputs = inputsOf(functionsIn(ownPage(viewer, id).source));
   db().delete(page).where(eq(page.id, id)).run();
+  forgetInputs(inputs);
 }

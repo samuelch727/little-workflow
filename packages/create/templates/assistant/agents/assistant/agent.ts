@@ -9,6 +9,7 @@ import { appServer } from "./company.ts";
 import { databaseTools } from "./databases.ts";
 import { documentTools } from "./documents.ts";
 import { functionTools } from "./functions.ts";
+import { inputTools } from "./inputs.ts";
 import { groupGate } from "./group.ts";
 import { isHelper } from "./helper-chat.ts";
 import { helperGate, type HelperAccess } from "./helpers.ts";
@@ -82,6 +83,8 @@ export default createHarness<{}, Context>({
     ...tryTools,
     // Pages with functions of their own, which read the addresses in `network.ts` or go by who looks.
     ...functionTools,
+    // What something outside sends to them, such as a shortcut on a phone.
+    ...inputTools,
     // What people enter in those pages, for questions and for Excel files.
     ...databaseTools,
     // Apps that people built. The browser hands each call to the app, so no key and no token comes near the assistant.

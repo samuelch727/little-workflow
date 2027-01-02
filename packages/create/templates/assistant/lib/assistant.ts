@@ -102,6 +102,8 @@ type Eyes = { look(sight: Sight, part: Part): Promise<unknown>; tryOut(thing: Th
 const functionsOfPages = {
   write_function: (draft: object) => send<object>("POST", "/api/functions", { ...draft, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   read_function: ({ function: id, input }: { function: string; input?: object }) => send<object>("GET", `/api/functions/${encodeURIComponent(id)}${input ? `?${new URLSearchParams({ input: JSON.stringify(input) })}` : ""}`),
+  make_input: (draft: object) => send<object>("POST", "/api/inputs", draft),
+  read_input: ({ input }: { input?: string }) => send<object>("GET", input ? `/api/inputs/${encodeURIComponent(input)}?came` : "/api/inputs"),
 };
 
 /**

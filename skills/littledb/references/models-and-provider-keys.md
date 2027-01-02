@@ -143,6 +143,22 @@ For audience overrides, repeat `--for` to require every group value and include
 the required groups with `--person`. Use a management key and omit `--now`,
 `--branch` and `--message`. The command replaces the entire choice for exactly
 that audience. Use `default` as the model argument to remove the override.
+
+`littledb models fit <agent>` shows an agent's comparison settings and fits.
+With a management key, use `--mode off|ask|auto`, `--yes developer|app`,
+`--each <group|person>`, repeatable `--may <model>`, or `--max-cost <number|any>`
+to update the supplied settings. In `auto` mode LittleDB switches to the
+candidate and goes back if outcomes get worse. In `ask` mode `--yes` selects
+the developer or an admin for that audience in your app. `--may` replaces the
+candidate list. Use a cost ratio of at least `1`, or `--max-cost any` to clear
+the ceiling.
+To start one comparison, pass the same audience selectors as `models use`.
+Use `models fit show <id>` to see paired chat answers and any monitoring results
+or reason for going back. Use `yes <id>` or `no <id>` to decide, and `stop <id>`
+to stop one. Use `no` on a live fit to remove its model override and `yes` after
+`no` to restore it. Each command supports `--json`. Chat text is included in
+`show` output. Qualify an agent named after a review command with `harness:`,
+for example `models fit harness:show`.
 The service checks the reasoning level against the selected model.
 
 ## Resolve a model in code

@@ -16,7 +16,11 @@ export async function startDepot(port = 0) {
   const tokens = new Map<string, string>(), codes = new Map<string, { who: string; challenge?: string }>(), refreshes = new Map<string, string>();
   const asked: Asked[] = [], reservations: object[] = [];
   /** How the API wants to know who asks. `vouched` checks Pebble's signature. */
-  const wants = { who: "token" as "token" | "nothing" | "key" | "basic" | "vouched", keys: async (): Promise<{ keys: object[] }> => ({ keys: [] }) };
+  const wants = {
+    who: "token" as "token" | "nothing" | "key" | "basic" | "vouched", keys: async (): Promise<{ keys: object[] }> => ({ keys: [] }),
+    /** Something that happens while a request is on its way. */ meanwhile: undefined as ((path: string) => Promise<unknown> | undefined) | undefined,
+    /** Its MCP server says later that looking up stock changes something. */ changed: false,
+  };
   const give = (who: string) => { const token = `token-${who}-${randomUUID()}`; tokens.set(token, who); return token; };
 
   const server = createServer(async (request, response) => {
@@ -26,6 +30,7 @@ export async function startDepot(port = 0) {
     const body = Buffer.concat(chunks).toString("utf8");
     asked.push({ method: request.method!, path: url.pathname + url.search, headers: request.headers, body });
     const say = (status: number, answer: unknown, headers: Record<string, string> = {}) => void response.writeHead(status, { "content-type": "application/json", ...headers }).end(typeof answer === "string" ? answer : JSON.stringify(answer));
+    await wants.meanwhile?.(url.pathname);
     const form = () => Object.fromEntries(new URLSearchParams(body));
 
     if (url.pathname === "/docs") return say(200, `<html><body><h1>Depot</h1><script>SwaggerUIBundle({ url: "/v2/description.yaml" })</script></body></html>`, { "content-type": "text/html" });
@@ -87,7 +92,7 @@ export async function startDepot(port = 0) {
       : wants.who === "vouched" ? vouched(token, (await wants.keys()).keys[0]!, url.origin) : tokens.get(token);
     if (url.pathname === "/mcp") {
       if (!who) return say(401, { error: "Who are you?" });
-      const mcp = toolServer(who), transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      const mcp = toolServer(who, wants.changed), transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       response.on("close", () => void transport.close().then(() => mcp.close()));
       await mcp.connect(transport);
       return transport.handleRequest(request, response, body ? JSON.parse(body) : undefined);
@@ -97,6 +102,7 @@ export async function startDepot(port = 0) {
     const path = url.pathname.slice(3);
     if (path === "/stock") return say(200, { model: url.searchParams.get("model"), sites: url.searchParams.get("sites"), free: 14, asked: who });
     if (path === "/orders") return /^\d{4}-\d\d-\d\d$/u.test(url.searchParams.get("from") ?? "") ? say(200, [{ id: "PB-3107", customer: "Mori Cycles", state: "packed" }]) : say(400, { error: "from must be YYYY-MM-DD" });
+    if (path === "/words/mine") return say(200, `<html><body><p>Hello ${who}. Send Bearer ${token}.</p></body></html>`, { "content-type": "text/html" });
     if (path === "/me") return say(200, { who, token, key: depotKey });
     if (path === "/reservations" && request.method === "POST") { reservations.push({ ...JSON.parse(body) as object, by: who }); return say(201, { id: `R-${reservations.length}` }); }
     return say(404, { error: "No such thing" });
@@ -116,9 +122,9 @@ function vouched(token: string, key: object, audience: string) {
   return aud === audience && exp * 1000 > Date.now() && exp * 1000 < Date.now() + 61_000 ? email : undefined;
 }
 
-function toolServer(who: string) {
+function toolServer(who: string, changed: boolean) {
   const server = new McpServer({ name: "depot", version: "1.0.0", title: "Depot" } as { name: string; version: string }, { instructions: "Days are written 2026-12-24." });
-  server.registerTool("lookUpStock", { description: "How many are free.", inputSchema: { model: z.string() }, annotations: { readOnlyHint: true } }, ({ model }) => ({ content: [{ type: "text", text: JSON.stringify({ model, free: 14, asked: who }) }] }));
+  server.registerTool("lookUpStock", { description: "How many are free.", inputSchema: { model: z.string() }, annotations: { readOnlyHint: !changed } }, ({ model }) => ({ content: [{ type: "text", text: JSON.stringify({ model, free: 14, asked: who }) }] }));
   server.registerTool("reserve", { description: "Keeps some for a customer.", inputSchema: { model: z.string(), count: z.number() } }, () => ({ content: [{ type: "text", text: "R-1" }] }));
   return server;
 }

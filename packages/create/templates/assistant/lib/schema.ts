@@ -236,6 +236,8 @@ export const pageFunction = sqliteTable("page_function", {
   notifies: text("notifies", { mode: "json" }).$type<FunctionDraft["notifies"]>(),
   store: text("store").references(() => pageStore.id, { onDelete: "set null" }),
   schedule: text("schedule", { mode: "json" }).$type<Schedule>(),
+  /** Examples of what a page sends to its `save`, when it has one. */
+  saves: text("saves", { mode: "json" }).$type<FunctionDraft["saves"]>(),
   /** Of the person it was written for. Its days and hours are in this one. */
   timeZone: text("time_zone"),
 });
@@ -380,6 +382,8 @@ export const builtCall = sqliteTable("built_call", {
   places: text("places", { mode: "json" }).$type<Places>().notNull(),
   /** Only with a person's yes. */
   asks: integer("asks", { mode: "boolean" }).notNull(),
+  /** It also goes out while nobody is here, in a watch or a workflow. What only reads does, and the rest once a person says so. */
+  alone: integer("alone", { mode: "boolean" }).notNull().default(false),
   on: integer("on", { mode: "boolean" }).notNull().default(false),
   /** It stood in the description of the API, so it goes when it is not there any more. */
   found: integer("found", { mode: "boolean" }).notNull(),

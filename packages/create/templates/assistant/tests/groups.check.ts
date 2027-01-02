@@ -237,6 +237,21 @@ test("an answer can be stopped, and what was asked next still gets one", async (
   assert.deepEqual(his.messages(id).filter(message => message.kind === "answer").map(({ state }) => state), ["stopped", "done"]);
 });
 
+test("what somebody asked stops when they leave the group or are taken out of it", async () => {
+  for (const goes of ["leaves", "is taken out"]) {
+    const id = await makeGroup(tao.cookie, { people: [una.id, eva.id], assistants: [finance] });
+    const [his, hers] = [await groups(tao), await groups(una)];
+    await Promise.all([his.show(id), hers.show(id)]);
+    await hers.say(id, "@Finance add a note to order PB-3107: later");
+    await until(() => workingFor(groupUser(id))?.id === una.id);
+    const body = { name: "Spring order", people: [tao.id, eva.id], assistants: [finance] };
+    assert.equal(goes === "leaves" ? await status("DELETE", `/api/groups/${id}`, una.cookie, { leave: true }) : await status("PATCH", `/api/groups/${id}`, tao.cookie, body), 200);
+    await his.answer(id);
+    assert.equal((his.messages(id).at(-1) as { state: string }).state, "stopped", goes);
+    assert.equal(workingFor(groupUser(id)), undefined);
+  }
+});
+
 test("a deleted assistant leaves its answers, and a removed person their messages", async () => {
   const guest = await member(ada, "Lea", { team: "Field" });
   const board = await makeAssistant(guest.cookie, { name: "Board" });

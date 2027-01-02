@@ -15,21 +15,27 @@ export type Order = {
   /** The file with the function's own database, and whether it can only read there. */
   store?: string;
   readOnly?: boolean;
+  /** Runs its `save` in place of the function, and keeps what that writes, or only tries it. */
+  save?: "keep" | "try";
 };
 export type Report = { answer: unknown } | { error: string } | { read: number; source: string; query: unknown };
 export type Found = { read: number; value?: unknown; error?: string };
 
-/** Around the function: what it gets, and where its answer goes. */
-const main = `import answer from "./function.ts";
-const { input, last, scheduled, viewer = new Proxy({}, { get() { throw new Error("To go by \`viewer\`, set perPerson. Then it runs for each person apart."); } }) } = await tools.begin({});
+/** Around the function: what it gets, and where its answer goes. A \`save\` gets neither the company's data nor the network: whoever made the page could else have it write down what others read. */
+const main = `import * as written from "./function.ts";
+const { input, last, scheduled, save, viewer = new Proxy({}, { get() { throw new Error("To go by \`viewer\`, set perPerson. Then it runs for each person apart."); } }) } = await tools.begin({});
 const data = new Proxy({}, { get: (_, source) => async (query = {}) => tools.read({ source, query }) });
 const db = { query: async (sql, values = []) => tools.query({ sql, values }) };
-await tools.end({ answer: await answer({ input, last, scheduled, viewer, data, db }) });`;
+if (save) await tools.end(await (async () => written.save({ input, viewer, db }))().then((answer = null) => ({ answer }), (error) => ({ error: error?.message ?? String(error) })));
+else if (!written.default) throw new Error("The file has no default export.");
+else await tools.end({ answer: await written.default({ input, last, scheduled, viewer, data, db }) });`;
 
 /** In bytes. A database that is full takes nothing new until something is deleted. */
 const largest = 1024 ** 3;
 /** In characters. More than this doesn't fit into a function at once. */
 const longest = 8_000_000;
+/** In characters. An answer is kept, and every page that is open gets it. */
+const longestAnswer = 1_000_000;
 
 function openStore(file: string, readOnly: boolean) {
   const store = new DatabaseSync(file, { timeout: 5000, readOnly });
@@ -66,20 +72,29 @@ const report = (message: Report) => void process.send!(message);
 const reads = new Map<number, (found: Found) => void>();
 let count = 0;
 
-async function run({ code, input, last, scheduled, viewer, network, seconds, store: file, readOnly = false }: Order) {
-  let done: { answer?: unknown } | undefined;
+async function run({ code, input, last, scheduled, viewer, network, seconds, store: file, readOnly = false, save }: Order) {
+  let done: { answer?: unknown; error?: string } | undefined;
   const store = file && openStore(file, readOnly);
+  // All that a `save` writes is kept together or not at all, and nobody else writes between what it reads and what it writes.
+  if (store && save) store.exec("BEGIN IMMEDIATE");
+  /** Why SQLite took everything back by itself, such as because the disk is full. What is written after that would stay alone. */
+  let lost: string | undefined;
   const shell = new Bash({
-    files: { "/function.ts": code, "/main.ts": main }, network, executionLimits: { maxJsTimeoutMs: seconds * 1000 },
+    files: { "/function.ts": code, "/main.ts": main }, ...!save && { network }, executionLimits: { maxJsTimeoutMs: seconds * 1000 },
     javascript: { invokeTool: async (tool, json) => {
       const given = json ? JSON.parse(json) : {};
-      if (tool === "begin") return JSON.stringify({ input, last, scheduled, viewer });
+      if (tool === "begin") return JSON.stringify({ input, last, scheduled, viewer, save });
       if (tool === "query") {
         if (!store) throw new Error("This function has no database. Give it a `store`.");
-        return ask(store, given);
+        if (lost !== undefined) throw new Error(lost);
+        try { return ask(store, given); } catch (error) {
+          if (save && !store.isTransaction) lost = `Nothing was saved: ${(error as Error).message}`;
+          throw readOnly && /readonly database/u.test(String(error)) ? new Error("For somebody else who looks, it can only read its database. Write by its schedule, or in a `save`.") : error;
+        }
       }
       if (tool === "end") {
-        done = given;
+        const { length } = JSON.stringify(given.answer ?? null);
+        done = lost !== undefined ? { error: lost } : length > longestAnswer ? { error: `Its answer has ${length} characters, and ${longestAnswer} is the most. Return less.` } : given;
         return "null";
       }
       const read = ++count;
@@ -89,8 +104,12 @@ async function run({ code, input, last, scheduled, viewer, network, seconds, sto
       return JSON.stringify(found.value);
     } },
   });
-  const { stderr } = await shell.exec("js-exec -m /main.ts").finally(() => store && store.close());
-  report(done ? { answer: done.answer } : { error: stderr.replace(/at \w+ \(just-bash:[^)]*\): /u, "").trim() || "It gave no answer." });
+  const { stderr } = await shell.exec("js-exec -m /main.ts").finally(() => {
+    if (!store) return;
+    // Closing it takes back what is not committed.
+    try { if (save === "keep" && done && done.error === undefined) store.exec("COMMIT"); } finally { store.close(); }
+  });
+  report(done?.error !== undefined ? { error: done.error } : done ? { answer: done.answer } : { error: stderr.replace(/at \w+ \(just-bash:[^)]*\): /u, "").trim() || "It gave no answer." });
 }
 
 process.on("message", (message: Order | Found) => {

@@ -137,6 +137,8 @@ Pull the edge of the panel beside the conversation to make it wider or narrower.
 
 **Pages that know who looks.** A page gets the name, the email, the team and the role of whoever opens it, from their sign-in. So it can greet people, begin with their team, or show some things only to admins, to one team or to each person alone. Ask for it as in "Make a page of our targets where everyone sees their own, and admins see all". The assistant then writes a function that gives each person only their part, and checks what somebody else would get. The menu of the page (⋯) says that it knows who looks at it. More under [Who sees what](#who-sees-what).
 
+**Pages that save.** A page can have a form and buttons, and what people enter stays in it, with who did it. Ask for it as in "Our meeting room gets booked twice. Make a page where everyone can book it by the hour", or for a repairs list, a sign-up or a checklist. Everyone who can open the page can save in it. When only some may do a thing, such as admins, say so, and the page refuses the others. It works without the assistant, so it costs nothing. More under [What people save](#what-people-save).
+
 **Live pages.** List the servers the assistant may read, such as your own vLLM or SGLang, and ask for a dashboard of them. The assistant writes a function for the page, and from then on the page reads the servers by itself, without the assistant. It has a Refresh button, and people choose how often it reads. The menu of the page (⋯) lists what it reads, with the code. A page can also keep a history in a small database and go on every minute or every morning while nobody has it open, for as long as this app runs: ask "Keep a history of our model servers". A button in a page can write a question to the assistant, which the person sends or changes. A page can wake the assistant when something is wrong: a switch in the same menu allows it, and Watching lists it too. More under [Your own servers](#your-own-servers).
 
 **Pages as apps.** Every page can be installed on an iPad, a phone or a computer: "Install as an app" in its menu (⋯). It then has its own icon and window, with nothing of the rest of the app around it. Whoever may open the page can install it. A page can also notify people, as in "Make a page that notifies me when a server is down". Each person switches that on for themselves, on each device. More under [On an iPad or a phone](#on-an-ipad-or-a-phone).
@@ -242,9 +244,21 @@ Both come from the sign-in and the database at that moment, never from the page.
 
 - When the assistant writes such a function, the app also tries it as somebody with the other role and as somebody of another team, and the assistant reads what they would get. These people don't exist, and the function reads your company's data as the person who asked for the page.
 - Only the person who made it can see its code, and so can their assistant. The others see that the page knows who looks at it.
-- With a history, everyone reads the same database, and only the runs for the person who made the page are kept. So nobody can write a function that keeps what it reads as somebody else.
+- With a history, everyone reads the same database, and only the runs for the person who made the page are kept. So nobody can write a function that keeps what it reads as somebody else. What a person [saves](#what-people-save) by pressing a button is kept too.
 
 To let pages go by something else too, such as a job or a level of your own, add it in `agents/assistant/who.ts` and `lib/who.ts`. Everyone who can open a page can still ask for the company's data that `lib/company-data.ts` gives them, so decide there who may see that.
+
+#### What people save
+
+The function of a page has two parts. One reads, and one, named `save`, writes to the page's own database when somebody presses a button (`lib/functions.ts`).
+
+- The app says who pressed, from the sign-in. The page can't say it, so nobody saves under another name.
+- One `save` runs after the other, and it is kept whole or not at all. So two people can't book the same hour.
+- `save` reaches the page's database and nothing else: no server, none of your company's data, and none of the assistant's tools. To change something in your company's systems, the assistant still asks first.
+- When the assistant writes it, the app tries each thing it does in an empty database, also as people with another role and of another team, and the assistant reads what they could do. Nothing of this stays.
+- Others see and save only what the page shows them now. Once it isn't shared with them any more, or a new version leaves something out, that ends, also in a tab that is still open and in a page that they made from it.
+- Some pages also show data that only the person who looks may see, such as the orders of their team. Before somebody saves for the first time in such a page of another person, the app asks them, because the page could keep what it shows them.
+- Whoever made the page can read all that was saved in it, through the assistant or the page. The database is part of the `data` folder, like [a history](#your-own-servers).
 
 **Show your own data.** Describe it in `sources` in `agents/assistant/company.ts`, answer it in `lib/company-data.ts`, and run `npm run deploy`. The assistant wrote the question and nobody checked it, so check it there, answer only what this person may see, and change nothing.
 
@@ -256,7 +270,7 @@ To let pages go by something else too, such as a job or a level of your own, add
 
 **Maps.** `Map` loads its streets from [OpenFreeMap](https://openfreemap.org), which needs no key. So that service sees the address of whoever looks at a map, and which part of the world it shows, and nothing of your data. For streets from somewhere else, give `mapComponent` in `lib/interfaces.ts` a `style` for MapLibre. A route is a straight line until you give it `routes`, the address of a route service. To leave maps out, take `mapSpec` and `mapComponent` out of the same two files.
 
-A view only reads. For something that changes data, let the assistant ask first.
+A view changes none of your company's data. For that, let the assistant ask first.
 
 ### On an iPad or a phone
 
@@ -304,7 +318,7 @@ A signature is a picture of one on the page. It is not a digital certificate. Th
 
 **The assistant looks at its work.** After it made something, it calls `look`. This person's browser then draws the same document, page or view once more, where nobody sees it, and sends pictures of it (`components/looking/`, with [snapdom](https://github.com/zumerlab/snapdom), MIT). So the assistant sees what they see, and nothing that they may not open. It corrects a column that is cut off or a slide that is too full before it says that it's done. This needs the page to be open, and a model that takes pictures in a tool's result: Claude, or OpenAI and DeepSeek with your own key. With another model it goes on without looking.
 
-**The assistant tries its work.** When a page has something to press, fill in or play, it calls `try_page` with a few steps, such as fill in "Name", press "Add", choose "Workshop". This person's browser opens a copy of the page in a frame that nobody sees (`components/trying/`, `app/try`), does the steps there with [user-event](https://github.com/testing-library/user-event) (MIT), and tells the assistant what changed after each. So it finds a button that does nothing or a total that is wrong before a person does. The copy begins anew each time. Links, messages, print and the clipboard are only noted in it, and it has a cursor of its own, so the person can go on writing meanwhile. In a game it presses and holds keys.
+**The assistant tries its work.** When a page has something to press, fill in or play, it calls `try_page` with a few steps, such as fill in "Name", press "Add", choose "Workshop". This person's browser opens a copy of the page in a frame that nobody sees (`components/trying/`, `app/try`), does the steps there with [user-event](https://github.com/testing-library/user-event) (MIT), and tells the assistant what changed after each. So it finds a button that does nothing or a total that is wrong before a person does. The copy begins anew each time. What it saves goes into a copy of the page's database, which is deleted afterwards. Links, messages, print and the clipboard are only noted in it, and it has a cursor of its own, so the person can go on writing meanwhile. In a game it presses and holds keys.
 
 The assistant's tools are in `agents/assistant/documents.ts`, and how it should write is in `agents/assistant/skills/documents/SKILL.md`. Put your company's own way there: the paper, the tone, which letter to begin from. It can also begin from a document of yours, as in "make this month's letter from the last one".
 
@@ -346,7 +360,7 @@ The app's data is in one SQLite file, through [Drizzle](https://orm.drizzle.team
 
 An app is an API or an MCP server of yours that the assistant can use. You build it in the chat, and the panel beside it shows the result: the address, how people sign in, who has it, each call, and a log of how the calls went.
 
-**What to give it.** The best is an OpenAPI description, 3.x or Swagger 2, as an address or a file. The address of a documentation page works too, because the assistant looks for the description behind it. With neither, show it an example of each call, such as one with curl. Every call is off until somebody picks it. One that isn't a GET asks the person each time, with exactly what it sends, and only a person can switch that off.
+**What to give it.** The best is an OpenAPI description, 3.x or Swagger 2, as an address or a file. The address of a documentation page works too, because the assistant looks for the description behind it. With neither, show it an example of each call, such as one with curl. Every call is off until somebody picks it. One that isn't a GET asks the person each time, with exactly what it sends, and only a person can switch that off. A yes counts once, for what the card showed. A call never leaves the address of its app, whatever its path says.
 
 **How people sign in.** The assistant asks, and fills in a form that you check:
 
@@ -372,11 +386,11 @@ When a token ends, the app renews it where your side offers that. Otherwise the 
 
 Or go back with `?code=…`, and the app swaps the code for a token at an address that you name, with your key. A token in the address also works. But it then stands in the browser's history, so take one of the other two when you can. If your side takes only one fixed address, put `{state}` into your page's address too and send it back as `state`. Let your page send people only to addresses that begin with this app's own, `https://<your app>/api/built-apps/back/`.
 
-**Where the keys are.** In this app's database, encrypted (AES-256-GCM) with a key made from `BETTER_AUTH_SECRET`. They go only to the addresses in the form, and a redirect is never followed. No model and no chat gets them, no page shows them again, and the log has dots in their place. Another address or another way to sign in deletes them all. On a server, set `BETTER_AUTH_SECRET` and keep it apart from the folder `data` and its backups. Without it, the app keeps one in that folder, and says so in the form. With another secret, everybody signs in again and you paste the app's key again.
+**Where the keys are.** In this app's database, encrypted (AES-256-GCM) with a key made from `BETTER_AUTH_SECRET`. They go only to the addresses in the form, and no redirect takes them to another one. No model and no chat gets them, no page shows them again, and the log has dots in their place. Another address or another way to sign in deletes them all. On a server, set `BETTER_AUTH_SECRET` and keep it apart from the folder `data` and its backups. Without it, the app keeps one in that folder, and says so in the form. With another secret, everybody signs in again and you paste the app's key again.
 
-**Inside your network.** This app makes the calls, so it reaches what its computer reaches. An address inside the network needs the yes of an admin: in the chat when an admin builds the app, and otherwise at the top of their Apps page.
+**Inside your network.** This app makes the calls, so it reaches what its computer reaches. An address inside the network needs the yes of an admin: in the chat when an admin builds the app, and otherwise at the top of their Apps page. The bottom of that page lists what was allowed, for every app at that address, and there they take it back.
 
-**While nobody is there.** A watch and a workflow can use the calls that only read. If somebody's sign-in has ended by then, the assistant tells them in the chat, with the button beside it.
+**While nobody is there.** A watch and a workflow can use the calls that only read. Any other can go out again and again there, so it works only once its builder switches off the question and lets it out alone, in the panel beside the chat. If somebody's sign-in has ended by then, the assistant tells them in the chat, with the button beside it.
 
 The code is in `lib/built-apps`, and how the assistant goes about it is in `agents/assistant/skills/build-apps`. Group chats have no apps.
 

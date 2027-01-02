@@ -142,7 +142,7 @@ function Note({ app }: { app: Whole }) {
 
 type Call = Whole["calls"][number];
 
-function CallRow({ call: { title, about, method, path, on, asks, last }, onChange }: { call: Call; onChange: (set: { on?: boolean; asks?: boolean }) => void }) {
+function CallRow({ call: { title, about, method, path, on, asks, alone, last }, onChange }: { call: Call; onChange: (set: { on?: boolean; asks?: boolean; alone?: boolean }) => void }) {
   const wrong = last?.problem;
   return <li><Collapsible>
     <div className="flex items-center gap-3 py-1.5">
@@ -159,6 +159,7 @@ function CallRow({ call: { title, about, method, path, on, asks, last }, onChang
       {wrong && <p className="text-destructive">{wrong}</p>}
       {last?.answer && <p className="max-h-40 overflow-y-auto font-mono text-[13px] wrap-anywhere text-muted-foreground">{last.answer}</p>}
       <label className="flex min-h-9 items-center justify-between gap-3">Asks the person first<Switch checked={asks} onCheckedChange={asks => onChange({ asks })} /></label>
+      {!asks && <label className="flex min-h-9 items-center justify-between gap-3">Also while nobody is here<Switch checked={alone} onCheckedChange={alone => onChange({ alone })} /></label>}
     </div></CollapsibleContent>
   </Collapsible></li>;
 }

@@ -40,8 +40,12 @@ export async function tryOut(file: string) {
   }
   return {
     file: copy,
-    /** What the first function kept while it was tried is where the store begins. */
-    begin: () => { if (!existsSync(/* turbopackIgnore: true */ file)) renameSync(copy, file); },
+    /** What the first function kept while it was tried is where the store begins. False when it is there already. */
+    begin: () => {
+      if (existsSync(/* turbopackIgnore: true */ file)) return false;
+      renameSync(copy, file);
+      return true;
+    },
     drop: () => remove([copy]),
   };
 }

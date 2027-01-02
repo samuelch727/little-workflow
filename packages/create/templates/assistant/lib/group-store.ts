@@ -1,6 +1,6 @@
 import { addInterfaces } from "@little-ui/ai-sdk/client";
 import type { UIMessage } from "ai";
-import { catalog } from "../agents/assistant/interfaces.ts";
+import { catalog, pageActions } from "../agents/assistant/interfaces.ts";
 import type { LiveEvent } from "./group-live.ts";
 import type { GroupMessage, MessagePage } from "./group-messages.ts";
 import type { Group, GroupForm } from "./groups.ts";
@@ -218,7 +218,7 @@ function drawn(messages: GroupMessage[], before: Shown[]) {
       continue;
     }
     const earlier = all.flatMap(each => each.kind === "answer" && each.assistant?.id === message.assistant?.id ? each.message : []);
-    const now = addInterfaces([...earlier, { id: String(message.id), role: "assistant", parts: message.parts }], { catalog }).at(-1)!;
+    const now = addInterfaces([...earlier, { id: String(message.id), role: "assistant", parts: message.parts }], { catalog, pageActions }).at(-1)!;
     const names = drawnIn(now);
     all.push({ ...message, message: now, before: names.length ? earlier.filter(each => drawnIn(each).some(name => names.includes(name))) : [] });
   }

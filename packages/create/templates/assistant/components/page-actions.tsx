@@ -47,11 +47,13 @@ export function Share({ page, small, inBar, onChanged }: { page: Kept; onChanged
   const [open, setOpen] = useState(false);
   const { label, icon: Icon } = sharingOf(page);
   if (!page.owner.me) return null;
+  // The list may be another one since the page was opened, for example from the person's phone.
+  const show = () => { setOpen(true); onChanged(); };
   return <>
-    {inBar ? <Button variant="ghost" title={`Now: ${label}`} className={barButton} onClick={() => setOpen(true)}><Icon />Share</Button>
-      : <Button variant={small ? "ghost" : "outline"} aria-label={`Share. Now: ${label}`} onClick={() => setOpen(true)}><Icon /><span className="max-w-48 truncate max-md:hidden">{label}</span></Button>}
+    {inBar ? <Button variant="ghost" title={`Now: ${label}`} className={barButton} onClick={show}><Icon />Share</Button>
+      : <Button variant={small ? "ghost" : "outline"} aria-label={`Share. Now: ${label}`} onClick={show}><Icon /><span className="max-w-48 truncate max-md:hidden">{label}</span></Button>}
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="sm:max-w-md"><Sharing page={page} onDone={() => { setOpen(false); onChanged(); }} /></DialogContent>
+      <DialogContent className="sm:max-w-md"><Sharing key={JSON.stringify([page.shared, isDocument(page) && page.open])} page={page} onDone={() => { setOpen(false); onChanged(); }} /></DialogContent>
     </Dialog>
   </>;
 }
@@ -70,7 +72,7 @@ function Sharing({ page, onDone }: { page: Kept; onDone: () => void }) {
     event.preventDefault();
     void run(async () => { await send("PATCH", routeOf(page), { shared: form, ...isDocument(page) && { open: change && others } }); onDone(); });
   }}>
-    <DialogHeader><DialogTitle>{title}</DialogTitle>{!isDocument(page) && <DialogDescription>They get only the page, not your chats or your assistants. Each person sees only the data they are allowed to see.</DialogDescription>}</DialogHeader>
+    <DialogHeader><DialogTitle>{title}</DialogTitle>{!isDocument(page) && <DialogDescription>They get only the page, not your chats or your assistants. Each person sees only the data they are allowed to see.{page.runs.some(({ saves }) => saves) && " They can also save in it."}</DialogDescription>}</DialogHeader>
     <div className="grid gap-2">
       <Either name="everyone" value={form.everyone} options={[["Only these people", false], ["Everyone", true]]} onChange={everyone => fill({ everyone })} />
       {form.everyone ? <FieldDescription>The whole company, and whoever joins later.</FieldDescription>

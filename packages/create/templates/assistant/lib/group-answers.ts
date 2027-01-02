@@ -23,6 +23,8 @@ import { traceOf } from "./trace.ts";
 type Row = typeof groupMessage.$inferSelect;
 type Run = {
   group: string; assistant: string; timeZone?: string;
+  /** Who asked. What the assistant looks up, it looks up as this person. */
+  person: string | null;
   /** The app started again in the middle of it. */
   cutOff: boolean;
   stop: AbortController;
@@ -56,9 +58,9 @@ export function goOnAnswering() {
 /** An assistant answers one question of a group at a time, in their order. */
 function begin(row: Row, { timeZone, cutOff = false }: { timeZone?: string; cutOff?: boolean }) {
   const runs = shared.groupAnswers!;
-  const { id, group, assistant } = row;
+  const { id, group, assistant, person } = row;
   const before = [...runs.values()].filter(run => run.group === group && run.assistant === assistant).at(-1)?.over;
-  const run: Run = { group, assistant: assistant ?? "", timeZone, cutOff, stop: new AbortController(), questions: new Map(), over: Promise.resolve() };
+  const run: Run = { group, assistant: assistant ?? "", person, timeZone, cutOff, stop: new AbortController(), questions: new Map(), over: Promise.resolve() };
   run.over = (async () => {
     await before;
     let state: Row["state"] = "done";
@@ -222,9 +224,9 @@ export async function undo(person: Person, group: string, message: number) {
   if (row?.trace) await littleDBFromEnv().logUserAction("Undid a saved memory", { traceId: row.trace, userId: `u:${person.id}` });
 }
 
-/** Stops what is being answered in a group, by one assistant or by all of them, and waits until it is over. */
-export async function stopAnswers(group: string, assistant?: string) {
-  const runs = [...shared.groupAnswers?.values() ?? []].filter(run => run.group === group && (assistant === undefined || run.assistant === assistant));
+/** Stops what is being answered in a group, and waits until it is over. That is all of it, or what one assistant answers or one person asked. */
+export async function stopAnswers(group: string, { assistant, person }: { assistant?: string; person?: string } = {}) {
+  const runs = [...shared.groupAnswers?.values() ?? []].filter(run => run.group === group && (assistant === undefined || run.assistant === assistant) && (person === undefined || run.person === person));
   for (const { stop } of runs) stop.abort();
   await Promise.all(runs.map(({ over }) => over));
 }

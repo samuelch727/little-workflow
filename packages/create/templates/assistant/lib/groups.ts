@@ -105,6 +105,7 @@ export function changeGroup(person: Person, id: string, { name, people, assistan
   db().update(groupChat).set({ name }).where(eq(groupChat.id, id)).run();
   const gone = before.people.map(({ id }) => id).filter(each => each !== person.id && !people.includes(each));
   if (gone.length) db().delete(groupPerson).where(and(eq(groupPerson.group, id), inArray(groupPerson.person, gone))).run();
+  for (const person of gone) void stopAnswers(id, { person });
   addPeople(id, people);
   const out = before.assistants.map(({ id }) => id).filter(each => !assistants.includes(each));
   if (out.length) db().delete(groupAssistant).where(and(eq(groupAssistant.group, id), inArray(groupAssistant.assistant, out))).run();
@@ -117,6 +118,7 @@ export async function leaveGroup(person: Person, id: string) {
   groupOf(person, id);
   if (isAlone(person, id)) return deleteGroup(person, id);
   db().delete(groupPerson).where(and(eq(groupPerson.group, id), eq(groupPerson.person, person.id))).run();
+  void stopAnswers(id, { person: person.id });
   tellGroups([person, ...peopleIn(id)]);
 }
 
@@ -150,7 +152,7 @@ export async function leaveAlone(person: Person) {
 export async function forgetInGroups(assistant: string) {
   const groups = db().select().from(groupAssistant).where(eq(groupAssistant.assistant, assistant)).all().map(({ group }) => group);
   await Promise.all(groups.map(async group => {
-    await stopAnswers(group, assistant);
+    await stopAnswers(group, { assistant });
     await forgetChats({ id: groupUser(group) }, startOf(assistant));
   }));
 }

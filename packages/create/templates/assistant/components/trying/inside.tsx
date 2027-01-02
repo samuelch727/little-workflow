@@ -5,7 +5,7 @@ import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Step } from "../../agents/assistant/try.ts";
-import { interfaces } from "@/lib/interfaces";
+import { actionsIn, interfaces } from "@/lib/interfaces";
 import { cn } from "@/lib/utils";
 import { finishMoves, frame as nextFrame, pictureOf, waits } from "../looking/drawn";
 import { frame, isScene } from "../scene";
@@ -29,11 +29,16 @@ export async function tryInside({ source, data, steps }: Trial): Promise<Tried> 
   keepOwnFocus();
   const notes = new Set<string>(), games = new Map<string, Game>(), scene = isScene(source);
   let asks = 0, lastAsk = 0;
-  holdBack(note => notes.add(note));
-  const sources = Object.fromEntries(Object.entries(interfaces.sources).map(([name, ask]) => [name, async (...query: Parameters<typeof ask>) => {
+  /** What the page saves goes into a copy of its database, which only this try has. */
+  const trial = crypto.randomUUID();
+  const waitFor = async <Value,>(answer: Promise<Value>) => {
     asks++;
-    try { return await ask(...query); } finally { asks--; lastAsk = performance.now(); }
-  }])) as typeof interfaces.sources;
+    try { return await answer; } finally { asks--; lastAsk = performance.now(); }
+  };
+  holdBack(note => notes.add(note));
+  const sources = Object.fromEntries(Object.entries(interfaces.sources).map(([name, ask]) => [name, (...[query, ...more]: Parameters<typeof ask>) =>
+    waitFor(Promise.resolve(ask(name === "run" ? { ...query as object, trial } : query, ...more)))])) as typeof interfaces.sources;
+  const actions = { save: (order: unknown) => waitFor(actionsIn(undefined, trial).save(order)) };
 
   const Player = frame.component;
   /** A game that hears what the assistant does, with a picture of itself over it while one is taken of the page. */
@@ -46,7 +51,7 @@ export async function tryInside({ source, data, steps }: Trial): Promise<Tried> 
   const catalog = defineReactCatalog([...Object.values(interfaces.catalog.components).filter(each => each !== frame), defineComponent(frameSpec, Played)]);
   const box = document.createElement("div");
   document.body.append(box);
-  createRoot(box).render(<PageView sources={sources} catalog={catalog} page={{ id: "try", version: 1, source, ...data !== undefined && { data } }}
+  createRoot(box).render(<PageView sources={sources} actions={actions} catalog={catalog} page={{ id: "try", version: 1, source, ...data !== undefined && { data } }}
     onMessage={text => notes.add(`It wrote to you: ${JSON.stringify(text)}`)} onDiagnostic={({ message }) => notes.add(`Mistake: ${message}`)} className={cn("interface", scene ? "scene" : "p-4")} />);
 
   /** Waits until the page did what it does after a step. One that moves all the time gets a moment. */

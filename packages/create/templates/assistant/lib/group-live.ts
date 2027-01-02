@@ -19,8 +19,8 @@ export function tell(people: string[], event: () => LiveEvent) {
   for (const { send } of open) send(what);
 }
 
-/** Tells one open page, by the id that it gave itself. */
-export function tellPage(id: string, event: LiveEvent) { for (const page of pages) if (page.id === id) page.send(event); }
+/** Tells one open page of this person, by the id that it gave itself. Others can see that id, so it says nothing about who it is. */
+export function tellPage(person: string, id: string, event: LiveEvent) { for (const page of pages) if (page.id === id && page.person === person) page.send(event); }
 /** Whether this person has a page with that id open. */
 export const hasPage = (person: string, id: string) => [...pages].some(page => page.id === id && page.person === person);
 

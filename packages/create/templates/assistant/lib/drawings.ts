@@ -30,7 +30,7 @@ export async function mistakesIn(language: Drawn, source: string): Promise<Mista
   const [{ compile }, { defaultCatalog }] = await Promise.all([import("@little-ui/compiler"), import("@little-ui/catalog")]);
   // A document says the same to everybody and stays as it was written. So it reads no data, as a page does.
   if (/\buse(?:Query|Mutation)\s*\(/u.test(source)) return [{ error: true, message: "A document reads no data. Write the numbers into the drawing." }];
-  return compile(source, defaultCatalog, { actions: false }).diagnostics.filter(({ severity }) => severity !== "info").map(({ severity, message }) => ({ error: severity === "error", message }));
+  return compile(source, defaultCatalog, { actions: [] }).diagnostics.filter(({ severity }) => severity !== "info").map(({ severity, message }) => ({ error: severity === "error", message }));
 }
 
 /** The same for a whole text, for the assistant. The numbers are the ones that it reads and changes blocks by. */

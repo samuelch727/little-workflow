@@ -1,14 +1,16 @@
 "use client";
 
-import { ChevronDownIcon, ChevronRightIcon, CheckIcon, MessageCircleIcon, PlugIcon, PlusIcon, ShieldAlertIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, CheckIcon, MessageCircleIcon, PlugIcon, PlusIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { openWindow, signInOnPage, useAppsChanged } from "@/components/built-app";
 import { showBeside, useBeside } from "@/components/side-panel";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { FieldError } from "@/components/ui/field";
+import type { BuiltApps } from "@/lib/apps";
 import type { Shown } from "@/lib/built-apps/apps";
 import { askOwn } from "@/lib/places";
 import { send, useWork } from "@/lib/send";
@@ -61,6 +63,25 @@ export function Wanted({ host, by }: { host: string; by: string | null }) {
     <span className="ml-auto flex gap-2"><Button variant="ghost" size="sm" className="max-md:h-10" disabled={busy} onClick={() => answer(false)}>Don't</Button><Button size="sm" className="max-md:h-10" disabled={busy} onClick={() => answer(true)}>Allow</Button></span>
     <FieldError className="basis-full">{error}</FieldError>
   </div>;
+}
+
+/** The addresses there that an admin allowed. They take one back here, and then no app reaches it. */
+export function InsideNetwork({ addresses }: { addresses: BuiltApps["inside"]["allowed"] }) {
+  const router = useRouter();
+  const { busy, error, run } = useWork();
+  return <Collapsible className="border-t text-sm"><div className="mx-auto w-full max-w-3xl px-4 py-1.5">
+    <CollapsibleTrigger className="group/row flex min-h-10 w-full items-center gap-2 rounded-md text-left text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+      <ShieldCheckIcon className="size-4 shrink-0" />Allowed inside your network<span className="tabular-nums">{addresses.length}</span>
+      <ChevronDownIcon className="ml-auto size-4 shrink-0 transition-transform group-data-panel-open/row:rotate-180" />
+    </CollapsibleTrigger>
+    <CollapsibleContent>
+      <ul className="max-h-60 divide-y overflow-y-auto">{addresses.map(({ host, apps }) => <li key={host} className="flex items-center gap-3 py-1.5">
+        <span className="min-w-0 flex-1 wrap-anywhere">{host}{apps.length > 0 && <span className="text-muted-foreground"> {apps.join(", ")}</span>}</span>
+        <Button variant="ghost" size="sm" className="max-md:h-10" disabled={busy} aria-label={`Take back ${host}`} onClick={() => void run(async () => { await send("POST", "/api/built-apps/inside", { host, allow: false }); router.refresh(); })}>Take back</Button>
+      </li>)}</ul>
+      <FieldError className="pb-1">{error}</FieldError>
+    </CollapsibleContent>
+  </div></Collapsible>;
 }
 
 const says = ({ sharing, state, way, about }: Shown) => sharing === null ? "Draft"

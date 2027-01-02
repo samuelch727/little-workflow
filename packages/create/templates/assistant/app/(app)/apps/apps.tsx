@@ -23,7 +23,7 @@ import { assistant as pebble } from "@/lib/brand";
 import type { Owner } from "@/lib/memory-access";
 import { send, useWork } from "@/lib/send";
 import { titled } from "@/lib/tags";
-import { AddMenu, BesideApps, BuildOne, BuiltRow, Wanted } from "./built";
+import { AddMenu, BesideApps, BuildOne, BuiltRow, InsideNetwork, Wanted } from "./built";
 
 /** Who an app can be for: whether this person may connect one from the list for them, or one at any address. */
 type ForApp = For<AppPart> & { any: boolean; listed: boolean };
@@ -56,12 +56,12 @@ export function AppsPage({ apps, built, on: connects, failed }: PageProps) {
     const its = [part, ...partsOf(apps)].find(({ apps }) => apps.some(({ server }) => server === each.server));
     return its ? [{ ...each, owner: part.owner, who: label, part: its, app: its.apps.find(({ server }) => server === each.server)! }] : [];
   }) : []);
-  const { builds, wanted } = built, builtBy = { person: built.yours, team: built.team, company: built.company, assistant: [] };
+  const { builds, inside } = built, builtBy = { person: built.yours, team: built.team, company: built.company, assistant: [] };
   const none = all.length + built.yours.length + built.team.length + built.company.length === 0;
 
   return <BesideApps>
     <PageHeader title="Apps" actions={canAdd && builds ? <AddMenu onConnect={() => show({})} /> : canAdd ? <Button onClick={() => show({})}><PlusIcon data-icon="inline-start" />Connect an app</Button> : builds && <BuildOne />} />
-    {wanted.map(each => <Wanted key={each.host} {...each} />)}
+    {inside.wanted.map(each => <Wanted key={each.host} {...each} />)}
     {broken && <p role="alert" className="border-b bg-destructive/5 px-4 py-2.5 text-center text-sm text-destructive">Signing in to {broken.title} didn't work. Try again.</p>}
     {none && !connects && !builds ? <NotOn /> : none
        ? <Nothing offers={canAdd ? offers.listed : []} canAdd={canAdd} builds={builds} onPick={add => show({ add })} />
@@ -71,6 +71,7 @@ export function AppsPage({ apps, built, on: connects, failed }: PageProps) {
          ]}>
            {learned.map(({ app, part, ...each }) => <Learned key={each.id} {...each} about={app.title} onRead={() => show({ app, part })} onDone={done} />)}
          </PartList>}
+    {inside.allowed.length > 0 && <InsideNetwork addresses={inside.allowed} />}
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
       {on && ("app" in on
         ? <LookAtApp key={on.app.id} app={on.app} owner={on.part.owner} connect={on.part.connect} people={people} team={apps.shown} onDone={done} />

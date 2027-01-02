@@ -12,7 +12,7 @@ import { groupGate } from "./group.ts";
 import { isHelper } from "./helper-chat.ts";
 import { helperGate, type HelperAccess } from "./helpers.ts";
 import { clockOf, instructions, workplace } from "./instructions.ts";
-import { catalog, liveSources } from "./interfaces.ts";
+import { catalog, liveActions, liveSources } from "./interfaces.ts";
 import { lookTools } from "./look.ts";
 import { workflows } from "./made-workflows.ts";
 import { addresses, addressInstructions, network } from "./network.ts";
@@ -74,7 +74,7 @@ export default createHarness<{}, Context>({
   host: virtualHost<Context>(),
   // Charts, tables and things to try, drawn in the chat by little-ui. The person's browser saves and opens pages, as that person.
   tools: {
-    ...generativeUI({ catalog, sources: liveSources }).tools({ pages: "client" }),
+    ...generativeUI({ catalog, sources: liveSources, actions: liveActions }).tools({ pages: "client" }),
     // Word, Excel, PowerPoint, PDF and Markdown. The browser hands these to the app too.
     ...documentTools,
     ...lookTools,

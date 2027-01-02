@@ -11,7 +11,7 @@ export const GET = signedIn<Params>(async (_request, person, { id }) => Response
 
 const change = z.object({
   title: z.string().trim().min(1, "Give it a name.").max(60), about: z.string().trim().max(300), note: z.string().trim().max(4000),
-  calls: z.record(z.string(), z.object({ on: z.boolean(), asks: z.boolean() }).partial()),
+  calls: z.record(z.string(), z.object({ on: z.boolean(), asks: z.boolean(), alone: z.boolean() }).partial()),
 }).partial();
 
 /** What a person changes themselves. The assistant can't get here: how people sign in, with the secrets, and who has it. */

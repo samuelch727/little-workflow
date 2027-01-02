@@ -6,13 +6,13 @@ import { db } from "../db.ts";
 import type { Person } from "../people.ts";
 import { Refused } from "../refused.ts";
 import type { Sharing } from "../roles.ts";
-import { builtApp, builtCall, builtLog, builtSignIn, insideAddress, user } from "../schema.ts";
+import { begunSignIn, builtApp, builtCall, builtLog, builtSignIn, insideAddress, user } from "../schema.ts";
 import { freeName, nameFrom, onlyReads, type Call } from "./describe.ts";
 import { readDocs, readText } from "./docs.ts";
 import { McpRefused, toolsOf } from "./mcp.ts";
 import { addressOf, allowInside, checkAddress, Inside } from "./outside.ts";
 import { seal } from "./seal.ts";
-import { ownersHeaders } from "./sign-in.ts";
+import { credentials, hide } from "./sign-in.ts";
 
 // Apps that people here built, by describing an API or an MCP server of their own to the assistant. This app keeps them
 // and makes every call, so it can reach addresses inside the company, and works without LittleDB.
@@ -73,12 +73,12 @@ type Allows = (host: string) => boolean;
 
 /** Checks the addresses and the words of a sign-in. Whoever saves it has seen them, so an admin allows one inside the network by that. */
 async function checkSignIn(person: Person, signIn: SignIn, allow: Allows) {
-  const urls = [...signIn.way === "page" ? [signIn.url] : signIn.way === "oauth" ? [signIn.authorize] : []].map(filled).map(addressOf);
-  const asked = [...exchanges(signIn).map(({ url }) => url), ...signIn.way === "oauth" ? [signIn.token] : []].map(addressOf);
-  for (const url of asked) await reachable(person, url, allow);
+  if (signIn.way === "page" || signIn.way === "oauth") addressOf(filled(signIn.way === "page" ? signIn.url : signIn.authorize));
+  for (const url of askedBy(signIn).map(addressOf)) await reachable(person, url, allow);
   if (signIn.way === "page" && signIn.gives.in === "code" && !signIn.swap) throw new Refused(400, "A one-time code needs `swap`, the call that gives a token for it.");
-  return [...urls, ...asked];
 }
+/** The addresses that this app asks for a token. */
+const askedBy = (signIn: SignIn) => signIn.way === "oauth" ? [signIn.token] : exchanges(signIn).map(({ url }) => url);
 const filled = (url: string) => url.replace(/\{\w+\}/gu, "x");
 
 /** An address that this app may ask. Inside the network an admin has to allow it: the person here with `allow`, or another one on the Apps page. */
@@ -93,12 +93,21 @@ async function reachable(person: Person, url: URL, allow: Allows) {
 }
 const notYet = ({ host }: Inside) => new Refused(403, `${host} is inside the company's network, so an admin has to allow it first. They see that on their Apps page now.`);
 
-/** The addresses inside the network that wait for an admin. */
-export const wantedInside = () => db().select({ host: insideAddress.host, by: user.name }).from(insideAddress).leftJoin(user, eq(user.id, insideAddress.wantedBy)).where(eq(insideAddress.allowed, false)).orderBy(desc(insideAddress.at)).all();
+/** The addresses inside the network, for an admin: those that wait for a yes, and those that have one, with the apps there that the admin knows of. */
+export function insideAddresses(person: Person) {
+  const all = db().select({ host: insideAddress.host, by: user.name, allowed: insideAddress.allowed }).from(insideAddress).leftJoin(user, eq(user.id, insideAddress.wantedBy)).orderBy(desc(insideAddress.at)).all();
+  const apps = appsSeenBy(person).map(({ title, url, signIn }) => ({ title, hosts: [url, ...signIn ? askedBy(signIn) : []].map(each => new URL(each).host) }));
+  return {
+    wanted: all.filter(({ allowed }) => !allowed).map(({ host, by }) => ({ host, by })),
+    allowed: all.filter(({ allowed }) => allowed).map(({ host }) => ({ host, apps: apps.filter(({ hosts }) => hosts.includes(host)).map(({ title }) => title) })),
+  };
+}
 
 /** Its sign-ins and its key are for the address and the way that it had. Nobody keeps one when either changes, and nobody else has the app until it is shared again. */
 function beginAgain(id: string) {
   db().delete(builtSignIn).where(eq(builtSignIn.app, id)).run();
+  // Whoever is on the sign-in page now would bring back a token of the system before.
+  db().delete(begunSignIn).where(eq(begunSignIn.app, id)).run();
   db().update(builtApp).set({ secret: null, sharing: null, team: null }).where(eq(builtApp.id, id)).run();
 }
 
@@ -144,7 +153,7 @@ export async function build(person: Person, { app: id, title, address, read, abo
 
   // The description can name the address, so it is read before there is an app.
   const begun = app ?? { url: "", kind: "api" as const, signIn: null };
-  const found = read === undefined ? undefined : docs ? await describe(docs, app).catch(error => {
+  const found = read === undefined ? undefined : docs ? await describe(docs, person, app).catch(error => {
     // Its pages can lead to another address, which is inside the network.
     if (error instanceof Inside && person.role !== "admin" && !allowInside(person, error.host)) throw notYet(error);
     throw error;
@@ -155,6 +164,9 @@ export async function build(person: Person, { app: id, title, address, read, abo
   const guess = !app && !url && docs && found && "page" in found ? new URL(docs.origin) : undefined;
   const at = url ?? (server ? docs : !begun.url && described?.url ? addressOf(described.url) : guess);
   if (at && at !== url) await reachable(person, at, allow);
+  if (signIn) await checkSignIn(person, signIn, allow);
+  // Nothing is written before every address is allowed, and nothing waits from here on. So a No leaves all as it was.
+  app &&= appToChange(person, app.id);
   if (!app) {
     if (!at) throw new Refused(400, described ? "The description doesn't say where the API is. Give its `address`." : "Give the `address` of the API. Then the calls can be added.");
     app = makeApp(person, title ?? described?.title ?? titleOf(at), at, site);
@@ -168,10 +180,9 @@ export async function build(person: Person, { app: id, title, address, read, abo
   if (guess) problems.push("The documentation doesn't say where the API is, so its address is a guess. Give the right `address`.");
   for (const call of calls ?? []) problems.push(...changeCall(app.id, call));
   if (use) problems.push(...useOnly(app.id, use));
-  if (found && "status" in found) problems.push(found.status === 401 || found.status === 403 ? "It wants a sign-in before it says what it can do. Set up the sign-in, then read it again." : `It answered ${found.status}.`);
+  if (found && "status" in found) problems.push(found.status === 401 || found.status === 403 ? "It wants a sign-in before it says what it can do. Set up the sign-in, or let this person sign in, then read it again." : `It answered ${found.status}.`);
   let shows: Built["shows"];
   if (signIn) {
-    await checkSignIn(person, signIn, allow);
     // Nothing is secret in one without a sign-in, so nobody has to look at it.
     if (signIn.way === "none") saveWay(app.id, signIn);
     else {
@@ -204,27 +215,28 @@ function callWords(calls: AppCall[]): Built["calls"] {
   return all.length <= most ? all : [...all.slice(0, most), { name: "…", does: `${all.length - most} more. Read a part of the description, or find them with find_app_calls and this app.` }];
 }
 
-/** What is at an address: an MCP server, a description, or a page. */
-async function describe(url: URL, app?: App) {
-  const headers = app && new URL(app.url).origin === url.origin ? await ownersHeaders(app) : {};
+/** What is at an address: an MCP server, a description, or a page. Behind the app's sign-in it is read as the person who asks for it. */
+async function describe(url: URL, person: Person, app?: App) {
+  const mine = app && new URL(app.url).origin === url.origin ? await credentials(app, person) : undefined;
+  const { headers, hidden } = typeof mine === "object" ? mine : { headers: {}, hidden: [] };
+  const failed = (error: unknown) => error instanceof Inside ? error : new Refused(502, hide((error as Error).message, hidden));
   // Most MCP servers say so in their address. Any other is asked once its documentation led nowhere.
-  const server = async () => ({ server: true as const, url: undefined, signIn: undefined, ...await toolsOf(url, headers) });
+  const server = async () => ({ server: true as const, url: undefined, signIn: undefined, ...JSON.parse(hide(JSON.stringify(await toolsOf(url, headers)), hidden)) as Awaited<ReturnType<typeof toolsOf>> });
   if (app?.kind === "mcp" || /\bmcp\b|\/sse\b/iu.test(url.hostname + url.pathname)) {
     try {
       return await server();
     } catch (error) {
       if (error instanceof Inside) throw error;
       if (error instanceof McpRefused && (error.status === 401 || error.status === 403)) return { server: true as const, status: error.status, note: undefined };
-      if (app?.kind === "mcp") throw new Refused(502, (error as Error).message);
+      if (app?.kind === "mcp") throw failed(error);
     }
   }
   try {
-    const docs = await readDocs(url, headers);
+    const docs = await readDocs(url, { headers, hidden });
     if ("calls" in docs || "page" in docs) return docs;
     return await server().catch(() => docs);
   } catch (error) {
-    if (error instanceof Inside) throw error;
-    throw new Refused(502, (error as Error).message);
+    throw failed(error);
   }
 }
 
@@ -237,7 +249,9 @@ function keepFound(app: string, calls: Call[]) {
       const had = before.get(call.name);
       if (had && !had.found) return;
       const { name, title, about, method, path, input, places, asks } = call;
-      tx.insert(builtCall).values({ app, name, title, about, method, path, input, places, asks: had && had.method === method && had.path === path ? had.asks : asks, on: had?.on ?? false, found: true, place }).run();
+      // What a person chose stays while it is the same call. But an MCP server can say later that a tool changes something, and one that went out alone then asks again.
+      const set = had && had.method === method && had.path === path && !(method === "MCP" && asks && had.alone) ? { asks: had.asks, alone: had.alone } : { asks, alone: !asks };
+      tx.insert(builtCall).values({ app, name, title, about, method, path, input, places, ...set, on: had?.on ?? false, found: true, place }).run();
     });
   });
 }
@@ -273,8 +287,8 @@ function changeCall(app: string, draft: CallDraft): string[] {
   if (draft.form) places = Object.fromEntries(Object.entries(places).map(([name, place]) => [name, place.in === "body" ? { ...place, in: "form" } : place]));
   if (draft.required && !mcp) input = { ...input, required: draft.required.filter(name => name in input.properties) };
   // A call that somebody set to go out without asking stays so only while it does the same thing.
-  const asks = draft.asks ?? (before && before.method === method && before.path === (mcp ? before.path : path) ? before.asks : !onlyReads(method));
-  const set = { title: before?.title ?? titleFrom(draft.name), about: draft.about ?? before?.about ?? "", method, path: mcp ? before!.path : path.startsWith("/") || !path ? path : `/${path}`, input, places, asks, found: before?.found ?? false };
+  const kept = before && before.method === method && (mcp || before.path === path) ? before : { asks: !onlyReads(method), alone: onlyReads(method) };
+  const set = { title: before?.title ?? titleFrom(draft.name), about: draft.about ?? before?.about ?? "", method, path: mcp ? before!.path : path.startsWith("/") || !path ? path : `/${path}`, input, places, asks: draft.asks ?? kept.asks, alone: kept.alone, found: before?.found ?? false };
   db().insert(builtCall).values({ app, name: draft.name, ...set, on: true, place: before?.place ?? callsOf(app).length }).onConflictDoUpdate({ target: [builtCall.app, builtCall.name], set }).run();
   return [];
 }
@@ -308,7 +322,7 @@ export function shareApp(person: Person, id: string, sharing: Sharing) {
 }
 
 /** What a person changes beside the chat. */
-export function changeApp(person: Person, id: string, { calls = {}, ...set }: { title?: string; about?: string; note?: string; calls?: Record<string, { on?: boolean; asks?: boolean }> }) {
+export function changeApp(person: Person, id: string, { calls = {}, ...set }: { title?: string; about?: string; note?: string; calls?: Record<string, { on?: boolean; asks?: boolean; alone?: boolean }> }) {
   appToChange(person, id);
   if (Object.keys(set).length) db().update(builtApp).set(set).where(eq(builtApp.id, id)).run();
   for (const [name, change] of Object.entries(calls)) if (Object.keys(change).length) db().update(builtCall).set(change).where(and(eq(builtCall.app, id), eq(builtCall.name, name))).run();
@@ -343,7 +357,7 @@ export type Whole = Shown & {
   back: string; keys: string;
   /** The team of the person who shares it, and who is in it. */
   for: { team: string; people: string[] };
-  calls: (Pick<AppCall, "name" | "title" | "about" | "method" | "path" | "on" | "asks"> & { last?: { status: number | null; ms: number | null; problem: string | null; answer: string | null } })[];
+  calls: (Pick<AppCall, "name" | "title" | "about" | "method" | "path" | "on" | "asks" | "alone"> & { last?: { status: number | null; ms: number | null; problem: string | null; answer: string | null } })[];
   log: { id: number; at: string; who?: string; what: string; status: number | null; ms: number | null; problem: string | null; asked: string | null; answer: string | null }[];
 };
 
@@ -359,10 +373,11 @@ export function shownTo(person: Person, app: App): Shown {
   return { id, title, about, kind, sharing, ...team !== null && { team }, state: stateFor(person, app), ...signIn && { way: signIn.way, ...signIn.way === "key-each" && signIn.find && { find: signIn.find } }, may: { change: mayChange(person, app) } };
 }
 
-/** For the Apps page. An admin sees every app that others have, because they look after them. */
-export const appsToShow = (person: Person) => (person.role === "admin"
-  ? db().select().from(builtApp).where(or(mayUse(person), inArray(builtApp.sharing, ["team", "all"]))).orderBy(asc(builtApp.title)).all()
-  : appsOf(person)).map(app => shownTo(person, app));
+/** An admin sees every app that others have, because they look after them. */
+const appsSeenBy = (person: Person) => person.role === "admin" ? db().select().from(builtApp).where(or(mayUse(person), inArray(builtApp.sharing, ["team", "all"]))).orderBy(asc(builtApp.title)).all() : appsOf(person);
+
+/** For the Apps page. */
+export const appsToShow = (person: Person) => appsSeenBy(person).map(app => shownTo(person, app));
 
 /** So many lines of the log. */
 const logged = 200;
@@ -377,9 +392,9 @@ export function wholeOf(person: Person, id: string): Whole | Shown {
   return {
     ...shown, url, note, ...signIn && { signIn }, ...wanted && { wanted }, secret: secret !== null, ...secretBesideData() && { beside: true }, ...failed && { failed: failed.id }, back: backTo(site), keys: `${site}/api/built-apps/keys`,
     for: { team: person.team, people: db().select({ name: user.name }).from(user).where(and(eq(user.team, person.team), eq(user.banned, false))).all().map(({ name }) => name) },
-    calls: callsOf(id).map(({ name, title, about, method, path, on, asks }) => {
+    calls: callsOf(id).map(({ name, title, about, method, path, on, asks, alone }) => {
       const last = lines.find(line => line.what === `${method} ${path}` && !line.who);
-      return { name, title, about, method, path, on, asks, ...last && { last: { status: last.status, ms: last.ms, problem: last.problem, answer: last.answer } } };
+      return { name, title, about, method, path, on, asks, alone, ...last && { last: { status: last.status, ms: last.ms, problem: last.problem, answer: last.answer } } };
     }),
     log: lines,
   };

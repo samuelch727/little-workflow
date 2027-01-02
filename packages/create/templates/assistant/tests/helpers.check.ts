@@ -258,9 +258,8 @@ test("the assistant hears of a helper that failed, and doesn't wait for it for e
   assert(page.helpers().at(-1)!.now);
   // The person looks at the page again meanwhile, and that one finds only a task without an answer.
   const later = await open(una);
-  await until(() => reported(later) === before + 1 || reported(page) === before + 1);
+  const told = await until(() => [page, later].find(each => reported(each) === before + 1)?.chat("main").messages.findLast(isReport));
   await until(() => !later.helpers().at(-1)!.now || !page.helpers().at(-1)!.now);
-  const told = [page, later].map(each => each.chat("main").messages.findLast(isReport)).find(Boolean)!;
   assert.match(JSON.stringify(told), /gave no answer. Tell the person/u);
 });
 

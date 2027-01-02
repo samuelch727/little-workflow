@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { UIDataError, type PageDraft, type PageStore } from "@little-ui/ai-sdk";
 import { and, asc, eq } from "drizzle-orm";
 import type { Schedule } from "../agents/assistant/functions.ts";
-import { functionsIn } from "../agents/assistant/live.ts";
+import { functionsIn, readsCompany } from "../agents/assistant/live.ts";
 import { db } from "./db.ts";
 import { findFunction, runsIn, type Runs } from "./functions.ts";
 import { mayOpen, sharedWith, shareWith, type Shared, type SharedForm, type Viewer } from "./page-access.ts";
@@ -28,6 +28,8 @@ export type Page = Required<Pick<PageDraft, "id" | "title" | "source">> & Pick<P
   paused: boolean;
   /** It wakes this person's assistant. */
   wakes: boolean;
+  /** Somebody else made it, it saves things, and it reads the company's data as this person. Its owner could then save what only this person may see, so the app asks before the first time. The browser notes their yes under this name. */
+  asks?: string;
   /** What it has on a Home Screen. */
   icon: PageIcon;
 };
@@ -43,11 +45,13 @@ export function findPage(viewer: Viewer, id: string, version?: number): Page | u
   const shown = version && me ? saved.find(each => each.version === version) : saved.at(-1);
   if (!shown) return;
   const { title, source, data, at } = shown;
+  const runs = runsIn(source, owner, viewer);
   return {
     id, title, source, ...data !== null && { data: data as PageDraft["data"] }, version: shown.version, url: `/pages/${id}`,
     createdAt: saved[0]!.at.toISOString(), updatedAt: at.toISOString(), shared: sharedWith(viewer, page, { id, owner, everyone }), owner: { id: owner, name, team, me },
     versions: me ? saved.map(({ version, at }) => ({ version, at: at.toISOString() })).reverse() : [],
-    runs: runsIn(source, owner, viewer), paused, wakes: wakesFor(viewer.id, id), icon: icon ?? firstIcon(id, source),
+    runs, paused, wakes: wakesFor(viewer.id, id), icon: icon ?? firstIcon(id, source),
+    ...!me && runs.some(({ saves }) => saves) && (readsCompany(source) || runs.some(({ company }) => company)) && { asks: `saves:${viewer.id}:${id}` },
   };
 }
 

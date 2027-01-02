@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, or } from "drizzle-orm";
+import { and, asc, eq, exists, not, or } from "drizzle-orm";
 import { db } from "./db.ts";
 import type { Person } from "./people.ts";
 import { page, share, user, type document } from "./schema.ts";
@@ -20,6 +20,10 @@ const listOf = (kept: Kept) => kept === page ? share.page : share.document;
 /** A person opens what is their own, what everyone can open, and what was shared with them or with their team. */
 export const mayOpen = ({ id, team }: Viewer, kept: Kept = page) => or(eq(kept.owner, id), eq(kept.everyone, true),
   exists(db().select({ id: share.id }).from(share).where(and(eq(listOf(kept), kept.id), or(eq(share.person, id), eq(share.team, team))))));
+
+/** Whether somebody can open it as things are now. For what goes on for longer than one request, since a person can be blocked or go to another team. */
+export const mayOpenNow = (person: string, kept: Kept, id: string) => db().select({ id: user.id, team: user.team }).from(user).where(and(eq(user.id, person), not(eq(user.banned, true)))).all()
+  .some(viewer => db().select({ id: kept.id }).from(kept).where(and(eq(kept.id, id), mayOpen(viewer, kept))).get() !== undefined);
 
 /** Who else can open it, for its owner. Anybody else learns only that they have it through their team or everyone. */
 export function sharedWith(viewer: Viewer, kept: Kept, { id, owner, everyone }: { id: string; owner: string; everyone: boolean }): Shared {

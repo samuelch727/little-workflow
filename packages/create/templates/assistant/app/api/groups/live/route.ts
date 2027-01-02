@@ -15,6 +15,6 @@ export const GET = signedIn(async (request, person) => {
     first: () => ({ kind: "groups", groups: groupsOf(person) }),
     mayStay: async () => await personFrom(request.headers) !== null,
     // After a cut line the page may be back before the old request ends.
-    left: () => { if (page && !hasPage(person.id, page)) leaveRooms(page); },
+    left: () => { if (page && !hasPage(person.id, page)) leaveRooms(person.id, page); },
   }), { headers: { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" } });
 });

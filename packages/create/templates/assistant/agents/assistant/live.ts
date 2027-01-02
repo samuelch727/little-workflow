@@ -4,6 +4,9 @@
 /** The functions that a page runs, by their ids in what the assistant wrote. */
 export const functionsIn = (source: string) => [...new Set(source.match(/\bfn_[0-9a-f]{12}\b/gu))];
 
+/** Whether an interface reads the company's data, as the person who looks at it. One that makes up the name of a source on the way counts too. */
+export const readsCompany = (source: string) => (source.match(/\buseQuery\b/gu)?.length ?? 0) > (source.match(/\buseQuery\(\s*(["'`])(?:me|run)\1\s*,/gu)?.length ?? 0);
+
 // A function can wake the assistant. The app then writes into the person's conversation, and the pages show it as what
 // woke the assistant, never as the person's words.
 

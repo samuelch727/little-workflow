@@ -4,7 +4,7 @@ import { notHelpers, onThePage, read, resultFrom } from "../agents/assistant/hel
 import { Calls } from "./calls.ts";
 import { withoutPage, workFor } from "./helper-work.ts";
 import { agentIn } from "./littledb.ts";
-import type { Person } from "./people.ts";
+import { activePerson, type Person } from "./people.ts";
 
 // The assistant doesn't wait for its helpers while a person is there. The person's page brings their results into the
 // conversation, because then the assistant has the page's tools too, such as the one that makes a document. When nobody
@@ -25,8 +25,9 @@ const reportOf = (person: Person, chat: string, job: string) => {
   return report;
 };
 
-/** True for the one that may bring these results. A person can have the conversation open in several tabs. */
+/** True for the one that may bring these results. A person can have the conversation open in several tabs, or be blocked since. */
 export async function takeReport(person: Person, chat: string, job: string) {
+  if (!activePerson(person.id)) return false;
   const report = reportOf(person, chat, job);
   if (report.takenAt && Date.now() - report.takenAt < held) return false;
   report.takenAt = Date.now();
@@ -96,9 +97,9 @@ async function bring(person: Person, chat: string, id: string, grace: number, ti
   const text = reportPrompt(job, results);
   if (!text) return;
   await untilFree(person, chat, timeZone);
-  // A page that took them and was closed before it sent them keeps them for a while only.
+  // A page that took them and was closed before it sent them keeps them for a while only. Somebody who is blocked gets none.
   while (!await takeReport(person, chat, id)) {
-    if (!jobsIn(chat, await agent.history(chat)).some(each => each.id === id)) return;
+    if (!activePerson(person.id) || !jobsIn(chat, await agent.history(chat)).some(each => each.id === id)) return;
     await pause(2000);
   }
   for await (const _ of await agent.transport().sendMessages({

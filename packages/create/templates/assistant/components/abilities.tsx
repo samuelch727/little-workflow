@@ -1,7 +1,7 @@
 "use client";
 
 import { Menu } from "@base-ui/react/menu";
-import { ChevronRightIcon, ClockIcon, EyeIcon, NetworkIcon, UserRoundIcon, type LucideIcon } from "lucide-react";
+import { ChevronRightIcon, ClockIcon, EyeIcon, NetworkIcon, PencilLineIcon, UserRoundIcon, type LucideIcon } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 import { useAssistant } from "@/components/assistant";
 import { Notifies } from "@/components/notices";
@@ -21,7 +21,7 @@ export function Abilities({ page, onOpen }: { page: Page; onOpen: (run: Runs) =>
   return <DropdownMenuGroup aria-label="What this page may do">
     {isNewest(page) && <><Schedules page={page} /><Wakes page={page} /><Notifies page={page} /></>}
     {page.runs.map(run => <DropdownMenuItem key={run.id} className={row} onClick={() => onOpen(run)}>
-      <Words icon={run.knows ? UserRoundIcon : NetworkIcon} title={titleOf(run)}>{run.reads.length && !run.knows ? run.title : limitOf(run)}</Words>
+      <Words icon={run.saves ? PencilLineIcon : run.knows ? UserRoundIcon : NetworkIcon} title={titleOf(run)}>{run.saves || run.reads.length && !run.knows ? run.title : limitOf(run)}</Words>
       <ChevronRightIcon className="ml-1.5 text-muted-foreground" />
     </DropdownMenuItem>)}
   </DropdownMenuGroup>;
@@ -33,7 +33,7 @@ export function Ability({ run, open, onOpenChange }: { run?: Runs; open: boolean
   const box = useRef<HTMLDivElement>(null);
   return <Dialog open={open} onOpenChange={onOpenChange}>
     {run && <DialogContent ref={box} initialFocus={box} className="max-h-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-2xl">
-      <DialogHeader className="pr-8"><DialogTitle className="leading-snug">{titleOf(run)}</DialogTitle><DialogDescription>{limitOf(run)}</DialogDescription></DialogHeader>
+      <DialogHeader className="pr-8"><DialogTitle className="leading-snug">{titleOf(run)}</DialogTitle><DialogDescription>{run.saves ? "Everyone who can open the page can save in it, with their name, email, team and role." : limitOf(run)}</DialogDescription></DialogHeader>
       {run.reads.some(({ url }) => url) && <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
         {run.reads.map(({ name, url }) => url && <div key={name} className="contents"><dt className="text-muted-foreground">{name}</dt><dd className="font-mono text-[13px]/5 wrap-anywhere">{url}</dd></div>)}
       </dl>}
@@ -45,7 +45,7 @@ export function Ability({ run, open, onOpenChange }: { run?: Runs; open: boolean
 }
 
 export const isNewest = ({ version, versions }: Page) => !versions[0] || versions[0].version === version;
-const titleOf = ({ reads, title }: Runs) => reads.length ? `Reads ${list(reads.map(({ name }) => name))}` : title;
+const titleOf = ({ reads, saves, title }: Runs) => reads.length || saves ? sentence([...reads.length ? [`reads ${list(reads.map(({ name }) => name))}`] : [], ...saves ? ["saves what people enter"] : []].join(" and ")) : title;
 const limitOf = ({ knows, perPerson }: Runs) => knows ? "Knows who looks at it" : `At most every 5 seconds, for ${perPerson ? "each person apart" : "everyone together"}`;
 
 /** What the page does while nobody has it open. The assistant knows whether that is on now, and the page how it was when it came. */
@@ -112,4 +112,5 @@ export function SwitchItem({ on, off, onChange, children }: { on: boolean; /** N
 export const Code = ({ children }: { children: string }) =>
   <pre tabIndex={0} className="max-h-80 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs/5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"><code>{children.trim()}</code></pre>;
 
+const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);
 export const list = (names: string[], word = "and") => names.length > 1 ? `${names.slice(0, -1).join(", ")} ${word} ${names.at(-1)}` : names[0] ?? "";

@@ -13,7 +13,7 @@ export const GET = signedIn<Params>(async (_request, person, { id }) => {
 });
 
 export const PATCH = signedIn<Params>(async (request, person, { id }) => {
-  const change = await read(request, z.union([z.object({ bringBack: z.int() }), z.object({ name: z.string().trim().min(1).max(200), shared, open: z.boolean() }).partial()]));
+  const change = await read(request, z.union([z.object({ bringBack: z.int() }), z.strictObject({ name: z.string().trim().min(1).max(200), shared, open: z.boolean() }).partial()]));
   return Response.json("bringBack" in change ? await bringBackDocument(person, id, change.bringBack) : await changeDetails(person, id, change));
 });
 

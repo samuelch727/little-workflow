@@ -376,6 +376,21 @@ test("a page with a schedule wakes the assistant with what that found", async t 
   }
 });
 
+test("why a run failed for its owner is not for the others who have the page", async t => {
+  const { body } = await write(ada, `export default async ({ data, last }) => {
+    const { events } = await data.calendar({});
+    if (last?.runs === 2) throw new Error("It knows " + events.length + " dates of Ada.");
+    return { runs: (last?.runs ?? 0) + 1 };
+  }`, { perPerson: true, schedule: { every: "1m" } });
+  const { id } = await save(ada, "Failing", `<script>\nconst { data } = useQuery("run", { function: "${body.function}" })\n</script>\n\n<Text>{data?.answer.runs}</Text>`);
+  await call("PATCH", `/api/pages/${id}`, { cookie: ada, body: { shared: { everyone: true } } });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 120_000 });
+  await runDue();
+  const why = async (cookie: string) => (await pageOf(cookie, id)).runs[0].planned.error as string;
+  assert.match(await why(ada), /It knows \d+ dates of Ada\.$/u);
+  assert.equal(await why(tao), "Only the owner of the page sees why.");
+});
+
 test("a server that is off is on the page as such, and what a removed person wrote goes with them", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 10_000_000 });
   load.off = true;

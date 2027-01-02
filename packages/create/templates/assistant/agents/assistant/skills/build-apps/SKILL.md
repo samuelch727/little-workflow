@@ -23,7 +23,7 @@ A call by hand:
   "input": { "model": { "type": "string", "description": "Such as Trail 5" }, "site": { "type": "string" } } }
 ```
 
-What stands in the path and behind the ? goes there, and the rest into the body. Everything but GET asks the person each time. Set `asks` for a GET that changes something too. You can't take the question away. The person can, in the panel beside the chat.
+What stands in the path and behind the ? goes there, and the rest into the body. Everything but GET asks the person each time. Set `asks` for a GET that changes something too. You can't take the question away. The person can, in the panel beside the chat. There they also say whether a watch or a workflow may make such a call, which a call that only reads can do by itself.
 
 ## 2. How people sign in
 

@@ -2,7 +2,7 @@ import { defaultCatalog, defineCatalog, frameSpec, mapSpec } from "@little-ui/ca
 import { sources } from "./company.ts";
 import { whoType } from "./who.ts";
 
-// What the assistant can build an interface from. The app reads this file too, so both know the same parts and data.
+// What the assistant can build an interface from. The app reads this file too, so both know the same parts, data and actions.
 
 /**
  * All of little-ui. `Frame` is a web page that the assistant writes itself, for a game or a 3D scene, and `Map` a street map.
@@ -25,3 +25,16 @@ export const liveSources = {
     example: 'useQuery("run", { function: "fn_3f9a51c07be2", turn })',
   },
 };
+
+/** What an interface can do, in a chat and in a page. The app does it as the person who pressed something. */
+export const liveActions = {
+  save: {
+    description: "Gives what the person entered to the `save` of a function you wrote with write_function, and returns what that says. "
+      + "When it refuses, this fails with its words in `error.message`, so show them. Afterwards a new `turn` reads what is there now. The pages-that-save skill says how.",
+    signature: "(order: { function: string; input: object }) => Promise<any>",
+    inPages: true,
+  },
+};
+
+/** The ones that a saved page may use too. An action without `inPages` is only for what the assistant draws in a chat. */
+export const pageActions = Object.entries(liveActions).filter(([, action]) => "inPages" in action && action.inPages).map(([name]) => name);

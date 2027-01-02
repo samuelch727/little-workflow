@@ -154,13 +154,23 @@ function textOf(data: Uint8Array) {
   return new TextDecoder(foreign > 0.15 ? "big5" : "windows-1252").decode(data);
 }
 
-/** Saves what somebody changed. `from` is the version that they had, so nobody writes over what somebody else did meanwhile. One that stands `apart` leaves the one before it in the list. `again` is for several people at once, who save together. */
-export async function saveDocument(viewer: Viewer, id: string, data: Uint8Array, { from, assistant = false, apart = assistant, again = false }: { from: number; assistant?: boolean; apart?: boolean; again?: boolean }): Promise<Document> {
-  const { kind } = mine(viewer, id);
+/** `from` is the version that they had, so nobody writes over what somebody else did meanwhile. One that stands `apart` leaves the one before it in the list. `again` is for several people at once, who save together. */
+type Saving = { from: number; assistant?: boolean; apart?: boolean; again?: boolean };
+/** Saves what somebody changed, and says its version. */
+export const saveDocument = async (viewer: Viewer, id: string, data: Uint8Array, saving: Saving) => write(viewer, mine(viewer, id).kind, id, data, saving, () => mine(viewer, id));
+/** Saves what is in a room. Whether somebody may change the document was asked when their change came in, and what they did until then stays. */
+export const saveTogether = async (viewer: Viewer, id: string, data: Uint8Array, saving: Saving) => {
+  const found = db().select({ name: document.name }).from(document).where(eq(document.id, id)).get();
+  if (!found) throw gone();
+  return write(viewer, documentKind(found.name)!, id, data, saving);
+};
+/** `may` throws when they can't change it any more. To read a large file takes a while, so it is asked again at the end. */
+async function write(viewer: Viewer, kind: DocumentKind, id: string, data: Uint8Array, { from, assistant = false, apart = assistant, again = false }: Saving, may = () => {}): Promise<number> {
   checkSize(data);
   if (!assistant) await reading(() => look(kind, data));
   const words = await wordsOf(kind, data), file = await keepFile(data), at = new Date();
   const replaced = attempt(() => db().transaction(tx => {
+    may();
     const last = tx.select({ version: documentVersion.version, person: documentVersion.person, assistant: documentVersion.assistant, begun: documentVersion.begun, file: documentVersion.file }).from(documentVersion)
       .where(eq(documentVersion.document, id)).orderBy(desc(documentVersion.version)).limit(1).get();
     if (!last) throw gone();
@@ -176,19 +186,20 @@ export async function saveDocument(viewer: Viewer, id: string, data: Uint8Array,
     return goesOn ? [last.file] : [];
   }), () => void dropFiles([file]));
   await dropFiles(replaced);
-  return findDocument(viewer, id)!;
+  return from + 1;
 }
 
 function attempt<Result>(work: () => Result, undo: () => void) { try { return work(); } catch (error) { undo(); throw error; } }
 
 /** Makes something else of the whole file. People who have it open see the change where they are. One that is not `apart` goes on with the version before it. */
 export async function rewrite(viewer: Viewer, id: string, make: Rewrite, { assistant = false, apart = true } = {}): Promise<Document> {
-  mine(viewer, id);
-  const save = async (data: Uint8Array, from: number) => (await saveDocument(viewer, id, data, { from, assistant, apart })).version;
+  const may = () => void mine(viewer, id);
+  may();
   // Somebody can open or close it at any moment, and then it goes the other way.
   for (let done = false; !done;) {
     const room = await roomOf(id);
-    done = room ? await room.put(make, save, assistant) : await whileClosed(id, async () => { const { document, data } = await fileOf(viewer, id); await save(await make(data), document.version); });
+    done = room ? await room.put(make, (data, from) => saveTogether(viewer, id, data, { from, assistant, apart }), may, assistant)
+      : await whileClosed(id, async () => { const { document: { version }, data } = await fileOf(viewer, id); await saveDocument(viewer, id, await make(data), { from: version, assistant, apart }); });
   }
   return findDocument(viewer, id)!;
 }
@@ -207,15 +218,25 @@ export async function replaceDocument(viewer: Viewer, id: string, data: Uint8Arr
 }
 
 export async function changeDetails(viewer: Viewer, id: string, { name, shared, open }: { name?: string; shared?: SharedForm; open?: boolean }) {
-  const found = mine(viewer, id, { owner: shared !== undefined || open !== undefined });
+  const ask = () => mine(viewer, id, { owner: shared !== undefined || open !== undefined }), { shared: before } = ask(), room = await roomOf(id);
+  // Somebody new would get what was taken out since the room began. So they get a new one, which begins with the file.
+  const anew = shared && room?.room.at && isMore(before, shared);
+  if (anew) while (!room.isSaved) await room.saveNow();
+  // From here on nothing comes in between.
+  const found = ask();
   const set = { ...name !== undefined && { name: named(name, endingOf(found.name)) }, ...open !== undefined && { open } };
   if (Object.keys(set).length) db().update(document).set(set).where(eq(document.id, id)).run();
   if (shared) {
     shareWith(document, { id, owner: viewer.id }, shared);
-    (await roomOf(id))?.check(viewer => findDocument(viewer, id) !== undefined);
+    room?.check();
+    if (anew) room.startAnew();
   }
   return findDocument(viewer, id)!;
 }
+
+/** Whether it lets in somebody who was not in it. */
+const isMore = (before: Shared, { everyone, teams, people }: SharedForm) => !before.everyone
+  && (everyone || teams.some(team => !before.teams.includes(team)) || people.some(person => !before.people.some(({ id }) => id === person)));
 
 export async function deleteDocument(viewer: Viewer, id: string) {
   mine(viewer, id, { owner: true });
@@ -249,11 +270,16 @@ const keepPicture = (document: string, into?: NewPicture[]) => async (data: Uint
   else db().insert(documentPicture).values(picture).run();
   return pictureAddress(document, id);
 };
-export async function pictureOf(viewer: Viewer, id: string, picture: string) {
+const noPicture = () => new Refused(404, "This picture is not here any more.");
+export function findPicture(viewer: Viewer, id: string, picture: string) {
   const kept = findDocument(viewer, id) && db().select().from(documentPicture).where(and(eq(documentPicture.document, id), eq(documentPicture.id, picture))).get();
-  const data = kept && await readFileOf(kept.file);
-  if (!data) throw new Refused(404, "This picture is not here any more.");
-  return { data, mediaType: kept.mediaType };
+  if (!kept) throw noPicture();
+  return kept;
+}
+export async function pictureOf(viewer: Viewer, id: string, picture: string) {
+  const { file, mediaType } = findPicture(viewer, id, picture), data = await readFileOf(file);
+  if (!data) throw noPicture();
+  return { data, mediaType };
 }
 /** The markdown with its pictures in other places, for a copy, or for a file that somebody takes along. */
 async function movePictures<Bytes extends Uint8Array>(viewer: Viewer, bytes: Bytes, to: (picture: { data: Uint8Array; mediaType: string }) => string | Promise<string>) {

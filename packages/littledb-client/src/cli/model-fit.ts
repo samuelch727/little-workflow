@@ -5,7 +5,7 @@ import { NAME_PATTERN } from "../agents/protocol.js";
 import { ResolvedModelSchema } from "../contract.js";
 import { isModelId } from "../models.js";
 import { additionConnection, describeAudience, describeModelChoice, selectors } from "./additions.js";
-import { ApiResponseError, SubjectNotFoundError, apiUrl, requestApi } from "./api.js";
+import { ApiResponseError, SubjectNotFoundError, apiUrl, requestApi, saysMissingSubject } from "./api.js";
 import { CliError } from "./auth.js";
 import { dollars } from "./format.js";
 import { commandHint } from "./messages.js";
@@ -232,14 +232,17 @@ function chatText(value: z.infer<ReturnType<typeof z.json>>) {
 export async function runModelFit(argv: string[], write: (line: string) => void) {
   const command = parse(argv);
   if (!command) return write(help());
+  const agent = "agent" in command ? command.agent : null;
   const connection = await additionConnection(command.project);
   const print = <T>(data: T, render: (value: T) => string[]) =>
     write(command.json ? terminalJson(JSON.stringify(data)) : render(data).join("\n"));
 
   async function request<T>(schema: z.ZodType<T>, method: string, route: string, body?: object, who?: AdditionWho) {
     const target = apiUrl(connection.url, route);
+    let noAgent = false;
     const raw = await requestApi(connection, method, target, JSON.stringify(body), who && {
       publicProblem: (status, problem) => {
+        noAgent = saysMissingSubject(status, problem);
         if (status !== 409) return;
         const encoded = Object.values(who).flatMap(value => [
           encodeURIComponent(value), new URLSearchParams({ v: value }).toString().slice(2),
@@ -250,9 +253,11 @@ export async function runModelFit(argv: string[], write: (line: string) => void)
         return { code: "conflict", message: "LittleDB could not start this model fit." };
       },
     }).catch((error: unknown) => {
-      if (route.endsWith("/model-fit") &&
-          (error instanceof SubjectNotFoundError || (error instanceof ApiResponseError && error.status === 404))) {
-        throw new CliError("This LittleDB does not support model fits yet.");
+      if (agent !== null && (noAgent || error instanceof SubjectNotFoundError)) {
+        throw new CliError(`No agent "${agent}" in this project.`);
+      }
+      if (error instanceof ApiResponseError && error.status === 404) {
+        throw new CliError(agent !== null ? "This LittleDB does not support model fits yet." : "No such model fit in this project.");
       }
       throw error;
     });

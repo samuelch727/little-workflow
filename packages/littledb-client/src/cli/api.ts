@@ -102,6 +102,11 @@ const missingSubject = [
   { status: 404, code: "not_found", message: "Harness or workflow not found" },
   { status: 404, code: "not_found", message: "Harness or workflow not found." },
 ];
+/** Whether LittleDB answers that the agent or workflow in the address does not exist. */
+export function saysMissingSubject(status: number, body: unknown) {
+  const { code, message } = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error ?? {};
+  return missingSubject.some(entry => entry.status === status && entry.code === code && entry.message === message);
+}
 export class SubjectNotFoundError extends CliError {}
 export class ApiResponseError extends CliError {
   constructor(readonly status: number, message: string) {
@@ -148,6 +153,12 @@ const publicErrors: readonly { status: number; code: string; message: string; co
       `littledb api PATCH /v1/memory/layers/<layer> --data '{"belongs":"...","notFor":"..."}'.`,
   },
   { status: 409, code: "conflict", message: "Only a draft memory layer can be published." },
+  { status: 409, code: "conflict", message: "Nothing waits for your answer here." },
+  { status: 409, code: "conflict", message: "It has ended already." },
+  {
+    status: 409, code: "conflict",
+    message: "The agent runs another model by now, so this comparison no longer counts. Start it again.",
+  },
   { status: 409, code: "conflict", message: "An archived agent cannot attach memory layers." },
   { status: 409, code: "conflict", message: "System agents and the LittleDB reviewer cannot attach memory layers." },
   ...["read", "write", "ingest", "resolve", "feedback", "admin"].map((scope) => ({

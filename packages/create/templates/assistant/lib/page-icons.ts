@@ -33,6 +33,12 @@ export function partsOf(icon: string) {
   return Object.hasOwn(drawings, drawing) && background && icon === `${drawing}-${color}` ? { drawing: drawing as Drawing, color: Number(color), background, path: drawings[drawing as Drawing] } : undefined;
 }
 
+/** The name and the icon of a page that an address shows (`homePath` and `installPath` in `places.ts`). */
+export function shownIn({ name, icon }: { [param: string]: string | string[] | undefined }) {
+  const title = typeof name === "string" ? name.trim().slice(0, 200) : "";
+  return title && typeof icon === "string" && partsOf(icon) ? { title, icon: icon as PageIcon } : undefined;
+}
+
 /** What a page has until its owner picks another: by what it draws, in a color of its own. */
 export function firstIcon(id: string, source: string): PageIcon {
   const drawing = /^\s*<Frame\s/u.test(source) ? "game" : /<Map\s/u.test(source) ? "map" : /<\w+Chart\s/u.test(source) ? "chart" : /<Table\s/u.test(source) ? "list" : "grid";

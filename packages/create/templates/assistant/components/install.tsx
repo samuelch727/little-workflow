@@ -1,15 +1,15 @@
 "use client";
 
 import { CheckIcon, CopyIcon, ExternalLinkIcon } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useState, type DetailedHTMLProps, type HTMLAttributes, type ReactNode } from "react";
 import { AddressCode, onlyHere } from "@/components/address-code";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldError, FieldLegend, FieldSet } from "@/components/ui/field";
 import { assistant as name } from "@/lib/brand";
 import { drawings, iconColors, partsOf, type PageIcon } from "@/lib/page-icons";
 import type { Page } from "@/lib/pages";
-import { appPath } from "@/lib/places";
+import { appPath, installPath } from "@/lib/places";
 import { send, useWork } from "@/lib/send";
 import { cn } from "@/lib/utils";
 
@@ -23,10 +23,29 @@ export function PageMark({ icon, className }: { icon: PageIcon; className?: stri
 
 /** Brings a page to the device where the person wants it. The page itself then says how to install it there. */
 export function Install({ page, alone, open, onOpenChange, onChanged }: { page: Page; /** Nobody but its owner can open it. */ alone: boolean; open: boolean; onOpenChange: (open: boolean) => void; onChanged: () => void }) {
-  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto">{open && <Installing page={page} alone={alone} onChanged={onChanged} />}</DialogContent></Dialog>;
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto">{open && <Installing page={page} alone={alone} onChanged={onChanged} onDone={() => onOpenChange(false)} />}</DialogContent></Dialog>;
 }
 
-function Installing({ page, alone, onChanged }: { page: Page; alone: boolean; onChanged: () => void }) {
+declare module "react" {
+  namespace JSX { interface IntrinsicElements { install: DetailedHTMLProps<HTMLAttributes<HTMLElement> & { manifest: string; manifestid: string }, HTMLElement> } }
+}
+
+/** A button of the browser itself, which Chrome and Edge have from 158 on. It installs the page from here, after one question. Elsewhere `children` stand in its place. */
+function InstallHere({ page: { id, title }, icon, onDone, children }: { page: Page; icon: PageIcon; onDone: () => void; children: ReactNode }) {
+  const [can, setCan] = useState(() => "HTMLInstallElement" in window && window.isSecureContext);
+  const hear = useCallback((button: HTMLElement | null) => {
+    const answer = (event: Event) => {
+      const { result } = event as Event & { result: "success" | "aborted" | "invalid-data" };
+      if (result === "success") onDone(); else if (result !== "aborted") setCan(false);
+    };
+    button?.addEventListener("installresult", answer);
+    return () => button?.removeEventListener("installresult", answer);
+  }, [onDone]);
+  // It takes no press while one of its colors lets something through, as the color of our buttons does under a mouse.
+  return can ? <install ref={hear} className={cn(buttonVariants(), "font-sans transition-none hover:bg-primary")} manifest={installPath({ id, title, icon })} manifestid={appPath(id)} /> : children;
+}
+
+function Installing({ page, alone, onChanged, onDone }: { page: Page; alone: boolean; onChanged: () => void; onDone: () => void }) {
   const [icon, setIcon] = useState(page.icon);
   const [copied, setCopied] = useState(false);
   const { busy, error, run } = useWork();
@@ -62,7 +81,7 @@ function Installing({ page, alone, onChanged }: { page: Page; alone: boolean; on
       </div>}
     <DialogFooter>
       <Button variant="outline" onClick={() => void navigator.clipboard.writeText(address).then(() => setCopied(true))}>{copied ? <CheckIcon /> : <CopyIcon />}{copied ? "Copied" : "Copy the address"}</Button>
-      <Button nativeButton={false} render={<a href={appPath(page.id)} target="_blank" rel="noreferrer" />}><ExternalLinkIcon />Install on this device</Button>
+      <InstallHere page={page} icon={icon} onDone={onDone}><Button nativeButton={false} render={<a href={appPath(page.id)} target="_blank" rel="noreferrer" />}><ExternalLinkIcon />Install on this device</Button></InstallHere>
     </DialogFooter>
   </>;
 }

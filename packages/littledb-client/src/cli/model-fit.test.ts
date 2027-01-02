@@ -225,11 +225,33 @@ test("sends no on a live fit and yes after no to change the decision", async () 
 });
 
 test.each([
-  { flags: [], body: { error: { code: "not_found", message: "Harness or workflow not found." } } },
+  { flags: [], body: { error: { code: "not_found", message: "No route for GET /v1/subjects/harness:support/model-fit" } } },
   { flags: ["--mode", "off"], body: { error: { code: "not_found", message: "Not found" } } },
+  { flags: ["--for", "customer=acme"], body: { error: { code: "not_found", message: "Not found" } } },
 ])("reports that older servers lack model fits ($flags)", async ({ flags, body }) => {
   reply(body, 404);
   await expect(run(agent, ...flags)).rejects.toThrow(/^This LittleDB does not support model fits yet\.$/);
+  expect(output).toBe("");
+});
+
+test.each([[], ["--mode", "off"], ["--for", "customer=acme"]])("names an agent that does not exist (%j)", async (...flags) => {
+  for (const message of ["Harness or workflow not found", "Harness or workflow not found."]) {
+    reply({ error: { code: "not_found", message } }, 404);
+    await expect(run(agent, ...flags)).rejects.toThrow(`No agent "${agent}" in this project.`);
+  }
+  expect(output).toBe("");
+});
+
+test("says why an answer or a stop changes nothing", async () => {
+  for (const message of [
+    "Nothing waits for your answer here.", "It has ended already.",
+    "The agent runs another model by now, so this comparison no longer counts. Start it again.",
+  ]) {
+    reply({ error: { code: "conflict", message } }, 409);
+    await expect(run("yes", fitId)).rejects.toThrow(`LittleDB API returned HTTP 409 (conflict). ${message}`);
+  }
+  reply({ error: { code: "not_found", message: "This comparison is gone." } }, 404);
+  await expect(run("show", fitId)).rejects.toThrow(/^No such model fit in this project\.$/);
   expect(output).toBe("");
 });
 

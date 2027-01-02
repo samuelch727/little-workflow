@@ -117,6 +117,19 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.64] - 2027-01-02
+
+### Little Stack Create
+
+- **Added:** in Chrome and Edge from version 158 on, "Install on this device" installs a page of the Team assistant with one
+  press, with its own icon and name. Before, it opened the page, and the person looked for the browser's own button there. An
+  app made earlier gets this with the new template files.
+
+### LittleDB client
+
+- **Fixed:** `littledb models fit` says when the agent doesn't exist, instead of calling LittleDB too old, and why an
+  answer or a stop that comes too late changes nothing.
+
 ## [0.2.0-alpha.63] - 2027-01-02
 
 ### Little Stack Create

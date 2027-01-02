@@ -250,8 +250,9 @@ export async function appendEvent(
   assertAppendIdempotencyPair(event);
   return withWriteChain(eventChainKey(world, runId), async () => {
     const store = eventStorageFor(world);
+    const read = eventsReadOf(world), key = eventChainKey(world, runId);
     if (event.appendIdempotencyKey !== undefined) {
-      const existing = eventsReadOf(world).has(eventChainKey(world, runId))
+      const existing = read.has(key)
         ? (await listEvents(world, runId)).find(({ appendIdempotencyKey }) => appendIdempotencyKey === event.appendIdempotencyKey)
         : await store.findByIdempotency(runId, event.appendIdempotencyKey);
       if (existing !== undefined) {
@@ -267,7 +268,7 @@ export async function appendEvent(
     // Artifact-reference invariant is checked BEFORE persistence so a rejected
     // append never consumes a sequence number (see "rejected append" guarantee).
     await assertReferencedArtifactsExist(world, runId, event);
-    const sequence = await store.maxSequence(runId) + 1;
+    const sequence = await store.maxSequence(runId, read.get(key)?.at(-1)?.sequence) + 1;
     const envelope: EventEnvelope = {
       eventId: eventIdFor(runId, sequence, event),
       runId,
@@ -286,7 +287,6 @@ export async function appendEvent(
     // The shared per-run chain includes receipt lookup, artifact validation,
     // sequence allocation and publication, regardless of the storage adapter.
     await store.insert(envelope);
-    const read = eventsReadOf(world), key = eventChainKey(world, runId);
     if (event.type === "RunCompleted" || event.type === "RunFailed") read.delete(key);
     else if (!read.has(key)) read.set(key, []);
     return deepFreeze(envelope);

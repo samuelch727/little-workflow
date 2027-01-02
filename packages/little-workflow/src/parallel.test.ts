@@ -1113,6 +1113,29 @@ describe("bounded parallel branches", () => {
     );
   });
 
+  it("reads the output of the step before once, not once for each branch", async () => {
+    const world = await tempWorld();
+    const readArtifact = vi.fn(world.readArtifact);
+    const load = vi.fn(() => ({ root: "TIN-11", multiplier: 7 }));
+    const score = vi.fn((input: unknown) => input);
+    const tools = registryFor({ load, score });
+    const candidates = Array.from({ length: 10 }, (_, at) => ({ id: `candidate_${at}`, score: at }));
+    const result = await executeWorkflowVersion({
+      world: { ...world, readArtifact },
+      workflowVersion: lockedWorkflowVersion(topLevelDependencyParallelWorkflow(), { tools }),
+      runId: "run_parallel_dependency_read_once",
+      input: { ticketId: "TIN-11", candidates },
+      tools,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(score).toHaveBeenCalledTimes(10);
+    expect(score).toHaveBeenLastCalledWith(expect.objectContaining({ multiplier: 7 }), expect.anything());
+    const loaded = (await world.listEvents("run_parallel_dependency_read_once"))
+      .find(({ type, payload }) => type === "StepCompleted" && payload.stepId === "load")!.payload.outputRef;
+    expect(readArtifact.mock.calls.filter(([ref]) => ref === loaded).length).toBeLessThanOrEqual(2);
+  });
+
   it("does not expose top-level step outputs to branches unless the parent declares needs", async () => {
     const world = await tempWorld();
     const load = vi.fn(() => ({ root: "TIN-11", multiplier: 7 }));

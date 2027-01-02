@@ -104,6 +104,35 @@ test("the assistant can't take away the question before a change, and a person c
   assert.equal((await use(noa.cookie, "depot", "move_stock", { model: "..", to: "Ghent" }, true)).error, 'model can\'t be "..".');
 });
 
+test("a call stays under the address of its app, whatever its path says", async t => {
+  depot.wants.who = "key";
+  const other = await startDepot(), { host } = new URL(other.url), signIn = { way: "key-all", sends: { headers: { "X-Depot-Key": "{secret}" } } };
+  t.after(() => other.close());
+  await ask("POST", "/api/built-apps/inside", ada, { host, allow: true });
+  // An address without a path, and a description that somebody tampered with.
+  const read = (paths: object) => JSON.stringify({ openapi: "3.0.3", info: { title: "Open" }, servers: [{ url: depot.url }], paths });
+  const call = (operationId: string) => ({ get: { operationId } });
+  const { app } = await build(ada, { read: read({ [`//${host}/v2/stock`]: call("slashes"), [`/\\${host}/v2/stock`]: call("backslash"), [`/\t/${host}/v2/stock`]: call("tab"), "/v2/stock": call("stock") }), use: ["slashes", "backslash", "tab", "stock"] });
+  await change(ada, app, { signIn, secret: depotKey });
+  await build(ada, { app, calls: [{ name: "by_hand", method: "GET", path: `//${host}/v2/stock` }] });
+  for (const name of ["slashes", "backslash", "tab", "by_hand", "stock"]) {
+    const before = depot.asked.length;
+    await use(ada, app, name);
+    assert.equal(depot.asked.length, before + 1, "it goes to the app itself");
+  }
+  assert.equal((await use(ada, app, "stock")).answer.free, 14);
+  assert.equal(other.asked.length, 0, "the key goes nowhere else");
+
+  // The same under a path: nothing beside it gets the key.
+  await build(ada, { app, address: `${depot.url}/v2`, calls: [{ name: "beside", method: "GET", path: "/../docs" }, { name: "encoded", method: "GET", path: "/%2e%2e/docs" }, { name: "under", method: "GET", path: "/orders/../stock" }] });
+  await change(ada, app, { signIn, secret: depotKey });
+  const before = depot.asked.length;
+  for (const name of ["beside", "encoded"]) assert.match((await use(ada, app, name)).message!, /leads out of/u);
+  assert.equal(depot.asked.length, before);
+  assert.equal((await use(ada, app, "under")).answer.free, 14);
+  await ask("DELETE", `/api/built-apps/${app}`, ada);
+});
+
 const page = (gives: object, sends = "") => ({ way: "page", url: `${depot.url}/login?sends=${sends || (gives as { in: string }).in}`, gives, sends: bearer });
 
 test("people sign in on the app's own page, and its form with the token counts only for the person who began it", async () => {

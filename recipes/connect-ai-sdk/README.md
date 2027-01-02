@@ -1,7 +1,7 @@
 # Connect a Vercel AI SDK agent to LittleDB
 
 Use Node 24.2 or later. This recipe pins Vercel AI SDK `ai@7.1.3`, `zod@4.6.7`,
-and `@little-stack/littledb@0.2.0-alpha.55`. It runs a support desk with a
+and `@little-stack/littledb@0.2.0-alpha.56`. It runs a support desk with a
 scripted model and fictional orders.
 
 ```sh

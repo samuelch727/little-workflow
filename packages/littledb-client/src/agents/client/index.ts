@@ -41,6 +41,9 @@ export type { AgentUploadFile, ResizeImages, UploadFileOptions } from "./attachm
 export type { UploadFileResponse, WireFilePart } from "../protocol.js";
 export type { AgentLimitError, AgentLimitErrorCode, ConnectionInfo, GitHubPullRequestContext, StopChatOptions } from "../protocol.js";
 
+/** How long to wait before a tool's result is sent once more. */
+const RESULT_RETRY_AFTER_MS = [500, 2_000, 5_000];
+
 /** An HTTP error from the service, including limit details a page can use to offer a retry. */
 export class LittleAgentError extends Error {
   readonly status: number;
@@ -612,7 +615,22 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
       } catch (error) {
         result = { error: error instanceof Error ? error.message : String(error) };
       }
-      await request(`/chats/${encodeURIComponent(chatId)}/tool-results`, { method: "POST", body: JSON.stringify({ toolCallId, ...result }) }, owner).catch(() => undefined);
+      await postResult({ toolCallId, ...result }).catch(() => undefined);
+    };
+    /** The agent waits for the result, and counts the first one that arrives. So one that may be lost is sent again. */
+    const postResult = async (result: ToolResultBody) => {
+      const body = JSON.stringify(result);
+      for (const wait of [...RESULT_RETRY_AFTER_MS, undefined]) {
+        try {
+          const response = await request(`/chats/${encodeURIComponent(chatId)}/tool-results`, { method: "POST", body }, owner);
+          await response.body?.cancel();
+          return;
+        } catch (error) {
+          const refused = error instanceof LittleAgentError && error.status < 500;
+          if (refused || wait === undefined || signal?.aborted) throw error;
+          await new Promise((resolve) => setTimeout(resolve, wait));
+        }
+      }
     };
     return (chunk: UIMessageChunk) => {
       const entry = chunk.type === "tool-input-available" && typeof chunk.toolName === "string" ? tools[chunk.toolName] : undefined;
@@ -639,7 +657,11 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     const owner = attachmentUser ?? await session();
     const ended = tellStop(chatId, signal, owner, () => ({ messageId: message.id, ...(shown ? { now: true, shown: shown() } : {}) }));
     const response = await requestForSession("/chat", init, owner, attachmentUser !== undefined, { chatId, source: "turn" });
-    return chatChunks(response, "/chat", chatId, signal, owner.user, ended, toolRunner(chatId, tools, signal, attachmentUser));
+    const runTool = toolRunner(chatId, tools, signal, attachmentUser);
+    return chatChunks(response, "/chat", chatId, signal, owner.user, ended, (chunk) => {
+      // When the agent restarts, its reply comes again. A call that the agent no longer waits for is then only there to be shown.
+      if (chunk.providerExecuted !== true) runTool(chunk);
+    });
   };
 
   async function chats(options: ChatPageOptions): Promise<ChatPage> {

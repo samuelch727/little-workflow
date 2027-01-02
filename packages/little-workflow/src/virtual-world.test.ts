@@ -58,10 +58,11 @@ describe("virtual World publication", () => {
 
   it("reads each event of a long run once, and all of it again for somebody new", async () => {
     const backing = new InMemoryFs();
-    const reads: string[] = [];
+    const reads: string[] = [], lists: string[] = [];
     const counting = (target: IFileSystem): IFileSystem => new Proxy(target, {
       get(files, property) {
         if (property === "readFile") return (path: string) => { reads.push(path); return files.readFile(path); };
+        if (property === "readdir") return (path: string) => { lists.push(path); return files.readdir(path); };
         const value = Reflect.get(files, property);
         return typeof value === "function" ? value.bind(files) : value;
       },
@@ -78,11 +79,16 @@ describe("virtual World publication", () => {
     }
     expect(new Set(reads).size).toBe(50);
     expect(reads.length).toBeLessThanOrEqual(100);
+    // The run's folder is listed when the run starts, not at each of its steps.
+    expect(lists.length).toBeLessThanOrEqual(3);
 
     const reopened = virtualWorld({ fs: counting(backing), dataDir: "/runs" });
     expect(await reopened.listEvents(run)).toEqual(await world.listEvents(run));
     // What another one wrote is read too.
     await reopened.appendEvent(run, { type: "RunCompleted", payload: { at: 51 } });
     expect((await world.listEvents(run)).at(-1)).toMatchObject({ sequence: 51, type: "RunCompleted" });
+    // And an event goes after what another one wrote, also before it is read.
+    await reopened.appendEvent(run, { type: "RunCompleted", payload: { at: 52 } });
+    expect(await world.appendEvent(run, { type: "RunCompleted", payload: { at: 53 } })).toMatchObject({ sequence: 53 });
   });
 });

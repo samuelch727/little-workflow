@@ -360,8 +360,8 @@ const transport = agent.transport({
 });
 ```
 
-The model waits for the tool's result. A client tool that the page does not
-supply is not offered to the model.
+The model waits for the tool's result, and the page sends it again when the
+request fails. A client tool that the page does not supply is not offered to the model.
 
 ### Show the model a picture
 

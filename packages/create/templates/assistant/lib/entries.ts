@@ -57,6 +57,8 @@ export type Entry = { id: string } & (
   | { kind: "watch"; watch: string; title: string; when: AgentTrigger["when"]; once: boolean }
   /** An app that the assistant can use once the person is signed in to it. */
   | { kind: "connect"; app: string; title: string }
+  /** An address that something outside sends to. `input` is its id. */
+  | { kind: "input"; input: string; title: string }
   /** An app that somebody here built. `app` is its id. The person builds it in this conversation. */
   | { kind: "app"; app: string; title: string }
   /** What the person does next for it: signs in, fills in how people sign in, or chooses who has it. */
@@ -86,6 +88,8 @@ const words: Record<string, [doing: string, done: string]> = {
   open_page: ["Looking through your pages", "Looked through your pages"],
   write_function: ["Writing a function", "Wrote a function"],
   read_function: ["Reading the function", "Read the function"],
+  make_input: ["Preparing an address", ""],
+  read_input: ["Looking at what came in", "Looked at what came in"],
   find_databases: ["Looking through your databases", "Looked through your databases"],
   ask_database: ["Asking the database", "Asked the database"],
   change_database: ["Preparing a change", ""],
@@ -202,6 +206,7 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
         ? each.kind === "workflow" && each.title === entry.title && each.id.startsWith(message.id)
         : entry.kind === "document" ? !entry.writing && each.kind === "document" && each.document === entry.document && each.id.startsWith(message.id)
         : entry.kind === "app" ? each.kind === "app" && each.app === entry.app && at > entries.findLastIndex(({ kind }) => kind === "you")
+        : entry.kind === "input" ? each.kind === "input" && each.input === entry.input && at > entries.findLastIndex(({ kind }) => kind === "you")
         : entry.kind === "function" ? each.kind === "function" && each.title === entry.title && each.id.startsWith(message.id)
         : entry.kind === "did" && each.kind === "did" && at === entries.length - 1 && (each.text === entry.text || words[tool.name]?.includes(each.text)));
       if (entry.kind === "document" && before >= 0) entry.did = (entries[before] as typeof entry).did;
@@ -326,6 +331,7 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
   }
   if (name === "read_document" && done) return { kind: "did", what: "read", text: `Read ${titleOf(output.name)}` };
   if (name === "write_function" && done) return { kind: "function", title: input.title, code: input.code };
+  if (name === "make_input" && done) return { kind: "input", input: output.id, title: output.name };
   if (name === "define_workflow") {
     if (!done) return now ? { kind: "did", what: "ran", text: "Making a workflow", now } : undefined;
     return output.status === "defined" ? { kind: "workflow", name: output.tool, title: workflowTitle(input.id), text: input.description } : undefined;

@@ -34,6 +34,7 @@ import {
   type ModelSettingsView,
 } from "./context-settings.js";
 import { modelApprovalFlags, saveAgentModels, type SaveAgentModels } from "./agent-models.js";
+import { modelFitUsage, runModelFit } from "./model-fit.js";
 import { modelUpkeepHelp, modelUpkeepUsage, runModelUpkeep } from "./model-upkeep.js";
 import { runScopedModels, scopedModelsUsage } from "./models-scoped.js";
 import { outcomesHelp, outcomesUsage, runOutcomes } from "./outcomes.js";
@@ -226,6 +227,7 @@ Outcomes, checks and improvement
 
 Models and spending
   ${scopedModelsUsage.join("\n  ")}
+  ${modelFitUsage.join("\n  ")}
   ${modelLimitsUsage}
   ${modelLimitUsage}
   ${modelUpkeepUsage.join("\n  ")}
@@ -960,6 +962,9 @@ async function runMain(
     return runModelConnections(argv.slice(1), ({ org, project }) => directProjectConnection({ ...(project ? { project } : {}) }, { needsProject: !org }),
       line => { process.stdout.write(`${line}\n`); });
   }
+  if (argv[0] === "models" && argv[1] === "fit") {
+    return runModelFit(argv.slice(2), line => { process.stdout.write(`${line}\n`); });
+  }
   if (isAdministrationCommand(argv[0])) {
     return runAdministration(argv[0], argv.slice(1), line => { process.stdout.write(`${line}\n`); });
   }
@@ -1114,11 +1119,13 @@ async function runMain(
     }
     if (command === "models") {
       return out([
-        "models list | add | rm | limits | limit | upkeep | events",
+        "models list | add | rm | limits | limit | fit | upkeep | events",
         "models use <provider/model> --agent <a> [--now | --branch <b>]",
         ...scopedModelsUsage,
+        ...modelFitUsage,
         "Scope the choice with --for or --person. Repeat --for to require all group values.",
         "Include any groups your project requires when using --person.",
+        `See ${commandHint("models fit --help")} for fit settings and review commands.`,
       ].map(line => line.startsWith("models ") ? commandHint(line) : line).join("\n"));
     }
     return out(commandHelp(command));

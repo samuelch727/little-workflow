@@ -33,9 +33,11 @@ function routeOf(path: string): [file: string, params: object] {
   if (name === "documents" && rest[0] === "new") return ["api/documents/new", {}];
   if (name === "documents" && rest[2]) return ["api/documents/[id]/pictures/[picture]", { id: rest[0], picture: rest[2] }];
   if (name === "documents" && rest[1]) return [`api/documents/[id]/${rest[1]}`, { id: rest[0] }];
+  if (name === "inputs" && rest[1]) return [`api/inputs/[id]/${rest[1]}`, { id: rest[0] }];
+  if (name === "arrivals") return ["api/arrivals/[key]", { key: rest[0] }];
   if (name === "databases" && rest[1]) return [`api/databases/[id]/${rest[1]}`, { id: rest[0] }];
   if (name === "pages" && rest[1]) return [`api/pages/[id]/${rest[1]}`, { id: rest[0] }];
-  if (["files", "databases", "people", "pages", "documents", "assistants", "groups", "functions", "skills", "apps", "better-workflows"].includes(name!) && rest.length) return [`api/${name}/[id]`, { id: rest[0] }];
+  if (["files", "databases", "people", "pages", "documents", "assistants", "groups", "functions", "inputs", "skills", "apps", "better-workflows"].includes(name!) && rest.length) return [`api/${name}/[id]`, { id: rest[0] }];
   if (name === "workflows") return ["api/workflows/[name]", { name: rest[0] }];
   return [`api/${name}`, {}];
 }

@@ -117,6 +117,25 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.63] - 2027-01-02
+
+### Little Stack Create
+
+- **Fixed:** a page that lists the photos of its own field showed a broken picture for a photo that was just added,
+  because it asked the server before the photo was saved there. It shows a placeholder until its own copy is ready.
+- **Added:** something outside can send to a page of the Team assistant by itself, such as a shortcut on an iPhone after
+  each Apple Pay payment, or another program. The assistant makes an address for it, also before anybody knows what will
+  come, writes the page's function from what really came, and has no part in it from then on. Three shortcuts for an iPhone
+  come with it: payments with Apple Pay, the notifications of an app, and a text or link that somebody shares. An app made
+  earlier needs `npm run deploy` for the new skill and the two new tools.
+
+### LittleDB client
+
+- **Added:** `littledb models fit <agent>` compares the answers of an agent's model and another one for one group or
+  person, and can move them to it: see and change its settings (`--mode off|ask|auto`, `--yes developer|app`, `--each`,
+  `--may <model>`, `--max-cost`), start one comparison with `--for <group>=<value>` or `--person <id>`, and
+  `models fit show|yes|no|stop <id>`. Needs a LittleDB that has it; an older one says so.
+
 ## [0.2.0-alpha.62] - 2027-01-02
 
 ### Little Stack Create

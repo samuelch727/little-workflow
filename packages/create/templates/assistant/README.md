@@ -144,6 +144,8 @@ Pull the edge of the panel beside the conversation to make it wider or narrower.
 
 **Photos and files.** A form in a page also takes photos and files, on a phone straight from the camera: ask for "a page where we report damage, with photos". The page shows them, and the assistant looks at them and reads them when somebody asks who may see them. Each page keeps its own. Its owner has all of them under **Uploads** in its menu (⋯), and they are not under Documents or Databases. More under [Photos and files in a page](#photos-and-files-in-a-page).
 
+**What comes in by itself.** Something outside can send to a page: a shortcut on your iPhone each time you pay with Apple Pay, the notifications of your bank's app, your weight, or another program. Ask for it as in "Each time I pay with my iPhone, put it into an expense page". The assistant gives you an address and says what to do on the phone. When it doesn't know yet what will come, it waits for the first one, and writes the code from that. From then on the page takes each one in without the assistant, so it costs nothing. More under [What comes in](#what-comes-in).
+
 **Live pages.** List the servers the assistant may read, such as your own vLLM or SGLang, and ask for a dashboard of them. The assistant writes a function for the page, and from then on the page reads the servers by itself, without the assistant. It has a Refresh button, and people choose how often it reads. The menu of the page (⋯) lists what it reads, with the code. A page can also keep a history in a small database and go on every minute or every morning while nobody has it open, for as long as this app runs: ask "Keep a history of our model servers". A button in a page can write a question to the assistant, which the person sends or changes. A page can wake the assistant when something is wrong: a switch in the same menu allows it, and Watching lists it too. More under [Your own servers](#your-own-servers).
 
 **Pages as apps.** Every page can be installed on an iPad, a phone or a computer: "Install as an app" in its menu (⋯). It then has its own icon and window, with nothing of the rest of the app around it. Whoever may open the page can install it. A page can also notify people, as in "Make a page that notifies me when a server is down". Each person switches that on for themselves, on each device. More under [On an iPad or a phone](#on-an-ipad-or-a-phone).
@@ -327,6 +329,21 @@ From then on, the app makes a database there when a page first needs one, and pa
 - **From a few hundred on.** Set `autovacuum_naptime` to `30min`, or else Postgres looks into every database each minute, also when nobody uses them. With Docker, start it with `--shm-size=1g`: with the 64 MB that Docker gives, ours could make no more after about 2,950.
 
 `TEST_POSTGRES=postgres://… npm test` also tries all of this on a Postgres. It removes what it made there.
+
+#### What comes in
+
+An input is an address with a key in it, such as `/api/arrivals/…`. The assistant makes it with `make_input`, and a card in the conversation shows it with the steps and what came last. Later it is in the menu of the page (⋯).
+
+- **Who.** An input belongs to one person. Whoever has the address can add to the page that takes it, and can read nothing. The assistant never sees the address. Make a new one on the card when somebody else got hold of it, and the one before stops working. "Switch off" ends it.
+- **What.** JSON, a form or plain words, up to 1,000,000 characters at once, and no files. The page's function gets it in `receive`, one after the other and all or nothing. It reads no server and no company data.
+- **Nothing gets lost.** The app writes down what comes before the page gets it. What no page takes yet, or what the page can't read, waits. The card and the menu say why, and the next version of the page gets it. What was taken is kept for 30 days as it came, so that the assistant can look at it. The same thing sent twice, with the same `at` or `id` in it, counts once.
+- **The phone has to reach the app** at that moment, as the next part says. With Tailscale, leave it on. When the phone has no connection, the shortcut doesn't send it again.
+- **Shortcuts that are ready.** Three come with the app, for an iPhone with iOS 27: each payment with Apple Pay, the notifications of an app that the person picks, and a text or link that they share. The card then has "Add the shortcut". The iPhone asks for the address, and has a switch that lets it run by itself. For anything else, the assistant says how to make one.
+- **Apple Pay.** Apple starts a shortcut when a card in Wallet is held to a terminal, also in Taiwan, and not for payments in apps or on websites. For those, a shortcut can send the notification of the bank's app. Apple gives no other app on the phone your payments, except for its own cards in the United States.
+
+`lib/data-inputs.ts` has the inputs, `lib/arrivals.ts` what comes into them, and the skill `inputs` what the assistant knows about shortcuts.
+
+The ready ones are in `lib/shortcuts`, and nothing in them belongs to one person or one company. An iPhone only takes a file that a Mac has signed (`shortcuts sign --mode anyone`), so another program can't change them. Apple's signature on these ends in January 2028.
 
 ### On an iPad or a phone
 

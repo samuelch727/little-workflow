@@ -61,7 +61,7 @@ test("the tools answer from the sample company, and each one says whether it rea
   const effects = Object.fromEntries(Object.keys(tools).map(name => [name, toolEffect(tools, name)]));
   assert.deepEqual(effects, {
     add_order_note: "write", ask_database: "read", ask_helper: "write", build_app: "write", call_app: "write", change_database: "write", change_document: "write", company_calendar: "read", edit_ui: "read", find_app_calls: "read", find_databases: "read", find_documents: "read", find_orders: "read",
-    keep_file: "write", look: "read", make_document: "write", offer_workflow: "read", open_page: "read", read_document: "read", read_files: "read", read_web_page: "read", save_page: "write", read_function: "read", search_web: "read", show_ui: "read", staff_directory: "read", stock_levels: "read", try_page: "read",
+    keep_file: "write", look: "read", make_document: "write", make_input: "write", offer_workflow: "read", open_page: "read", read_document: "read", read_files: "read", read_web_page: "read", save_page: "write", read_function: "read", read_input: "read", search_web: "read", show_ui: "read", staff_directory: "read", stock_levels: "read", try_page: "read",
     write_function: "write", write_todos: "read",
   });
 });
@@ -158,7 +158,7 @@ test("nothing is left of a person who was removed, and their triggers stop", asy
 test("the folder builds for LittleDB, without the parts that only run here", async () => {
   const { manifest, bundle } = await bundleAgent(agentFolder);
   assert.equal(manifest.managed, true);
-  const names = ["add_order_note", "ask_database", "ask_helper", "build_app", "call_app", "change_database", "change_document", "edit_ui", "find_app_calls", "find_databases", "find_documents", "find_orders", "keep_file", "look", "make_document", "offer_workflow", "open_page", "read_document", "read_files", "read_function", "read_web_page", "save_page", "search_web", "show_ui", "staff_directory", "stock_levels", "try_page", "write_function", "write_todos"];
+  const names = ["add_order_note", "ask_database", "ask_helper", "build_app", "call_app", "change_database", "change_document", "edit_ui", "find_app_calls", "find_databases", "find_documents", "find_orders", "keep_file", "look", "make_document", "make_input", "offer_workflow", "open_page", "read_document", "read_files", "read_function", "read_input", "read_web_page", "save_page", "search_web", "show_ui", "staff_directory", "stock_levels", "try_page", "write_function", "write_todos"];
   assert.deepEqual(manifest.tools.map(({ name }) => name).sort(), names, "LittleDB can't reach the calendar in an app without an address");
   assert.match(bundle, /PB-3107/u);
   assert.doesNotMatch(bundle, /I'm a stand-in|localHost\(/u);

@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import { Abilities, Ability, useSchedule } from "@/components/abilities";
 import { useAssistant } from "@/components/assistant";
 import { useColleagues } from "@/components/assistant-form";
+import { InputDialog, InputItem, inputsOf } from "@/components/data-input";
 import { Either } from "@/components/either";
 import { Install } from "@/components/install";
 import { Uploads } from "@/components/page-files";
@@ -19,6 +20,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { inSentence, momentWords } from "@/lib/dates";
+import type { DataInput } from "@/lib/data-inputs";
 import type { Database } from "@/lib/databases";
 import type { Document } from "@/lib/documents";
 import type { Runs } from "@/lib/functions";
@@ -130,11 +132,13 @@ export function Deleting({ page, open, onOpenChange, onDeleted, more, children }
 export function PageMenu({ page, onVersion, onChanged, onDeleted }: { page: Page; onVersion: (version: number) => void; onChanged: () => void; onDeleted: () => void }) {
   const [deleting, setDeleting] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [input, setInput] = useState<DataInput>();
+  const [connecting, setConnecting] = useState(false);
   const [run, setRun] = useState<Runs>();
   const [reading, setReading] = useState(false);
   const [uploads, setUploads] = useState(false);
   const { failed } = useSchedule(page);
-  const { owner, runs } = page, stores = new Map(runs.flatMap(({ store }) => store ? [[store.id, store.name] as const] : []));
+  const { owner, runs } = page, inputs = inputsOf(page), stores = new Map(runs.flatMap(({ store }) => store ? [[store.id, store.name] as const] : []));
   return <>
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label={failed ? "More. The last run failed" : "More"} className="relative max-md:size-10" />}>
@@ -142,6 +146,7 @@ export function PageMenu({ page, onVersion, onChanged, onDeleted }: { page: Page
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={runs.length ? "w-80" : "w-52"}>
         <Abilities page={page} onOpen={run => { setRun(run); setReading(true); }} />
+        {inputs.map(input => <InputItem key={input.id} input={input} onOpen={() => { setInput(input); setConnecting(true); }} />)}
         {runs.length > 0 && <DropdownMenuSeparator />}
         {[...stores].map(([id, name]) => <DropdownMenuItem key={id} render={<Link href={`/databases/${id}`} />}><DatabaseIcon />{stores.size > 1 ? `Data: ${name}` : "Data"}</DropdownMenuItem>)}
         {page.uploads !== undefined && <DropdownMenuItem onClick={() => setUploads(true)}><ImagesIcon />Uploads<span className="ml-auto text-muted-foreground tabular-nums">{page.uploads.toLocaleString("en-GB")}</span></DropdownMenuItem>}
@@ -153,9 +158,10 @@ export function PageMenu({ page, onVersion, onChanged, onDeleted }: { page: Page
       </DropdownMenuContent>
     </DropdownMenu>
     <Install page={page} alone={owner.me && !isShared(page)} open={installing} onOpenChange={setInstalling} onChanged={onChanged} />
+    <InputDialog input={input} open={connecting} onOpenChange={open => { setConnecting(open); if (!open) onChanged(); }} />
     <Ability run={run} open={reading} onOpenChange={setReading} />
     <Uploads page={page} open={uploads} onOpenChange={setUploads} />
-    <Deleting page={page} open={deleting} onOpenChange={setDeleting} onDeleted={onDeleted} more={runs.some(({ stored }) => stored !== undefined) && <>What it keeps stays, under <Link href="/databases">Databases</Link>.{page.uploads ? " Its uploads go too." : ""}</>}>All its versions are gone after that</Deleting>
+    <Deleting page={page} open={deleting} onOpenChange={setDeleting} onDeleted={onDeleted} more={runs.some(({ stored }) => stored !== undefined) && <>What it keeps stays, under <Link href="/databases">Databases</Link>.{page.uploads ? " Its uploads go too." : ""}{inputs.length > 0 && " Nothing can be sent to it any more."}</>}>All its versions are gone after that</Deleting>
   </>;
 }
 

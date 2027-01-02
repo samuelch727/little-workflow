@@ -90,8 +90,11 @@ export const files = defineComponent(filesSpec, function Files({ files: given, l
   </>;
 });
 
-const Thumb = ({ file, onOpen, className }: { file: FileRef; onOpen: () => void; className?: string }) =>
-  <button type="button" aria-label={`Open ${file.name}`} onClick={onOpen} className={cn("overflow-hidden rounded-lg shadow-raised", focus, className)}><Picture file={file} /></button>;
+function Thumb({ file, onOpen, className }: { file: FileRef; onOpen: () => void; className?: string }) {
+  // A photo that was picked a moment ago is not in the app yet, and its copy here is still being made.
+  const upload = useUploads().get(file.id);
+  return <button type="button" aria-label={`Open ${file.name}`} onClick={onOpen} className={cn("overflow-hidden rounded-lg shadow-raised", focus, className)}>{upload && !upload.shown ? <Skeleton className="size-full rounded-none" /> : <Picture file={file} />}</button>;
+}
 
 /** A PDF opens here. Everything else the browser only takes along. */
 function Named({ file, onOpen }: { file: FileRef; onOpen: () => void }) {

@@ -226,6 +226,23 @@ test("a changed function goes on with what is there, and a schedule writes in it
   assert.equal(inWords(await past(tao, store))[0], "Tao | Stock | items shaped 1, days shaped 1");
 });
 
+test("what something outside sends arrives in it, all of it or nothing", options, async () => {
+  const { id } = (await json(call("POST", "/api/inputs", { cookie: una, body: { name: "Weight", from: "my scale", steps: ["Paste the address."] } }))).body;
+  const { path } = (await json(call("GET", `/api/inputs/${id}/address`, { cookie: una }))).body;
+  const arrive = (body: object) => json(call("POST", path, { body, origin: "" }));
+  assert.equal((await arrive({ kilos: "72.4" })).status, 202);
+  const fn = await write(una, `export async function receive({ input, at, db }) {
+  await db.query("insert into weights (kilos, at) values (?, ?)", [parseFloat(input.kilos), new Date(at).toISOString()]);
+  if (input.kilos === "none") throw new Error("It has no weight in it.");
+}
+export default async ({ db }) => { await db.query("create table if not exists weights (id bigint generated always as identity primary key, kilos float8, at timestamptz)"); return { kilos: (await db.query("select kilos from weights order by id limit 100")).map(({ kilos }) => kilos) }; };`, { store: "weights", receives: { input: id } });
+  assert.deepEqual([fn.error, fn.arrived, fn.answerAfter], [undefined, { tried: 1 }, { kilos: [72.4] }]);
+  await signedIn.run(una, () => pagesOf.save({ title: "Weight", source: `<script>\nconst { data } = useQuery("run", { function: "${fn.function}" })\n</script>\n\n{data && <Text>{data.answer.kilos.length}</Text>}` }));
+  assert.equal((await arrive({ kilos: "71.9" })).status, 200);
+  assert.equal((await arrive({ kilos: "none" })).status, 202);
+  assert.deepEqual((await run(una, fn.function)).value.answer.kilos, [72.4, 71.9]);
+});
+
 test("a function asks several things at once, and the app goes on when the Postgres doesn't", options, async () => {
   const several = await write(tao, `export default async ({ db }) => { const [a, b, c] = await Promise.all([db.query("select 1 as n"), db.query("select no_such").catch((error) => error.message), db.query("select count(*) as n from items")]); return { a, b, c }; }`, { store: "Stock der Pathologie №1" });
   assert.deepEqual(several.answer, { a: [{ n: 1 }], b: 'column "no_such" does not exist', c: [{ n: 31 }] }, several.error);

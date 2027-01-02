@@ -1,23 +1,46 @@
 ---
 title: Releases
-description: Package versions, release notes and migrations for alpha.62.
+description: Package versions, release notes and migrations for alpha.63.
 ---
 
-The `0.2.0-alpha.62` release covers Little Harness, Little Workflow, the LittleDB
+The `0.2.0-alpha.63` release covers Little Harness, Little Workflow, the LittleDB
 client and Little Stack Create. These packages use the npm `alpha` tag. The
 LittleDB client needs a LittleDB account. The LittleDB server is not open source.
 Little Compute remains unpublished.
 
 | Product | Package | Status | Command |
 | --- | --- | --- | --- |
-| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.62` on `alpha` | `little-harness` |
-| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.62` on `alpha` | `little` |
-| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.62` on `alpha` | `littledb` |
-| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.62` on `alpha` | `npm create @little-stack@alpha` |
+| [Little Harness](/docs/harness) | `@little-stack/harness` | `0.2.0-alpha.63` on `alpha` | `little-harness` |
+| [Little Workflow](/docs/workflow) | `@little-stack/workflow` | `0.2.0-alpha.63` on `alpha` | `little` |
+| [LittleDB client](/docs/littledb) | `@little-stack/littledb` | `0.2.0-alpha.63` on `alpha` | `littledb` |
+| [Little Stack Create](/docs/get-started/setup) | `@little-stack/create` | `0.2.0-alpha.63` on `alpha` | `npm create @little-stack@alpha` |
 | Managed workspaces | Part of the LittleDB service | LittleDB account required | No standalone npm package |
 | [Little Compute](/docs/compute) | `@little-stack/compute` | Unpublished | No public install path |
 
 The SDKs require Node.js 22+ and AI SDK 7.
+
+## Alpha.63 changes and migrations
+
+Alpha.63 has no breaking changes in the packages.
+
+- **Little Stack Create:** something outside can send to a page of the Team
+  assistant by itself, such as a shortcut on an iPhone after each Apple Pay
+  payment, or another program. The assistant makes an address for it and
+  writes the page's function from what really came. Three shortcuts for an
+  iPhone come with the template. A page that lists the photos of its own field
+  no longer shows a broken picture for a photo that was just added.
+- **LittleDB client:** `littledb models fit <agent>` compares the answers of an
+  agent's model and another one for one group or person, and can move them to
+  it. It needs a LittleDB that has it; an older one says so.
+
+To move a Team assistant that exists already: put its folder aside, make a new
+one with the same name with `npm create @little-stack@0.2.0-alpha.63`, copy
+`.env.local` and `data/` into it, run `npm install`, and then `npm run deploy`
+for the new skill and the two new tools. Its new migration runs by itself at
+the start.
+
+The [alpha.63 changelog](https://github.com/samuelch727/little-workflow/blob/main/CHANGELOG.md#020-alpha63---2027-01-02)
+lists the changes.
 
 ## Alpha.62 changes and migrations
 
@@ -1385,4 +1408,4 @@ the client; installing the client does not install the LittleDB server.
 ## The `v0.1.0-alpha` URL segment
 
 The Harness and Workflow documentation keeps this historical URL segment so
-existing links work. The npm package version is `0.2.0-alpha.62`.
+existing links work. The npm package version is `0.2.0-alpha.63`.

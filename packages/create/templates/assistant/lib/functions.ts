@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { UIDataError } from "@little-ui/ai-sdk";
-import { and, desc, eq, inArray, isNotNull, ne, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { FunctionDraft } from "../agents/assistant/functions.ts";
 import { functionsIn } from "../agents/assistant/live.ts";
 import { addresses, network } from "../agents/assistant/network.ts";
 import type { Who } from "../agents/assistant/who.ts";
+import { cameInto, isNewest as newest, ownInput, stateOf, type DataInput } from "./data-inputs.ts";
 import { db } from "./db.ts";
 import type { Order, Place } from "./function-runner.ts";
 import { mayOpen, type Viewer } from "./page-access.ts";
@@ -12,7 +13,7 @@ import type { Person } from "./people.ts";
 import { inProgram } from "./programs.ts";
 import { Refused } from "./refused.ts";
 import { roles } from "./roles.ts";
-import { functionAnswer, page, pageFunction, pageStore, pageVersion, user } from "./schema.ts";
+import { dataInput, functionAnswer, page, pageFunction, pageStore, pageVersion, user } from "./schema.ts";
 import { refusals } from "./store.ts";
 import { changedNow, copyOf, forgetStoresOf, inPostgres, inTurn, placeOf, rightOf, rightOfFunction, sizeOf, storeName, storeNamed, tryOut, type Trial } from "./stores.ts";
 import { whoOf } from "./who.ts";
@@ -39,7 +40,7 @@ export function writeFunction(writer: Person, draft: Draft, read: ReadSource) {
 
 /** It is kept only when it works, also once it gets its own last answer back. */
 async function writeNow(writer: Person, draft: Draft, read: ReadSource) {
-  const { title, code, input = {}, perPerson = false, wakes = null, notifies = null, saves = null, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = draft;
+  const { title, code, input = {}, perPerson = false, wakes = null, notifies = null, saves = null, receives = null, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = draft;
   const schedule = !draft.schedule ? null : "at" in draft.schedule ? { ...draft.schedule, timeZone } : draft.schedule;
   let store: ReturnType<typeof storeNamed> | undefined;
   try { store = draft.store === undefined ? undefined : storeNamed(writer, draft.store); } catch (error) { return { error: (error as Error).message }; }
@@ -47,16 +48,21 @@ async function writeNow(writer: Person, draft: Draft, read: ReadSource) {
   if (theirs) return { error: `${theirs.owner}'s page "${theirs.title}" has a database with this name, and yours would begin empty. ${theirs.owner} hasn't shared it with this person. They can ask ${theirs.owner} to do that, under Data in the menu of that page. `
     + `Until then, take the page's own function for what is in it: read_function gives you its answer, and \`useQuery("run", { function: "${theirs.id}" })\` shows it. What it doesn't answer, say that you can't see it, and never that there is nothing. To begin a database of this person's own, give it another name.` };
   const mayOnlyRead = store?.right === "read";
-  if (mayOnlyRead && saves) return { error: `This person may only read the database "${draft.store}", so nothing can be saved in it from a page of theirs. Its owner can let them change it, under Data in the menu of its page.` };
-  const fn = { id: `fn_${randomBytes(6).toString("hex")}`, owner: writer.id, title, code, input: named(input), perPerson, wakes, notifies, schedule, saves, timeZone, store: store?.id ?? null };
+  let came: ReturnType<typeof cameInto> = [];
+  if (receives) try { came = cameInto(ownInput(writer, receives.input).id); } catch { return { error: `This person has no input "${receives.input}". read_input has those that are there, and make_input makes one.` }; }
+  if (mayOnlyRead && (saves || receives)) return { error: `This person may only read the database "${draft.store}", so nothing can be saved in it from a page of theirs. Its owner can let them change it, under Data in the menu of its page.` };
+  const fn = { id: `fn_${randomBytes(6).toString("hex")}`, owner: writer.id, title, code, input: named(input), perPerson, wakes, notifies, schedule, saves, receives, timeZone, store: store?.id ?? null };
   const person = perPerson ? writer.id : everyone;
   const viewer = perPerson ? whoOf(writer) : undefined;
   let trial: Trial | undefined, examples: Trial | undefined;
   try {
     trial = store && await tryOut(store);
-    if (saves && !trial) throw new Error("To save something, it needs a `store`.");
-    if (saves && !exportsSave(code)) throw new Error("With `saves`, the file exports a function `save` too.");
-    if (!saves && exportsSave(code)) throw new Error("The file exports `save`. Give examples of what the page sends to it in `saves`.");
+    if ((saves || receives) && !trial) throw new Error("To save something, it needs a `store`.");
+    if (receives && !receives.examples?.length && !came.length) throw new Error("Nothing came into this input yet. Give `examples` of what you expect, or wait for the first one.");
+    if (receives && !exports(code, "receive")) throw new Error("With `receives`, the file exports a function `receive` too.");
+    if (!receives && exports(code, "receive")) throw new Error("The file exports `receive`. Say in `receives` which input comes to it.");
+    if (saves && !exports(code, "save")) throw new Error("With `saves`, the file exports a function `save` too.");
+    if (!saves && exports(code, "save")) throw new Error("The file exports `save`. Give examples of what the page sends to it in `saves`.");
     const by = { person: writer.id, name: writer.name, through: title }, real = { by, readOnly: mayOnlyRead };
     const first = await execute(fn, { input, scheduled: false, viewer, store: trial?.place, ...real }, read);
     // A rate needs some time between two answers.
@@ -68,8 +74,14 @@ async function writeNow(writer: Person, draft: Draft, read: ReadSource) {
     const said = <Value>(result: Promise<Value>) => result.then(answer => ({ answer: shortened(answer, 1500) }), (error: Error) => ({ error: error.message }));
     const strangers = goesByViewer(code) && (perPerson || saves) ? somebodyElse(writer).map(viewer => ({ viewer, saves: [] as Awaited<ReturnType<typeof said>>[] })) : [];
     // The examples begin with an empty store, and none of them stays. So one can name what another added, however full the real one is.
-    examples = saves ? await trial!.empty() : undefined;
+    examples = saves || receives ? await trial!.empty() : undefined;
     if (examples) await execute(fn, { input, scheduled: false, viewer, store: examples.place }, read);
+    for (const [index, example] of receives?.examples?.entries() ?? []) {
+      await receiveAt(examples!.place, fn, example, new Date(), writer).catch((error: Error) => { throw new Error(`\`receive\` with example ${index + 1}: ${error.message}`); });
+    }
+    // What really came may be something that it is right to refuse, such as another thing that was sent here by mistake.
+    const refused: { what: unknown; error: string }[] = [];
+    for (const { what, at } of came) await receiveAt(examples!.place, fn, what, at, writer).catch((error: Error) => void refused.push({ what: shortened(what, 1500), error: error.message }));
     const saved = [];
     for (const [index, example] of saves?.entries() ?? []) {
       // The others try it first, such as to remove what the writer added. Theirs is taken back.
@@ -87,7 +99,7 @@ async function writeNow(writer: Person, draft: Draft, read: ReadSource) {
     db().insert(pageFunction).values(fn).run();
     const now = new Date();
     db().insert(functionAnswer).values({ function: fn.id, input: fn.input, person, answer, at: now, ranAt: now, ...schedule && { plannedAt: now, ...saysNow(answer) } }).run();
-    return { function: fn.id, answer: shortened(answer), ...endless && { careful: tooLong(endless) }, ...after !== undefined && { saves: saved, answerAfter: shortened(after) }, ...others.length > 0 && { others } };
+    return { function: fn.id, answer: shortened(answer), ...endless && { careful: tooLong(endless) }, ...receives && { arrived: { tried: came.length, ...refused.length > 0 && { refused } } }, ...saves && { saves: saved }, ...after !== undefined && { answerAfter: shortened(after) }, ...others.length > 0 && { others } };
   } catch (error) {
     return { error: (error as Error).message, ...trial && typeof trial.place !== "string" && { database: "It is a PostgreSQL, and no SQLite. The postgres skill says what is different there." } };
   } finally {
@@ -130,16 +142,15 @@ export function shortened(answer: unknown, most = 4000) {
 /** Whether it can read the company's data. The word stands somewhere in its code then, or it gets nothing. */
 const readsData = ({ code, perPerson }: Pick<Fn, "code" | "perPerson">) => perPerson && /\bdata\b/u.test(code);
 const goesByViewer = (code: string) => /\bviewer\b/u.test(code);
-const exportsSave = (code: string) => /\bexport\s+(?:(?:async\s+)?function|const|let)\s+save\b|\bexport\s*\{[^}]*\bsave\b/u.test(code);
+const exports = (code: string, name: "save" | "receive") => new RegExp(`\\bexport\\s+(?:(?:async\\s+)?function|const|let)\\s+${name}\\b|\\bexport\\s*\\{[^}]*\\b${name}\\b`, "u").test(code);
 
 /** People who don't exist, with every other role and of another team, so the assistant sees what a page keeps from whom. What such a run reads in `data` is still read as the person who writes the function. */
 const somebodyElse = ({ role, team }: Who): Who[] => [...roles.filter(other => other !== role).map(role => ({ role, team })), { role: "member" as const, team: "Another team" }]
   .map(other => ({ id: "somebody", name: "Somebody Else", email: "somebody.else@example.com", ...other }));
 
-/** Whether people save something in its database, with this function or with another one. */
+/** Whether people save something in its database, or something arrives there, with this function or with another one. */
 const hasEntries = ({ store }: Fn) => store !== null
-  && db().select({ id: pageFunction.id }).from(pageFunction).where(and(eq(pageFunction.store, store), isNotNull(pageFunction.saves))).limit(1).get() !== undefined;
-const newest = sql`${pageVersion.version} = (select max(version) from page_version as each where each.page = ${page.id})`;
+  && db().select({ id: pageFunction.id }).from(pageFunction).where(and(eq(pageFunction.store, store), or(isNotNull(pageFunction.saves), isNotNull(pageFunction.receives)))).limit(1).get() !== undefined;
 
 /** A function that this person's pages may run: their own, or one in a page that they may open. What people saved is there only for whoever its writer shows it to now, and for whoever may read that database anyway. An earlier version of the page, or a page that somebody made from it, shows nothing after that. */
 export function findFunction(viewer: Viewer, id: string): Fn | undefined {
@@ -170,10 +181,10 @@ const readAtOnce = 20_000;
 export async function readFunction(viewer: Person, id: string, read: ReadSource, asked?: unknown) {
   const fn = findFunction(viewer, id);
   if (!fn) throw new Refused(404, `There is no function ${id}.`);
-  const { title, code, perPerson, wakes, schedule, saves, store } = fn, input = JSON.parse(fn.input) as unknown;
+  const { title, code, perPerson, wakes, schedule, saves, receives, store } = fn, input = JSON.parse(fn.input) as unknown;
   const now = await lookAt(fn, asked ?? input, viewer, read).then(answer => ({ answer: shortened(answer, readAtOnce) }), (error: Error) => ({ error: error.message }));
   if (!mayRead(viewer, fn)) return { title, ...now, code: "Only the person whose assistant wrote this can read the code, because it runs for each person apart. To change it, write a new one." };
-  return { title, ...now, code, input, perPerson, ...wakes && { wakes }, ...schedule && { schedule }, ...saves && { saves }, ...store && { store: storeName(store) } };
+  return { title, ...now, code, input, perPerson, ...wakes && { wakes }, ...schedule && { schedule }, ...saves && { saves }, ...receives && { receives }, ...store && { store: storeName(store) } };
 }
 
 /** Whether this person, and their assistant, can read the code of a function that they may run. */
@@ -187,6 +198,8 @@ export type Runs = Pick<Fn, "id" | "title" | "perPerson" | "wakes" | "notifies" 
   knows: boolean;
   /** It keeps what people enter. */
   saves: boolean;
+  /** Something outside sends to it. How that stands only its owner knows. */
+  receives?: { name: string; from: string } | DataInput;
   /** It can read the company's data as whoever looks. */
   company: boolean;
   /** The addresses it reads, or the app's own sources. */
@@ -205,17 +218,24 @@ export function runsIn(source: string, owner: string, viewer: Viewer): Runs[] {
   if (!ids.length) return [];
   const found = db().select().from(pageFunction).where(inArray(pageFunction.id, ids)).all();
   return ids.flatMap(id => found.find(fn => fn.id === id) ?? []).map(fn => {
-    const { id, title, code, input, perPerson, wakes, notifies, schedule, saves, store } = fn;
+    const { id, title, code, input, perPerson, wakes, notifies, schedule, saves, receives, store } = fn;
     const text = `${code}\n${input}`;
     const reads: Runs["reads"] = addresses.filter(({ url }) => text.includes(new URL(url).host)).map(({ name, url }) => ({ name, url }));
     if (perPerson) for (const [, name] of code.matchAll(/\bdata\.(\w+)/gu)) if (!reads.some(each => each.name === name)) reads.push({ name: name! });
     const person = perPerson ? owner : everyone;
     const last = schedule && db().select().from(functionAnswer).where(answerTo({ function: id, input, person })).get();
     return {
-      id, title, ...mayRead(viewer, fn) && { code }, perPerson, knows: perPerson && goesByViewer(code), saves: saves !== null, company: readsData(fn), wakes, notifies, schedule, reads, ...store && { stored: inPostgres(store) ? null : sizeOf(store), ...rightOf(viewer, store) && { store: { id: store, name: storeName(store)! } } },
+      id, title, ...mayRead(viewer, fn) && { code }, perPerson, knows: perPerson && goesByViewer(code), saves: saves !== null, ...receives && receivesOf(receives.input, viewer), company: readsData(fn), wakes, notifies, schedule, reads, ...store && { stored: inPostgres(store) ? null : sizeOf(store), ...rightOf(viewer, store) && { store: { id: store, name: storeName(store)! } } },
       ...last?.plannedAt && { planned: { at: last.plannedAt.toISOString(), ...last.error !== null && { error: !perPerson || viewer.id === owner ? last.error : "Only the owner of the page sees why." } } },
     };
   });
+}
+
+function receivesOf(id: string, viewer: Viewer): Pick<Runs, "receives"> {
+  const input = db().select().from(dataInput).where(eq(dataInput.id, id)).get();
+  if (!input) return {};
+  const { last: _, ...state } = stateOf(input);
+  return { receives: input.person === viewer.id ? state : { name: input.name, from: input.from } };
 }
 
 /** What goes with a person who is removed. A function stays when somebody else has it in a page of their own. */
@@ -332,6 +352,14 @@ export async function saveWith(fn: Fn, input: unknown, viewer: Person, trial?: s
   return (trial ? inTurn(`${trial} ${store}`, saving(() => trialOf(trial, store, viewer), null)) : saveInTurn(store, saving(() => placeOf(store), store)))
     .catch((error: Error) => { throw error instanceof UIDataError ? error : new UIDataError(error.message); });
 }
+
+/** Gives a function what came in from outside. Whoever calls it does that in turn. */
+export async function receive(fn: Fn, what: unknown, at: Date, person: Person) {
+  if (rightOfFunction(fn, person) !== "change") throw new Error(notAnyMore);
+  await receiveAt(placeOf(fn.store!), fn, what, at, person);
+}
+const receiveAt = (place: Place, fn: Written, what: unknown, at: Date, person: Person) => save(fn, what, whoOf(person), place, "keep", at.getTime());
+
 const notAnyMore = "Whoever made this page may not use its database any more. The owner of the database can share it with them again, under Data in the menu of a page that uses it, or under Databases.";
 
 /** What its schedule goes by. It runs with the input that it was tried with. */
@@ -350,7 +378,7 @@ function forgetOld({ id, input }: Fn, { person }: Key) {
 const named = (input: unknown) => JSON.stringify(input ?? {}, (_, value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
   ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1)) : value);
 
-type Written = Pick<Fn, "title" | "code" | "perPerson" | "timeZone" | "saves" | "store">;
+type Written = Pick<Fn, "title" | "code" | "perPerson" | "timeZone" | "saves" | "receives" | "store">;
 
 /** Runs a function for its answer. */
 const execute = async (...run: Parameters<typeof executed>) => (await executed(...run)).answer;
@@ -362,13 +390,13 @@ async function executed(fn: Written, order: Pick<Order, "input" | "scheduled" | 
   return { answer, endless };
 }
 
-/** Runs its `save`, which may say nothing. */
-const save = async (fn: Written, input: unknown, viewer: Who, store: Place, save: Order["save"] = "keep") =>
-  (await inside(fn, { input, viewer, store, save, scheduled: false, by: { person: viewer.id, name: viewer.name, through: fn.title } }, () => Promise.reject(new Error("`save` gets no data.")))).answer;
+/** Runs its `save`, or its `receive` for what `arrived`. Both may say nothing. */
+const save = async (fn: Written, input: unknown, viewer: Who, store: Place, save: Order["save"] = "keep", arrived?: number) =>
+  (await inside(fn, { input, viewer, store, save, arrived, scheduled: false, by: { person: viewer.id, name: viewer.name, through: fn.title } }, () => Promise.reject(new Error("`save` gets no data.")))).answer;
 
 /** In the program for it, which ends the run itself after its time. */
-async function inside({ code, perPerson, timeZone, saves, store }: Written, order: Omit<Order, "code" | "last" | "network" | "seconds" | "remembers"> & { last?: unknown }, read: ReadSource) {
-  const report = await inProgram({ last: undefined, ...order, remembers: saves !== null, code, network: network(), seconds }, {
+async function inside({ code, perPerson, timeZone, saves, receives, store }: Written, order: Omit<Order, "code" | "last" | "network" | "seconds" | "remembers"> & { last?: unknown }, read: ReadSource) {
+  const report = await inProgram({ last: undefined, ...order, remembers: saves !== null || receives !== null, code, network: network(), seconds }, {
     timeZone, seconds: seconds + 5,
     find: async (source, query) => readsData({ code, perPerson }) ? read(source, query).then(value => ({ value }), (error: Error) => ({ error: error.message })) : { error: perPerson ? `Write \`data.${source}\` where it reads it.` : `To read \`data.${source}\`, set perPerson. Then it runs for each person apart.` },
   });

@@ -163,7 +163,10 @@ function requestOf(app: App, { method, path, places }: AppCall, input: Record<st
     else if (place.in === "whole") { whole = value; hasBody = true; }
     else { body[name] = value; hasBody = true; }
   }
-  const url = new URL(base.pathname.replace(/\/$/u, "") + filled, base);
+  // Set as a path. Joined to the address as a text, "//other.example/x" would be another server, and the sign-in goes along.
+  const url = new URL(base), under = base.pathname.replace(/\/$/u, "");
+  url.pathname = under + filled.split(/[?#]/u)[0];
+  if (url.pathname !== under && !url.pathname.startsWith(`${under}/`)) throw new Refused(400, `The path ${path} leads out of ${app.url}, so nothing was sent. Repair it with build_app.`);
   url.search = new URLSearchParams([...query, ...Object.entries(sends.query)]).toString();
   // Last, so nothing in the input takes their place.
   for (const [name, value] of Object.entries(sends.headers)) headers.set(name, value);

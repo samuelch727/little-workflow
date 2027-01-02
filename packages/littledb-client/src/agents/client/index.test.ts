@@ -368,6 +368,64 @@ describe("managed chat reconnect", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  const ask = (text: string) => ({
+    chatId: "chat-1", messages: [{ id: "user-1", role: "user" as const, parts: [{ type: "text" as const, text }] }],
+    trigger: "submit-message" as const, messageId: undefined, abortSignal: undefined,
+  });
+
+  it("only shows a call that the agent doesn't wait for any more after a restart", async () => {
+    const results: unknown[] = [];
+    const { agent } = fakeAgent(async (request) => {
+      if (request.url.endsWith("/tool-results")) {
+        results.push(await request.json());
+        return Response.json({ delivered: true });
+      }
+      return createUIMessageStreamResponse({ stream: simulateReadableStream<UIMessageChunk>({ chunks: [
+        { type: "start", messageId: "assistant-1" },
+        { type: "tool-input-available", toolCallId: "call-1", toolName: "showNote", input: {}, dynamic: true, providerExecuted: true },
+        { type: "tool-output-available", toolCallId: "call-1", output: { error: "The page is gone." }, dynamic: true },
+        { type: "tool-input-available", toolCallId: "call-2", toolName: "showNote", input: {}, dynamic: true },
+        { type: "finish", finishReason: "stop" },
+      ] }) });
+    });
+    const showNote = vi.fn((_input: unknown, { toolCallId }: { toolCallId: string }) => toolCallId);
+    const reply = await readAssistant(await agent.transport({ tools: { showNote } }).sendMessages(ask("Show it.")));
+    expect(reply?.parts).toHaveLength(2);
+    await vi.waitFor(() => expect(results).toEqual([{ toolCallId: "call-2", output: "call-2" }]));
+    expect(showNote).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a tool's result again when it may be lost, and not when the agent refuses it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const tries: string[] = [];
+      const { agent } = fakeAgent(async (request) => {
+        if (!request.url.endsWith("/tool-results")) {
+          return createUIMessageStreamResponse({ stream: new ReadableStream<UIMessageChunk>({ start(controller) {
+            controller.enqueue({ type: "start", messageId: "assistant-1" });
+            for (const toolCallId of ["lost", "refused"]) {
+              controller.enqueue({ type: "tool-input-available", toolCallId, toolName: "showNote", input: {}, dynamic: true });
+            }
+            controller.close();
+          } }) });
+        }
+        const { toolCallId } = await request.json() as { toolCallId: string };
+        tries.push(toolCallId);
+        if (toolCallId === "refused") return Response.json({ error: "No such chat." }, { status: 404 });
+        const count = tries.filter((id) => id === "lost").length;
+        if (count === 1) throw new TypeError("Failed to fetch");
+        return count === 2 ? Response.json({ error: "Try again." }, { status: 503 }) : Response.json({ delivered: true });
+      });
+      const showNote = vi.fn(() => "shown");
+      await readAssistant(await agent.transport({ tools: { showNote } }).sendMessages(ask("Show it.")));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(tries.sort()).toEqual(["lost", "lost", "lost", "refused"]);
+      expect(showNote).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends the pictures of a page's tool, with the same in words for a service that takes none", async () => {
     const answered = vi.fn();
     const { agent } = fakeAgent(async (request) => {

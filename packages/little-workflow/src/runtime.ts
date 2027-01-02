@@ -8670,6 +8670,12 @@ async function fulfilledBranchResultFromState(
   };
 }
 
+/**
+ * What a completed step's event says its output is, with the artifact that was found equal to it. Neither changes, and
+ * every later step and every branch asks again, so a long list would be read and hashed once for each of its items.
+ */
+const checkedOutputs = new WeakMap<object, { readonly ref: string; readonly payload: unknown }>();
+
 async function outputValueForCompletedStep(
   world: LocalWorld,
   step: MaterializedRunState["steps"][string],
@@ -8677,12 +8683,16 @@ async function outputValueForCompletedStep(
   if (step.outputRef === undefined) {
     return "output" in step ? step.output : undefined;
   }
+  const output = typeof step.output === "object" && step.output !== null ? step.output : undefined;
+  const checked = output && checkedOutputs.get(output);
+  if (checked?.ref === step.outputRef) return checked.payload;
   const artifactPayload = (await world.readArtifact(step.outputRef)).payload;
   if ("output" in step && sha256Digest(step.output) !== sha256Digest(artifactPayload)) {
     throw new RuntimeIntegrityError(
       "StepCompleted output does not match output artifact.",
     );
   }
+  if (output) checkedOutputs.set(output, { ref: step.outputRef, payload: artifactPayload });
   return artifactPayload;
 }
 

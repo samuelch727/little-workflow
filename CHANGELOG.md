@@ -117,6 +117,30 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.56] - 2027-01-02
+
+### Little Stack Create
+
+- **Security:** in the Team assistant, a call of an app that you built goes only to the address of that app. Before, a path
+  such as `//other.example/stock` in the API's description, under an address without a path of its own, went to
+  `other.example`, together with the person's sign-in. A call that only reads did that without asking. This is in
+  `0.2.0-alpha.54` and `0.2.0-alpha.55`. An app that exists already needs the new `lib/built-apps/call.ts`. If you
+  built an app from a description that you don't trust, look at the paths of its calls on the Apps page.
+
+### Little Workflow
+
+- **Fixed:** a workflow that runs a step for each item of a long list reads the list once. Before, each item's branch read
+  and hashed the whole output of the step before again, so 100 items took a hundred times the work.
+- **Fixed:** in a virtual world, such as LittleDB's hosted agents, adding an event no longer lists the run's folder. A run
+  with many steps got slower with each of them.
+
+### LittleDB client
+
+- **Changed:** a page sends a tool's result again when the request fails or the service answers with a server error.
+  Before, a result that was lost on the way kept the agent waiting until the tool's time was over.
+- **Fixed:** after a restart of the agent in the middle of a reply, a page no longer runs a tool call that the agent has
+  stopped waiting for.
+
 ## [0.2.0-alpha.55] - 2027-01-01
 
 ### Little Harness

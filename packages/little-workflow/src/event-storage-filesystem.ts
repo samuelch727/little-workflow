@@ -14,11 +14,21 @@ export function filesystemEventStorage(fs: IFileSystem, dataDir: string): EventS
   const eventsDir = posix.join(dataDir, "events");
   const runDir = (runId: string) => posix.join(eventsDir, runId);
   const sequenceOf = (name: string) => Number(name.slice(0, -5));
+  const nameOf = (sequence: number) => `${String(sequence).padStart(10, "0")}.json`;
   const finalNames = async (runId: string, after = 0): Promise<string[]> => {
     const dir = runDir(runId);
+    if (after > 0) {
+      // A run's events follow each other without a gap, so the ones after a known event are found by
+      // name. Listing the folder at every step made a run with many steps slower and slower.
+      const names: string[] = [];
+      for (let name = nameOf(after + 1); await fs.exists(posix.join(dir, name)); name = nameOf(after + names.length + 1)) {
+        names.push(name);
+      }
+      return names;
+    }
     if (!(await fs.exists(dir))) return [];
     return [...await fs.readdir(dir)]
-      .filter(name => FINAL_EVENT_NAME.test(name) && sequenceOf(name) > after)
+      .filter(name => FINAL_EVENT_NAME.test(name))
       .sort((left, right) => sequenceOf(left) - sequenceOf(right));
   };
   const list = async (runId: string, after = 0): Promise<EventEnvelope[]> =>
@@ -33,14 +43,14 @@ export function filesystemEventStorage(fs: IFileSystem, dataDir: string): EventS
     async findByIdempotency(runId, key) {
       return (await list(runId)).find(event => event.appendIdempotencyKey === key);
     },
-    async maxSequence(runId) {
-      const names = await finalNames(runId);
-      return names.length === 0 ? 0 : sequenceOf(names[names.length - 1]!);
+    async maxSequence(runId, known = 0) {
+      const names = await finalNames(runId, known);
+      return names.length === 0 ? known : sequenceOf(names[names.length - 1]!);
     },
     async insert(event) {
       const dir = runDir(event.runId);
       await fs.mkdir(dir, { recursive: true });
-      const final = posix.join(dir, `${String(event.sequence).padStart(10, "0")}.json`);
+      const final = posix.join(dir, nameOf(event.sequence));
       const temporary = `${final}.${randomUUID()}.tmp`;
       await fs.writeFile(temporary, `${JSON.stringify(event)}\n`);
       await fs.mv(temporary, final);

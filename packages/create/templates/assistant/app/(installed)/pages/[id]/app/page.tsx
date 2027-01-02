@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { SignInForm } from "@/app/(signed-out)/forms";
 import { Brand } from "@/components/brand";
@@ -6,7 +7,7 @@ import { company } from "@/lib/brand";
 import { iconPath } from "@/lib/page-icons";
 import { findPage } from "@/lib/pages";
 import { hasAccounts } from "@/lib/people";
-import { appPath } from "@/lib/places";
+import { appPath, nativeApp } from "@/lib/places";
 import { signedInPerson } from "@/lib/session";
 import { InstalledPage, NotForYou } from "./installed-page";
 
@@ -35,10 +36,11 @@ export const viewport: Viewport = { viewportFit: "cover" };
 export default async function AppPage(props: Props) {
   const { id, person, page } = await pageOf(props);
   if (!person && !hasAccounts()) redirect("/sign-up");
+  const native = (await headers()).get("user-agent")?.includes(nativeApp);
   if (page) return <>
     {/* The name in it is the page's, so the browser has to say who asks. */}
     <link rel="manifest" href={`${appPath(id)}/manifest.webmanifest`} crossOrigin="use-credentials" />
-    <InstalledPage page={page} />
+    <InstalledPage page={page} native={native} />
   </>;
   return <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-8 p-6">
     <Brand company={company} />

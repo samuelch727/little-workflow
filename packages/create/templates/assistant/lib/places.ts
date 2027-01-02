@@ -23,3 +23,12 @@ export const groupPage = (group: string) => `/g/${group}`;
 
 /** A page by itself, without the rest of the app. This is what people put on a Home Screen. */
 export const appPath = (page: string) => `/pages/${page}/app`;
+
+/** A document by itself, for an app outside the browser. */
+export const documentAppPath = (document: string) => `/documents/${document}/app`;
+
+/** One live view of a conversation by itself, for the same app. */
+export const viewAppPath = "/view/app";
+
+/** An app outside the browser adds this to the name of its web view. What the app has itself is then left out of a page. */
+export const nativeApp = "PebbleApp";

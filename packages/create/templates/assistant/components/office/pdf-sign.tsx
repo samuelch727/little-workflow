@@ -1,15 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useAssistant } from "@/components/assistant";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-const kept = "signature", wide = 480, high = 180, ink = "#1e3a8a";
+const wide = 480, high = 180, ink = "#1e3a8a";
 type Line = { x: number; y: number }[];
 
-/** A signature, drawn or typed. This browser keeps the last one for the next time. */
+/** A signature, drawn or typed. This browser keeps the last one for the next time, for each person who uses it. */
 export function SignDialog({ onSign, onClose }: { onSign: (picture: File) => void; onClose: () => void }) {
+  const { me } = useAssistant(), kept = `signature ${me.id}`;
   const [way, setWay] = useState("draw"), [name, setName] = useState(""), [lines, setLines] = useState<Line[]>(() => { try { return JSON.parse(localStorage.getItem(kept) ?? "[]") as Line[]; } catch { return []; } });
   const canvas = useRef<HTMLCanvasElement>(null), draws = useRef(false), isEmpty = way === "draw" ? !lines.length : !name.trim();
   useEffect(() => { if (canvas.current) paint(canvas.current, way === "draw" ? lines : name); }, [lines, name, way]);

@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import {
   additionCursor, additionId, additionName, additionTitle, additionProblem, additionQuery, audience, detailResponse, listResponse, mutationResponse, triedResponse, triesResponse,
-  includesAudience, previewResponse, safeAdditionResponse, type Addition, type AdditionDetail, type AdditionWho,
+  includesAudience, previewResponse, safeAdditionResponse, type ManagedAddition, type ManagedAdditionDetail, type AdditionWho,
 } from "../additions.js";
 import { NAME_PATTERN } from "../agents/protocol.js";
 import { connection as connectionOf, placeOptions, serverCommand, serverOptions, serverPlace, serverUsage, type ServerCommand } from "./additions-servers.js";
@@ -35,7 +35,7 @@ const string = { type: "string" } as const;
 const boolean = { type: "boolean" } as const;
 const common = { project: string, json: boolean, verbose: boolean, help: boolean };
 
-function selectors(entries: string[], person?: string): AdditionWho {
+export function selectors(entries: string[], person?: string): AdditionWho {
   const pairs = new Map<string, string>();
   if (person !== undefined) pairs.set("person", person);
   for (const entry of entries) {
@@ -218,7 +218,7 @@ async function readSkill(folder: string) {
   return { name, description, files };
 }
 
-async function connectionFor(project?: string) {
+export async function additionConnection(project?: string) {
   const connection = await memoryApiConnection(project);
   if (connection.key.startsWith("ldb_") && connection.project !== undefined) {
     throw new CliError("A project key already selects its project. Omit --project and LITTLEDB_PROJECT.");
@@ -226,23 +226,49 @@ async function connectionFor(project?: string) {
   return connection;
 }
 
-function describe(item: Addition) {
-  const scope = Object.entries(item.who).map(([name, raw]) => {
+export function describeAudience(who: AdditionWho) {
+  return Object.entries(who).map(([name, raw]) => {
     const value = raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
     return `${name}=${value}`;
   }).join(", ") || "everyone";
-  return [item.id, item.kind, item.name, item.title, item.kind === "rule" && item.server && `about ${item.server}`, `for ${scope}`, item.agent && `agent ${item.agent}`, item.state,
+}
+
+export function describeModelChoice({ model, reasoning }: { model?: string | undefined; reasoning?: string | undefined }) {
+  const name = model?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ") ?? "the agent's own model";
+  return [name, reasoning && `reasoning ${reasoning}`].filter(Boolean).join(" · ");
+}
+
+function describe(item: ManagedAddition) {
+  const name = item.kind === "model"
+    ? describeModelChoice(item)
+    : item.name;
+  return [item.id, item.kind, name, item.kind !== "model" && item.title, item.kind === "rule" && item.server && `about ${item.server}`, `for ${describeAudience(item.who)}`, item.agent && `agent ${item.agent}`, item.state,
     `v${item.version}`, item.fixed && "fixed", item.kind === "server" && connectionOf(item), item.problem].filter(Boolean).join(" · ");
 }
 
-function serverLines({ url, listed, header, description, tools }: Extract<AdditionDetail["addition"], { kind: "server" }>) {
+function serverLines({ url, listed, header, description, tools }: Extract<ManagedAdditionDetail["addition"], { kind: "server" }>) {
   return [listed ? `${url} (${listed} in the project's list)` : url, header && `The key goes in the header ${header}`, description,
     tools?.include && `Only these tools: ${tools.include.join(", ")}`, tools?.exclude && `Not these tools: ${tools.exclude.join(", ")}`].filter(line => typeof line === "string" && line !== "") as string[];
 }
 
-function workflowLines({ handle, changes, description, policy, tools }: Extract<AdditionDetail["addition"], { kind: "workflow" }>["workflow"]) {
+function workflowLines({ handle, changes, description, policy, tools }: Extract<ManagedAdditionDetail["addition"], { kind: "workflow" }>["workflow"]) {
   return [`A better version of ${handle}:`, ...changes.map(change => `- ${change}`), "", description, ...(policy ? ["", "Its rules", policy] : []),
     "", tools.length ? `Its tools: ${tools.join(", ")}` : "It uses no tools."];
+}
+
+function contentLines(addition: ManagedAdditionDetail["addition"]) {
+  switch (addition.kind) {
+    case "rule":
+      return [addition.text, ...(addition.hide?.length ? [`Hides these tools: ${addition.hide.join(", ")}`] : [])].filter(Boolean);
+    case "server":
+      return serverLines(addition);
+    case "workflow":
+      return workflowLines(addition.workflow);
+    case "skill":
+      return [addition.description, terminalJson(JSON.stringify(addition.files, null, 2))];
+    case "model":
+      return [];
+  }
 }
 
 const words = (value: unknown) => (typeof value === "string" ? value : value == null ? "Nothing recorded" : JSON.stringify(value));
@@ -271,7 +297,7 @@ export async function runAdditions(argv: string[], write: (line: string) => void
     "What waits for a yes is tried on the chats that led to it: tries shows each answer before and with it, and try runs the missing ones.",
     "Read a later page with --cursor and the same filters. Terminal sign-ins need a current project admin.",
   ].join("\n"));
-  const connection = await connectionFor(command.project);
+  const connection = await additionConnection(command.project);
   const print = (parsed: unknown, lines: string[]) => {
     write(command.json ? terminalJson(JSON.stringify(parsed)) : lines.join("\n").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => c === "\n" ? c : " "));
   };
@@ -315,7 +341,7 @@ export async function runAdditions(argv: string[], write: (line: string) => void
     const { addition, versions } = response.data;
     if (command.version && addition.selectedVersion !== command.version) throw invalid();
     return print(response.data, [describe(addition), `Showing v${addition.selectedVersion}. Versions: ${versions.map(item => item.number).join(", ")}`,
-      ...(addition.kind === "rule" ? [addition.text, ...(addition.hide?.length ? [`Hides these tools: ${addition.hide.join(", ")}`] : [])].filter(Boolean) : addition.kind === "server" ? serverLines(addition) : addition.kind === "workflow" ? workflowLines(addition.workflow) : [addition.description, terminalJson(JSON.stringify(addition.files, null, 2))])]);
+      ...contentLines(addition)]);
   }
   if (command.action === "tries") {
     const response = triesResponse.safeParse(result);
@@ -354,7 +380,7 @@ export async function runGroupAdminRoles(argv: string[], write: (line: string) =
   if (new Set(flags).size !== flags.length || (values.clear && values.set !== undefined)) throw new CliError(help);
   const roles = values.clear ? [] : values.set === undefined ? undefined : readRoleList(values.set);
   if (roles && roles.length > 32) throw new CliError("Supply at most 32 group admin roles.");
-  const connection = await connectionFor(values.project);
+  const connection = await additionConnection(values.project);
   const raw = await requestApi(connection, roles ? "PATCH" : "GET", apiUrl(connection.url, "/v1/settings"),
     roles ? JSON.stringify({ groupAdminRoles: roles }) : undefined);
   const result = raw && JSON.parse(raw);

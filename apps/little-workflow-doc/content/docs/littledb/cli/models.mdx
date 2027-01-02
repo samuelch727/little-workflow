@@ -91,6 +91,26 @@ For the model and context commands, the CLI uses `--littledb-url` first, then th
 
 With a project API key, use `read` to view upkeep and catalog events and to list models and model limits. Changing the model list, limits, or upkeep policy requires `admin`. Starting an upkeep pass or switching production requires `write`. The CLI warns before a change loosens the upkeep rule and prompts for confirmation. `--yes` confirms it in scripts. LittleDB requires a project owner to sign in directly for owner-only changes. If the API returns that message, make the change in the web app as an owner.
 
+## Choose a model for a group or person
+
+Use a management key with access to the project. `--for` uses the same selectors as [additions](/docs/littledb/cli/additions). Repeat it to require every group value. Add `--person <id>` for one person and include any group values the project requires.
+
+```bash
+npx @little-stack/littledb@alpha models use "$MODEL_ID" --agent support --for customer=northwind --for team=sales --reasoning high
+npx @little-stack/littledb@alpha models use --agent support --for customer=northwind --reasoning low
+npx @little-stack/littledb@alpha models who --agent support
+npx @little-stack/littledb@alpha models use default --agent support --for customer=northwind --for team=sales
+```
+
+| Syntax | What you get |
+| --- | --- |
+| `models use <provider/model> --agent <agent> --for <group>=<value> [--person <id>] [--reasoning <level>] [--json]` | Sets or replaces the exact audience's model choice. |
+| `models use --agent <agent> --for <group>=<value> --reasoning <level> [--json]` | Uses the agent's own model at the chosen level for this audience. |
+| `models use default --agent <agent> --for <group>=<value> [--json]` | Removes the exact override. Other matching overrides may still apply. |
+| `models who --agent <agent> [--cursor <token>] [--json]` | Lists one page of overrides and reports any choices that have no effect. Everyone else uses the agent's own model. |
+
+A change replaces the entire choice. An omitted model or reasoning level clears that part of the previous choice. The service validates whether the model supports the chosen level. The possible levels are `default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. With audience selectors, omit `--now`, `--branch` and `--message`.
+
 ## Manage context and output settings
 
 Use `context [--agent <name>] [--json]` to read the effective settings and their sources. The terminal shows the first 80 characters of summary instructions and their total length. Use `--json` for the full text. For an agent, a project setting or LittleDB’s default is used where the agent’s code sets none.

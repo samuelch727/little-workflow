@@ -14,6 +14,10 @@ const item = {
   id: "add_0123456789abcdefghjkmnpqrs", kind: "rule", name: "check", who: {},
   state: "live", version: 2, liveVersion: 2, agent: null, fixed: false,
 };
+const model = {
+  ...item, id: "add_model", kind: "model", name: "model", agent: "desk",
+  who: { customer: "northwind" }, model: "example/large", reasoning: "high",
+};
 const cursor = "a1_0_1798603200123.125_" + "a".repeat(64);
 const request = vi.fn<typeof fetch>();
 let output = "";
@@ -73,6 +77,58 @@ test("lists all filters exactly once and preserves successful JSON and inert ter
   expect(body).toBeUndefined();
   expect(JSON.parse(output)).toEqual(result);
   expect(output).not.toContain("\u202e");
+});
+
+test("manages model additions alongside rules and shows their model and reasoning", async () => {
+  const list = { additions: [item, model], nextCursor: null };
+  request.mockResolvedValueOnce(Response.json(list)).mockResolvedValueOnce(Response.json(list));
+  await run("list");
+  expect(output).toContain("add_model · model · example/large · reasoning high");
+  output = "";
+  await run("list", "--json");
+  expect(JSON.parse(output)).toEqual(list);
+
+  const { model: _model, ...reasoningOnly } = model;
+  const preview = { gets: [item, reasoningOnly], replaced: [] };
+  output = "";
+  request.mockResolvedValueOnce(Response.json(preview)).mockResolvedValueOnce(Response.json(preview));
+  await run("preview", "--for", "customer=northwind");
+  expect(output).toContain("the agent's own model · reasoning high");
+  output = "";
+  await run("preview", "--for", "customer=northwind", "--json");
+  expect(JSON.parse(output)).toEqual(preview);
+
+  const detail = { addition: { ...model, model: "example/small", selectedVersion: 1 }, versions: [{ number: 2 }, { number: 1 }] };
+  request.mockResolvedValueOnce(Response.json(detail)).mockResolvedValueOnce(Response.json(detail));
+  output = "";
+  await run("show", model.id, "--version", "1");
+  expect(output).toContain("example/small · reasoning high");
+  expect(output).toContain("Showing v1.");
+  output = "";
+  await run("show", model.id, "--version", "1", "--json");
+  expect(JSON.parse(output)).toEqual(detail);
+
+  const restored = { addition: { ...model, version: 3, liveVersion: 3 } };
+  request.mockResolvedValueOnce(Response.json(restored));
+  output = "";
+  await run("restore", model.id, "--version", "1", "--json");
+  expect(sent().body).toEqual({ version: 1 });
+  expect(JSON.parse(output)).toEqual(restored);
+
+  const removed = { addition: { ...restored.addition, state: "removed", liveVersion: null } };
+  request.mockResolvedValueOnce(Response.json(removed));
+  output = "";
+  await run("remove", model.id, "--json");
+  expect(sent().init?.method).toBe("DELETE");
+  expect(JSON.parse(output)).toEqual(removed);
+});
+
+test("model rows cannot leak credentials even in fields the parser would discard", async () => {
+  for (const bad of [{ ...model, model: "example/" + key }, { ...model, futureField: key }]) {
+    request.mockResolvedValueOnce(Response.json({ additions: [bad] }));
+    await expect(run("list", "--json")).rejects.toThrow("invalid addition response");
+  }
+  expect(output).toBe("");
 });
 
 test("adds for everyone and narrows the audience without claiming to be the person", async () => {

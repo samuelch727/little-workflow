@@ -89,6 +89,12 @@ test("a row is as high as its words need, unless somebody chose its height", () 
   assert.match(partOf(chosen, "xl/worksheets/sheet1.xml"), /<row r="2"[^>]*ht="15"/u);
 });
 
+test("a column of days is as wide as a day", () => {
+  const file = partOf(newWorkbook([{ rows: [["Day", "Hours"], ["2027-01-15", 3]] }]), "xl/worksheets/sheet1.xml");
+  assert.match(file, /<c r="A2"[^>]*><v>46402</u);
+  assert(Number(/<col min="1"[^>]* width="([\d.]+)"/u.exec(file)![1]) > 10);
+});
+
 test("slides have their words, charts, tables and notes, also when they come one by one", () => {
   const slides = [{ title: "Monday" }, { title: "City 2 sells best", body: "- Six sold\n- **Two** left", chart, notes: "Say why." }, { title: "Who does what", table: [["Who", "Sold*"], ["Ada", "3"]] }, { title: "The stand", picture: "x" }];
   const whole = opens(makeSlides({ slides }, () => picture));

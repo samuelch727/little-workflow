@@ -5,7 +5,7 @@ description: "Use when a project works with LittleDB or the @little-stack/little
 
 # LittleDB
 
-This release: `@little-stack/littledb@0.2.0-alpha.59`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
+This release: `@little-stack/littledb@0.2.0-alpha.60`. The client needs a LittleDB account; the LittleDB server is not open source and nothing in this skill covers running it.
 
 The npm package ships this skill from alpha.5. In an installed project, read `node_modules/@little-stack/littledb/skills/littledb/`: that copy matches the installed version, and a copy fetched from the repository may not. In the repository, edit only the root `skills/littledb/`; the package copy is made when the package is packed.
 
@@ -46,7 +46,7 @@ Use this skill to connect an app to LittleDB, operate it with the `littledb` com
 | Sign in and inspect | [cli.md](references/cli.md) | `login --project <slug>` (browser approval on hosted LittleDB, `https://app.littledb.dev`; add `--url <origin>` for another one; `--key` or `LITTLEDB_MANAGEMENT_KEY` + `LITTLEDB_PROJECT` for CI), `whoami`, `logout` |
 | Deploy and operate an agent | cli, [managed-agents.md](references/managed-agents.md) | `deploy agents --all --branch dev`, `agents`, `status <agent>`, `versions`, `history`, `promote <agent> <branch\|vN>`, `rollback`, `production <agent> <branch>`, `url`, `chat <agent> --branch dev` |
 | Agent settings | cli, managed-agents | `secrets set\|list\|rm`, `users`, `origins`, `schedules`, `triggers`, `limits`, `context`, `retention`, `webhooks`, `email`, `user-secret` |
-| Models and money | [models-and-provider-keys.md](references/models-and-provider-keys.md) | `models list\|add\|rm\|use\|limits\|limit` (`--credits` or `--own-key` for `add`), `credits`, provider keys in Settings → Model providers (project key, then organization, then the server's) |
+| Models and money | [models-and-provider-keys.md](references/models-and-provider-keys.md) | `models list\|add\|rm\|use\|who\|limits\|limit` (`--credits` or `--own-key` for `add`), `credits`, provider keys in Settings → Model providers (project key, then organization, then the server's) |
 | Ask for a fix | [cli.md](references/cli.md) | `fix "<what's wrong>" --agent <slug>`, `fix status <issue>`, `fix list`, `fix check <issue>`, `fix review <issue>`. The person marks replies and starts the fix in the browser. |
 | Improve an agent or workflow | [improve.md](references/improve.md) | datasets, proposals and experiments in the app; `db.evalWorker({ subjects, run })` and `db.workflowEvalWorker(...)` run them inside your app; the experiment page shows each failed check's reason and marks the passage; `db.feedback`, `db.feedbackHandler`, `db.outcomeSink` for what users said; `db.agentWorkflowRegistry` puts agent-made workflows behind review |
 | Guardrails and autonomy | improve | project or harness mode `review` (nothing goes live without a person) vs automatic within the policy's thresholds |

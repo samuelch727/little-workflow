@@ -460,6 +460,17 @@ document.querySelector("form")?.addEventListener("submit", async (event) => {
 `context` and `tools`. Call `await chat.load()` after a reload to bring back the
 chat's messages, and `chat.stop()` to end the current reply.
 
+## When the connection breaks
+
+A page that loses its connection in the middle of a reply goes on reading by itself,
+with `useChat` and with `agent.chat`. The reply goes on meanwhile, and the page shows
+it whole, with nothing twice. While the device is offline, the page waits until it is
+back. When the agent can't be reached for about five minutes, the chat ends with the
+error, and the reply is in the chat's history.
+
+The agent waits ten seconds for its page. If it calls a page tool after that, it is
+told that the page isn't connected, and it goes on without the tool.
+
 ## When the page is closed
 
 A reply goes on after its page is closed. The person finds the whole reply in the

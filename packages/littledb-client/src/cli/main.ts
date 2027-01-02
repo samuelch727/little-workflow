@@ -35,6 +35,7 @@ import {
 } from "./context-settings.js";
 import { modelApprovalFlags, saveAgentModels, type SaveAgentModels } from "./agent-models.js";
 import { modelUpkeepHelp, modelUpkeepUsage, runModelUpkeep } from "./model-upkeep.js";
+import { runScopedModels, scopedModelsUsage } from "./models-scoped.js";
 import { outcomesHelp, outcomesUsage, runOutcomes } from "./outcomes.js";
 import { dollars } from "./format.js";
 import { showSubjectVersions } from "./subject-versions.js";
@@ -224,6 +225,7 @@ Outcomes, checks and improvement
   ${fixUsage.join("\n  ")}
 
 Models and spending
+  ${scopedModelsUsage.join("\n  ")}
   ${modelLimitsUsage}
   ${modelLimitUsage}
   ${modelUpkeepUsage.join("\n  ")}
@@ -1109,6 +1111,15 @@ async function runMain(
     }
     if (command === "models" && (args[0] === "upkeep" || args[0] === "events")) {
       return out(modelUpkeepHelp(args));
+    }
+    if (command === "models") {
+      return out([
+        "models list | add | rm | limits | limit | upkeep | events",
+        "models use <provider/model> --agent <a> [--now | --branch <b>]",
+        ...scopedModelsUsage,
+        "Scope the choice with --for or --person. Repeat --for to require all group values.",
+        "Include any groups your project requires when using --person.",
+      ].map(line => line.startsWith("models ") ? commandHint(line) : line).join("\n"));
     }
     return out(commandHelp(command));
   }
@@ -2512,7 +2523,7 @@ async function runMain(
         return runModelUpkeep(args, flags, missingValues, littledbApi, out, writeJson);
       }
       if (missingValues.has("reason")) throw new CliError("--reason needs a value.");
-      return models(args, flags);
+      return models(args, flags, argv.slice(1));
 
     case "context":
       return runContext(args, flags, missingValues, littledbApi, out);
@@ -2668,8 +2679,11 @@ const saveModels: SaveAgentModels = (flags, agentModels) => saveAgentModels(
 );
 
 /** `models`: the list lives in LittleDB's settings; a production switch is a LittleDB version, a branch's is its secret. */
-async function models(args: string[], flags: Flags): Promise<void> {
+async function models(args: string[], flags: Flags, rawArgs: string[]): Promise<void> {
   const [action, id] = args;
+  if (action === "who" || rawArgs.some(arg => /^--(?:for|person|reasoning)(?:=|$)/.test(arg))) {
+    return runScopedModels(rawArgs, line => { process.stdout.write(`${line}\n`); });
+  }
   if (action === "limit" || action === "limits") {
     return runModelLimits(args, flags, littledbApi, saveModels, out);
   }
@@ -2830,7 +2844,7 @@ async function models(args: string[], flags: Flags): Promise<void> {
     );
   }
   throw new CliError(
-    "Usage: littledb models [list|add|rm|use|limits|limit|upkeep|events] ...  (littledb help)",
+    "Use littledb models --help for model commands.",
   );
 }
 

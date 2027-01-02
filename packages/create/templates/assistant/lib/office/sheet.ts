@@ -137,7 +137,7 @@ export function savedCells(bytes: Uint8Array) {
     for (const { row, column, element } of sheet.cells()) {
       const value = sheet.value(element);
       if (value === null || value === "") continue;
-      const shown = typeof value === "number" && book.styles.isDate(Number(element.getAttribute("s") ?? 0)) ? dayOf(book.is1904 ? value + 1462 : value) : String(value).replace(/\s*\n\s*/gu, "⏎");
+      const shown = sheet.shown(element).replace(/\s*\n\s*/gu, "⏎");
       rows.set(row, [...rows.get(row) ?? [], `${lettersOf(column)}: ${shown}`]);
     }
     return [`## ${sheet.name}`, ...[...rows].map(([row, cells]) => `${row} | ${cells.join(" | ")}`)].join("\n");
@@ -338,12 +338,18 @@ export class Sheet {
   /** The last row that the file has something about. */
   get lastKnown() { return lastOf(this.#index())[0]!; }
 
+  /** What somebody reads there. Excel keeps a day as a number. */
+  shown(element: Element) {
+    const value = this.value(element), { styles, is1904 } = this.book;
+    return typeof value === "number" && Math.abs(value) < 3_000_000 && styles.isDate(Number(element.getAttribute("s") ?? 0)) ? dayOf(is1904 ? value + 1462 : value) : String(value ?? "");
+  }
+
   /** About as wide as what is in it. */
   fit(column: number, counts = (_row: number) => true) {
     let widest = 0;
     for (const { element, row } of this.cells({ from: { row: 1, column }, to: { row: lastRow, column } })) {
       if (!counts(row)) continue;
-      const text = String(kid(element, "x:f")?.textContent ? this.value(element) ?? "" : this.value(element) ?? "");
+      const text = this.shown(element);
       const bold = this.book.styles.isBold(Number(element.getAttribute("s") ?? 0));
       for (const line of text.split("\n")) widest = Math.max(widest, [...line].reduce((sum, letter) => sum + (letter > "\u2E7F" ? 2 : 1), 0) * (bold ? 1.1 : 1));
     }

@@ -53,10 +53,10 @@ export function Saved({ status: { state, saved, mayChange, problem } }: { status
   return <span role="status" title={words} className={cn("flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground", (problem || state === "away") && "text-(--waiting)")}><Icon className="size-3.5 shrink-0" /><span className={cn("truncate", problem || state === "away" ? "max-w-64 max-md:sr-only" : "max-md:sr-only")}>{words}</span></span>;
 }
 
-type Menu = { document: Document; onVersion: (version: number) => void; onChanged: () => void; onDeleted: () => void; onPrint?: () => void };
+type Menu = { document: Document; onVersion: (version: number) => void; onChanged: () => void; onDeleted: () => void; /** Without it the copy opens at its own address. */ onCopied?: (copy: Document) => void; onPrint?: () => void };
 
 /** Everything else that a person does with a document as a whole. */
-export function DocumentMenu({ document, onVersion, onChanged, onDeleted, onPrint }: Menu) {
+export function DocumentMenu({ document, onVersion, onChanged, onDeleted, onCopied, onPrint }: Menu) {
   const router = useRouter();
   const [open, setOpen] = useState<"name" | "delete">();
   const [title, setTitle] = useState(document.title);
@@ -72,7 +72,7 @@ export function DocumentMenu({ document, onVersion, onChanged, onDeleted, onPrin
         {onPrint && <DropdownMenuItem onClick={onPrint}><PrinterIcon />Print or save as PDF</DropdownMenuItem>}
         <DropdownMenuItem disabled={busy} onClick={() => void run(async () => {
           const { document: made } = await send<{ document: Document }>("POST", "/api/documents/new", { name: `${document.title} (copy)`, copy: id });
-          router.push(made.url);
+          if (onCopied) onCopied(made); else router.push(made.url);
         })}><CopyIcon />Make a copy</DropdownMenuItem>
         <Versions page={document} onVersion={onVersion} />
         {owner.me && <><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" onClick={() => setOpen("delete")}><Trash2Icon />Delete</DropdownMenuItem></>}

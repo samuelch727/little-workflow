@@ -321,6 +321,9 @@ describe("less-guidance compilation: the equipped planner", () => {
     const ctx = buildPlanningContext(toOrchestrationRequest(wf, { input: { ticker: "AAPL" }, requestId: "orq_reuse" }));
     expect(ctx).toContain("reused for later runs whose input has the same shape");
     expect(ctx).toContain("never copy a value from this run's input");
+    // A step that gives only the years of a CV counts some of them wrong.
+    expect(ctx).toContain("give its schema a string field `working` before that field");
+    expect(ctx).toContain("every step of each calculation is written out there first");
   });
 
   it("buildPlanningContext shows a tool's output schema when it has one, so steps.<id>.output.<field> uses real fields", () => {

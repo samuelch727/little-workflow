@@ -385,3 +385,14 @@ test("each page is an app of its own, for whoever may open it", async () => {
   assert.equal((await pageOf(ada, chart.id)).icon, "box-1");
   assert.deepEqual(["box-1", "box-01", "box", "constructor-1"].map(icon => partsOf(icon) !== undefined), [true, false, false, false]);
 });
+
+test("an app outside the browser begins with what its person may see, and nobody else gets it", async () => {
+  const { body: group } = await json(call("POST", "/api/groups", { cookie: ada, body: { name: "Spring order", people: [una.id], assistants: [] } }));
+  const page = await pageWith(ada, (await write(ada, "export default () => ({ text: null })")).id);
+  const first = await json(call("GET", "/api/app", { cookie: una.cookie }));
+  assert.deepEqual(first.body.me, { id: una.id, name: "Una", role: "member", team: "Workshop" });
+  assert.deepEqual(first.body.groups.map(({ id }: { id: string }) => id), [group.id]);
+  assert.deepEqual(first.body.pages.filter(({ id }: { id: string }) => id === page).map(({ title, by }: { title: string; by?: string }) => [title, by]), [["A test", "Ada Spoke"]]);
+  assert.deepEqual((await json(call("GET", "/api/app", { cookie: tao.cookie }))).body.groups, []);
+  assert.equal((await call("GET", "/api/app")).status, 401);
+});

@@ -20,7 +20,8 @@ const Notifies = dynamic(() => import("@/components/notices").then(({ Notifies }
 /** In milliseconds. An app stays in memory while it is away. After this it begins anew, with the data of the moment. */
 const stale = 10 * 60_000;
 
-export function InstalledPage({ page }: { page: Page }) {
+/** A `native` app has its own way back, its own sign-in and a title, and the page is not to be installed from there. */
+export function InstalledPage({ page, native = false }: { page: Page; native?: boolean }) {
   const router = useRouter();
   const [turn, setTurn] = useState(0);
   const scene = isScene(page.source);
@@ -40,8 +41,8 @@ export function InstalledPage({ page }: { page: Page }) {
     return () => document.removeEventListener("visibilitychange", look);
   }, [router, scene]);
   return <div className="flex h-dvh flex-col bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
-    <HowToInstall />
-    {!scene && <>
+    {!native && <HowToInstall />}
+    {!scene && !native && <>
       <header className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-4 md:pl-8">
         <h1 className="mr-auto truncate font-medium">{page.title}</h1>
         <DropdownMenu>

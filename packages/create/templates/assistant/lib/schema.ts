@@ -92,7 +92,7 @@ export const sharedAssistant = sqliteTable("shared_assistant", {
   name: text("name").notNull(),
   /** What it helps with, in the words of the person who made it. The assistant reads this too. */
   does: text("does").notNull(),
-  /** Which mark it has, from `stones` in `components/assistant-mark.tsx`. */
+  /** Which mark it has, from `lib/stones.ts`. */
   stone: integer("stone").notNull(),
   owner: text("owner").references(() => user.id, { onDelete: "set null" }),
   /** The team whose people all have it. Without one, its people are in `assistantPerson`. */

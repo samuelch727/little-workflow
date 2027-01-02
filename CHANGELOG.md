@@ -117,6 +117,43 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.60] - 2027-01-02
+
+### Little Workflow
+
+- **Fixed:** the model writes a step's fields in the order of its output schema. A plan is stored with sorted names, so
+  the model got them in alphabetical order, and `fits` came before the `years` that it depends on. Kept plans profit too:
+  the order comes from `required`, and optional fields come last.
+- **Changed:** the planner gives a step that has to work something out, such as a sum or a length of time, a field
+  `working` where the model writes every step of the calculation out first. Before, a step that counted the years of 300
+  CVs was wrong for 8 of them. With the field and its order, 284 of 284 were right.
+
+### Little Stack Create
+
+- **Changed:** the Team assistant repairs a workflow as soon as it sees that a result was wrong, also when nobody told it,
+  and tries it on what went wrong. Before, it said so and did the job by hand from then on. An existing app gets this by
+  copying the `Making workflows` part of `agents/assistant/instructions.ts`.
+- **Added:** the Team assistant serves an app that shows it. `GET /api/app` says what such an app begins with, and
+  `/documents/<id>/app` and `/view/app` show one document or one live view without the rest of the web app. `/pages/<id>/app`
+  leaves out its header and the hint to install it when an app shows it.
+- **Fixed:** "Excel workbook" under New document failed, because the sheet had no rows. A message in a group chat was
+  missing when it came while the connection was away. A column of days in a workbook was narrower than a day.
+
+### LittleDB client
+
+- **Added:** when a page's own connection breaks in the middle of a reply, `useChat` with the agent's transport and
+  `agent.chat` go on reading it by themselves, with nothing twice and nothing missing. When the reply is over by then,
+  they take the rest from the chat. This also covers a connection that died without a word and one that broke before the
+  reply began. A device that is offline waits until it is back. Otherwise the page gives up after about five minutes, with
+  the error that it gave at once before.
+- **Added:** choose another model, or how much it thinks, for one group or one person of an agent:
+  `littledb models use <provider/model> --agent <agent> --for <group>=<value>`, with `--person <id>` for one person and
+  `--reasoning <level>`. `littledb models who` lists these choices, and `littledb additions` shows them beside rules,
+  skills and servers. Needs a LittleDB that has them.
+- **Known issue:** `littledb traces export --full` from alpha.59 and alpha.60 stops with an error and saves nothing
+  when a session also ran a workflow, and it can leave a person's id in the file. Don't use it to share traces until the
+  next alpha repairs both.
+
 ## [0.2.0-alpha.59] - 2027-01-02
 
 ### LittleDB client

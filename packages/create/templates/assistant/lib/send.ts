@@ -25,8 +25,8 @@ export function logAction(action: string, reply: string, chat: string) {
   void send("POST", "/api/feedback", { action, messageId: reply, sessionId: chat }).catch(() => {});
 }
 
-/** The other windows of this browser hear here that somebody signed out. */
-const leaving = typeof window === "undefined" ? undefined : new BroadcastChannel("sign-out");
+/** The other windows of this browser hear here that somebody signed out. The phone app has one window. */
+const leaving = typeof window === "undefined" || typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("sign-out");
 if (leaving) leaving.onmessage = () => window.location.reload();
 
 /** Signs out on this device and loads the app anew in all its windows, so nothing of the person stays in a page. */

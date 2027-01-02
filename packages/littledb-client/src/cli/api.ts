@@ -103,6 +103,11 @@ const missingSubject = [
   { status: 404, code: "not_found", message: "Harness or workflow not found." },
 ];
 export class SubjectNotFoundError extends CliError {}
+export class ApiResponseError extends CliError {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
 
 // Match public REST errors by status, code, and exact message. The server
 // may also return these codes with messages that contain request values.
@@ -278,7 +283,7 @@ export async function requestApi(
         ? " This action needs a person's approval. Use api --approve to request browser review."
         : diagnostic?.message === browserOnly || diagnostic?.message === appKeysOnly ? "" : " The saved sign-in lacks permission for this request.";
     }
-    throw new CliError(message + hint);
+    throw new ApiResponseError(response.status, message + hint);
   }
   if (method === "HEAD" || response.status === 204 || response.status === 205) return;
 

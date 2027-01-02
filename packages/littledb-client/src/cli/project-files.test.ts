@@ -208,3 +208,56 @@ test("stopping a download removes the temporary sibling and preserves a file cre
     await rm(directory, { recursive: true, force: true });
   }
 }, CLI_OR_BUNDLE_TEST_TIMEOUT_MS);
+
+test("the full export reads runs, steps and the agent, hides keys, and says what is in the file", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "littledb-cli-files-"));
+  const out = join(directory, "session.json");
+  const secret = ["sk", "live", "51HxxABCDEFGHijklmnop99"].join("_");
+  const trace = { id: "tr_1", kind: "turn", status: "error", harness: "desk", subjectId: "sub_1", versionId: "ver_1", sessionId: "main", sessionKey: "main", userId: "user_8812", startTime: "2027-01-02T08:00:00.000Z", input: "Charge user_8812", metadata: {}, toolCount: 1 };
+  const asked: string[] = [];
+  const answers: Record<string, unknown> = {
+    "/sessions/main": { traces: [trace] },
+    "/traces": { traces: [trace], nextCursor: null },
+    "/traces/tr_1": { trace, scores: [], version: { number: 4 }, spans: [{ id: "s1", name: "charge", type: "tool", status: "error", startTime: trace.startTime, input: { apiKey: secret }, error: { message: "declined" } }] },
+    "/subjects/sub_1": { subject: { slug: "desk", kind: "harness" }, model: "claude-sonnet-5-6", releases: [], versions: [] },
+    "/subjects/sub_1/settings": { settings: [] },
+    "/subjects/sub_1/versions/ver_1": { version: { id: "ver_1", number: 4, content: { instructions: "Be careful." } } },
+  };
+  const request = async <T>(_method: string, path: string): Promise<T> => {
+    asked.push(path);
+    const answer = answers[path.split("?")[0]!];
+    if (!answer) throw Object.assign(new Error("not found"), { status: 404 });
+    return answer as T;
+  };
+  const said: string[] = [];
+  const full = (flags: Record<string, string>) => runProjectFiles("trace-export", [], { full: "true", ...flags }, new Set(), request, (line) => said.push(line), process.stdout);
+  try {
+    await full({ session: "main", out });
+    const file = JSON.parse(await readFile(out, "utf8"));
+    expect(file).toMatchObject({ format: "littledb-export", sessions: [{ id: "main", runs: [{ id: "tr_1", version: 4, input: "Charge person 1", steps: [{ name: "charge", input: { apiKey: "[hidden key 1]" } }] }] }], agents: [{ slug: "desk", versions: [{ content: { instructions: "Be careful." } }] }] });
+    expect(await readFile(out, "utf8")).not.toContain(secret);
+    expect(said[0]).toMatch(/^Saved 1 session, 1 run and 1 step to .*session\.json \(\d+ KB\)\.$/);
+    expect(said).toContain("  [hidden key 1] 1 time: charge, input.apiKey");
+
+    asked.length = 0;
+    await full({ since: "24h", status: "error", "leave-out": "words,instructions", "real-ids": "true", out: join(directory, "errors.json") });
+    const query = new URLSearchParams(asked[0]!.split("?")[1]);
+    expect(query.get("status")).toBe("error");
+    expect(Date.now() - Date.parse(query.get("since")!)).toBeLessThan(86_500_000);
+    const errors = await readFile(join(directory, "errors.json"), "utf8");
+    expect(errors).toContain("user_8812");
+    expect(errors).toContain("declined");
+    expect(errors).not.toContain("Charge");
+    expect(errors).not.toContain("Be careful.");
+
+    asked.length = 0;
+    await expect(full({ out: join(directory, "all.json") })).rejects.toThrow("Say what to export");
+    await expect(full({ since: "yesterday" })).rejects.toThrow("--since expects a time");
+    await expect(full({ session: "main", "leave-out": "names" })).rejects.toThrow("--leave-out expects");
+    await expect(runProjectFiles("trace-export", [], { "real-ids": "true" }, new Set(), request, () => {}, process.stdout)).rejects.toThrow("--real-ids needs --full.");
+    expect(asked).toEqual([]);
+    expect((await readdir(directory)).sort()).toEqual(["errors.json", "session.json"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

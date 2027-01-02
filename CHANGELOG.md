@@ -117,6 +117,18 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.62] - 2027-01-02
+
+### Little Stack Create
+
+- **Fixed:** a function of a page in the Team assistant could fail for no reason, about once in 3,000 runs on a busy
+  computer, with "Synchronous bridge entered an invalid request state". The cause was in `run` 2.1.3, which `just-bash` asks
+  for; the template now takes `run` 2.1.14. An existing app gets this by adding `"overrides": { "run": "2.1.14" }` to its
+  `package.json` and running `npm install`. With pnpm 11 or newer, add it under `overrides` in `pnpm-workspace.yaml`.
+- **Added:** the Team assistant answers `GET /api/app/update` in Expo's update protocol, so that an app that shows it
+  can take its newest version from the company's own Team assistant. The answer is the same for everyone and needs no
+  sign-in. Until a package with such an app is in the template's `package.json`, it answers that there is nothing.
+
 ## [0.2.0-alpha.61] - 2027-01-02
 
 ### LittleDB client

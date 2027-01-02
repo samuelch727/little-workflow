@@ -150,9 +150,11 @@ test("the rows of an Excel file go in once the person allowed it, and never thro
   assert.match((await change(una, store, { ...wanted, statements: [`insert into items (lot) select "Lot", "Left" from excel`] })).body.message, /2 values for 1 columns/u);
   assert.match((await change(una, store, { what: "Nothing", statements: ["update items set left = left"] })).body.message, /change nothing/u);
   assert.match((await change(una, store, { ...wanted, statements: [...wanted.statements, "update items set left = 'x' where no_such = 1"] })).body.message, /no such column/u);
-  const copies = copiesOf(store).length, [{ body: did }, { body: twice }] = await Promise.all([1, 2].map(() => change(una, store, { allow: would.allow })));
-  assert.deepEqual([did.saved, did.counts], [true, would.counts]);
-  assert.match(twice.message, /done already/u, "one yes does it once");
+  const copies = copiesOf(store).length, both = await Promise.all([1, 2].map(() => change(una, store, { allow: would.allow })));
+  // Either of the two can be the first to arrive.
+  const [did, late] = both.sort((one, other) => one.status - other.status).map(({ body }) => body);
+  assert.deepEqual([did.saved, did.counts], [true, would.counts], did.message);
+  assert.match(late.message, /done already/u, "one yes does it once");
   assert.equal(copiesOf(store).length, copies + 1, "there is a copy from right before");
   assert.deepEqual((await query(una, store, "select count(*) as items, sum(left) as left, max(expires) as last from items")).body.rows, [{ items: 321, left: 6247, last: "2027-12-15" }]);
   assert.equal(inWords(await past(tao, store))[0], "Una | Add the 320 lots from stock-list.xlsx | items added 320");

@@ -128,9 +128,9 @@ test("nobody can write a function that keeps what it reads as somebody else", as
     await db.query("insert into seen values (?, ?)", [viewer.email, (await data.calendar({})).events]);
     return { seen: await db.query("select who from seen") };
   }`, { store: "seen" });
-  assert.match(others[0].error, /readonly/u, "and the assistant hears of it at once");
+  assert.match(others[0].error, /can only read/u, "and the assistant hears of it at once");
   await shared(una.cookie, id);
-  assert.match((await run(ada, id)).error, /readonly/u);
+  assert.match((await run(ada, id)).error, /can only read/u);
   const file = storeFile(db().select().from(pageFunction).where(eq(pageFunction.id, id)).get()!.store!);
   const store = new DatabaseSync(file, { readOnly: true });
   assert.deepEqual(store.prepare("select distinct who from seen").all().map(({ who }) => who), [una.email]);

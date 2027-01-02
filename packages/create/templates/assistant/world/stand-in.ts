@@ -285,6 +285,14 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 2) return { tool: "save_page", input: { uiId: result.uiId, title } };
     return "Each of you sees only their own target, and admins see all of them. I made the numbers up, so tell me yours. Share the page with the button on it.";
   }],
+  // The function and the page are those of the pages-that-save skill, as they are there.
+  [/\bpage\b.*\brepairs\b/iu, ({ step, result }) => {
+    const title = "Repairs", [, code, page] = /```ts\n([\s\S]*?)```[\s\S]*?```\n([\s\S]*?)```/u.exec(skillOf("pages-that-save"))!;
+    if (step === 0) return { tool: "write_function", input: { title, code, store: "repairs", saves: [{ add: { item: "Bike 14", problem: "The brake squeaks" } }, { done: 1 }, { remove: 1 }] } };
+    if (step === 1) return result.function ? { tool: "show_ui", input: { title, source: page!.replace("fn_000000000000", result.function) } } : `The function doesn't work. ${result.error}`;
+    if (step === 2) return { tool: "save_page", input: { uiId: result.uiId, title } };
+    return "Everyone who can open the page can add a repair and mark one as done, and the list says who did it. Share it with the button on the page.";
+  }],
   [/\bpage\b.*\bnotif(?:y|ies)\b.*\b(?:bikes?|left|stock|low)\b/iu, ({ step, result }) => {
     const title = "Stock";
     if (step === 0) return { tool: "write_function", input: { title: "What is left", code: runsLow, perPerson: true, notifies: { when: "a bike runs low", rule: "Fewer than 10 left" } } };

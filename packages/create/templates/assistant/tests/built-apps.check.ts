@@ -20,7 +20,13 @@ const ask = async <T = any>(method: string, path: string, cookie: string, body?:
 };
 const build = (cookie: string, draft: object) => ask<Built & { asks?: { inside: string }; message?: string }>("POST", "/api/built-apps", cookie, draft);
 const change = (cookie: string, app: string, body: object) => ask<Whole & { message?: string }>("PATCH", `/api/built-apps/${app}`, cookie, body);
-const use = (cookie: string, app: string, name: string, input: object = {}, allowed?: boolean) => ask<Answer & { asks?: Asks; message?: string; signIn?: string; answer?: any; error?: string }>("POST", `/api/built-apps/${app}/calls`, cookie, { call: name, input, allowed });
+type Used = Answer & { asks?: Asks; message?: string; signIn?: string; answer?: any; error?: string };
+/** With `allowed` the person says yes to what the card shows. A word in its place is the card that they said yes to. */
+async function use(cookie: string, app: string, name: string, input: object = {}, allowed: boolean | string = false): Promise<Used & { status: number }> {
+  const sends = (allowed?: string) => ask<Used>("POST", `/api/built-apps/${app}/calls`, cookie, { call: name, input, allowed });
+  const first = await sends(typeof allowed === "string" ? allowed : undefined);
+  return allowed === true && first.asks ? sends(first.asks.id) : first;
+}
 const whole = (cookie: string, app: string) => ask<Whole>("GET", `/api/built-apps/${app}`, cookie);
 const bearer = { headers: { Authorization: "Bearer {token}" } };
 
@@ -83,10 +89,46 @@ test("Pebble reads the description, and the app is a draft until its owner share
   // What changes something only shows what it would send.
   const reserve = { model: "Trail 5", count: 8, customer: "Mori Cycles" };
   const first = await use(noa.cookie, "depot", "reserve_bikes", reserve);
-  assert.deepEqual(first.asks, { app: "Depot", title: "Reserve bikes", rows: [["model", "Trail 5"], ["count", "8"], ["customer", "Mori Cycles"]] });
+  const { id, ...card } = first.asks!;
+  assert.deepEqual(card, { app: "Depot", title: "Reserve bikes", rows: [["model", "Trail 5"], ["count", "8"], ["customer", "Mori Cycles"]] });
   assert.equal(depot.reservations.length, 0);
-  assert.deepEqual((await use(noa.cookie, "depot", "reserve_bikes", reserve, true)).answer, { id: "R-1" });
+  // A yes is for what the card showed, and counts once.
+  assert.equal((await use(noa.cookie, "depot", "reserve_bikes", { ...reserve, count: 80 }, id)).status, 409);
+  assert.equal(depot.reservations.length, 0);
+  const again = (await use(noa.cookie, "depot", "reserve_bikes", reserve)).asks!.id;
+  assert.deepEqual((await use(noa.cookie, "depot", "reserve_bikes", reserve, again)).answer, { id: "R-1" });
+  const twice = await use(noa.cookie, "depot", "reserve_bikes", reserve, again);
+  assert.deepEqual([twice.status, /Make the call again/u.test(twice.message!)], [409, true]);
+  assert.equal((await use(noa.cookie, "depot", "reserve_bikes", reserve, "made up")).status, 409);
   assert.deepEqual(depot.reservations, [{ ...reserve, by: "anyone" }]);
+
+  // Whoever builds it can change a call while the card is there.
+  const late = (await use(noa.cookie, "depot", "reserve_bikes", reserve)).asks!.id, before = depot.asked.length;
+  await build(noa.cookie, { app: "depot", calls: [{ name: "reserve_bikes", path: "/orders" }] });
+  assert.equal((await use(noa.cookie, "depot", "reserve_bikes", reserve, late)).status, 409);
+  assert.equal(depot.asked.length, before);
+  await build(noa.cookie, { app: "depot", calls: [{ name: "reserve_bikes", path: "/reservations" }] });
+});
+
+test("only what reads goes out while nobody is here, until a person lets a call out alone", async () => {
+  const { watchApp } = await import("../lib/built-apps/watch.ts");
+  const watch = (name: string, input: object = {}) => watchApp(noa.id, { app: "depot", call: name, input: input as Record<string, unknown> }) as Promise<{ answer?: any; error?: string }>;
+  const input = { model: "City 2", count: 1 }, kept = depot.reservations.length;
+  assert.equal((await watch("look_up_stock")).answer.free, 14);
+  assert.match((await watch("reserve_bikes", input)).error!, /asks the person first/u);
+  // No question in the chat isn't yet a yes to a call in a watch, which can go out again and again.
+  await change(noa.cookie, "depot", { calls: { reserve_bikes: { asks: false } } });
+  assert.match((await watch("reserve_bikes", input)).error!, /only in a conversation/u);
+  const [found] = (await ask<{ calls: object[] }>("GET", "/api/built-apps/calls?query=reserve", noa.cookie)).calls as { onlyInChat?: true; asksFirst?: true }[];
+  assert.deepEqual([found!.onlyInChat, found!.asksFirst], [true, undefined]);
+  assert.equal(depot.reservations.length, kept);
+  await change(noa.cookie, "depot", { calls: { reserve_bikes: { alone: true } } });
+  assert.ok((await watch("reserve_bikes", input)).answer.id);
+  // Read again, it is the same call, so both stay.
+  await build(noa.cookie, { app: "depot", read: `${depot.url}/docs` });
+  const { asks, alone } = (await whole(noa.cookie, "depot")).calls.find(({ name }) => name === "reserve_bikes")!;
+  assert.deepEqual([asks, alone], [false, true]);
+  await change(noa.cookie, "depot", { calls: { reserve_bikes: { asks: true, alone: false } } });
 });
 
 test("the assistant can't take away the question before a change, and a person can", async () => {
@@ -187,6 +229,15 @@ test("when a token ends, the person signs in again, and their colleagues don't n
   assert.deepEqual([line.asked, line.answer], [null, null]);
 });
 
+test("whoever reads the description of an app reads it as themselves, and no token in it reaches the assistant", async () => {
+  const mine = await build(noa.cookie, { app: "depot", read: `${depot.url}/v2/words/mine` });
+  assert.equal(mine.page, "Hello noa. Send Bearer ••••.");
+  // An admin looks after the app, and isn't signed in.
+  const before = depot.asked.length, theirs = await build(ada, { app: "depot", read: `${depot.url}/v2/words/mine` });
+  assert.deepEqual([theirs.page, /wants a sign-in/u.test(theirs.problems![0]!)], [undefined, true]);
+  assert.deepEqual(depot.asked.slice(before).filter(({ headers }) => headers.authorization), []);
+});
+
 test("another address or another way to sign in drops every sign-in, and nobody else has the app until it is shared again", async () => {
   await change(noa.cookie, "depot", { signIn: { ...page({ in: "address", name: "token" }), sends: { query: { key: "{token}" }, headers: { Authorization: "Bearer {token}" } } } });
   const now = await whole(noa.cookie, "depot");
@@ -200,7 +251,11 @@ test("another address or another way to sign in drops every sign-in, and nobody 
   assert.match(moved.problems![0]!, /draft again/u);
   const then = await whole(noa.cookie, "depot");
   assert.deepEqual([then.sharing, then.state], [null, "sign-in"]);
+  // Somebody is on the sign-in page of the system before while that happens. What they bring back isn't for the new one.
+  const late = await goes(noa.cookie, "depot", "noa");
   await build(noa.cookie, { app: "depot", address: `${depot.url}/v2` });
+  assert.equal(await late.come(noa.cookie), "/connected?failed=1");
+  assert.equal((await whole(noa.cookie, "depot")).state, "sign-in");
 });
 
 test("a one-time code is swapped with the app's key, and a new token comes by itself", async () => {
@@ -229,7 +284,30 @@ test("a one-time code is swapped with the app's key, and a new token comes by it
   const before = depot.asked.length;
   const both = await Promise.all([use(noa.cookie, "depot", "look_up_stock"), use(noa.cookie, "depot", "find_orders", { from: "2026-12-24" })]);
   assert.deepEqual(both.map(({ status }) => status), [200, 200]);
-  assert.equal(depot.asked.slice(before).filter(({ path }) => path === "/login/renew").length, 1);
+  const renewals = () => depot.asked.slice(before).filter(({ path }) => path === "/login/renew").length;
+  assert.equal(renewals(), 1);
+
+  // Also when the app refuses the second only after the first has gone through with the new token.
+  depot.tokens.clear();
+  const first = Promise.withResolvers<void>();
+  depot.wants.meanwhile = path => path === "/v2/orders" ? first.promise : undefined;
+  const slow = use(noa.cookie, "depot", "find_orders", { from: "2026-12-24" });
+  assert.equal((await use(noa.cookie, "depot", "look_up_stock")).status, 200);
+  first.resolve();
+  assert.equal((await slow).status, 200);
+  assert.equal(renewals(), 2);
+
+  // Who signs out while a new token is on its way stays signed out.
+  depot.tokens.clear();
+  depot.wants.meanwhile = path => path === "/login/renew" ? ask("DELETE", "/api/built-apps/depot/sign-in", noa.cookie) : undefined;
+  assert.equal((await use(noa.cookie, "depot", "look_up_stock")).signIn, "again");
+  assert.equal((await whole(noa.cookie, "depot")).state, "sign-in");
+  // And a token that comes after the app got another address goes nowhere.
+  depot.wants.meanwhile = path => path === "/login/swap" ? build(noa.cookie, { app: "depot", address: `${depot.url}/v3` }) : undefined;
+  assert.equal(await (await goes(noa.cookie, "depot", "mina")).come(noa.cookie), "/connected?app=depot&failed=1");
+  depot.wants.meanwhile = undefined;
+  assert.equal((await whole(noa.cookie, "depot")).state, "sign-in");
+  await build(noa.cookie, { app: "depot", address: `${depot.url}/v2` });
 });
 
 test("OAuth, a name and a password, and keys", async () => {
@@ -292,6 +370,32 @@ test("the description is found in a list of them, and a page that only has words
   assert.equal((await build(ada, { title: "Nowhere", read: `${depot.url}/nowhere` })).status, 400, "and a wrong address makes no app");
 });
 
+test("a No to an address leaves everything as it was, and an admin can take a Yes back", async t => {
+  const other = await startDepot(), { host } = new URL(other.url), apps = async () => (await ask<{ apps: { id: string }[] }>("GET", "/api/built-apps", ada)).apps.map(({ id }) => id);
+  t.after(() => other.close());
+  const signIn = { way: "password", login: { url: `${other.url}/login/password`, token: "token" }, sends: bearer }, before = await apps();
+  const draft = { title: "Two places", read: `${depot.url}/docs`, signIn };
+  assert.deepEqual((await build(ada, draft)).asks, { inside: host });
+  assert.deepEqual(await apps(), before, "no half of an app is left");
+  const built = await build(ada, { ...draft, allowed: [host] });
+  assert.deepEqual([built.app, await apps()], ["two_places", [...before, "two_places"].toSorted()]);
+  // One that is there already stays as it was too.
+  const third = await startDepot();
+  t.after(() => third.close());
+  assert.ok((await build(ada, { app: built.app, title: "Renamed", signIn: { ...signIn, login: { ...signIn.login, url: `${third.url}/login` } } })).asks);
+  assert.equal((await whole(ada, built.app)).title, "Two places");
+
+  const { insideAddresses } = await import("../lib/built-apps/apps.ts"), { activePerson } = await import("../lib/people.ts");
+  const addresses = async () => insideAddresses(activePerson((await find(ada, "ada@company.example"))!.id)!).allowed.find(each => each.host === host);
+  await change(ada, built.app, { signIn });
+  assert.deepEqual(await addresses(), { host, apps: ["Two places"] });
+  await ask("POST", "/api/built-apps/inside", ada, { host, allow: false });
+  assert.equal(await addresses(), undefined);
+  const asked = other.asked.length;
+  assert.match((await ask("POST", `/api/built-apps/${built.app}/sign-in`, ada, { name: "ada", password: "open sesame" })).message, /inside your network/u);
+  assert.equal(other.asked.length, asked);
+});
+
 test("Pebble says who asks, with a signature that the app checks", async () => {
   depot.wants.who = "vouched";
   depot.wants.keys = () => call("GET", "/api/built-apps/keys").then(response => response.json());
@@ -312,6 +416,14 @@ test("an MCP server works the same way", async () => {
   assert.equal(((await use(ada, first.app, "look_up_stock", { model: "Trail 5" })).answer as { free: number }).free, 14);
   const found = await ask("GET", `/api/built-apps/calls?query=stock&app=${first.app}`, ada);
   assert.deepEqual(found.howToUse, { [first.app]: "Days are written 2026-12-24." });
+
+  // What a person chose stays when it is read again. Only one that went out alone and now changes something asks.
+  const asks = async () => Object.fromEntries((await whole(ada, first.app)).calls.map(({ name, asks, alone }) => [name, [asks, alone]]));
+  await change(ada, first.app, { calls: { reserve: { asks: false } } });
+  assert.deepEqual(await asks(), { look_up_stock: [false, true], reserve: [false, false] });
+  depot.wants.changed = true;
+  await build(ada, { app: first.app, read: `${depot.url}/mcp` });
+  assert.deepEqual(await asks(), { look_up_stock: [true, false], reserve: [false, false] });
 });
 
 test("who is removed leaves the apps that others have", async () => {

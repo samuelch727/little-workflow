@@ -4,7 +4,7 @@ import { addInterfaces, withInterfaces } from "@little-ui/ai-sdk/client";
 import { isToolUIPart, type UIMessage } from "ai";
 import { functionDraft } from "../agents/assistant/functions.ts";
 import { read } from "../agents/assistant/helpers.ts";
-import { catalog } from "../agents/assistant/interfaces.ts";
+import { catalog, pageActions } from "../agents/assistant/interfaces.ts";
 import { Calls } from "./calls.ts";
 import { writeDocument } from "./document-drafts.ts";
 import { documentCalls } from "./document-tools.ts";
@@ -14,11 +14,13 @@ import { parse } from "./guard.ts";
 import { agentIn } from "./littledb.ts";
 import { checkedDocument } from "./office/checks.ts";
 import { findPage, pages } from "./pages.ts";
-import type { Person } from "./people.ts";
-import { answers, readFor } from "./sources.ts";
+import { activePerson, type Person } from "./people.ts";
+import { Refused } from "./refused.ts";
+import { acts, answers, readFor } from "./sources.ts";
 
 // A helper makes and changes pages and documents while the person goes on talking, or has closed the page. So the app does
-// what it calls for, and not the page, as it would for the assistant itself. Everything happens as the person it works for.
+// what it calls for, and not the page, as it would for the assistant itself. Everything happens as the person it works for,
+// and as they are at that moment: somebody can be blocked, or go to another team, while a helper works for them.
 
 /** In milliseconds. LittleDB waits 120 seconds for an answer, and a helper waits less than that for another one. */
 const longest = 100_000;
@@ -45,22 +47,30 @@ export async function withoutPage(person: Person, call: string, within = forPict
   return { error: "The person has closed the app, and only their page can do this. Go on without it." };
 }
 
+function asNow({ id }: Person) {
+  const person = activePerson(id);
+  if (!person) throw new Refused(403, "This person can't use the app any more.");
+  return person;
+}
+
 /** Does what a helper calls for, until its answer is over. True when the answer came to its end. */
-export function workFor(person: Person, helper: string, timeZone?: string): Promise<boolean> {
-  const key = `${person.id} ${helper}`, now = atWork.get(key);
+export function workFor(who: Person, helper: string, timeZone?: string): Promise<boolean> {
+  const key = `${who.id} ${helper}`, now = atWork.get(key);
   if (now) {
     now.more = true;
     return now.over;
   }
   const work: Work = { over: Promise.resolve(false), more: false };
   work.over = (async () => {
-    const agent = agentIn(person, helper, timeZone);
     for (let finished = false, failed = 0; ; await pause(500)) {
+      const person = activePerson(who.id);
+      if (!person) return false;
+      const agent = agentIn(person, helper, timeZone);
       work.more = false;
-      const messages = addInterfaces(await agent.history(helper).catch((): UIMessage[] => []), { catalog });
+      const messages = addInterfaces(await agent.history(helper).catch((): UIMessage[] => []), { catalog, pageActions });
       const hand = handOf(person, helper, versionsIn(messages), timeZone);
       try {
-        const answer = await withInterfaces(interfaces => agent.transport({ tools: hand.tools(interfaces), runToolsOnReconnect: true }), { catalog, messages, pages: hand.pages })
+        const answer = await withInterfaces(interfaces => agent.transport({ tools: hand.tools(interfaces), runToolsOnReconnect: true }), { catalog, pageActions, messages, pages: hand.pages })
           .reconnectToStream({ chatId: helper });
         // The person can have told it something else, and then it goes on with that.
         if (answer) finished = await read(hand.calls.watch(answer));
@@ -103,7 +113,7 @@ function handOf(person: Person, helper: string, seen: Map<string, number>, timeZ
     list: pages.list,
     async get(id, viewer) {
       if (findPage(viewer, id)?.owner.me) await take(id);
-      return sees(findPage(viewer, id));
+      return sees(findPage(asNow(viewer), id));
     },
     async save(draft, viewer) {
       const now = draft.id === undefined ? undefined : findPage(viewer, draft.id);
@@ -112,13 +122,13 @@ function handOf(person: Person, helper: string, seen: Map<string, number>, timeZ
     },
   };
   const own = {
-    write_function: (draft: object) => writeFunction(person, { ...parse(functionDraft, draft), timeZone }, readFor(person)),
-    read_function: ({ function: id }: { function: string }) => readFunction(person, id),
+    write_function: (draft: object) => { const writer = asNow(person); return writeFunction(writer, { ...parse(functionDraft, draft), timeZone }, readFor(writer)); },
+    read_function: ({ function: id }: { function: string }) => readFunction(asNow(person), id),
     ...documentCalls({
-      find: async words => listDocuments(person, words),
-      read: (id, part) => readDocument(person, id, part),
-      make: async (draft, call) => writeDocument(person, call, await reading(() => checkedDocument(draft))),
-      change: (id, changes) => changeDocument(person, id, changes),
+      find: async words => listDocuments(asNow(person), words),
+      read: async (id, part) => readDocument(asNow(person), id, part),
+      make: async (draft, call) => writeDocument(asNow(person), call, await reading(() => checkedDocument(draft))),
+      change: async (id, changes) => changeDocument(asNow(person), id, changes),
     }),
     ...Object.fromEntries(["look", "try_page"].map(name => [name, (_input: unknown, { toolCallId }: { toolCallId: string }) => withoutPage(person, toolCallId)])),
   };
@@ -134,7 +144,7 @@ function handOf(person: Person, helper: string, seen: Map<string, number>, timeZ
 
 /** The app's pages as one person uses them. little-ui checks what is saved, as it does for a browser. */
 function pagesIn(store: PageStore<Person>, person: Person): UIPages {
-  const route = uiDataRoute<Person>({ viewer: () => person, sources: answers, pages: store, catalog });
+  const route = uiDataRoute<Person>({ viewer: () => asNow(person), sources: answers, actions: acts, pages: store, pageActions, catalog });
   const ask = async (asked: object) => {
     const response = await route(new Request("http://localhost/api/ui", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(asked) }));
     const answer = await response.json() as { ok: boolean; value?: unknown; error?: string };

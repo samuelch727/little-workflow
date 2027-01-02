@@ -117,6 +117,43 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.58] - 2027-01-02
+
+### Little Stack Create
+
+- **Security:** a yes to a call of an app that you built counts once, and only for what the card showed. Before, the call went
+  out as it stood at that moment, also when somebody had changed it while the card was there.
+- **Security:** when a built app gets another address or another way to sign in, whoever is on its sign-in page at that
+  moment begins anew. Before, the token that they brought back was kept, and went to the new address. Who signs out while
+  a new token is on its way now stays signed out.
+- **Changed:** in a watch or a workflow, a built app makes only the calls that read, as the README said. For another call,
+  switch off "Asks the person first" and switch on "Also while nobody is here" in the panel of the app. Before, the first
+  was enough.
+- **Added:** admins see at the bottom of the Apps page which addresses inside the network they allowed for built apps, and
+  take one back there.
+- **Fixed:** the description of a built app is read with the sign-in of the person who asks for it, and not of its owner.
+  A page that repeats the token comes without it.
+- **Fixed:** a No to an address inside the network leaves a built app as it was. Before, a new app could be there twice after a
+  Yes, and a changed one was changed by half.
+- **Fixed:** several calls at once renew a sign-in once, also when one is slow. Before, the second renewal could end the
+  sign-in. When an MCP server now says that a tool changes something, the tool asks first after you read the server
+  again.
+  An app that exists already needs the new files in `lib/built-apps`, the changes around them, the new folder in
+  `drizzle`, and `npm run deploy` for the skill.
+- **Added:** a page of the Team assistant can save what people enter, such as a booking, a repair or a vote. Ask for a page
+  where everyone can enter something. It stays in the page's own database, with who did it, and works without the assistant.
+  A page can let only some people do a thing. An app made earlier gets this with the new template files and with
+  `@little-ui/*` `0.1.0-alpha.5`.
+- **Fixed:** who may open a document of the Team assistant also counts while it is open. Somebody who is blocked,
+  goes to another team or leaves the list loses an open document at once, and a change of theirs that is not in yet is not
+  taken. Somebody new on the list of an open document can't find what was taken out before, in the data that their browser
+  gets. For that the document opens anew for everybody who has it open, and their undo starts from there.
+- **Fixed:** helpers stop working for a person who is blocked, and work with the team that the person is in now. A group's
+  assistants stop what they were doing for somebody who leaves the group.
+- **Fixed:** the Share dialog starts from the list as it is now, and the server answers 400 to the old `sharing` field,
+  which it ignored. A browser asks for a document's picture each time and does not show it from its cache after signing out.
+  Under a page that answers each person for themselves, only the owner reads why its last run failed.
+
 ## [0.2.0-alpha.57] - 2027-01-02
 
 ### LittleDB client

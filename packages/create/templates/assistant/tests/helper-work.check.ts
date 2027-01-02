@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test, { after, afterEach, before } from "node:test";
 import { toolContent } from "@little-stack/littledb/agents/client";
 import type { Sight } from "../components/looking/look.ts";
-import { call, cookieOf, people } from "./app.ts";
+import { call, cookieOf, member, people } from "./app.ts";
 import { open, startLocalAssistant, until } from "./browser.ts";
 
 const { jobsIn } = await import("../agents/assistant/helper-chat.ts");
 const { changesPage } = await import("../lib/assistant.ts");
 const { agentOf } = await import("../lib/littledb.ts");
+const { findPage } = await import("../lib/pages.ts");
 const { activePerson } = await import("../lib/people.ts");
 const { withPointed } = await import("../lib/pointed.ts");
 const { pageDoes, withoutPage } = await import("../lib/helper-work.ts");
@@ -110,6 +111,23 @@ test("the app does it when the person has closed the page", async () => {
   assert.match(JSON.stringify((await agent.history(chat)).at(-1)), /It shows the cities too now/u);
 });
 
+test("a helper does nothing more for a person who was blocked meanwhile", async () => {
+  const tao = await member(ada, "Tao"), his = await open(tao.cookie), chat = "topic-blocked";
+  await his.say(his.main(), "Make me a page of our sales, week by week");
+  const { page } = his.screen(his.main()).findLast(each => each.kind === "page")!;
+  const person = activePerson(tao.id)!, agent = agentOf(person), made = findPage(person, page)!;
+  for await (const _ of await agent.transport().sendMessages({ trigger: "submit-message", chatId: chat, messageId: undefined, abortSignal: undefined, messages: [{ id: "blocked", role: "user", parts: [{ type: "text", text: pointAt(made, "Show the cities too. Wait with it.") }] }] }));
+  const [job] = jobsIn(chat, await agent.history(chat)), { helpersAtWork, pagesInHand } = globalThis as unknown as Record<"helpersAtWork" | "pagesInHand", Map<string, unknown>>;
+  keepReport(person, chat, job!.id, undefined, 0);
+  await until(() => pagesInHand.has(page));
+  assert.equal((await call("PATCH", `/api/people/${tao.id}`, { cookie: ada, body: { blocked: true } })).status, 200);
+  hold.resolve();
+  await until(() => !helpersAtWork.size);
+  assert.equal(findPage(person, page)!.version, 1);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(jobsIn(chat, await agent.history(chat)).length, 1, "nobody brings him the results");
+});
+
 test("the app does it when the person leaves before the assistant has asked a helper", async () => {
   const { sales } = await start(), chat = "topic-left";
   const person = activePerson((await people(ada))[0]!.id)!, agent = agentOf(person);
@@ -132,6 +150,24 @@ test("a helper that the person asks for a document makes it once, and sees it as
   assert(drawn.length === 1 && /^"Offer for Mori Cycles\.docx", version \d+$/u.test(drawn[0]!), "the page makes the pictures");
   assert.equal((await (await call("GET", "/api/documents", { cookie: ada })).json() as object[]).length, before + 1);
   assert.equal(state().shown?.kind, "document");
+});
+
+test("a helper makes a page that saves what people enter", async () => {
+  const { id, sales, say, state, helpers, assistant, as, screen } = await start();
+  await say(id, pointAt(sales, "Show the cities too."));
+  await until(() => !helpers().at(-1)!.now && !state().working.length);
+  const { chat } = helpers().at(-1)!;
+  await as(() => assistant.tell(chat, "Make a page where we write down repairs"));
+  const card = screen(chat).findLast(({ kind }) => kind === "page");
+  assert(card?.kind === "page" && card.page !== sales.id, JSON.stringify(screen(chat).slice(-4)));
+  const repairs = await pageOf(card.page);
+  assert.match(repairs.source, /actions\.save/u);
+
+  // And it opens the page again to change it, which needs the same allowed actions in its chat.
+  await say(id, pointAt(repairs, "And the cities, please."));
+  await until(() => !helpers().at(-1)!.now && !state().working.length);
+  const opened = state().opened[helpers().at(-1)!.chat]!.chat.messages.flatMap(({ parts }) => parts).find(part => part.type === "tool-open_page") as { state: string; output?: object };
+  assert.deepEqual([opened.state, (opened.output as { version?: number }).version], ["output-available", 1], JSON.stringify(opened));
 });
 
 test("what only an open page can do waits for a page that says it does it, and not without one", async () => {

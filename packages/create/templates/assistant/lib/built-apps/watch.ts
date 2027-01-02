@@ -6,13 +6,15 @@ import { appOf, appsFor, callsOf } from "./apps.ts";
 import { callApp } from "./call.ts";
 
 // What an app that somebody built says while nobody is here: for the check of a trigger, the turn that it starts, and a
-// workflow. Nobody could allow anything then, so it makes only the calls that go out without asking.
+// workflow. Nobody could allow anything then, and LittleDB can make a call again to test a change. So it makes only the
+// calls that read, and those that a person lets out alone.
 
 type Asked = { app: string; call: string; input?: Record<string, unknown> };
 
 async function watch(person: Person, asked: Asked) {
-  const call = callsOf(appOf(person, asked.app).id).find(({ name }) => name === asked.call);
+  const app = appOf(person, asked.app), call = callsOf(app.id).find(({ name }) => name === asked.call);
   if (call?.asks) throw new Refused(403, `${call.title} asks the person first, so it works only in a conversation.`);
+  if (call && !call.alone) throw new Refused(403, `${call.title} can change something, so it works only in a conversation. Whoever built ${app.title} can change that in the panel beside the chat.`);
   const answer = await callApp(person, asked);
   return "signIn" in answer ? { ...answer, note: `Tell the person in one sentence that they have to sign in to ${answer.app}${answer.signIn === "again" ? " again" : ""}. A button for it stands beside your words.` } : answer;
 }

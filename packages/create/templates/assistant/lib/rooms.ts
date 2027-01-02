@@ -4,7 +4,8 @@ import type { PdfState } from "./live/pdf.ts";
 import { Room, type Joined, type Sent } from "./live/room.ts";
 import { tellPage } from "./group-live.ts";
 import { oneByOne } from "./one-by-one.ts";
-import type { Viewer } from "./page-access.ts";
+import { mayOpenNow, type Viewer } from "./page-access.ts";
+import { document } from "./schema.ts";
 
 // The documents that people have open right now. What they change is joined here, in memory, and saved a moment later.
 // All of it is on one server, as the database is.
@@ -17,7 +18,9 @@ export type RoomEvent =
   | { type: "cursor"; page: string; cursor: unknown }
   | { type: "saved"; version: number; at: number }
   | { type: "failed"; message: string }
-  | { type: "gone" };
+  | { type: "gone" }
+  /** The room has ended, and the page opens the document again. */
+  | { type: "again" };
 export type DocumentEvent = { kind: "document"; document: string; room: string; event: RoomEvent };
 
 /** Where a room gets its file from, and where it goes. `again` is true when it can take the place of what the room saved before. */
@@ -25,7 +28,9 @@ type Store = { load(): Promise<{ name: string; data: Uint8Array; version: number
 /** Makes another file out of one. `live` does it to a document that is open, where that is better than to compare the files. */
 export type Rewrite = ((data: Uint8Array) => Uint8Array | Promise<Uint8Array>) & { live?(state: unknown, version: string): unknown };
 /** A page that leaves and comes back starts a new visit, so a goodbye that comes late does not end it. */
-type Guest = Here & { viewer: Viewer; visit: string };
+type Guest = Here & { visit: string };
+/** Two people can say that their pages have the same id. */
+const guestOf = (person: string, page: string) => `${person} ${page}`;
 
 /** A change is saved after it was quiet for a moment, or after a while when it never is. */
 const quiet = 1500, longest = 10_000, stays = 30_000;
@@ -49,6 +54,8 @@ export class OpenRoom {
   private saving: Promise<void> = Promise.resolve();
   /** How many change the file from outside right now. */
   private busy = 0;
+  /** How many write it into the file store right now. */
+  private writing = 0;
   closed = false;
 
   constructor(id: string, room: Room, first: Uint8Array, version: number, store: Store) {
@@ -57,16 +64,17 @@ export class OpenRoom {
   }
 
   /** `key` is an older room that the page was in. When it is this one, only what the page missed is sent. */
-  join(viewer: Viewer & { name: string }, page: string, { visit, key, at }: { visit: string; key?: string; at?: number }) {
+  join({ id: person, name }: Viewer & { name: string }, page: string, { visit, key, at }: { visit: string; key?: string; at?: number }) {
     clearTimeout(this.leaving);
-    this.guests.set(page, { page, person: viewer.id, name: viewer.name, viewer, visit });
+    this.guests.set(guestOf(person, page), { page, person, name, visit });
     this.tellPeople();
     const missed = key === this.key && at !== undefined ? this.room.since(at) : undefined;
     return { room: this.key, savedAt: this.savedAt, version: this.version, people: this.people(), ...missed ? { missed } : { start: this.room.start() } };
   }
-  leave(page: string, visit = this.guests.get(page)?.visit) {
-    if (visit === undefined || this.guests.get(page)?.visit !== visit) return;
-    this.guests.delete(page);
+  leave(person: string, page: string, visit?: string) {
+    const guest = this.guests.get(guestOf(person, page));
+    if (!guest || visit !== undefined && guest.visit !== visit) return;
+    this.guests.delete(guestOf(person, page));
     this.tellPeople();
     if (!this.guests.size) this.closeLater();
   }
@@ -83,11 +91,11 @@ export class OpenRoom {
     rooms.delete(this.id);
   }
 
-  point(page: string, cursor: unknown) {
-    const guest = this.guests.get(page);
+  point(person: string, page: string, cursor: unknown) {
+    const guest = this.guests.get(guestOf(person, page));
     if (!guest) return;
     guest.cursor = cursor;
-    this.tell({ type: "cursor", page, cursor }, page);
+    this.tell({ type: "cursor", page, cursor }, guest);
   }
 
   receive(viewer: Viewer, sent: Sent): boolean {
@@ -96,14 +104,16 @@ export class OpenRoom {
     this.changed(viewer, joined);
     return true;
   }
-  /** Somebody outside changes the file as it is now, for example the assistant. It is saved at once, as a version of its own. False when the room has closed. */
-  async put(make: Rewrite, save: (data: Uint8Array, from: number) => Promise<number>, assistant = false) {
+  /** Somebody outside changes the file as it is now, for example the assistant. It is saved at once, as a version of its own. `may` throws when they can't change it any more. False when the room has closed. */
+  async put(make: Rewrite, save: (data: Uint8Array, from: number) => Promise<number>, may: () => void, assistant = false) {
     if (this.closed) return false;
     this.busy++;
     try {
       const { kind, head } = this.room;
       const next = make.live?.(head, `${assistant ? "assistant" : "app"}.${this.room.at}`) ?? await kind.read(await make(await fileOf(kind, head)));
       await this.saveNow();
+      if (this.closed) return false;
+      may();
       const joined = this.room.put(assistant ? "assistant" : "app", head, next);
       if (joined) this.tell({ type: "change", joined, assistant });
       await this.write(async data => { this.version = await save(data, this.version); this.savedHere = false; });
@@ -127,7 +137,10 @@ export class OpenRoom {
     if (!by || this.room.at === this.savedAt) return this.saving;
     await this.write(async data => { this.version = await this.store.save(by, data, this.version, this.savedHere); this.savedHere = true; });
   }
+  /** Everything is in the file. */
+  get isSaved() { return !this.writing && this.room.at === this.savedAt; }
   private write(save: (data: Uint8Array) => Promise<void>) {
+    this.writing++;
     return this.saving = this.saving.catch(() => {}).then(async () => {
       const { at, head, kind } = this.room;
       this.dirtySince = undefined;
@@ -140,21 +153,28 @@ export class OpenRoom {
         this.timer ??= setTimeout(() => void this.saveNow().catch(() => {}), longest);
         this.tell({ type: "failed", message: error instanceof Error ? error.message : "It could not be saved." });
         throw error;
-      }
+      } finally { this.writing--; }
     });
   }
 
   private people = (): Here[] => [...this.guests.values()].map(({ page, person, name, cursor }) => ({ page, person, name, cursor }));
   private tellPeople() { this.tell({ type: "people", people: this.people() }); }
-  tell(event: RoomEvent, but?: string) {
-    for (const page of this.guests.keys()) if (page !== but) tellPage(page, { kind: "document", document: this.id, room: this.key, event });
+  tell(event: RoomEvent, but?: Guest) { for (const guest of this.guests.values()) if (guest !== but) this.tellOne(guest, event); }
+  private tellOne({ person, page }: Guest, event: RoomEvent) { tellPage(person, page, { kind: "document", document: this.id, room: this.key, event }); }
+  /** Whoever can't open it any more leaves. */
+  check() {
+    const out = [...this.guests].filter(([, { person }]) => !mayOpenNow(person, document, this.id));
+    for (const [key, guest] of out) { this.tellOne(guest, { type: "gone" }); this.guests.delete(key); }
+    if (!out.length) return;
+    this.tellPeople();
+    if (!this.guests.size) this.closeLater();
   }
-  /** After the owner shared it with fewer people, or deleted it. */
-  check(may: (viewer: Viewer) => boolean) {
-    for (const [page, { viewer }] of this.guests) if (!may(viewer)) { tellPage(page, { kind: "document", document: this.id, room: this.key, event: { type: "gone" } }); this.guests.delete(page); }
-  }
-  forget() {
-    this.tell({ type: "gone" });
+  /** The next room begins with the file as it is now. This one still has what people took out of it since it began. */
+  startAnew() { this.end({ type: "again" }); }
+  forget() { this.end({ type: "gone" }); }
+  private end(event: RoomEvent) {
+    if (this.closed) return;
+    this.tell(event);
     clearTimeout(this.timer); clearTimeout(this.leaving);
     this.closed = true;
     this.changedBy = undefined;
@@ -185,4 +205,6 @@ export function openRoom(id: string, store: Store): Promise<OpenRoom> {
 /** The room of a document, when somebody has it open. */
 export const roomOf = (id: string): Promise<OpenRoom | undefined> => rooms.get(id)?.catch(() => undefined) ?? Promise.resolve(undefined);
 /** A tab was closed or went to sleep. */
-export function leaveRooms(page: string) { for (const room of rooms.values()) room.then((room: OpenRoom) => room.leave(page), () => {}); }
+export function leaveRooms(person: string, page: string) { for (const room of rooms.values()) room.then((room: OpenRoom) => room.leave(person, page), () => {}); }
+/** After somebody was blocked or went to another team. */
+export function checkRooms() { for (const room of rooms.values()) room.then((room: OpenRoom) => room.check(), () => {}); }

@@ -188,6 +188,7 @@ export class LiveDocument<State = unknown> {
     if (this.#opening || !this.#room) { this.#waiting.push({ kind: "document", document: this.id, room, event }); return; }
     if (event.type === "gone") return this.#set({ state: "gone", problem: undefined });
     if (room !== this.#room) return;
+    if (event.type === "again") return void this.#open();
     if (event.type === "change") this.#join(event.joined, event.assistant);
     else if (event.type === "people") this.#set({ others: event.people.filter(({ page }) => page !== thisPage) });
     else if (event.type === "cursor") this.#set({ others: this.#status.others.map(each => each.page === event.page ? { ...each, cursor: event.cursor } : each) });

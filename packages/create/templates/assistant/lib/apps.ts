@@ -1,7 +1,7 @@
 import type { Addition, AdditionServerPolicy } from "@little-stack/littledb";
 import { additions, ask, by, nameOf, one, partsFor, teamShown, whenOn, whoIn, type Parts } from "./additions.ts";
 import { forgetNotes, isNote, keepNote } from "./app-notes.ts";
-import { appsToShow, mayBuild, wantedInside, type Shown } from "./built-apps/apps.ts";
+import { appsToShow, mayBuild, insideAddresses, type Shown } from "./built-apps/apps.ts";
 import { access, type Owner } from "./memory-access.ts";
 import { notesOf, type Person } from "./people.ts";
 import { Refused } from "./refused.ts";
@@ -75,7 +75,7 @@ export const appsPage = (person: Person, wanted?: string) => whenOn(async (): Pr
 /** The apps that people here built, by who has them. This app keeps those itself, so they are there without LittleDB too. */
 export type BuiltApps = Record<"yours" | "team" | "company", Shown[]> & {
   /** They can build one. */ builds: boolean;
-  /** Addresses inside the network that somebody needs for one, and an admin hasn't allowed yet. */ wanted: { host: string; by: string | null }[];
+  /** For an admin: addresses inside the network that somebody needs for one and no admin has allowed yet, and those that one has. */ inside: ReturnType<typeof insideAddresses>;
 };
 
 export function builtApps(person: Person, { shown }: Pick<Apps, "shown">): BuiltApps {
@@ -84,7 +84,7 @@ export function builtApps(person: Person, { shown }: Pick<Apps, "shown">): Built
     yours: apps.filter(({ sharing }) => sharing === null || sharing === "me"),
     team: apps.filter(({ sharing, team }) => sharing === "team" && notesOf(team!) === shown),
     company: apps.filter(({ sharing }) => sharing === "all"),
-    builds: mayBuild(person), wanted: person.role === "admin" ? wantedInside() : [],
+    builds: mayBuild(person), inside: person.role === "admin" ? insideAddresses(person) : { wanted: [], allowed: [] },
   };
 }
 

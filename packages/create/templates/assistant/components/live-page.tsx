@@ -3,13 +3,37 @@
 import { PageView } from "@little-ui/react/chat";
 import { useEffect, useRef, useState } from "react";
 import { isScene } from "@/components/scene";
-import { interfaces, pictures } from "@/lib/interfaces";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { actionsIn, interfaces, pictures } from "@/lib/interfaces";
 import type { Page } from "@/lib/pages";
 import { cn } from "@/lib/utils";
 
 /** A page with the data of this moment. `onMessage` gets what a button in it says to the assistant. A game takes the height of its place, and `className` is for everything else. */
 export function LivePage({ page, onMessage, className }: { page: Page; onMessage?: (text: string) => void; className?: string }) {
-  return <PageView {...interfaces} page={page} onMessage={onMessage} className={cn("interface", isScene(page.source) ? "scene scene-fills" : className)} />;
+  const [answer, setAnswer] = useState<{ give: (may: boolean) => void }>();
+  /** Whether this person lets the page save, which only some pages ask. They say so once. */
+  const may = async () => {
+    if (!page.asks || localStorage.getItem(page.asks)) return true;
+    const yes = await new Promise<boolean>(give => setAnswer({ give }));
+    setAnswer(undefined);
+    if (yes) localStorage.setItem(page.asks, "yes");
+    return yes;
+  };
+  const save = async (order: unknown) => {
+    if (!await may()) throw new Error("Nothing was saved.");
+    return actionsIn(page.id).save(order);
+  };
+  return <>
+    <PageView {...interfaces} actions={{ save }} page={page} onMessage={onMessage} className={cn("interface", isScene(page.source) ? "scene scene-fills" : className)} />
+    <AlertDialog open={answer !== undefined} onOpenChange={open => { if (!open) answer?.give(false); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader><AlertDialogTitle>Save to {page.owner.name}'s page?</AlertDialogTitle><AlertDialogDescription>It can also save the company data that it shows you, and {page.owner.name} can read what it saves.</AlertDialogDescription></AlertDialogHeader>
+        <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => answer?.give(true)}>Save</AlertDialogAction></AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  </>;
 }
 
 /** The page itself, small, as its own picture. It starts when it comes into sight. */

@@ -5,7 +5,7 @@ description: Make a page that reads a server and keeps itself up to date, such a
 
 You write a small function. The app runs it, and the page asks it for new numbers. You have no part in that, so it costs nothing and goes on when you are not here.
 
-Read the show-and-keep skill too. What it says about a page holds here, except that the data comes from your function.
+Read the show-and-keep skill too. What it says about a page holds here, except that the data comes from your function. When people should enter something on the page, read the pages-that-save skill.
 
 ## 1. Look
 
@@ -181,7 +181,7 @@ export default async ({ input, db, scheduled }) => {
 - `await db.query(sql, values)` runs one statement and returns its rows as objects. `values` is a list for `?`, or an object for `:name`. What a statement writes is kept at once.
 - Write down more than the page shows today, such as the cache here. What wasn't written down is gone.
 - Let the query count, add up and group. A chart needs some hundred points, and a year of minutes is half a million rows.
-- Write only when `scheduled` is true. Everything else would add a row each time somebody looks.
+- Write only when `scheduled` is true. Everything else would add a row each time somebody looks, and for others who look it can only read. What people enter goes through a `save`, as the pages-that-save skill says.
 - Take a rate that you write down from the last row, as above. `last` can be from five seconds ago, when somebody has the page open.
 - The page asks for another time with `input`, such as `useQuery("run", { function: "…", input: { hours: 168 }, turn })`. The schedule runs it with the `input` that you give write_function.
 - write_function tries it on a copy, so nothing is written twice. When the function is changed later, the same `store` goes on with the same tables. A new column then needs `alter table`, and `select name from pragma_table_info('load')` says whether it is there.

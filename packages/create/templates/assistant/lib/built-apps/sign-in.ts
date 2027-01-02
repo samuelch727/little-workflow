@@ -18,8 +18,8 @@ import { hashOf, seal, unseal } from "./seal.ts";
 type Kept = { token: string; refresh?: string };
 type Given = Kept & { until?: Date };
 
-/** What goes with a call. `hidden` must not stand in any answer. */
-export type Credentials = { headers: Record<string, string>; query: Record<string, string>; hidden: string[] };
+/** What goes with a call. `hidden` must not stand in any answer. `of` names the sign-in that it came from, until that is renewed. */
+export type Credentials = { headers: Record<string, string>; query: Record<string, string>; hidden: string[]; of?: string };
 
 const secretOf = ({ id, secret }: App) => secret === null ? undefined : unseal<string>(secret, `${id} secret`);
 const ofPerson = (app: string, person: string) => and(eq(builtSignIn.app, app), eq(builtSignIn.person, person));
@@ -40,70 +40,71 @@ const base64 = (text: string) => Buffer.from(text).toString("base64");
 /** Takes the known secrets out of a text. An app can repeat in an answer what it was sent. */
 export const hide = (text: string, hidden: string[]) => hidden.filter(each => each.length > 3).flatMap(each => [...new Set([each, encodeURIComponent(each), new URLSearchParams([["", each]]).toString().slice(1), JSON.stringify(each).slice(1, -1)])]).reduce((text, each) => text.replaceAll(each, "••••"), text);
 
-/** What a call of this person takes along. When they have to sign in first, it says so. */
-export async function credentials(app: App, person: Person, { renew = false } = {}): Promise<Credentials | "sign-in" | "again"> {
+/** What a call of this person takes along. When they have to sign in first, it says so. `refused` is the sign-in that the app didn't take, so that one is renewed. */
+export async function credentials(app: App, person: Person, refused?: string): Promise<Credentials | "sign-in" | "again"> {
   const { signIn } = app;
   if (!signIn || signIn.way === "none") return { headers: {}, query: {}, hidden: [] };
   const secret = secretOf(app);
-  let token: string | undefined;
+  let token: string | undefined, of: string | undefined;
   if (signIn.way === "signed") token = vouch(app, person, signIn.audience);
   else if (signIn.way !== "key-all") {
-    const mine = await keptFor(app, person, renew);
+    const mine = await keptFor(app, person, refused);
     if (typeof mine === "string") return mine;
-    token = mine.token;
+    ({ token, of } = mine);
   }
   const sends = signIn.sends ?? { headers: { Authorization: "Bearer {token}" } };
   const pair = signIn.way === "key-all" ? secret : token, basic = pair && base64(pair);
   const values = { token, secret, basic };
   // Of a name and a password, the password alone must not come back either.
   const password = pair && JSON.stringify(sends).includes("{basic}") ? pair.slice(pair.indexOf(":") + 1) : undefined;
-  return { headers: headersFrom(sends.headers, values), query: fillAll(sends.query, values), hidden: [token, secret, basic, password].filter(each => each !== undefined) };
-}
-
-/** For reading the description of an app that is behind its sign-in. Its owner does that. */
-export async function ownersHeaders(app: App): Promise<Record<string, string>> {
-  const { activePerson } = await import("../people.ts");
-  const owner = app.owner === null ? undefined : activePerson(app.owner);
-  const found = owner && await credentials(app, owner);
-  return found && typeof found === "object" ? found.headers : {};
+  return { headers: headersFrom(sends.headers, values), query: fillAll(sends.query, values), hidden: [token, secret, basic, password].filter(each => each !== undefined), of };
 }
 
 /** The renewals that go on now. Some apps take each one only once, so two calls at the same time share it. Next.js loads this file more than once. */
-const renewing = (globalThis as { appRenewals?: Map<string, Promise<Kept | "again">> }).appRenewals ??= new Map();
+const renewing = (globalThis as { appRenewals?: Map<string, Promise<Kept & { of: string } | "again">> }).appRenewals ??= new Map();
 
-async function keptFor(app: App, person: Person, renew: boolean): Promise<Kept | "sign-in" | "again"> {
+/** A sign-in belongs to the address and the way that the app had then. Both can change while somebody is on the sign-in page, or while a token is on its way. */
+function isAsItWas({ id, url, signIn, secret }: App) {
+  const now = db().select().from(builtApp).where(eq(builtApp.id, id)).get();
+  return now !== undefined && now.url === url && now.secret === secret && JSON.stringify(now.signIn) === JSON.stringify(signIn);
+}
+
+async function keptFor(app: App, person: Person, refused?: string): Promise<Kept & { of: string } | "sign-in" | "again"> {
   const row = db().select().from(builtSignIn).where(ofPerson(app.id, person.id)).get();
   if (!row) return "sign-in";
   const kept = unseal<Kept>(row.sealed, named(app.id, person.id));
-  if (row.over || !kept) return "again";
-  // A little early, so that it doesn't end on the way.
-  if (!renew && !(row.until && row.until.getTime() < Date.now() + 30_000)) return kept;
+  if (row.over || !kept || !isAsItWas(app)) return "again";
+  // A little early, so that it doesn't end on the way. When the app refused one that another call renewed meanwhile, there is a new one already.
+  if (refused !== row.sealed && !(row.until && row.until.getTime() < Date.now() + 30_000)) return { ...kept, of: row.sealed };
   const key = named(app.id, person.id);
-  const goes = renewing.get(key) ?? renewed(app, person, kept).finally(() => renewing.delete(key));
+  const goes = renewing.get(key) ?? renewed(app, person, kept, row.sealed).finally(() => renewing.delete(key));
   renewing.set(key, goes);
   return goes;
 }
 
-async function renewed(app: App, person: Person, kept: Kept): Promise<Kept | "again"> {
+async function renewed(app: App, person: Person, kept: Kept, of: string): Promise<Kept & { of: string } | "again"> {
   const { signIn } = app;
   const how = signIn?.way === "page" || signIn?.way === "password" ? signIn.renew : undefined;
-  if (!how && !(signIn?.way === "oauth" && kept.refresh)) return endSignIn(app, person);
+  if (!how && !(signIn?.way === "oauth" && kept.refresh)) return endSignIn(app, person, of);
   const began = Date.now();
+  let next: Given;
   try {
-    const given = how ? await swap(app, how, { refresh: kept.refresh, token: kept.token }, signIn!)
-      : await oauthToken(app, { grant_type: "refresh_token", refresh_token: kept.refresh! });
-    keep(app, person, { ...kept, ...given });
-    log(app, person, { what: "Renewed the sign-in", ms: Date.now() - began });
-    return { ...kept, ...given };
+    next = { ...kept, ...how ? await swap(app, how, { refresh: kept.refresh, token: kept.token }, signIn!)
+      : await oauthToken(app, { grant_type: "refresh_token", refresh_token: kept.refresh! }) };
   } catch (error) {
     log(app, person, { what: "Renewed the sign-in", ms: Date.now() - began, problem: (error as Error).message });
-    return endSignIn(app, person);
+    return endSignIn(app, person, of);
   }
+  // Only in the place of the one it came from. Whoever signed out meanwhile stays out, and a new sign-in stays.
+  const row = rowOf(app, person, next);
+  if (!db().update(builtSignIn).set(row).where(and(ofPerson(app.id, person.id), eq(builtSignIn.sealed, of))).run().changes) return "again";
+  log(app, person, { what: "Renewed the sign-in", ms: Date.now() - began });
+  return { ...next, of: row.sealed };
 }
 
-/** The app doesn't take it any more. The person signs in again. */
-export function endSignIn(app: App, person: Pick<Person, "id">) {
-  db().update(builtSignIn).set({ over: true }).where(ofPerson(app.id, person.id)).run();
+/** The app doesn't take it any more. The person signs in again, unless they have done that already. */
+export function endSignIn(app: App, person: Pick<Person, "id">, of: string) {
+  db().update(builtSignIn).set({ over: true }).where(and(ofPerson(app.id, person.id), eq(builtSignIn.sealed, of))).run();
   return "again" as const;
 }
 
@@ -113,8 +114,12 @@ export function everWorked(app: App, person: Pick<Person, "id">) {
   return !!mine && db().select({ id: builtLog.id }).from(builtLog).where(and(eq(builtLog.app, app.id), eq(builtLog.person, person.id), gt(builtLog.at, mine.at), gt(builtLog.status, 199), lt(builtLog.status, 400))).limit(1).get() !== undefined;
 }
 
-function keep(app: App, person: Pick<Person, "id">, { until, ...kept }: Given) {
-  const row = { sealed: seal(kept, named(app.id, person.id)), until: until ?? null, over: false, at: new Date() };
+const rowOf = (app: App, person: Pick<Person, "id">, { until, token, refresh }: Given) => ({ sealed: seal({ token, refresh } satisfies Kept, named(app.id, person.id)), until: until ?? null, over: false, at: new Date() });
+
+function keep(app: App, person: Pick<Person, "id">, given: Given) {
+  // What the one before gave must not go to another address.
+  if (!isAsItWas(app)) throw new Error("The way to sign in was changed meanwhile.");
+  const row = rowOf(app, person, given);
   db().insert(builtSignIn).values({ app: app.id, person: person.id, ...row }).onConflictDoUpdate({ target: [builtSignIn.app, builtSignIn.person], set: row }).run();
 }
 

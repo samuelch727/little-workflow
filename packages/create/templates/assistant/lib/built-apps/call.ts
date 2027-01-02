@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Place } from "../../agents/assistant/built-apps.ts";
 import type { Person } from "../people.ts";
 import { Refused } from "../refused.ts";
@@ -7,6 +8,7 @@ import { search } from "./find.ts";
 import { callTool, McpRefused } from "./mcp.ts";
 import { fetchOutside, Inside, textOf } from "./outside.ts";
 import { convert } from "./page-text.ts";
+import { hashOf } from "./seal.ts";
 import { credentials, endSignIn, everWorked, hide, type Credentials } from "./sign-in.ts";
 
 /** In characters. So much of an answer reaches the assistant. */
@@ -21,15 +23,15 @@ export function findCalls(person: Person, query: string, id?: string) {
   const found = search(all, query, ({ app, call }) => `${app.id} ${app.title} ${app.about} ${call.name} ${call.name} ${call.about} ${Object.keys(call.input.properties).join(" ")}`, id !== undefined);
   const top = found.slice(0, best), notes = new Map(top.map(({ app }) => [app.id, app.note]));
   return {
-    calls: top.map(({ app, call: { name, title, about, input, asks, on } }) => ({ app: app.id, call: name, does: about || title, ...asks && { asksFirst: true }, ...!on && { off: true }, input })),
+    calls: top.map(({ app, call: { name, title, about, input, asks, alone, on } }) => ({ app: app.id, call: name, does: about || title, ...asks ? { asksFirst: true } : !alone && { onlyInChat: true }, ...!on && { off: true }, input })),
     ...[...notes.values()].some(Boolean) && { howToUse: Object.fromEntries([...notes].filter(([, note]) => note)) },
     ...id !== undefined && found.length > best && { more: found.slice(best).map(({ call }) => call.name) },
     ...!found.length && { note: all.length ? "No call has these words. Try others, or name the app." : "There is nothing to call here yet." },
   };
 }
 
-/** A call that changes something, for the card that the person allows. */
-export type Asks = { app: string; title: string; rows: [name: string, value: string][] };
+/** A call that changes something, for the card that the person allows. `id` is what the page sends back with their yes. */
+export type Asks = { id: string; app: string; title: string; rows: [name: string, value: string][] };
 /** What the assistant gets. `title` and `app` are for the line on the page. */
 export type Answer = { app: string; title: string } & (
   | { status?: number; answer: unknown; cut?: string }
@@ -38,8 +40,27 @@ export type Answer = { app: string; title: string } & (
   | { signIn: "needed" | "again" | "unset"; id: string; note: string }
 );
 
-/** Makes a call as this person. One that changes something comes back as what it would send, until the person allowed it. Only their click does that. */
-export async function callApp(person: Person, { app: id, call: name, input = {}, allowed = false }: { app: string; call: string; input?: Record<string, unknown>; allowed?: boolean }): Promise<Answer | { asks: Asks }> {
+/** The calls that wait for a person's yes. Next.js loads this file more than once. */
+const questions = (globalThis as { appQuestions?: Map<string, { person: string; what: string; until: number }> }).appQuestions ??= new Map();
+/** In milliseconds. The card on the page is there for a shorter time. */
+const open = 600_000;
+
+function question(person: Person, what: string) {
+  for (const [id, { until }] of questions) if (until < Date.now()) questions.delete(id);
+  const id = randomUUID();
+  questions.set(id, { person: person.id, what, until: Date.now() + open });
+  return id;
+}
+
+/** A yes counts once, and only for what the card showed. */
+function saidYes(person: Person, id: string, what: string) {
+  const asked = questions.get(id);
+  questions.delete(id);
+  return asked?.person === person.id && asked.what === what && asked.until > Date.now();
+}
+
+/** Makes a call as this person. One that changes something comes back as what it would send, until the person allowed it. Only their click does that, and `allowed` is the id of what they saw. */
+export async function callApp(person: Person, { app: id, call: name, input = {}, allowed }: { app: string; call: string; input?: Record<string, unknown>; allowed?: string }): Promise<Answer | { asks: Asks }> {
   const app = appOf(person, id), known = callsOf(id);
   const call = known.find(each => each.name === name);
   if (!call) throw new Refused(404, `${app.title} has no call "${name.slice(0, 60)}". Look with find_app_calls.`);
@@ -51,23 +72,28 @@ export async function callApp(person: Person, { app: id, call: name, input = {},
   // Before the question, so nobody allows something that then can't go out.
   const sends = mine.state === "unset" ? "unset" as const : await credentials(app, person);
   if (typeof sends === "string") return { ...about, signIn: sends === "sign-in" ? "needed" : sends, id, note: waiting(app, sends) };
-  if (call.asks && !allowed) return { asks: { ...about, rows: Object.entries(input).map(([name, value]) => [name, typeof value === "string" ? value : JSON.stringify(value, null, 1)]) } };
+  if (call.asks) {
+    const what = hashOf(JSON.stringify([id, app.url, app.signIn, call.method, call.path, call.places, input]));
+    if (allowed === undefined) return { asks: { id: question(person, what), ...about, rows: Object.entries(input).map(([name, value]) => [name, typeof value === "string" ? value : JSON.stringify(value, null, 1)]) } };
+    if (!saidYes(person, allowed, what)) throw new Refused(409, `Nothing was sent, because ${call.title} isn't what the person allowed any more. Make the call again, and they are asked again.`);
+  }
   const first = await once(app, call, person, input, sends);
-  if (first.status !== 401 || !app.signIn || ["none", "key-all", "signed"].includes(app.signIn.way)) return { ...about, ...first.answer };
-  // The token ended before it was due.
-  const next = await credentials(app, person, { renew: everWorked(app, person) });
-  if (typeof next === "object" && next.hidden[0] !== sends.hidden[0]) {
+  if (first.status !== 401 || sends.of === undefined) return { ...about, ...first.answer };
+  // The token ended before it was due. One that never worked isn't renewed, because then the setup is wrong.
+  const next = await credentials(app, person, everWorked(app, person) ? sends.of : undefined);
+  if (next === "sign-in") return { ...about, signIn: "needed", id, note: waiting(app, next) };
+  if (next === "again") return { ...about, signIn: next, id, note: waiting(app, next) };
+  if (next.of !== sends.of) {
     const second = await once(app, call, person, input, next);
     if (second.status !== 401) return { ...about, ...second.answer };
-  } else if (typeof next === "object" && !everWorked(app, person)) {
-    if (app.signIn.way === "key-each") {
-      endSignIn(app, person);
+  } else {
+    if (app.signIn?.way === "key-each") {
+      endSignIn(app, person, sends.of);
       return { ...about, signIn: "again", id, note: `${app.title} doesn't take the person's key. Either it is a wrong one, or the setup sends it in the wrong place. The page shows them the field again. Stop here.` };
     }
     return { ...about, status: 401, error: `${app.title} doesn't take what the person got at sign-in. Something in the setup is wrong, such as the header that it goes in.`, ..."answer" in first.answer && { answer: first.answer.answer } };
   }
-  endSignIn(app, person);
-  return { ...about, signIn: "again", id, note: waiting(app, "again") };
+  return { ...about, signIn: endSignIn(app, person, next.of!), id, note: waiting(app, "again") };
 }
 
 const waiting = ({ title }: App, state: "sign-in" | "again" | "unset") => state === "unset" ? `The form for ${title}'s sign-in isn't saved yet. The page shows it to the person.`

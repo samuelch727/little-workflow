@@ -6,7 +6,7 @@ import { generateId, getToolName, isToolUIPart, type FileUIPart, type UIMessage,
 import { didMessage, didPrompt, isDid } from "../agents/assistant/app-words.ts";
 import { asksFirst } from "../agents/assistant/company.ts";
 import { hasStarted, helperChat, isHelper, jobsIn, noAnswer, reportPrompt, resultOf, type Job, type Result } from "../agents/assistant/helper-chat.ts";
-import { catalog } from "../agents/assistant/interfaces.ts";
+import { catalog, pageActions } from "../agents/assistant/interfaces.ts";
 import { isWoken } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import type { Presence } from "../components/assistant-mark.tsx";
@@ -207,7 +207,7 @@ export class Assistant {
       if (error instanceof LittleAgentError && error.status === 404) return [];
       throw error;
     });
-    return addInterfaces(messages, { catalog });
+    return addInterfaces(messages, { catalog, pageActions });
   }
 
   /** Loads a conversation the first time it is shown. A new one has nothing to load. */
@@ -252,7 +252,7 @@ export class Assistant {
       // The app does what a helper calls for. Only the pictures it can't make, so those come from here.
       const others = Object.fromEntries(Object.keys(tools).map(tool => [tool, () => new Promise<never>(() => {})]));
       return this.#agentOf(id).transport({ tools: { ...others, look: calls.once(pictures.look), try_page: calls.once(pictures.try_page) }, runToolsOnReconnect: true });
-    }, { catalog, messages, pages: this.pagesFrom(id) });
+    }, { catalog, pageActions, messages, pages: this.pagesFrom(id) });
     let turns = 0;
     // The person can send a message while the page still asks whether an earlier answer goes on.
     let looking: Promise<unknown> | undefined, sending = false;
@@ -603,7 +603,7 @@ export class Assistant {
           const first = await send<Answer | { asks: Asks }>("POST", route, asked);
           if (!("asks" in first)) return first;
           const { asks } = first, about = { app: asks.app, title: asks.title };
-          return await allows(asks, called) ? { ...await send<Answer>("POST", route, { ...asked, allowed: true }), allowed: true }
+          return await allows(asks, called) ? { ...await send<Answer>("POST", route, { ...asked, allowed: asks.id }), allowed: true }
             : { ...about, allowed: false, note: "The person didn't allow it, so nothing was sent." };
         } finally {
           this.#forget(called.toolCallId);

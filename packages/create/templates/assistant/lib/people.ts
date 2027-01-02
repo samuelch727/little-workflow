@@ -10,6 +10,7 @@ import { leaveAlone } from "./groups.ts";
 import { forget } from "./littledb.ts";
 import { Refused } from "./refused.ts";
 import { firstTeam, type Role } from "./roles.ts";
+import { checkRooms } from "./rooms.ts";
 import { invitation, teamNotes, user } from "./schema.ts";
 import { pauseTriggers, resumeTriggers } from "./triggers.ts";
 
@@ -144,6 +145,7 @@ export async function changePerson(id: string, { role, team, blocked, builds }: 
     const table = person.state === "invited" ? invitation : user;
     const had = assistantsOf(person);
     db().update(table).set({ role, team: team && knownTeam(team) }).where(eq(table.id, id)).run();
+    checkRooms();
     // The assistants of the team they leave stay with that team.
     const has = new Set(assistantsOf(findPerson(id)).map(each => each.id));
     await stopWatching([id], had.map(each => each.id).filter(each => !has.has(each)));
@@ -153,6 +155,7 @@ export async function changePerson(id: string, { role, team, blocked, builds }: 
   const { api } = auth();
   if (blocked) await api.banUser({ headers, body: { userId: id } });
   else await api.unbanUser({ headers, body: { userId: id } });
+  checkRooms();
   try {
     await (blocked ? pauseTriggers(person) : resumeTriggers(person));
   } catch (error) {
@@ -172,6 +175,7 @@ export async function removePerson(id: string, headers: Headers) {
   }
   const { api } = auth();
   await api.banUser({ headers, body: { userId: id, banReason: removing } });
+  checkRooms();
   if (!await leaveAlone(person) || !await forget(id)) return false;
   forgetFunctions(id);
   forgetApps(id);

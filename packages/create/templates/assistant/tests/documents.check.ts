@@ -64,6 +64,7 @@ class Tab<State> {
       else if (event.type === "people") this.people = event.people;
       else if (event.type === "saved") this.saved = event.at;
       else if (event.type === "gone") this.gone = true;
+      else if (event.type === "again") { this.#closed.abort(); void this.open(); }
       else if (event.type === "cursor") this.people = this.people.map(each => each.page === event.page ? { ...each, cursor: event.cursor } : each);
     };
     for (const event of waiting) hear(event);
@@ -198,6 +199,101 @@ test("who may only read can't change it, and who may not open it any more leaves
   await change(ada, text, { shared: { people: [id] }, open: true });
   const { mayChange, shared } = await look(lea, text);
   assert.deepEqual([mayChange, shared, (await call("GET", `/api/documents/${text.id}`, { cookie: tao })).status], [true, { everyone: false, teams: [], people: [] }, 404], "one person, and not their team or the owner's");
+});
+
+test("whoever gets a document while it is open gets it as it is then, and not what was taken out before", async () => {
+  const text = await make(ada, { name: "Pay", markdown: "# Pay\n\nIvo gets 900.\n" });
+  const tab = await new Tab<string>(ada, text).open(), { room } = tab;
+  await tab.type("# Pay\n\nIvo gets 900.\n\nUna gets 800.\n");
+  await until(() => !tab.copy.waiting);
+  // Nothing of this is saved yet when she shares it.
+  await tab.type("# Pay\n\nAsk me.\n");
+  await change(ada, text, { shared: { everyone: true } });
+  await until(() => tab.room !== room && tab.copy.current === "# Pay\n\nAsk me.\n");
+  const signal = new AbortController(), page = "page-of-lea";
+  await call("GET", `/api/groups/live?page=${page}`, { cookie: lea, signal: signal.signal });
+  // Also when her page says that it was there from the start.
+  for (const before of [{}, { room, at: 0 }, { room: tab.room, at: 0 }]) {
+    const opened = await ok<{ room: string }>(await call("POST", `/api/documents/${text.id}/live`, { cookie: lea, body: { do: "open", page, visit: page, ...before } }));
+    const first = await (await call("GET", `/api/documents/${text.id}/live?room=${opened.room}`, { cookie: lea })).text();
+    assert.doesNotMatch(JSON.stringify(opened) + first, /900|800/u);
+  }
+  signal.abort();
+
+  // Ada goes on, and what she shares with nobody new disturbs nobody.
+  const reader = await new Tab<string>(lea, text).open(), now = tab.room;
+  await tab.type("# Pay\n\nAsk me, or Ivo.\n");
+  await until(() => reader.copy.current === "# Pay\n\nAsk me, or Ivo.\n");
+  await change(ada, text, { shared: { everyone: true }, open: true });
+  assert.deepEqual([tab.room, reader.gone], [now, false]);
+  tab.cut(); reader.cut();
+});
+
+test("a page hears only of documents that its own person has open", async () => {
+  const text = await make(ada, { name: "Mine", markdown: "One.\n" }), tab = await new Tab<string>(ada, text).open(), closed = new AbortController();
+  // Everybody who has a document open with somebody knows the id of that page.
+  const { body } = await call("GET", `/api/groups/live?page=${tab.page}`, { cookie: lea, signal: closed.signal });
+  let heard = "";
+  void (async () => { for await (const part of body!) heard += new TextDecoder().decode(part); })();
+  await tab.type("One and two.\n");
+  await until(() => tab.saved === tab.copy.at);
+  closed.abort();
+  assert.match(heard, /"kind":"groups"/u);
+  assert.doesNotMatch(heard, /"kind":"document"/u);
+  assert.equal(tab.people.length, 1, "and when it closes, the other one stays");
+  tab.cut();
+});
+
+test("somebody who goes to another team, or is blocked, leaves the documents they have open", async () => {
+  const ivo = await member(ada, "Ivo", { team: "Office" }), set = (body: object) => call("PATCH", `/api/people/${ivo.id}`, { cookie: ada, body });
+  const [team, all] = [await make(ada, { name: "Team", markdown: "One.\n" }), await make(ada, { name: "All", markdown: "One.\n" })];
+  await change(ada, team, { shared: { teams: ["Office"] } });
+  await change(ada, all, { shared: { everyone: true } });
+  const [a, b] = [await new Tab<string>(ivo.cookie, team).open(), await new Tab<string>(ivo.cookie, all).open()];
+  await set({ team: "Shop" });
+  await until(() => a.gone);
+  assert.equal(b.gone, false);
+  await set({ blocked: true });
+  await until(() => b.gone);
+  a.cut(); b.cut();
+});
+
+test("what somebody wrote while they could change it is saved, and nothing that comes after", async () => {
+  const text = await make(ada, { name: "Shared", markdown: "One.\n" });
+  await change(ada, text, { shared: { teams: ["Office"] }, open: true });
+  const [a, b] = [await new Tab<string>(ada, text).open(), await new Tab<string>(tao, text).open()];
+  await b.type("One, says Tao.\n");
+  await change(ada, text, { open: false });
+  await until(() => a.copy.at === 1 && a.saved === 1);
+  assert.equal(await textOf(ada, text), "One, says Tao.\n");
+
+  // To make the new file takes a while, and meanwhile Ada takes the right away. It is the same when nobody has it open.
+  const { rewrite } = await import("../lib/documents.ts"), { owner: { team } } = text, { id } = (await people(ada)).find(({ name }) => name === "Tao")!;
+  const late = async () => {
+    await change(ada, text, { open: true });
+    return rewrite({ id, team }, text.id, async () => { await change(ada, text, { open: false }); return new TextEncoder().encode("Too late.\n"); });
+  };
+  await assert.rejects(late(), /Only Ada Spoke can change this/u);
+  assert.equal(a.copy.current, "One, says Tao.\n", "nobody saw it");
+  const { roomOf } = await import("../lib/rooms.ts");
+  for (const tab of [a, b]) { await tab.post({ do: "leave", visit: tab.visit }); tab.cut(); }
+  await (await roomOf(text.id))!.close();
+  await assert.rejects(late(), /Only Ada Spoke can change this/u);
+  assert.equal(await textOf(ada, text), "One, says Tao.\n");
+  assert.equal((await call("PATCH", `/api/documents/${text.id}`, { cookie: ada, body: { sharing: "me" } })).status, 400, "what the app doesn't know it refuses");
+});
+
+test("a browser keeps a picture, and asks each time whether the person may still see it", async () => {
+  const text = await make(ada, { name: "Pictures", markdown: "One.\n" });
+  const dot = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const { address } = await ok<{ address: string }>(await call("POST", `/api/documents/${text.id}/pictures`, { cookie: ada, file: new Blob([dot]) }));
+  await change(ada, text, { shared: { everyone: true } });
+  const first = await call("GET", address, { cookie: lea }), headers = { "if-none-match": first.headers.get("etag")! };
+  assert.deepEqual([first.status, first.headers.get("cache-control"), Buffer.from(await first.arrayBuffer()).equals(dot)], [200, "private, no-cache", true]);
+  const again = async (cookie?: string) => (await call("GET", address, { cookie, headers })).status;
+  assert.deepEqual([await again(lea), await again()], [304, 401]);
+  await change(ada, text, { shared: {} });
+  assert.equal(await again(lea), 404);
 });
 
 const letter = "# Offer\n\nThank you for your visit.\n\n## What you get\n\nTwelve City 2.\n\n## Delivery\n\nIn March.";

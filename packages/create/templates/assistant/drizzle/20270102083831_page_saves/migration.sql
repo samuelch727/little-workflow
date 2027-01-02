@@ -1,0 +1,1 @@
+ALTER TABLE `page_function` ADD `saves` text;

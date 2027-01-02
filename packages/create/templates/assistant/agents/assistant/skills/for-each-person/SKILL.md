@@ -39,7 +39,9 @@ Give it to write_function with `perPerson: true`. It runs for each person apart,
 
 write_function runs it as this person. Then it runs it as somebody with another role and as somebody of another team, who don't exist, and gives you what they get in `others`. Read that: is there anything that they may not see? They read `data` as this person does, so only what the function itself leaves out is different.
 
-**With a history**, all of them read the same database. Only what the function does as the person you write it for is kept, such as by its schedule. So write only when `scheduled` is true, and pick what each `viewer` gets out of the database in the query.
+**When they enter something**, such as their own hours, read the pages-that-save skill. `save` gets the same `viewer`, so it writes down whose it is.
+
+**With a history**, all of them read the same database. Only what the function does as the person you write it for is kept, such as by its schedule, and what people save. So write only when `scheduled` is true, and pick what each `viewer` gets out of the database in the query.
 
 ## The page
 

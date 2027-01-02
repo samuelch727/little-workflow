@@ -281,14 +281,11 @@ test("the assistant makes a page that keeps a history, and it goes on while nobo
   await runDue();
   assert.equal((await kept())[0]!.rows, 5);
 
-  // What it keeps goes with the page.
-  const file = fileOf(fn.id);
-  assert(existsSync(file));
+  // Nothing runs for a page that is gone. What it kept stays until somebody deletes the database.
   await call("DELETE", `/api/pages/${card.page}`, { cookie: una });
-  assert(!existsSync(file));
   t.mock.timers.tick(600_000);
   await runDue();
-  assert(!existsSync(file), "nothing runs for a page that is gone");
+  assert.deepEqual((await kept()).map(({ rows }) => rows), [5, 5]);
 });
 
 test("a function changes its database only when all of it worked, and the next one goes on with it", async () => {

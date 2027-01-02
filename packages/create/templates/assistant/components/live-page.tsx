@@ -2,6 +2,7 @@
 
 import { PageView } from "@little-ui/react/chat";
 import { useEffect, useRef, useState } from "react";
+import { InPage } from "@/components/page-files";
 import { isScene } from "@/components/scene";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -26,7 +27,7 @@ export function LivePage({ page, onMessage, className }: { page: Page; onMessage
     return actionsIn(page.id).save(order);
   };
   return <>
-    <PageView {...interfaces} actions={{ save }} page={page} onMessage={onMessage} className={cn("interface", isScene(page.source) ? "scene scene-fills" : className)} />
+    <InPage value={page.id}><PageView {...interfaces} actions={{ save }} page={page} onMessage={onMessage} className={cn("interface", isScene(page.source) ? "scene scene-fills" : className)} /></InPage>
     <AlertDialog open={answer !== undefined} onOpenChange={open => { if (!open) answer?.give(false); }}>
       <AlertDialogContent>
         <AlertDialogHeader><AlertDialogTitle>Save to {page.owner.name}'s page?</AlertDialogTitle><AlertDialogDescription>It can also save the company data that it shows you, and {page.owner.name} can read what it saves.</AlertDialogDescription></AlertDialogHeader>
@@ -47,6 +48,6 @@ export function Miniature({ page }: { page: Page }) {
   }, []);
   return <span ref={frame} aria-hidden inert className="pointer-events-none relative block h-56 overflow-hidden rounded-xl bg-muted/60 shadow-raised">
     {/* A chart measures its labels at this size and leaves too little room for them. */}
-    <span className="absolute top-5 left-1/2 block w-[680px] origin-top -translate-x-1/2 scale-[.48] rounded-2xl bg-background p-8 shadow-raised sm:scale-[.56] [&_svg]:overflow-visible">{seen && <PageView {...pictures} page={page} className="interface" />}</span>
+    <span className="absolute top-5 left-1/2 block w-[680px] origin-top -translate-x-1/2 scale-[.48] rounded-2xl bg-background p-8 shadow-raised sm:scale-[.56] [&_svg]:overflow-visible">{seen && <InPage value={page.id}><PageView {...pictures} page={page} className="interface" /></InPage>}</span>
   </span>;
 }

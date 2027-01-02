@@ -3,9 +3,11 @@ import type { Schedule } from "../agents/assistant/functions.ts";
 import { functionsIn } from "../agents/assistant/live.ts";
 import { db } from "./db.ts";
 import { lastPlanned, runPlanned } from "./functions.ts";
+import { tidyFiles } from "./page-files.ts";
 import { activePerson } from "./people.ts";
 import { page, pageFunction, pageVersion } from "./schema.ts";
 import { readFor } from "./sources.ts";
+import { keepCopies } from "./stores.ts";
 
 // The functions of a page that run by themselves, also when nobody has the page open and nobody is signed in. They run
 // in this app, so not while it is off. What was missed then runs once when it starts again.
@@ -15,7 +17,12 @@ const pace = 5000;
 /** So many run at once, and the others wait. Each is a program of its own. */
 const most = 8;
 
-const shared = globalThis as { planning?: ReturnType<typeof setInterval> };
+/** In milliseconds. How often it looks which database needs its copy of the day. */
+const copyPace = 300_000;
+/** In milliseconds. How often it looks which files of the pages nobody needs any more. */
+const tidyPace = 86_400_000;
+
+const shared = globalThis as { planning?: ReturnType<typeof setInterval>; copying?: Promise<void>; tidied?: number };
 /** What runs, and what waits for its turn. */
 const going = new Map<string, Promise<void>>();
 const waiting: (() => void)[] = [];
@@ -29,7 +36,16 @@ async function inTurn(run: () => Promise<void>) {
 
 /** `instrumentation.ts` calls this once, when the app starts. */
 export function keepRunning() {
-  shared.planning ??= setInterval(() => void runDue().catch(error => console.error("The functions with a schedule could not run.", error)), pace);
+  if (shared.planning) return;
+  shared.planning = setInterval(() => void runDue().catch(error => console.error("The functions with a schedule could not run.", error)), pace);
+  setInterval(() => shared.copying ??= lookAfter().finally(() => { shared.copying = undefined; }), copyPace);
+}
+
+async function lookAfter() {
+  await keepCopies().catch(error => console.error("The databases could not be copied.", error));
+  if (Date.now() - (shared.tidied ?? 0) < tidyPace) return;
+  shared.tidied = Date.now();
+  await tidyFiles().catch(error => console.error("The files of the pages could not be tidied.", error));
 }
 
 /** Runs what is due. A page that was deleted or stopped has nothing due, and neither has one of a blocked person. */

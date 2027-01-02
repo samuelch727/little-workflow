@@ -2,6 +2,7 @@
 
 import { Menu } from "@base-ui/react/menu";
 import { ChevronRightIcon, ClockIcon, EyeIcon, NetworkIcon, PencilLineIcon, UserRoundIcon, type LucideIcon } from "lucide-react";
+import Link from "next/link";
 import { useRef, type ReactNode } from "react";
 import { useAssistant } from "@/components/assistant";
 import { Notifies } from "@/components/notices";
@@ -38,7 +39,7 @@ export function Ability({ run, open, onOpenChange }: { run?: Runs; open: boolean
         {run.reads.map(({ name, url }) => url && <div key={name} className="contents"><dt className="text-muted-foreground">{name}</dt><dd className="font-mono text-[13px]/5 wrap-anywhere">{url}</dd></div>)}
       </dl>}
       {run.knows && <p className="text-muted-foreground">It gets your name, email, team and role from your sign-in, and runs for each person apart.</p>}
-      {run.stored !== undefined && <p className="text-muted-foreground">Keeps {sizeWords(run.stored)} in a database of its own.</p>}
+      {run.stored !== undefined && <p className="text-muted-foreground">Keeps {run.stored === null ? "what people enter" : sizeWords(run.stored)} in {run.store ? <>the database <Link href={`/databases/${run.store.id}`} className="underline underline-offset-4 hover:text-foreground">{run.store.name}</Link></> : "a database"}.</p>}
       {run.code === undefined ? <p className="text-muted-foreground">Only the person who made it can see its code.</p> : <Code>{run.code}</Code>}
     </DialogContent>}
   </Dialog>;

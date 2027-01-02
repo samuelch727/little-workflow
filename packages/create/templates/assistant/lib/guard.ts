@@ -36,6 +36,19 @@ export async function read<Schema extends z.ZodType>(request: Request, schema: S
   return parse(schema, await request.json().catch(() => undefined));
 }
 
+/** The file that a request brings. It stops where that gets too large, also when the request doesn't say how large it is. */
+export async function bytesOf(request: Request, most: number): Promise<Uint8Array<ArrayBuffer>> {
+  const tooLarge = () => new Refused(413, `It is too large. A file can have ${most / 1_000_000} MB.`);
+  if (Number(request.headers.get("content-length")) > most) throw tooLarge();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of request.body ?? []) {
+    if ((size += part.length) > most) throw tooLarge();
+    parts.push(part);
+  }
+  return new Uint8Array(Buffer.concat(parts));
+}
+
 export function parse<Schema extends z.ZodType>(schema: Schema, value: unknown): z.output<Schema> {
   const result = schema.safeParse(value);
   if (!result.success) throw new Refused(400, result.error.issues[0]!.message);

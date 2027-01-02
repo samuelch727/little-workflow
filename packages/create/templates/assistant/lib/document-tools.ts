@@ -1,5 +1,6 @@
 import { documentIn } from "./document-links.ts";
 import type { Document, Part } from "./documents.ts";
+import { fileIds } from "./page-file-refs.ts";
 
 type Changed = { document: Document; errors?: string[]; problem?: string };
 
@@ -15,9 +16,12 @@ export type Documents = {
 /** What the assistant hears of a document that it made or changed. */
 export const changed = ({ document: { id, name, version }, ...more }: Changed) => ({ document: id, name, version, link: `/documents/${id}`, ...more });
 
+/** What it hears of an answer from a database, which can be a workbook. */
+export const answered = ({ document, ...answer }: { document?: Document }) => document ? changed({ document, ...answer }) : answer;
+
 /** What the assistant does with documents, always as one person. So it reaches only what they may open. */
 export function documentCalls({ find, read, make, change }: Documents) {
-  const idIn = (document: string) => documentIn(`/documents/${document}`) ?? documentIn(document) ?? document;
+  const idIn = (document: string) => fileIds(document)[0] ?? documentIn(`/documents/${document}`) ?? documentIn(document) ?? document;
   return {
     find_documents: async ({ words = "" }: { words?: string }) => {
       const found = await find(words);

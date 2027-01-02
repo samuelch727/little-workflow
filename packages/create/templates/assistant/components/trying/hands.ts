@@ -1,5 +1,6 @@
 import type { UserEvent } from "@testing-library/user-event";
 import type { Step } from "../../agents/assistant/try.ts";
+import { putExample } from "./files.ts";
 import { isShown, nameOf, roleOf, valueOf, writable, wordsFor } from "./told.ts";
 
 // Finds things in a page by their words, and uses them as a person does with a mouse and a keyboard.
@@ -133,7 +134,8 @@ async function choose(user: UserEvent, option: string, from: string | undefined,
   }
   const group = among([...document.body.querySelectorAll("[role=radiogroup], [role=group], [role=tablist], fieldset")].filter(isShown), element => [nameOf(element)], from);
   if (!group.length) throw new CannotDo(`There is no list "${from}". There is ${list(usable().map(wordsFor))}.`);
-  const around = one(group, from, place);
+  const around = one(group, from, place), files = around.querySelector<HTMLInputElement>("input[type=file]:enabled");
+  if (files) return void await putExample(files, option);
   const inside = among(usable().filter(element => around.contains(element)), element => [nameOf(element)], option);
   if (!inside.length) throw new CannotDo(`"${from}" has no "${option}".`);
   return press(user, one(inside, option));

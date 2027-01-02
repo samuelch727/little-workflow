@@ -2,7 +2,7 @@ import { safeMessage } from "../network-diagnostics.js";
 import { CliError } from "./auth.js";
 import { tableCell } from "./format.js";
 import { saveDownload, type ProjectApi } from "./project-files.js";
-import { buildExport, collectExport, exportFileName, type ExportAsk, type ExportCounts, type ExportData, type ExportReads } from "./trace-export.js";
+import { buildExport, collectExport, exportFileName, hiddenPlaces, type ExportAsk, type ExportCounts, type ExportData, type ExportReads } from "./trace-export.js";
 
 type Row = Record<string, unknown>;
 type RunPage = { traces: Row[]; nextCursor: string | null };
@@ -65,6 +65,6 @@ export async function exportForDebugging(
   status(`Saved ${many(counts.sessions, "session")}, ${many(counts.runs, "run")} and ${many(counts.steps, "step")} to ${plain(out)} (${Math.ceil(bytes / 1024).toLocaleString("en-US")} KB).`);
   for (const what of data.missing) status(`Not in it: ${plain(what)}`);
   status(data.hidden.length ? `${many(data.hidden.length, "key or sign-in").replace("key or sign-ins", "keys and sign-ins")} hidden:` : "No keys or sign-ins found.");
-  for (const { n, where, times } of data.hidden) status(`  [hidden key ${n}] ${many(times, "time")}: ${plain(where.join("; "))}`);
+  for (const { where, keys, times } of hiddenPlaces(data.hidden)) status(`  ${keys.length > 1 ? many(keys.length, "key") : `[hidden key ${keys[0]}]`} ${many(times, "time")}: ${plain(where)}`);
   if (!leaveOut.includes("words")) status("Messages are in it as they were written. Look through the file before you share it, or leave them out with --leave-out words.");
 }

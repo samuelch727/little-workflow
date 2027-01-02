@@ -153,7 +153,7 @@ Then keep it with save_page.
 
 ## Keep a history
 
-When the person wants to look back, such as at last week, or when something should happen while nobody has the page open, give write_function a `store` and a `schedule`: `{ store: "model servers", schedule: { every: "1m" } }`. The function then has a SQLite database of its own in `db`, and the app runs it by itself. This goes where the last part of the function above stands:
+When the person wants to look back, such as at last week, or when something should happen while nobody has the page open, give write_function a `store` and a `schedule`: `{ store: "model servers", schedule: { every: "1m" } }`. The function then has a database in `db`, and the app runs it by itself. It is a SQLite, as here, unless find_databases says "PostgreSQL" in `newOnes`: then read the postgres skill first. This goes where the last part of the function above stands:
 
 ```ts
 export default async ({ input, db, scheduled }) => {
@@ -180,13 +180,14 @@ export default async ({ input, db, scheduled }) => {
 
 - `await db.query(sql, values)` runs one statement and returns its rows as objects. `values` is a list for `?`, or an object for `:name`. What a statement writes is kept at once.
 - Write down more than the page shows today, such as the cache here. What wasn't written down is gone.
-- Let the query count, add up and group. A chart needs some hundred points, and a year of minutes is half a million rows.
+- Let the query count, add up and group. A chart needs some hundred points, and a year of minutes is half a million rows. A page draws about 300 rows of a table well, and with many more it doesn't open.
 - Write only when `scheduled` is true. Everything else would add a row each time somebody looks, and for others who look it can only read. What people enter goes through a `save`, as the pages-that-save skill says.
 - Take a rate that you write down from the last row, as above. `last` can be from five seconds ago, when somebody has the page open.
 - The page asks for another time with `input`, such as `useQuery("run", { function: "…", input: { hours: 168 }, turn })`. The schedule runs it with the `input` that you give write_function.
 - write_function tries it on a copy, so nothing is written twice. When the function is changed later, the same `store` goes on with the same tables. A new column then needs `alter table`, and `select name from pragma_table_info('load')` says whether it is there.
 - A schedule is `{ every: "1m" }`, or a time of day where the person is, such as `{ at: "09:00", days: [1, 2, 3, 4, 5] }`. It runs on the computer that runs this app. While that is off or asleep nothing runs, and afterwards it runs once.
 - With `perPerson` the schedule runs it as the person you write it for, and only that is written down. The others read the same history, so return only what `viewer` may see of it.
+- To answer a question from the history, ask the database itself, as the databases skill says.
 - The history begins now. Say so, and show from when it is until there is enough for the whole chart.
 
 It costs nothing, so it is on from the start. The person can stop it in the ⋯ menu of the page and in Watching. To tell the person of the numbers, see "A report" below. When it has nothing to do with a server, it is a reminder: read the watch-something skill.

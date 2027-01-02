@@ -4,6 +4,7 @@ import type { liveActions, liveSources } from "../agents/assistant/interfaces.ts
 import type { Answer } from "./ask-tool.ts";
 import { answers as company } from "./company-data.ts";
 import { findFunction, notHere, runFunction, saveWith, whyNotSave, type ReadSource } from "./functions.ts";
+import { takeFiles } from "./page-files.ts";
 import type { Person } from "./people.ts";
 import { whoOf } from "./who.ts";
 
@@ -42,6 +43,7 @@ export const acts: Record<keyof typeof liveActions, (args: unknown[], context: {
     const fn = functionFor(viewer, id);
     const why = whyNotSave(viewer, fn, page);
     if (why) throw new UIDataError(why, 403);
-    return saveWith(fn, input, viewer, trial);
+    // In a try the files are only examples, and nobody sent them.
+    return saveWith(fn, trial ? input : await takeFiles(viewer, input, fn), viewer, trial);
   },
 };

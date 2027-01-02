@@ -1,14 +1,16 @@
 import { defaultCatalog, defineCatalog, frameSpec, mapSpec } from "@little-ui/catalog";
 import { sources } from "./company.ts";
+import { fileInputSpec, filesSpec } from "./page-files.ts";
 import { whoType } from "./who.ts";
 
 // What the assistant can build an interface from. The app reads this file too, so both know the same parts, data and actions.
 
 /**
- * All of little-ui. `Frame` is a web page that the assistant writes itself, for a game or a 3D scene, and `Map` a street map.
+ * All of little-ui. `Frame` is a web page that the assistant writes itself, for a game or a 3D scene, and `Map` a street map. `FileInput` and
+ * `Files` are for photos and files that people put into a page.
  * An interface has the colors in `app/globals.css` until the assistant picks others. To keep it to those, wrap this in `withoutColors`.
  */
-export const catalog = defineCatalog([...Object.values(defaultCatalog.components), frameSpec, mapSpec]);
+export const catalog = defineCatalog([...Object.values(defaultCatalog.components), frameSpec, mapSpec, fileInputSpec, filesSpec]);
 
 /** The company's data in `company.ts`, with who looks, and what a page reads through a function of its own. See `functions.ts`. */
 export const liveSources = {

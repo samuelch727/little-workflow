@@ -6,6 +6,7 @@ import { inApp } from "./app-address.ts";
 import { appTools } from "./app-tools.ts";
 import { appInstructions, builtAppTools, watchServer, type YourApps } from "./built-apps.ts";
 import { appServer } from "./company.ts";
+import { databaseTools } from "./databases.ts";
 import { documentTools } from "./documents.ts";
 import { functionTools } from "./functions.ts";
 import { groupGate } from "./group.ts";
@@ -81,6 +82,8 @@ export default createHarness<{}, Context>({
     ...tryTools,
     // Pages with functions of their own, which read the addresses in `network.ts` or go by who looks.
     ...functionTools,
+    // What people enter in those pages, for questions and for Excel files.
+    ...databaseTools,
     // Apps that people built. The browser hands each call to the app, so no key and no token comes near the assistant.
     ...builtAppTools,
     // Their code runs in your app, so the assistant has them only once LittleDB knows the app's address.

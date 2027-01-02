@@ -72,7 +72,8 @@ test("the assistant knows who it works with, and makes a page where each person 
   assert.deepEqual([hers.runs[0].knows, hers.runs[0].code], [true, undefined]);
   assert.doesNotMatch(JSON.stringify(hers), /tao\.bell|"target":/u);
   const read = await json(call("GET", `/api/functions/${fn.id}`, { cookie: una.cookie }));
-  assert.deepEqual([read.status, JSON.stringify(read.body).includes("tao.bell")], [403, false]);
+  // Her assistant learns what the function answers her, and not what it says about the others.
+  assert.deepEqual([read.status, read.body.answer, JSON.stringify(read.body).includes("tao.bell")], [200, { all: false, targets: [] }, false]);
   assert.equal((await call("GET", `/api/functions/${fn.id}`, { cookie: ada })).status, 200);
 
   // A new role counts from the next run.

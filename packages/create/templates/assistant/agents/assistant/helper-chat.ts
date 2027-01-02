@@ -68,7 +68,7 @@ function madeIn(messages: UIMessage[]): Pick<Result, "pages" | "documents"> {
     if (part.state !== "output-available") continue;
     const tool = getToolName(part), { pageId, title, version, document, name } = (part.output ?? {}) as Record<string, never>;
     if (tool === "save_page" && pageId) pages.set(pageId, { pageId, title, version });
-    if ((tool === "make_document" || tool === "change_document") && document) documents.set(document, { document, name, did: tool === "make_document" ? "made" : documents.get(document)?.did ?? "changed" });
+    if ((tool === "make_document" || tool === "change_document" || tool === "ask_database") && document) documents.set(document, { document, name, did: tool !== "change_document" ? "made" : documents.get(document)?.did ?? "changed" });
   }
   return { ...pages.size && { pages: [...pages.values()] }, ...documents.size && { documents: [...documents.values()] } };
 }

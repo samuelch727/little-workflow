@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import test, { after, before } from "node:test";
 import { toolContent } from "@little-stack/littledb/agents/client";
 import type { Part, Sight } from "../components/looking/look.ts";
@@ -6,7 +7,7 @@ import { numbersIn } from "../components/looking/pages.ts";
 import { difference } from "../components/trying/told.ts";
 import type { Thing, Way } from "../components/trying/try.ts";
 import { call, cookieOf, member } from "./app.ts";
-import { open, startLocalAssistant } from "./browser.ts";
+import { open, signedIn, startLocalAssistant } from "./browser.ts";
 
 const { standInModel } = await import("../world/stand-in.ts");
 
@@ -71,6 +72,24 @@ test("it sees what it drew, a page, and nothing that this person can't open", as
   const { cookie } = await member(ada, "Lea"), hers = painter(), other = await open(cookie, undefined, { look: hers.look });
   await other.say(other.main(), `Look at ${document.id}`);
   assert.match(JSON.stringify(answer()), /There is no document, file, page or interface .* that this person can open/u);
+  assert.equal(hers.drawn.length, 0);
+});
+
+test("it sees photos that somebody put into a page", async () => {
+  const { uiPages } = await import("@little-ui/react/chat"), { id: page } = await signedIn.run(ada, () => uiPages("/api/ui").save({ title: "Repairs", source: "Hello" }));
+  const put = async (name: string, data: BlobPart) => (await (await call("PUT", `/api/files/file_${randomBytes(16).toString("hex")}?${new URLSearchParams({ page, name })}`, { cookie: ada, file: new Blob([data]) })).json() as { id: string }).id;
+  const photo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  const ids = [await put("wheel.png", photo), await put("box.png", photo), await put("list.csv", "a,b")];
+  const { drawn, look } = painter(), chat = await open(ada, undefined, { look }), say = (at: string) => chat.say(chat.main(), `Look at ${at}`);
+  await say(ids[0]!);
+  await say(`${ids[0]},${ids[1]}`);
+  assert.deepEqual(drawn.map(sight => sight.kind === "pictures" ? sight.pictures.map(({ name }) => name) : [sight.kind, sight.name]), [["picture", '"wheel.png"'], [`"wheel.png", ${ids[0]}`, `"box.png", ${ids[1]}`]]);
+  await say(ids[2]!);
+  assert.match(JSON.stringify(answer()), /has nothing to look at\. read_document may have its words/u);
+
+  const { cookie } = await member(ada, "Ivo"), hers = painter(), other = await open(cookie, undefined, { look: hers.look });
+  await other.say(other.main(), `Look at ${ids[0]}`);
+  assert.match(JSON.stringify(answer()), /is not here any more, or the page doesn't show it to you/u);
   assert.equal(hers.drawn.length, 0);
 });
 

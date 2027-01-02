@@ -1,5 +1,8 @@
 import { Unreadable } from "./unreadable.ts";
 
+/** Browsers show it, and Office and PDF files have no room for it. */
+export const isWebP = (data: Uint8Array) => String.fromCharCode(...data.subarray(0, 4), ...data.subarray(8, 12)) === "RIFFWEBP";
+
 /** How big a picture is, from its first bytes. */
 export function sizeOfPicture(data: Uint8Array): { width: number; height: number; mediaType: string } {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);

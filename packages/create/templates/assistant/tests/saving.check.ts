@@ -275,3 +275,47 @@ test("a changed function finds its new table there, also for others", async () =
   // The examples know nothing of what people saved.
   assert.deepEqual((await write(ada, code("two"), settings)).answerAfter.rows, [{ a: "x" }]);
 });
+
+test("two functions written at once for the same new database get the same one", async () => {
+  const counts = `export default async ({ db }) => { await db.query("create table if not exists booked (room text, day text, by text, email text, primary key (room, day))"); return { rooms: (await db.query("select count(*) as n from booked"))[0].n }; };`;
+  const [one, two] = await Promise.all([write(ada, rooms, { ...more, store: "new for both" }), write(ada, counts, { store: "new for both" })]);
+  assert.deepEqual([one.error, two.error], [undefined, undefined]);
+  await keep(ada, source(one.function));
+  await press(ada, one.function, { room: "Attic", day });
+  assert.equal((await run(ada, two.function)).value.answer.rooms, 1);
+});
+
+test("a colleague's assistant begins no empty database in place of the one behind a page", async () => {
+  const { function: id } = await write(ada, rooms, { ...more, store: "meeting rooms" });
+  const code = `export default async ({ db }) => { await db.query("create table if not exists booked (room text)"); return { rooms: (await db.query("select count(*) as n from booked"))[0].n }; };`;
+  // Nobody hears of a page that they can't open.
+  assert.equal((await write(una, code, { store: "meeting rooms" })).answer.rooms, 0);
+  const page = await keep(ada, source(id));
+  await share(ada, page.id);
+  await press(ada, id, { room: "Attic", day });
+  const { error } = await write(tao, code, { store: "meeting rooms" });
+  assert.match(error, /^Ada Spoke's page "Rooms" has a database with this name/u);
+  assert(error.includes(id));
+  assert.equal((await write(tao, code, { store: "my rooms" })).answer.rooms, 0);
+  // Una has one of that name already, so it goes on.
+  assert.equal((await write(una, code, { store: "meeting rooms" })).error, undefined);
+  // What is in the page, they can read and tell.
+  const read = (cookie: string, query = "") => json(call("GET", `/api/functions/${id}${query}`, { cookie }));
+  assert.deepEqual((await read(tao)).body.answer, { booked: [{ room: "Attic", day, by: "Ada Spoke" }] });
+});
+
+test("the assistant reads what a page answers, and asks it for something else", async () => {
+  const code = "export default async ({ input, viewer }) => ({ team: viewer.team, found: input.search ?? 'all' });";
+  const { function: id } = await write(ada, code, { perPerson: true });
+  const page = await keep(ada, `<script>\nconst { data } = useQuery("run", { function: "${id}" })\n</script>\n\n<Text>{data?.answer.team}</Text>`);
+  await share(ada, page.id);
+  const { body } = await json(call("GET", `/api/functions/${id}?input=${encodeURIComponent('{"search":"gloves"}')}`, { cookie: tao }));
+  assert.deepEqual(body.answer, { team: "Office", found: "gloves" });
+  assert(!body.code.includes("viewer"), "the code is Ada's");
+});
+
+test("the assistant hears of a list that nothing limits", async () => {
+  const code = (query: string) => `export default async ({ db }) => { await db.query("create table if not exists lots (id integer primary key, name text)"); return { lots: await db.query(${JSON.stringify(query)}) }; };`;
+  for (const query of ["select * from lots order by name", "select id,\n  name from lots limit 2000"]) assert.match((await write(ada, code(query), { store: "lots" })).careful, /^Nothing limits what these give: "select [^\n]+ from lots/u);
+  for (const query of ["select * from lots limit 100", "select count(*) as n from lots", "select name, count(*) as n from lots group by name", "select name from pragma_table_info('lots')", "select date('now') as today"]) assert.equal((await write(ada, code(query), { store: "lots" })).careful, undefined, query);
+});

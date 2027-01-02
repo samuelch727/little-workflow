@@ -3,8 +3,8 @@ import type { SavedPage } from "@little-ui/react/chat";
 import type { DocumentKind } from "@/lib/document-kinds";
 import { canvasOf, numbersIn, type Pages } from "./pages";
 
-/** What the assistant asks to see, after the app found it: the file of a document, or an interface with its data. */
-export type Sight = { name: string } & ({ kind: DocumentKind; file: Uint8Array } | { kind: "interface" } & Pick<SavedPage, "source" | "data">);
+/** What the assistant asks to see, after the app found it: the file of a document, several photos, or an interface with its data. */
+export type Sight = { name: string } & ({ kind: DocumentKind; file: Uint8Array } | { kind: "pictures"; pictures: { name: string; file: Uint8Array }[] } | { kind: "interface"; page?: string } & Pick<SavedPage, "source" | "data">);
 export type Part = { pages?: string; sheet?: string; range?: string; phone?: boolean };
 
 /** It draws one after the other, so that a computer which draws much at once stays quick for the person. */
@@ -23,8 +23,10 @@ async function open(sight: Sight, { sheet, range, phone }: Part): Promise<Pages>
   if (sight.kind === "pdf") return (await import("./pdf")).pdfPages(sight.file);
   if (sight.kind === "sheet") return (await import("./sheet")).sheetPages(sight.file, { sheet, range });
   if (sight.kind === "markdown") return (await import("./markdown")).markdownPages(sight.file);
-  return { count: 1, name: () => "The picture", page: () => canvasOf(new Blob([sight.file.slice()]), 1400) };
+  if (sight.kind === "pictures") return { count: sight.pictures.length, name: number => sight.pictures[number - 1]!.name, page: number => canvasOf(blobOf(sight.pictures[number - 1]!.file), 1000) };
+  return { count: 1, name: () => "The picture", page: () => canvasOf(blobOf(sight.file), 1400) };
 }
+const blobOf = (file: Uint8Array) => new Blob([file.slice()]);
 
 /** What all the pictures of one answer weigh at most. More than that does not get to the model. */
 export const mostBytes = 1_000_000;

@@ -6,6 +6,7 @@ import { isWoken, wokenBy } from "../agents/assistant/live.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import { asksToConnect, isDoing, startedBy, type Asking, type Held } from "./assistant.ts";
 import { asks, tools } from "./company.ts";
+import type { DatabaseChange, WhatChanges } from "./databases.ts";
 import { documentKind, titleOf, type DocumentKind } from "./document-kinds.ts";
 import { documentIn, documentsIn, type Named } from "./document-links.ts";
 import { filesOf } from "./files.ts";
@@ -60,12 +61,16 @@ export type Entry = { id: string } & (
   | { kind: "app"; app: string; title: string }
   /** What the person does next for it: signs in, fills in how people sign in, or chooses who has it. */
   | { kind: "app-sign-in" | "app-form" | "app-share"; app: string; title: string }
+  /** What the assistant changes in a database. It asks like this too. `did` is there once it is done, and `State.questions` has what it would do until then. */
+  | { kind: "change"; call: string; change: DatabaseChange; did?: WhatChanges; answer: Answer }
   /**
    * The assistant asks before it writes. `call` is the question's name in `State.questions`, for as long as `answer` is
    * `waiting`. A call in an app has `rows`, with everything that it sends.
    */
-  | { kind: "ask"; call: string; tool: string; input: Record<string, unknown>; title: string; text: string; rows?: [name: string, value: string][]; answer: "waiting" | "saving" | "allowed" | "declined" | "none" }
+  | { kind: "ask"; call: string; tool: string; input: Record<string, unknown>; title: string; text: string; rows?: [name: string, value: string][]; answer: Answer }
 );
+/** What the person said to a question of the assistant. */
+export type Answer = "waiting" | "saving" | "allowed" | "declined" | "none";
 
 export type Todo = { text: string; state: "done" | "now" | "open" };
 type From = { id: string; at?: string; title?: string; page?: boolean };
@@ -81,6 +86,9 @@ const words: Record<string, [doing: string, done: string]> = {
   open_page: ["Looking through your pages", "Looked through your pages"],
   write_function: ["Writing a function", "Wrote a function"],
   read_function: ["Reading the function", "Read the function"],
+  find_databases: ["Looking through your databases", "Looked through your databases"],
+  ask_database: ["Asking the database", "Asked the database"],
+  change_database: ["Preparing a change", ""],
   find_documents: ["Looking through your documents", "Looked through your documents"],
   read_document: ["Reading a document", "Read"],
   find_app_calls: ["Looking in your apps", ""],
@@ -265,7 +273,7 @@ function isThinking(entries: Entry[], messages: UIMessage[]) {
   const last = entries.at(-1);
   if ((last?.kind === "view" || last?.kind === "document") && last.writing) return false;
   if (entries.some(entry => entry.kind === "helper" && entry.now && !entry.beside)) return false;
-  if (last?.kind === "did" && last.now || last?.kind === "ask" && last.answer !== "allowed" && last.answer !== "declined") return false;
+  if (last?.kind === "did" && last.now || (last?.kind === "ask" || last?.kind === "change") && last.answer !== "allowed" && last.answer !== "declined") return false;
   return messages.at(-1)?.role !== "assistant" || messages.at(-1)!.parts.at(-1)?.type !== "text";
 }
 
@@ -297,6 +305,10 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
     const unfinished = open ? "waiting" : now && state === "input-available" ? "saving" : "none";
     return { kind: "ask", call, tool: name, input, ...asks[name](input), answer: !done ? unfinished : output.saved ? "allowed" : "declined" };
   }
+  // First it is tried. Only what works is asked.
+  if (name === "change_database" && (open || done || state === "input-available" && !now)) {
+    return { kind: "change", call, change: input as DatabaseChange, ...output.saved && { did: output as WhatChanges }, answer: done ? output.saved ? "allowed" : "declined" : open ? "waiting" : "none" };
+  }
   if (done && asksToConnect(output)) return output.ref ? { kind: "connect", app: output.ref, title: output.title } : undefined;
   if (name === "ask_helper") {
     const { name: called, helper } = input as { name?: string; helper?: string };
@@ -306,6 +318,7 @@ function toolEntry({ call, name, title, state, input, output }: Tool, reply: str
   }
   if (name === "offer_workflow") return done ? { kind: "offer", call, job: input.job, noticed: input.noticed, better: input.better } : undefined;
   if (name === "make_document" && !done) return now && input.name && state.startsWith("input") ? { kind: "document", call, name: input.name, is: madeFrom.find(([key]) => key in input)?.[1], did: "made", writing: true } : undefined;
+  if (name === "ask_database" && done && output.document) return { kind: "document", call, document: output.document, name: titleOf(output.name), is: "sheet", did: "made" };
   if (documentCalls[name] && done) return { kind: "document", call, document: output.document, name: titleOf(output.name), is: documentKind(output.name), did: documentCalls[name] };
   if (name === "read_files" && Array.isArray(input.paths) && input.paths.length && state !== "input-streaming" && (done || now)) {
     const files = input.paths.length === 1 ? String(input.paths[0]).split("/").findLast(Boolean) : `${input.paths.length} files`;

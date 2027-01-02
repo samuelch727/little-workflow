@@ -74,10 +74,18 @@ async function each<T>(items: readonly T[], signal: AbortSignal, work: (item: T)
   }));
 }
 
-/** Gone, not this person's to read, or too large to send: the file says so and the rest goes on. */
-function unreadable(error: unknown): string | null {
+/**
+ * What LittleDB doesn't give is named in the file, and the rest goes on. Signed out, asked too often or
+ * not reached is different: that ends the export. `extra` is what a run can be read without.
+ */
+function unreadable(error: unknown, extra = false): string | null {
   const status = isObj(error) || error instanceof Error ? (error as { status?: unknown }).status : undefined;
-  return status === 404 ? "no longer there" : status === 403 ? "not yours to read" : status === 413 ? "too large to read" : null;
+  if (typeof status !== "number" || status < 400 || status === 401 || status === 408 || status === 429) return null;
+  if (status === 404) return "no longer there";
+  if (status === 403) return "not yours to read";
+  if (status === 413) return "too large to read";
+  if (status < 500) return `LittleDB refused it (${status})`;
+  return extra || status === 500 ? `LittleDB couldn't read it (${status})` : null;
 }
 
 // ---- Keys and sign-ins ----------------------------------------------------
@@ -266,6 +274,19 @@ class Keys {
   }
 }
 
+/** The hidden keys by where they were: a token that is new for each run is one line and not a hundred. */
+export function hiddenPlaces(hidden: readonly HiddenKey[]): { where: string; keys: number[]; times: number }[] {
+  const places = new Map<string, { where: string; keys: number[]; times: number }>();
+  for (const { n, where, times } of hidden) {
+    const text = where.join("; ");
+    const place = places.get(text) ?? { where: text, keys: [], times: 0 };
+    place.keys.push(n);
+    place.times += times;
+    places.set(text, place);
+  }
+  return [...places.values()];
+}
+
 const kb = (base64: number) => `${Math.max(1, Math.round(base64 * 0.75 / 1024)).toLocaleString("en-US")} KB`;
 /** Pictures and files say their type and size. Their bytes would be most of the export. */
 function withoutFiles(value: unknown): unknown {
@@ -401,7 +422,7 @@ export async function collectExport(
     try {
       return await work;
     } catch (error) {
-      const why = unreadable(error);
+      const why = unreadable(error, true);
       if (!why) throw error;
       missing.push(`${what}: ${why}`);
     }
@@ -412,7 +433,8 @@ export async function collectExport(
     const subject = isObj(found.subject) ? found.subject : {};
     const name = str(subject.slug) ?? id;
     const live = list(found.releases).map((release) => ({ ...pick(release, ["channel", "liveVersionId", "updatedAt", "trialVersionId", "trialWeight", "trialStartedAt"]) }));
-    const settings = await optional(`Settings of ${name}`, reads.settings(id, signal));
+    // A workflow has none: its steps name their own models.
+    const settings = subject.kind === "workflow" ? undefined : await optional(`Settings of ${name}`, reads.settings(id, signal));
     const now = live.flatMap((release) => str(release.liveVersionId) ?? []);
     const contents: Obj[] = [];
     await each([...new Set([...versions, ...now])], signal, async (version) => {
@@ -481,13 +503,18 @@ export async function collectExport(
 
 const EMAIL = /(?<![\w.+-])[\w.+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,5}(?![\w-])/gi;
 const PERSON_FIELD = /^(?:user_?id|from|author|email)$/i;
+/** In an app's own note of who somebody is, such as `who: { id, name, email }`. Beside a `userId`, a name can be anything's. */
+const WHO_ID = /^(?:id|uid|sub)$/i;
+const WHOSE_ID = /^(?:id|uid|sub|user_?id)$/i;
+const WHO_NAME = /^(?:name|(?:full|first|last|given|family|display|user|nick)_?name|phone(?:_?number)?)$/i;
 
-/** "person 1" and "customer 2" in the place of an app's own ids, the same one throughout the file. */
+/** "person 1", "customer 2" and "email 3" in the place of an app's own ids, the same one throughout the file. */
 class Names {
   readonly #as = new Map<string, string>();
   readonly #count = new Map<string, number>();
   readonly #groups = new Set<string>();
   readonly #inText = new Finder(true);
+  readonly #anywhere = new Finder(false);
 
   constructor(data: ExportData) {
     for (const { runs } of data.sessions) for (const { trace } of runs) {
@@ -499,32 +526,65 @@ class Names {
       }
       for (const score of list(trace.scores)) this.#name(score.author);
     }
+    for (const { runs } of data.sessions) for (const { trace } of runs) this.#meet(trace.metadata);
   }
+  #known(value: string) { return this.#as.get(value.includes("@") ? value.toLowerCase() : value); }
   #name(value: unknown, kind = "person"): string {
     const id = str(value);
     if (!id) return "";
-    const known = this.#as.get(id);
+    const known = this.#known(id);
     if (known) return known;
     const n = (this.#count.get(kind) ?? 0) + 1;
     this.#count.set(kind, n);
-    this.#as.set(id, `${kind} ${n}`);
-    // In a longer text only what can't be a word of it: "acme" stays, "user_8812" goes.
-    if (id.length >= 6 && /[\d_:.-]/.test(id) && !id.includes("@")) this.#inText.add(id);
-    return `${kind} ${n}`;
+    const name = `${kind} ${n}`;
+    this.#learn(id, name);
+    // `u:8f3kq21x` is often `8f3kq21x` in the app's own data, and `u%3A8f3kq21x` in an address.
+    if (!id.includes("@")) for (const other of [encodeURIComponent(id), ...[...id.matchAll(/[:|/]/g)].map((at) => id.slice(at.index + 1))]) {
+      if (other.length >= 6 && !this.#as.has(other)) this.#learn(other, name);
+    }
+    return name;
   }
-  get count() { return [...this.#count.values()].reduce((sum, n) => sum + n, 0); }
+  #learn(id: string, name: string) {
+    if (id.includes("@")) {
+      this.#as.set(id.toLowerCase(), name);
+      return;
+    }
+    this.#as.set(id, name);
+    // In a longer text only what can't be a word of it: "acme" stays, "user_8812" goes.
+    if (id.length >= 16 && mixed(id)) this.#anywhere.add(id);
+    else if (id.length >= 6 && (/[\d_:.-]/.test(id) || id.length >= 12 && /[a-z][A-Z]/.test(id))) this.#inText.add(id);
+  }
+  /** Who this is about, when it is somebody from the runs. */
+  #who(value: Obj, field: RegExp): string | undefined {
+    for (const [key, id] of Object.entries(value)) if (field.test(key) && typeof id === "string") {
+      const name = this.#known(id);
+      if (name?.startsWith("person ")) return name;
+    }
+  }
+  /** Somebody's email address is the same person as their id. */
+  #meet(value: unknown) {
+    if (Array.isArray(value)) value.forEach((item) => this.#meet(item));
+    if (!isObj(value)) return;
+    const email = str(value.email), name = email && this.#who(value, WHOSE_ID);
+    if (name && !this.#known(email)) this.#learn(email, name);
+    for (const item of Object.values(value)) this.#meet(item);
+  }
+  get people() { return this.#count.get("person") ?? 0; }
 
   replace(value: unknown, key = ""): unknown {
     if (typeof value === "string") {
       if (PERSON_FIELD.test(key) || this.#groups.has(key)) {
-        const whole = this.#as.get(value);
+        const whole = this.#known(value);
         if (whole) return whole;
       }
-      const text = value.includes("@") ? value.replace(EMAIL, (email) => this.#name(email)) : value;
-      return this.#inText.replace(text, (id) => this.#as.get(id)!);
+      const text = value.includes("@") ? value.replace(EMAIL, (email) => this.#name(email, "email")) : value;
+      return this.#inText.replace(this.#anywhere.replace(text, (id) => this.#as.get(id)!), (id) => this.#as.get(id)!);
     }
     if (Array.isArray(value)) return value.map((item) => this.replace(item, key));
-    return isObj(value) ? Object.fromEntries(Object.entries(value).map(([key, item]) => [this.replace(key), this.replace(item, key)])) : value;
+    if (!isObj(value)) return value;
+    const who = this.#who(value, WHO_ID);
+    return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+      [this.replace(key), who && item && typeof item === "string" && (WHO_NAME.test(key) || WHO_ID.test(key) && this.#known(item) === who) ? who : this.replace(item, key)]));
   }
 }
 
@@ -633,7 +693,7 @@ export async function buildExport(data: ExportData, options: ExportOptions, sign
     body.push("]}");
   }
   body.push("\n]\n}\n");
-  counts.people = options.people ? 0 : names.count;
+  counts.people = options.people ? 0 : names.people;
 
   const head = {
     format: "littledb-export", formatVersion: 1, readMe: README, madeAt: data.madeAt, littledb: data.about.littledb, project: data.about.project,
@@ -641,7 +701,7 @@ export async function buildExport(data: ExportData, options: ExportOptions, sign
     leftOut: [
       ...(options.words ? [] : ["What was said, and what went in and out of tools. [N characters] stands in its place. Error messages are kept."]),
       ...(options.agents ? [] : ["The agents' instructions, tools and settings"]),
-      ...(options.people ? [] : ["The app's ids for people and groups, and email addresses. \"person 1\" stands in their place, the same one throughout."]),
+      ...(options.people ? [] : ["The app's ids for people and groups, and email addresses. \"person 1\" or \"email 1\" stands in their place, the same one throughout."]),
       "The bytes of pictures and files",
     ],
     counts, hiddenKeys: person(data.hidden), notIncluded: person(data.missing),

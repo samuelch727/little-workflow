@@ -109,4 +109,6 @@ A long document: look at the pages you changed. After a few words or one number,
 
 A link such as `[budget.xlsx](/documents/3f9a51c0-…)` in a message is a document. Read it with read_document. A picture, a PDF or a table that came as a file is not one yet: keep_file makes it one, and gives you the id to put it into a letter or on a slide.
 
+A photo or a file that somebody put into a page has an id such as file_…, which the database of the page names. Use it in the same places: as a `picture`, in `pdf`, or in `copy` to begin a document from it. The file itself stays as it is.
+
 When somebody else owns it and only they can change it, make a copy with `copy` and say so.

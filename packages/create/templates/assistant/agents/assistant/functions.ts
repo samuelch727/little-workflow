@@ -20,7 +20,7 @@ export const functionDraft = z.object({
   code: z.string().describe("The whole TypeScript file. It exports one async function as its default."),
   input: z.record(z.string(), z.json()).optional().describe("What the page gives it. It is tried with this, and runs with it while the page is closed."),
   perPerson: z.boolean().optional().describe("True when it reads `data`, or goes by `viewer`, the person who looks. It then runs for each person apart, as that person."),
-  store: z.string().min(1).max(100).optional().describe("The name of its database, when it keeps something. Functions of yours with the same name share one, such as this one and the one that takes its place later. With `perPerson`, only what it does as the person you write it for is kept, and for the others it can only read."),
+  store: z.string().min(1).max(100).optional().describe("The name of its database, when it keeps something. Functions of yours with the same name share one, such as this one and the one that takes its place later. find_databases says whether it is a SQLite or a PostgreSQL. With `perPerson`, only what it does as the person you write it for is kept, and for the others it can only read."),
   saves: z.array(z.record(z.string(), z.json())).min(1).optional().describe("When the file also exports `save`: examples of what the page sends to it, one for each thing it can do. They are tried in this order in an empty database, and nothing of them stays. Needs a `store`."),
   schedule: schedule.optional().describe("When it runs by itself, also while nobody has the page open."),
   wakes: z.object({
@@ -46,7 +46,11 @@ export const functionTools = {
     inputSchema: functionDraft,
   }), "write"),
   read_function: withEffect(tool({
-    description: "Read the code of a function that a page runs, to change it. A changed one is a new function: write it with write_function, and put the new id into the page.",
-    inputSchema: z.object({ function: z.string().describe("Its id, such as fn_3f9a51c07be2") }),
+    description: "Read a function that a page runs: what it answers this person now, and its code. So you can tell them what stands in a page, also in one that somebody else made: open_page has the ids. "
+      + "A changed one is a new function: write it with write_function, and put the new id into the page.",
+    inputSchema: z.object({
+      function: z.string().describe("Its id, such as fn_3f9a51c07be2"),
+      input: z.record(z.string(), z.json()).optional().describe("What to ask it, such as other words to search for. The code says what it takes."),
+    }),
   }), "read"),
 };

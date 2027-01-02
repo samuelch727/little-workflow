@@ -95,6 +95,8 @@ const thoughts: Record<string, string> = {
   test_trigger: "Before I rely on this check, I want to see that it is right: once with a bike that is low, and once with enough in stock.",
   set_trigger: "I can't wait here for it. I'll set it up, and then I hear of it at the right moment.",
   write_function: "The page has to go on without me. So I'll write a small function for it, and the page asks that each time somebody opens it.",
+  ask_database: "What people entered is in the database of the page. It can count that by itself, so I ask it.",
+  change_database: "This changes what people entered. I'll say exactly what, and it waits until they allow it.",
   define_workflow: "They will want this every week. A workflow does the same steps in the same order each time, so I'll make one and try it once.",
   add_order_note: "This changes an order. I may not do that alone, so I'll show exactly what I want to write and ask.",
 };
@@ -292,6 +294,15 @@ const script: [RegExp, (turn: Turn) => Step][] = [
     if (step === 1) return result.function ? { tool: "show_ui", input: { title, source: page!.replace("fn_000000000000", result.function) } } : `The function doesn't work. ${result.error}`;
     if (step === 2) return { tool: "save_page", input: { uiId: result.uiId, title } };
     return "Everyone who can open the page can add a repair and mark one as done, and the list says who did it. Share it with the button on the page.";
+  }],
+  [/\bhow many repairs\b/iu, ({ step, result }) => {
+    if (step === 0) return { tool: "ask_database", input: { database: "repairs", sql: "select count(*) as total, count(*) - count(done_at) as open from repairs" } };
+    const [found] = result.rows ?? [];
+    return found ? `${found.open} of ${found.total} are open.` : `I can't look into it. ${result.error ?? ""}`.trim();
+  }],
+  [/\ball repairs\b.*\bdone\b/iu, ({ step, result }) => {
+    if (step === 0) return { tool: "change_database", input: { database: "repairs", what: "Mark every repair as done", statements: ["update repairs set done_by = 'Everyone', done_at = unixepoch('now') * 1000 where done_at is null"] } };
+    return result.saved ? "All of them are done now. Who changed it is in the history of the database." : result.error ? `That didn't work. ${result.error}` : "I left the list as it was.";
   }],
   [/\bpage\b.*\bnotif(?:y|ies)\b.*\b(?:bikes?|left|stock|low)\b/iu, ({ step, result }) => {
     const title = "Stock";

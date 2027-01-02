@@ -32,6 +32,7 @@ Open http://127.0.0.1:3000 and make the first account. It is the admin. On the P
 - Show me our sales as a chart
 - Make me a page that shows what to order
 - Make a page where each of us sees only their own target
+- Make a page where we write down repairs, and once something is in it: Mark all repairs as done
 - Make a page that notifies me when a bike runs low
 - Get me ready for Monday's meeting
 - Write an offer for Mori Cycles as a Word document
@@ -139,13 +140,17 @@ Pull the edge of the panel beside the conversation to make it wider or narrower.
 
 **Pages that save.** A page can have a form and buttons, and what people enter stays in it, with who did it. Ask for it as in "Our meeting room gets booked twice. Make a page where everyone can book it by the hour", or for a repairs list, a sign-up or a checklist. Everyone who can open the page can save in it. When only some may do a thing, such as admins, say so, and the page refuses the others. It works without the assistant, so it costs nothing. More under [What people save](#what-people-save).
 
+**Databases.** What people enter in a page, and the history that a page keeps, is in a database. "Data" in the menu of the page (⋯) opens it, with its tables and who changed what. It stays with its page: **Databases** in the sidebar has only those that somebody shared, and those that no page uses any more. Share one with a team, and choose whether they only read it or change it too. Every assistant of theirs then answers questions from it, such as "What ran out this month?". Give the assistant an Excel file to put into one, or ask for an answer as Excel. Before it changes anything, you see what will change, and allow it or not. More under [Databases](#databases).
+
+**Photos and files.** A form in a page also takes photos and files, on a phone straight from the camera: ask for "a page where we report damage, with photos". The page shows them, and the assistant looks at them and reads them when somebody asks who may see them. Each page keeps its own. Its owner has all of them under **Uploads** in its menu (⋯), and they are not under Documents or Databases. More under [Photos and files in a page](#photos-and-files-in-a-page).
+
 **Live pages.** List the servers the assistant may read, such as your own vLLM or SGLang, and ask for a dashboard of them. The assistant writes a function for the page, and from then on the page reads the servers by itself, without the assistant. It has a Refresh button, and people choose how often it reads. The menu of the page (⋯) lists what it reads, with the code. A page can also keep a history in a small database and go on every minute or every morning while nobody has it open, for as long as this app runs: ask "Keep a history of our model servers". A button in a page can write a question to the assistant, which the person sends or changes. A page can wake the assistant when something is wrong: a switch in the same menu allows it, and Watching lists it too. More under [Your own servers](#your-own-servers).
 
 **Pages as apps.** Every page can be installed on an iPad, a phone or a computer: "Install as an app" in its menu (⋯). It then has its own icon and window, with nothing of the rest of the app around it. Whoever may open the page can install it. A page can also notify people, as in "Make a page that notifies me when a server is down". Each person switches that on for themselves, on each device. More under [On an iPad or a phone](#on-an-ipad-or-a-phone).
 
 **Writing while it answers.** Send a message at any time. The assistant leaves what it writes and goes on from your new words. If it is in the middle of a tool, your message waits as "Up next" until that is done, or until you press "Send now". Stop ends the answer and the helpers that it has just started. Helpers at work also have a Stop of their own, below their list.
 
-**Helpers.** The assistant you talk to answers short questions itself, and gives longer work to helpers: a briefing, a comparison, what is behind a number, research on the web. Pages and documents are helpers' work too, also a small change to one, so the conversation with you is free again within seconds. Each helper is another copy of it in a conversation of its own, and they work at the same time. The assistant doesn't wait for them, so you can go on talking with it about something else. When all helpers of a job are done, it writes its answer by itself. What they read on the way doesn't fill up your conversation. A list in the conversation shows what each one does. Click one to open its conversation beside yours, read along, and tell it something else while it works. The assistant goes on with what you told it. When you stop all helpers of a job, no answer comes, until you tell one of them something else. A helper has no helpers of its own. Of the files in your conversation it gets those that its task needs, each up to 16 MB, and its conversation shows them. Only the assistant itself asks you before it writes something, sets a reminder or uses an app of your own. The tool is `agents/assistant/helpers.ts`. LittleDB counts each helper as a turn of the person who asked, so the first deploy sets the limit to 60 turns a minute (`connect.ts`).
+**Helpers.** The assistant you talk to answers short questions itself, and gives longer work to helpers: a briefing, a comparison, what is behind a number, research on the web. Pages and documents are helpers' work too, also a small change to one, so the conversation with you is free again within seconds. Each helper is another copy of it in a conversation of its own, and they work at the same time. The assistant doesn't wait for them, so you can go on talking with it about something else. When all helpers of a job are done, it writes its answer by itself. What they read on the way doesn't fill up your conversation. A list in the conversation shows what each one does. Click one to open its conversation beside yours, read along, and tell it something else while it works. The assistant goes on with what you told it. When you stop all helpers of a job, no answer comes, until you tell one of them something else. A helper has no helpers of its own. Of the files in your conversation it gets those that its task needs, each up to 16 MB, and its conversation shows them. Only the assistant itself asks you before it writes something or changes a [database](#databases), sets a reminder or uses an app of your own. The tool is `agents/assistant/helpers.ts`. LittleDB counts each helper as a turn of the person who asked, so the first deploy sets the limit to 60 turns a minute (`connect.ts`).
 
 You can send one change after another, by pointing at a part of a page or in words, and not wait for the first. Each goes to a helper of its own. Two that change the same page take turns: the second opens the page once the first one is done with it, so neither change is lost. A new version shows up where you look at the page. While you write a note on a part, the page stays as it is until you are done. What helpers made stands in the conversation as a card, and it never takes the place of something else that you look at. The app does what helpers need, in `lib/helper-work.ts`, as the person they work for. So they finish when you close the page. Only looking at the work and trying it out happen in your page, so without it a helper goes on without them.
 
@@ -250,7 +255,7 @@ To let pages go by something else too, such as a job or a level of your own, add
 
 #### What people save
 
-The function of a page has two parts. One reads, and one, named `save`, writes to the page's own database when somebody presses a button (`lib/functions.ts`).
+The function of a page has two parts. One reads, and one, named `save`, writes to the page's [database](#databases) when somebody presses a button (`lib/functions.ts`).
 
 - The app says who pressed, from the sign-in. The page can't say it, so nobody saves under another name.
 - One `save` runs after the other, and it is kept whole or not at all. So two people can't book the same hour.
@@ -258,7 +263,8 @@ The function of a page has two parts. One reads, and one, named `save`, writes t
 - When the assistant writes it, the app tries each thing it does in an empty database, also as people with another role and of another team, and the assistant reads what they could do. Nothing of this stays.
 - Others see and save only what the page shows them now. Once it isn't shared with them any more, or a new version leaves something out, that ends, also in a tab that is still open and in a page that they made from it.
 - Some pages also show data that only the person who looks may see, such as the orders of their team. Before somebody saves for the first time in such a page of another person, the app asks them, because the page could keep what it shows them.
-- Whoever made the page can read all that was saved in it, through the assistant or the page. The database is part of the `data` folder, like [a history](#your-own-servers).
+- Whoever made the page can read all that was saved in it. A colleague's assistant reads what the page shows that colleague, and everything once the [database](#databases) is shared with them too. Until then it says when that doesn't answer a question.
+- A long list comes to the page a part at a time, and its search looks through the whole database.
 
 **Show your own data.** Describe it in `sources` in `agents/assistant/company.ts`, answer it in `lib/company-data.ts`, and run `npm run deploy`. The assistant wrote the question and nobody checked it, so check it there, answer only what this person may see, and change nothing.
 
@@ -271,6 +277,56 @@ The function of a page has two parts. One reads, and one, named `save`, writes t
 **Maps.** `Map` loads its streets from [OpenFreeMap](https://openfreemap.org), which needs no key. So that service sees the address of whoever looks at a map, and which part of the world it shows, and nothing of your data. For streets from somewhere else, give `mapComponent` in `lib/interfaces.ts` a `style` for MapLibre. A route is a straight line until you give it `routes`, the address of a route service. To leave maps out, take `mapSpec` and `mapComponent` out of the same two files.
 
 A view changes none of your company's data. For that, let the assistant ask first.
+
+#### Databases
+
+Each is one SQLite file in `data/pages`, with up to 1 GB, or a database in [your own Postgres](#your-own-postgres). `lib/databases.ts` has what people and their assistants do with them, and `lib/stores.ts` where they are.
+
+- **Who.** A database belongs to the person whose page began it. They choose who can read it, with the button on the database, and whether these people can change it too. Whoever may change it can make pages of their own for it, or change it through their assistant. The app looks at this each time, so somebody who may no longer read it can't from then on, and neither can their pages. Sharing a page doesn't share its database, and who opens the page can still save in it.
+- **Questions.** The assistant and its helpers ask in SQL and can only read. They see what the person who asks may read.
+- **Changes.** First the app tries a change and puts it back. The person sees how many rows it adds, changes and removes, and it is done only when they allow it. When something else would happen by then, it asks again. The rows of an Excel file go from the file into the database, and never through the model.
+- **History.** From the first thing that somebody enters, the database keeps who added, changed or removed which row, when, and in which page. The app does this by itself, and no page, no assistant and nobody in the app can change it. Somebody who can open the files on the server can, and so can whoever has the login from your settings in a Postgres.
+- **Copies.** The app makes one of each file every day that something changed, and before each change of an assistant. It keeps the last copy of each of 14 days. The owner goes back to one in the menu of the database (⋯). They are on the same disk, so also copy the `data` folder to another place.
+- **Deleting.** When a page is deleted, its database stays, and stands under **Databases** from then on. Only its owner deletes it, and then its history and its copies go too. When the owner's account is removed, the admins look after it.
+
+#### Photos and files in a page
+
+`FileInput` takes them and `Files` shows them (`agents/assistant/page-files.ts` and `components/page-files.tsx`). `lib/page-files.ts` has the app's side.
+
+- **Where.** Each page has a folder of its own, `data/files/pages/<page>`, or the same in the storage of `FILES_S3`. The [database](#databases) of the page only has their names. A file can have 50 MB.
+- **Who.** A file opens for whoever put it there, for whoever the page shows it to, and for whoever may read the whole database. The app looks at this each time, so nobody gets further with a copied address. To find out what the page shows somebody, it runs the page's function for them.
+- **Photos.** The browser makes them smaller before it sends them, at most 2,000 pixels wide or high. This also leaves out what the camera wrote into them, such as the place. For print, ask for a page that keeps the originals.
+- **The assistant.** It finds files through the database, or through what the page shows the person who asks, and opens them as that person. It does so in that person's own chats, and its helpers do too, but not in a group chat or when a trigger starts it. When it tries a page with `try_page`, it gets example files, which stay in the browser.
+- **What goes.** When a row is removed, its files go 14 days later, and so do all files of a page that is deleted. Files that were picked and never sent go after a week. With the database, its files go at once.
+- **Copies.** The daily copies of a database don't have the files in them, so copy the `data` folder or your storage too.
+
+#### Your own Postgres
+
+The files are enough for most teams: one holds half a million rows and still answers at once. Take a Postgres when other programs should read what people enter, such as Power BI or your lab's system, when the data has to be on a server of your own, or when you want a service that can go back to any minute, such as [Neon](https://neon.com).
+
+Put its address into `.env.local` as `DATABASES_POSTGRES=postgres://pebble:…@db.company.example/postgres?sslmode=require`, and start the app again. It needs PostgreSQL 15 or newer, and a login that may make databases and roles:
+
+```sql
+create role pebble login createdb createrole password '…';
+```
+
+On a server of your own, plain PostgreSQL 17 or 18 is the one to take. Install its updates when they come out: assistants write the SQL that runs in it, so a hole that an update closes stays open to everyone who can chat. Neon's open source version works too, but its published images stopped at PostgreSQL 17.5 in 2025, and it takes six programs where PostgreSQL is one.
+
+From then on, the app makes a database there when a page first needs one, and pages without one cost nothing. The ones in files stay where they are, and their pages go on. To move one, ask the assistant: "Move the repairs to our Postgres". It writes the page's function again, brings the rows over and compares them. The history of before stays with the old one.
+
+- **Kept apart.** Each is a PostgreSQL database of its own, with a login that gets into no other (`lib/postgres.ts`). A page, or a question of the assistant, runs with that login and never with yours. Whoever asks in SQL can see the names of the other databases, and nothing of what is in them. You can also copy, move or put away each on its own: `pg_dump --create -Fc -f repairs.dump pages_repairs_…`, and `pg_restore --create -d postgres repairs.dump` brings it back. Do both as the superuser of the server, because your login for the app can't give the tables back to their owner.
+- **History.** Postgres writes it by itself, whoever changes something. The login of the pages can't change the history and can't switch it off.
+- **Other programs.** The owner of a database finds "Connect another program" in its menu (⋯). That makes a login which reads this one database and its history, and changes nothing. A new one takes the place of the one before, and Disconnect ends it.
+- **Copies.** The app makes none of these, so there is no "Go back to a copy". Whoever runs the server makes them. Neon can go back to any moment of the last hours or days, as long as your plan says.
+- **Tries.** The assistant [uses a page](#documents) in a copy of its database, `pages_…_try_…`, which is gone after some minutes. Ours took half a second with 300,000 rows. Postgres makes a copy only while nobody is signed in to the database, so another program that is connected and does nothing there is signed out. When one works there just then, there is no copy, and the assistant goes on without trying the page.
+- **The address.** With a pooler in front, such as Neon's, take its address or the direct one. Both work. A Neon database sleeps when nobody asks it, and an open page that asks every few seconds keeps it awake, so look at what that costs.
+- **What the app keeps.** The password of each login is in the app's own database in the data folder. Keep copies of both together: without the app's database, nothing says which one belongs to which page.
+
+- **How many.** One server holds thousands. We tried 3,000 small ones on PostgreSQL 17 with 4 processors and 16 GB of memory: making one took 0.06 seconds, and the first answer of one that nobody had used for a while 0.02. An empty one takes about 8 MB of disk. Neon takes 500 in a branch.
+- **How many at once.** The app signs in to a database when something asks it, and out again after 20 seconds without a question. A Postgres takes 100 connections unless you set `max_connections`, so about 97 databases can be at work in the same moment, and the next ones wait for up to 15 seconds. You don't need a pooler for that.
+- **From a few hundred on.** Set `autovacuum_naptime` to `30min`, or else Postgres looks into every database each minute, also when nobody uses them. With Docker, start it with `--shm-size=1g`: with the 64 MB that Docker gives, ours could make no more after about 2,950.
+
+`TEST_POSTGRES=postgres://… npm test` also tries all of this on a Postgres. It removes what it made there.
 
 ### On an iPad or a phone
 
@@ -349,8 +405,8 @@ The list counts for the assistant's shell and for the functions it writes for a 
 - The schedule runs in this app (`lib/schedules.ts`), so it needs no browser and no model, and costs nothing. While the app is off or the computer sleeps, nothing runs. Afterwards it runs once, not for each time that it missed.
 - "At 9" and "yesterday" are those of the person it was written for, from their browser's time zone, wherever this app runs.
 - It is on as soon as the page is saved. The page's owner stops it with a switch in the menu of the page (⋯) or in Watching. When the last run failed, the button of that menu has a red dot.
-- The database is a SQLite file for the function alone, in `data/pages`, and holds up to 1 GB. The function can't open any other file. Two servers written down every minute for three months are about 20 MB. When a page is changed, the new function goes on with the same database.
-- The database goes when its last page is deleted. Copy the whole `data` folder for a backup, while the app is off.
+- The function can't open any file but its [database](#databases). Two servers written down every minute for three months are about 20 MB. When a page is changed, the new function goes on with the same database.
+- Copy the whole `data` folder for a backup, while the app is off.
 
 **How a page wakes the assistant.** `lib/waking.ts` runs the functions of each page that somebody switched on once a minute, also when nobody has the page open. One with a schedule runs by that instead. When a function finds something, it writes to that person's own assistant, once, and at most once an hour, or each time when the schedule is a time of day. The answer is in their conversation, under the name of the page. Each time costs one turn of the model.
 

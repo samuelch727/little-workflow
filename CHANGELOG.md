@@ -117,6 +117,27 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.61] - 2027-01-02
+
+### LittleDB client
+
+- **Fixed:** `littledb traces export --full` exports a session that also ran a workflow. In alpha.59 and alpha.60 it ended with an error
+  and saved nothing. What LittleDB refuses or can't read is now named in the file and by the command, and the rest goes on.
+- **Fixed:** `littledb traces export --full` also replaces a person's id where the app keeps it without its prefix, such as
+  `8f3kq21x` for `u:8f3kq21x`. In alpha.59 and alpha.60 it stayed in the file, for example in the session's `params`.
+
+### Little Stack Create
+
+- **Added:** the databases of the Team assistant's pages. Open one with "Data" in the page's menu: its tables, who changed
+  what, and its copies. Its owner shares it with people or teams, whose assistants then answer questions from it, bring in
+  the rows of an Excel file or put an answer into one. A change is tried first, and a person allows it. The sidebar has
+  "Databases" once one is shared or no page uses it any more. An app made earlier needs `npm install` and `npm run deploy`.
+- **Added:** `DATABASES_POSTGRES` in the settings of the Team assistant. New databases then begin in a PostgreSQL of your own,
+  each as a database of its own, and another program such as Power BI can read one. Needs PostgreSQL 15 or newer.
+- **Added:** photos and documents in the forms of the Team assistant's pages. The page shows them, and the assistant looks at
+  them, reads them and puts them into a document. Each page keeps its files in a folder of its own, and its owner has all of
+  them under "Uploads" in the page's menu. An app made earlier needs `npm run deploy` with the new template files.
+
 ## [0.2.0-alpha.60] - 2027-01-02
 
 ### Little Workflow

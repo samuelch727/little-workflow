@@ -7,8 +7,10 @@ import { createRoot } from "react-dom/client";
 import type { Step } from "../../agents/assistant/try.ts";
 import { actionsIn, interfaces } from "@/lib/interfaces";
 import { cn } from "@/lib/utils";
+import { InPage } from "../page-files";
 import { finishMoves, frame as nextFrame, pictureOf, waits } from "../looking/drawn";
 import { frame, isScene } from "../scene";
+import { takeExamples } from "./files";
 import { keepOwnFocus } from "./focus";
 import { playable, type Game } from "./game";
 import { CannotDo, use } from "./hands";
@@ -36,9 +38,10 @@ export async function tryInside({ source, data, steps }: Trial): Promise<Tried> 
     try { return await answer; } finally { asks--; lastAsk = performance.now(); }
   };
   holdBack(note => notes.add(note));
+  takeExamples(note => notes.add(note));
   const sources = Object.fromEntries(Object.entries(interfaces.sources).map(([name, ask]) => [name, (...[query, ...more]: Parameters<typeof ask>) =>
     waitFor(Promise.resolve(ask(name === "run" ? { ...query as object, trial } : query, ...more)))])) as typeof interfaces.sources;
-  const actions = { save: (order: unknown) => waitFor(actionsIn(undefined, trial).save(order)) };
+  const actions = { save: (order: unknown) => waitFor(actionsIn(undefined, trial).save(order)).catch((error: Error) => { notes.add(`It could not save: ${error.message}`); throw error; }) };
 
   const Player = frame.component;
   /** A game that hears what the assistant does, with a picture of itself over it while one is taken of the page. */
@@ -51,8 +54,8 @@ export async function tryInside({ source, data, steps }: Trial): Promise<Tried> 
   const catalog = defineReactCatalog([...Object.values(interfaces.catalog.components).filter(each => each !== frame), defineComponent(frameSpec, Played)]);
   const box = document.createElement("div");
   document.body.append(box);
-  createRoot(box).render(<PageView sources={sources} actions={actions} catalog={catalog} page={{ id: "try", version: 1, source, ...data !== undefined && { data } }}
-    onMessage={text => notes.add(`It wrote to you: ${JSON.stringify(text)}`)} onDiagnostic={({ message }) => notes.add(`Mistake: ${message}`)} className={cn("interface", scene ? "scene" : "p-4")} />);
+  createRoot(box).render(<InPage value="try"><PageView sources={sources} actions={actions} catalog={catalog} page={{ id: "try", version: 1, source, ...data !== undefined && { data } }}
+    onMessage={text => notes.add(`It wrote to you: ${JSON.stringify(text)}`)} onDiagnostic={({ message }) => notes.add(`Mistake: ${message}`)} className={cn("interface", scene ? "scene" : "p-4")} /></InPage>);
 
   /** Waits until the page did what it does after a step. One that moves all the time gets a moment. */
   const calm = async () => {

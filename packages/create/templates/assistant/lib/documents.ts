@@ -11,12 +11,15 @@ import { markdownChanges, pdfChanges, sheetChanges, slideChanges, wordChanges, t
 import { changeMarkdown, markdownText, readText, writeText } from "./office/markdown.ts";
 import type { Picture } from "./office/package.ts";
 import { changePdf, countPages, makePdf, pdfText } from "./office/pdf.ts";
-import { sizeOfPicture } from "./office/picture.ts";
+import { isWebP, sizeOfPicture } from "./office/picture.ts";
 import { withHeights, Workbook } from "./office/sheet.ts";
 import { changeSlides, makeSlides, slidesText } from "./office/slides.ts";
 import { Unreadable } from "./office/unreadable.ts";
 import { changeWord, makeWord, plainWord, wordMarkdown, wordText } from "./office/word.ts";
 import { mayOpen, sharedWith, shareWith, type Shared, type SharedForm, type Viewer } from "./page-access.ts";
+import { fileIds } from "./page-file-refs.ts";
+import { openFile } from "./page-files.ts";
+import type { Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 import { roomOf, whileClosed, type Rewrite } from "./rooms.ts";
 import { document, documentPicture, documentVersion, user } from "./schema.ts";
@@ -144,6 +147,8 @@ export async function uploadDocument(viewer: Viewer, name: string, data: Uint8Ar
     return add(viewer, name, data, { id });
   });
 }
+/** Keeps a workbook that this app wrote. The assistant asked for it. */
+export const makeDocumentOf = (viewer: Viewer, name: string, data: Uint8Array) => add(viewer, named(name, endingOf(name)), data, { assistant: true });
 function checkSize({ length }: Uint8Array) { if (length > mostBytes) throw new Refused(413, `It is too large. A document can have ${mostBytes / 1_000_000} MB.`); }
 
 /** Excel still writes tables in the letters of the country it runs in. */
@@ -307,45 +312,69 @@ const named = (name: string, ending: string) => {
 
 /** The assistant can write an id, or the address that a message had. */
 const idOf = (text: string) => /[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/u.exec(text)?.[0] ?? text;
+/** What it means with that: a document, or a file that somebody put into a page. */
+export async function meant(viewer: Person, text: string): Promise<{ document: { name: string; kind?: DocumentKind }; data: Uint8Array; mediaType: string }> {
+  const [file] = fileIds(text);
+  if (!file) return fileOf(viewer, idOf(text));
+  const { bytes, type, ...document } = await openFile(viewer, file);
+  return { document, data: await bytes(), mediaType: type };
+}
 /** The pictures and PDFs that changes name by their ids, read before the work begins. */
-export async function others(viewer: Viewer, changes: unknown) {
+export async function others(viewer: Person, changes: unknown) {
   const ids = new Set<string>(), look = (value: unknown, key = "") => {
-    if (typeof value === "string") { if (/^(?:picture|append|document)$/u.test(key)) ids.add(idOf(value)); }
+    if (typeof value === "string") { if (/^(?:picture|append|document)$/u.test(key)) ids.add(value); }
     else if (value && typeof value === "object") for (const [name, each] of Object.entries(value)) look(each, name);
   };
   look(changes);
-  const files = new Map(await Promise.all([...ids].map(async id => [id, await fileOf(viewer, id).catch(error => { if (error instanceof Refused) return undefined; throw error; })] as const)));
+  const files = new Map(await Promise.all([...ids].map(async id => [id, await meant(viewer, id).catch(error => { if (error instanceof Refused) return undefined; throw error; })] as const)));
   const find = (text: string, wanted: DocumentKind) => {
-    const file = files.get(idOf(text));
-    if (!file) throw new Unreadable(`There is no document "${text}". Give the id of one, which find_documents has.`);
+    const file = files.get(text);
+    if (!file) throw new Unreadable(`There is no document or file "${text}". Give the id of one, which find_documents has, or the database of a page.`);
     if (file.document.kind !== wanted) throw new Unreadable(`"${file.document.name}" is not a ${wanted === "pdf" ? "PDF" : "picture"}.`);
     return file;
   };
-  return { kindOf: (text: string) => files.get(idOf(text))?.document.kind, picture: (text: string): Picture => find(text, "picture"), pdf: (text: string) => find(text, "pdf").data };
+  return { kindOf: (text: string) => files.get(text)?.document.kind, picture: (text: string): Picture => find(text, "picture"), pdf: (text: string) => find(text, "pdf").data };
 }
 
 export type Part = { from?: number; to?: number; sheet?: string; range?: string; slide?: number; pages?: string };
 const most = 40_000;
 
-/** A document in words. */
-export const readDocument = (viewer: Viewer, id: string, { from = 1, to, sheet, range, slide, pages }: Part = {}) => reading(async () => {
+/** A document in words, or a file that somebody put into a page. */
+export const readDocument = (viewer: Person, id: string, part: Part = {}) => reading(async () => {
+  const [file] = fileIds(id);
+  if (file) {
+    const { name, kind, type, size, bytes } = await openFile(viewer, file);
+    return { file, name, ...await inWords(kind ?? (type === "text/plain" ? "text" : undefined), await bytes(), size, part) };
+  }
   const { document: { id: known, name, kind, version, updatedAt, by, mayChange, owner, size }, data } = await fileOf(viewer, idOf(id));
-  const about = { document: known, name, version, changed: `${updatedAt} by ${by}`, ...!mayChange && { note: `Only ${owner.name} can change it. The person can have a copy.` } };
+  return { document: known, name, version, changed: `${updatedAt} by ${by}`, ...!mayChange && { note: `Only ${owner.name} can change it. The person can have a copy.` }, ...await inWords(kind, data, size, part) };
+});
+
+async function inWords(kind: DocumentKind | "text" | undefined, data: Uint8Array, size: number, { from = 1, to, sheet, range, slide, pages }: Part): Promise<{ text: string; errors?: unknown[] }> {
   if (kind === "word" || kind === "markdown") {
     const text = (kind === "word" ? wordText : markdownText)(data, from, to);
-    if (text.length <= most) return { ...about, text };
+    if (text.length <= most) return { text };
     const cut = text.slice(0, most), last = Number([...cut.matchAll(/^(\d+)(?: \(.*?\))?: /gmu)].at(-1)?.[1] ?? from);
-    return { ...about, text: `${cut.slice(0, cut.lastIndexOf("\n"))}\n(It goes on. Read the rest with from: ${last}.)` };
+    return { text: `${cut.slice(0, cut.lastIndexOf("\n"))}\n(It goes on. Read the rest with from: ${last}.)` };
   }
-  if (kind === "sheet") return { ...about, text: sheetText(data, { sheet, range, most }), ...problems(data) };
+  if (kind === "text") {
+    const lines = new TextDecoder().decode(data).split(/\r?\n/u).slice(from - 1, to);
+    let length = 0, count = 0;
+    while (count < lines.length && (length += lines[count]!.length + 1) <= most) count++;
+    return { text: count === lines.length ? lines.join("\n") : `${lines.slice(0, count || 1).join("\n").slice(0, most)}\n(It goes on. Read the rest with from: ${from + (count || 1)}.)` };
+  }
+  if (kind === "sheet") return { text: sheetText(data, { sheet, range, most }), ...problems(data) };
   if (kind === "slides") {
     const text = slidesText(data, slide);
-    return { ...about, text: text.length <= most ? text : `${text.slice(0, most)}\n(It goes on. Read one slide at a time with \`slide\`.)` };
+    return { text: text.length <= most ? text : `${text.slice(0, most)}\n(It goes on. Read one slide at a time with \`slide\`.)` };
   }
-  if (kind === "pdf") return { ...about, text: await pdfText(data, { pages, most }) };
+  if (kind === "pdf") return { text: await pdfText(data, { pages, most }) };
+  if (!kind) throw new Unreadable("This kind of file can't be read here. The person can download it from the page.");
+  const look = "To see what is in it, call look with its id.";
+  if (isWebP(data)) return { text: `A picture, ${Math.round(size / 1000)} KB. ${look} It is a WebP, which can't go into a document.` };
   const { width, height } = sizeOfPicture(data);
-  return { ...about, text: `A picture of ${width} by ${height} pixels, ${Math.round(size / 1000)} KB. You can put it into a document. To look at it yourself, ask the person to send it in the chat.` };
-});
+  return { text: `A picture of ${width} by ${height} pixels, ${Math.round(size / 1000)} KB. ${look} You can also put it into a document.` };
+}
 const problems = (data: Uint8Array) => { const errors = errorsIn(data); return errors.length ? { errors: errors.slice(0, 20) } : {}; };
 /** What the assistant should correct: a formula in a workbook, or a drawing in a text. */
 export async function mistakes(viewer: Viewer, { id, kind }: Document) {
@@ -356,7 +385,7 @@ export async function mistakes(viewer: Viewer, { id, kind }: Document) {
   return errors.length ? { errors } : {};
 }
 
-async function apply(viewer: Viewer, kind: DocumentKind, data: Uint8Array, changes: unknown[], keep: (picture: Uint8Array) => Promise<string>): Promise<Uint8Array> {
+async function apply(viewer: Person, kind: DocumentKind, data: Uint8Array, changes: unknown[], keep: (picture: Uint8Array) => Promise<string>): Promise<Uint8Array> {
   const { picture, pdf } = await others(viewer, changes);
   switch (kind) {
     case "word": return changeWord(data, wordChanges(changes), picture);
@@ -373,7 +402,7 @@ async function apply(viewer: Viewer, kind: DocumentKind, data: Uint8Array, chang
 }
 
 /** Makes all the changes, or none. One that is not `apart` belongs to what the assistant did just before. */
-export const changeDocument = (viewer: Viewer, id: string, changes: unknown[], { apart = true } = {}) => reading(async () => {
+export const changeDocument = (viewer: Person, id: string, changes: unknown[], { apart = true } = {}) => reading(async () => {
   const known = idOf(id), { kind } = mine(viewer, known);
   const make: Rewrite = data => apply(viewer, kind, data, changes, keepPicture(known));
   if (kind === "sheet") {
@@ -385,11 +414,12 @@ export const changeDocument = (viewer: Viewer, id: string, changes: unknown[], {
 });
 
 /** A new document from what the assistant wrote, or a blank one for a person who begins. */
-export const makeDocument = (viewer: Viewer, { name, word, markdown, sheets, slides, look, pdf, copy, changes = [] }: NewDocument, { assistant = false, id = randomUUID() as string } = {}) => reading(async () => {
+export const makeDocument = (viewer: Person, { name, word, markdown, sheets, slides, look, pdf, copy, changes = [] }: NewDocument, { assistant = false, id = randomUUID() as string } = {}) => reading(async () => {
   const given = [word, markdown, sheets, slides, pdf, copy].filter(each => each !== undefined);
   if (given.length !== 1) throw new Unreadable("Give one of word, markdown, sheets, slides, pdf or copy.");
-  const more = await others(viewer, { slides, pdf }), from = copy === undefined ? undefined : await fileOf(viewer, idOf(copy));
+  const more = await others(viewer, { slides, pdf }), from = copy === undefined ? undefined : await meant(viewer, copy);
   const kind = word ? "word" : markdown !== undefined ? "markdown" : sheets ? "sheet" : slides ? "slides" : pdf ? "pdf" : from!.document.kind;
+  if (!kind) throw new Unreadable(`"${from!.document.name}" can't be a document here.`);
   let data = from ? from.data : word ? makeWord(word) : markdown !== undefined ? writeText(markdown) : sheets ? newWorkbook(sheets) : slides ? makeSlides({ slides, look }, more.picture)
     : await makePdf(pdf!.map(({ document, pages }) => more.kindOf(document) === "picture" ? { picture: more.picture(document) } : { pdf: more.pdf(document), pages }));
   const pictures: NewPicture[] = [], keep = keepPicture(id, pictures);

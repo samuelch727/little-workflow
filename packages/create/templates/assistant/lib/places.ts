@@ -24,6 +24,19 @@ export const groupPage = (group: string) => `/g/${group}`;
 /** A page by itself, without the rest of the app. This is what people put on a Home Screen. */
 export const appPath = (page: string) => `/pages/${page}/app`;
 
+/** What its name and its icon stand in an address for: whoever reads it has no sign-in there, and the server tells nothing of the page. `shownIn` in `page-icons.ts` reads them again. */
+type Shown = { id: string; title: string; icon: string };
+const shown = ({ title, icon }: Shown) => new URLSearchParams({ name: title, icon });
+
+/** What the app on an iPhone puts on the Home Screen: a small page that opens the app at this page. */
+export const homePath = (page: Shown) => `/pages/${page.id}/home?${shown(page)}`;
+
+/** For a browser that installs the page from another one. It asks for this without the sign-in. */
+export const installPath = (page: Shown) => `${appPath(page.id)}/manifest.webmanifest?${shown(page)}`;
+
+/** Opens the app outside the browser at a page. */
+export const inNativeApp = (page: string) => `pebble://open?${new URLSearchParams({ to: `/pages/${page}` })}`;
+
 /** A document by itself, for an app outside the browser. */
 export const documentAppPath = (document: string) => `/documents/${document}/app`;
 

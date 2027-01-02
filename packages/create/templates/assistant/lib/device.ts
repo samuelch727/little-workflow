@@ -6,8 +6,9 @@ import { send, useWork } from "./send";
 // What a page can do on this device: be an app of its own, and notify the person.
 
 /** An iPad says that it is a Mac, but no Mac has a touch screen. */
-const isApple = () => /iPhone|iPad/u.test(navigator.userAgent) || /Macintosh/u.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
-const isInstalled = () => window.matchMedia("(display-mode: standalone)").matches;
+export const isApple = () => /iPhone|iPad/u.test(navigator.userAgent) || /Macintosh/u.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+/** Whether the page was opened from a Home Screen or as an app. */
+export const isInstalled = () => window.matchMedia("(display-mode: standalone)").matches;
 
 /** Chrome, Edge and Android offer to install a page with this event, and wait for the person to press something. */
 type Offer = Event & { prompt: () => Promise<{ outcome: "accepted" | "dismissed" }> };

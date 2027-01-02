@@ -13,7 +13,8 @@ const { open, signedIn, startLocalAssistant, words } = await import("./browser.t
 const { uiPages } = await import("@little-ui/react/chat");
 const { db } = await import("../lib/db.ts");
 const { tellOnce } = await import("../lib/notices.ts");
-const { partsOf } = await import("../lib/page-icons.ts");
+const { partsOf, shownIn } = await import("../lib/page-icons.ts");
+const { homePath, inNativeApp, installPath } = await import("../lib/places.ts");
 const { encrypt, publicKey, pushServices } = await import("../lib/push.ts");
 const { keepDoing, lookAtEach } = await import("../lib/rounds.ts");
 const { runDue } = await import("../lib/schedules.ts");
@@ -384,6 +385,21 @@ test("each page is an app of its own, for whoever may open it", async () => {
   assert.deepEqual([await pick(una.cookie, "box-1"), await pick(ada, "box-9"), await pick(ada, "toString-1"), await pick(ada, "box-1")], [403, 400, 400, 200]);
   assert.equal((await pageOf(ada, chart.id)).icon, "box-1");
   assert.deepEqual(["box-1", "box-01", "box", "constructor-1"].map(icon => partsOf(icon) !== undefined), [true, false, false, false]);
+});
+
+test("what nobody is signed in for has the page's name and icon from its address, and nothing from the server", async () => {
+  const { GET } = await import("../app/(installed)/pages/[id]/app/manifest.webmanifest/route.ts");
+  const page = { id: "a-page", title: "Crème & more?", icon: "money-1" };
+  const given = async (address: string) => json(GET(new Request(new URL(address, site)), { params: Promise.resolve({ id: page.id }) }) as Promise<Response>);
+  const { status, body } = await given(installPath(page));
+  assert.deepEqual([status, body.name, body.id, body.start_url], [200, page.title, "/pages/a-page/app", "/pages/a-page/app"]);
+  const picture = Buffer.from(/^data:image\/png;base64,(.+)$/u.exec(body.icons[0].src)![1]!, "base64");
+  assert.deepEqual([picture.readUInt32BE(16), picture.readUInt32BE(20)], [512, 512], "a PNG, as large as it says");
+  for (const wrong of [{ icon: "money-9" }, { icon: "toString-1" }, { title: " " }]) assert.equal((await given(installPath({ ...page, ...wrong }))).status, 401);
+
+  const { pathname, searchParams } = new URL(homePath(page), site);
+  assert.deepEqual([pathname, shownIn(Object.fromEntries(searchParams))], ["/pages/a-page/home", { title: page.title, icon: page.icon }]);
+  assert.equal(new URL(inNativeApp(page.id)).searchParams.get("to"), "/pages/a-page");
 });
 
 test("an app outside the browser begins with what its person may see, and nobody else gets it", async () => {

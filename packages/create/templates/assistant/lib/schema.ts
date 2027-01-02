@@ -282,10 +282,10 @@ export const pageDevice = sqliteTable("page_device", {
   auth: text("auth").notNull(),
   /** The app's address there, such as https://assistant.example.com. */
   site: text("site").notNull(),
-  /** What it was told last, and whether that is over. */
-  said: text("said"),
+  /** When it was told something last. At first, when it was switched on. */
   saidAt: moment("said_at").notNull(),
-  over: integer("over", { mode: "boolean" }).notNull().default(false),
+  /** What each function of the page said there last and when, and whether that is over. */
+  told: text("told", { mode: "json" }).$type<Record<string, { said: string; at: number; over: boolean }>>().notNull().default({}),
 }, table => [index("page_device_page").on(table.page), index("page_device_session").on(table.session)]);
 
 /** A file that people and the assistant work on: Word, Excel, PowerPoint, PDF or a picture. What is in it is in its versions. See `documents.ts`. */

@@ -25,9 +25,14 @@ export function logAction(action: string, reply: string, chat: string) {
   void send("POST", "/api/feedback", { action, messageId: reply, sessionId: chat }).catch(() => {});
 }
 
-/** Signs out on this device and loads the app anew, so nothing of the person stays in the page. */
+/** The other windows of this browser hear here that somebody signed out. */
+const leaving = typeof window === "undefined" ? undefined : new BroadcastChannel("sign-out");
+if (leaving) leaving.onmessage = () => window.location.reload();
+
+/** Signs out on this device and loads the app anew in all its windows, so nothing of the person stays in a page. */
 export async function signOut(to = "/sign-in") {
   await send("POST", "/api/auth/sign-out");
+  leaving?.postMessage(null);
   window.location.assign(to);
 }
 

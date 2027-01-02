@@ -1,6 +1,6 @@
 {
   "name": "@little-stack/create",
-  "version": "0.2.0-alpha.56",
+  "version": "0.2.0-alpha.57",
   "description": "Create a Little Harness agent project for Node.js or Next.js, with optional Little Workflow.",
   "license": "Apache-2.0",
   "repository": {
@@ -35,7 +35,8 @@
     "prepack": "pnpm --filter @little-stack/harness build && pnpm --filter @little-stack/littledb build && pnpm run build",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify:pebble-browser": "node scripts/verify-pebble-browser.mjs"
   },
   "dependencies": {
     "@little-stack/harness": "workspace:^",
@@ -46,6 +47,7 @@
   "devDependencies": {
     "@types/node": "^25.8.0",
     "@types/semver": "^7.7.1",
+    "playwright": "^1.60.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.6"
   },

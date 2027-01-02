@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { createUIMessageStreamResponse, parseJsonEventStream, readUIMessageStream, uiMessageChunkSchema, type UIMessage, type UIMessageChunk } from "ai";
 import { z } from "zod";
-import { isHelper } from "../agents/assistant/helper-chat.ts";
 import { assistantIn } from "../agents/assistant/shared.ts";
 import { assistantOf } from "./assistants.ts";
 import { chatId, talkWith } from "./chats.ts";
@@ -126,14 +125,21 @@ async function talk(request: Request, person: User) {
       return createUIMessageStreamResponse({ stream: answer.read() });
     }
     if (!upstream.ok || !upstream.body) throw new Refused(502, "The assistant could not answer.");
-    // Here an answer ends with the page that asked for it, and only a helper goes on. On LittleDB every answer does.
-    if (!isHelper(chat)) request.signal.addEventListener("abort", () => void stop(session).catch(() => {}), { once: true });
+    // As on LittleDB, an answer goes on when the page that asked for it is closed. Only Stop ends it.
     void pass(session, upstream.body, answer).then(() => over(), over);
   } catch (error) {
     over(error);
     throw error;
   }
   return createUIMessageStreamResponse({ stream: answer.read() });
+}
+
+/** Ends what is being written in the conversations whose name starts like this, so that nothing is saved in them after they are deleted. */
+export async function stopHere(start: string) {
+  await Promise.all([...live].filter(([session]) => session.startsWith(start)).map(async ([session, { saved }]) => {
+    await stop(session);
+    await saved;
+  }));
 }
 
 async function stop(session: string) {

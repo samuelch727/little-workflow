@@ -37,7 +37,7 @@ export type Entry = { id: string } & (
    */
   | { kind: "helper"; chat: string; task: string; name: string; answer?: string; now?: boolean; beside?: boolean }
   /** What the assistant asked a helper to do. It stands in the helper's conversation. */
-  | { kind: "task"; text: string }
+  | { kind: "task"; text: string; files?: FileUIPart[] }
   /** What it thought while it did the things beside it. `now` while it thinks: what it thinks at this moment, empty until the first word. */
   | { kind: "thought"; text: string; now?: string }
   /** The to-do list of a longer job, as the assistant wrote it last. Nothing in it is `now` once the assistant stops. */
@@ -144,7 +144,7 @@ export function entriesOf(messages: UIMessage[], { chat = "", away, news, asked,
       const files = filesOf(message), { documents, words } = documentsIn(textOf(message));
       if (!isDid(message)) request = wordsIn(words);
       if (isDid(message)) entries.push({ id: message.id, kind: "step", text: didWords(textOf(message)) });
-      else if (!from) entries.push(isTask(message) ? { id: message.id, kind: "task", text: taskIn(words) } : { id: message.id, kind: "you", text: words, ...files.length && { files }, ...documents.length && { documents } });
+      else if (!from) entries.push(isTask(message) ? { id: message.id, kind: "task", text: taskIn(words), ...files.length && { files } } : { id: message.id, kind: "you", text: words, ...files.length && { files }, ...documents.length && { documents } });
       tell(message.id);
       continue;
     }

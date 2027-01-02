@@ -117,6 +117,36 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.57] - 2027-01-02
+
+### LittleDB client
+
+- **Fixed:** `uploadFile`, `readFile` and messages with files of `littleAgent` work in a Worker, and so in an agent on
+  LittleDB. There every such request failed with "The attachment request failed."
+- **Fixed:** `sendAgentEvent` and `shareWorkflow` now work in Cloudflare Workers and return redirect responses to the
+  caller without following them.
+
+### Little Stack Create
+
+- **Added:** the helpers of the Team assistant get the files that their task needs: pictures, PDFs, tables, text and zips,
+  each up to 16 MB. Until now the assistant had to read a file itself and tell the helper what is in it. An app that exists
+  already needs the new `@little-stack/littledb`, the changes in `agents/assistant/helpers.ts`,
+  `agents/assistant/instructions.ts`, `lib/entries.ts` and `app/(app)/`, and `npm run deploy`.
+- **Fixed:** when a helper of the Team assistant fails, the assistant hears of it and tells the person. Before, the list of
+  helpers said "Thinking" for ever. The changes are in `agents/assistant/helper-chat.ts`, `lib/assistant.ts` and
+  `lib/reports.ts`.
+- **Fixed:** in the Team assistant without LittleDB, an answer goes on when the person closes the page. Before, a job that
+  they gave out just before was lost. The changes are in `lib/local-agent.ts` and `lib/littledb.ts`.
+- **Fixed:** notifications of the Team assistant's pages, on a device that several people use. What one person switched on
+  there ends when somebody else signs in, in the same browser or the same installed page. Before, it could go on when the
+  first sign-in had run out. Signing out everywhere and a new password also reach devices where the sign-in ran out.
+- **Fixed:** when a page has several functions that notify or wake the assistant, one that fails no longer silences the
+  others, and what one still says isn't sent again when another one changes.
+- **Fixed:** 50 people with one page that runs for each person apart started 50 programs at once, every minute. The app now
+  looks at 8 pages together.
+- **Fixed:** when somebody signs out, the other open windows of that browser no longer show the page.
+- An app that exists already needs the new code and its migration, and sends each lasting notification once more.
+
 ## [0.2.0-alpha.56] - 2027-01-02
 
 ### Little Stack Create

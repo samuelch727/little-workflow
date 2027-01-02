@@ -3,7 +3,7 @@
 import { BookmarkIcon, BookOpenIcon, ChevronsUpDownIcon, EyeIcon, FileTextIcon, LayoutGridIcon, LockIcon, LogOutIcon, MessagesSquareIcon, PlugIcon, PlusIcon, SettingsIcon, SignpostIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useAssistant, useWho } from "@/components/assistant";
 import { AssistantForm } from "@/components/assistant-form";
 import { AssistantMark, type Presence } from "@/components/assistant-mark";
@@ -17,14 +17,14 @@ import {
   SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar,
 } from "@/components/ui/sidebar";
 import { chatsWith, isNew, presenceOf, whoIs, whoseChat } from "@/lib/assistant";
+import { useArrival } from "@/lib/device";
 import { assistantPage, chatPage, groupPage, own } from "@/lib/places";
 import { putAway, tellGuide, useGuide } from "@/lib/guide-state";
 import { signOut } from "@/lib/send";
 
 /** The navigation around every page. The conversations with the assistants are the home, and everything else is a side room. */
 export function AppShell({ company, open, children }: { company: string; open: boolean; children: ReactNode }) {
-  // The pages only read the session. This one call from the browser renews it, so a person who comes back often stays signed in.
-  useEffect(() => { void fetch("/api/auth/get-session").catch(() => {}); }, []);
+  useArrival();
   return <SidebarProvider defaultOpen={open} className="h-dvh min-h-0">
     <AppSidebar company={company} />
     <SidebarInset className="min-h-0 min-w-0">{children}</SidebarInset>

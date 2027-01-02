@@ -17,7 +17,8 @@ test("npm run own leaves an app of your own company, with nothing of the sample"
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   // `template.json` is not in an app that was made with `npm create`.
   const stays = ["node_modules", ".next", "data", ".env.local", "tsconfig.tsbuildinfo", "template.json"];
-  cpSync(root, folder, { recursive: true, filter: path => !stays.includes(basename(path)) });
+  // Another test can read the agent at the same moment. Its file `.little-agent-inspect-…` is there only until it has.
+  cpSync(root, folder, { recursive: true, filter: path => !stays.includes(basename(path)) && !basename(path).startsWith(".little-agent-") });
   symlinkSync(join(root, "node_modules"), join(folder, "node_modules"));
   const node = (...args: string[]) => run(process.execPath, args, { cwd: folder, env: { ...process.env, DATA_FOLDER: undefined, NODE_TEST_CONTEXT: undefined } });
 

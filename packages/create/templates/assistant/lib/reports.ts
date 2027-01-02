@@ -93,11 +93,15 @@ async function bring(person: Person, chat: string, id: string, grace: number, ti
   const results = await Promise.all(job.helpers.map(async each =>
     resultFrom(agent, each.chat, each.task, { finished: await workFor(person, each.chat, timeZone) })));
   await pause(grace);
-  // The person stopped all of them, so they want nothing of it.
-  if (!results.some(({ answer }) => answer)) return;
+  const text = reportPrompt(job, results);
+  if (!text) return;
   await untilFree(person, chat, timeZone);
-  if (!await takeReport(person, chat, id)) return;
+  // A page that took them and was closed before it sent them keeps them for a while only.
+  while (!await takeReport(person, chat, id)) {
+    if (!jobsIn(chat, await agent.history(chat)).some(each => each.id === id)) return;
+    await pause(2000);
+  }
   for await (const _ of await agent.transport().sendMessages({
-    trigger: "submit-message", chatId: chat, messageId: undefined, abortSignal: undefined, messages: [{ id, role: "user", parts: [{ type: "text", text: reportPrompt(job, results) }] }],
+    trigger: "submit-message", chatId: chat, messageId: undefined, abortSignal: undefined, messages: [{ id, role: "user", parts: [{ type: "text", text }] }],
   }));
 }

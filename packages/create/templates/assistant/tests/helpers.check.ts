@@ -10,7 +10,7 @@ const { helperChat, isHelper, isReport, jobsIn, taskIn, taskMessage, taskPrompt 
 const { helperTool, onThePage } = await import("../agents/assistant/helpers.ts");
 const { helperInstructions } = await import("../agents/assistant/instructions.ts");
 const { wokenPrompt } = await import("../agents/assistant/live.ts");
-const { agentOf } = await import("../lib/littledb.ts");
+const { agentOf, forgetChats } = await import("../lib/littledb.ts");
 const { activePerson } = await import("../lib/people.ts");
 const { keepReport, takeReport } = await import("../lib/reports.ts");
 const { agentFolder, localAssistant } = await import("../agents/assistant/local.ts");
@@ -26,6 +26,8 @@ let ada = "", una = "";
 let here = false;
 /** Holds back the sales helper's model, so there is time to open it and to write to it. */
 let hold: { until: Promise<void>; go: () => void } | undefined;
+/** The sales helper's model says what it does first, and then it is away. */
+let fails = false;
 before(async () => {
   const model = standInModel();
   const stream = model.doStream;
@@ -33,6 +35,12 @@ before(async () => {
     const asked = JSON.stringify(options.prompt.findLast(({ role }) => role === "user")?.content);
     if (/bike by bike/u.test(asked)) {
       options.abortSignal?.throwIfAborted();
+      if (fails && options.prompt.at(-1)!.role === "tool") throw new Error("The model is away.");
+      if (fails) return { stream: simulateReadableStream({ chunks: [
+        { type: "stream-start", warnings: [] }, { type: "text-start", id: "1" }, { type: "text-delta", id: "1", delta: "I look at the sales." }, { type: "text-end", id: "1" },
+        { type: "tool-call", toolCallId: "sales", toolName: "find_documents", input: "{}" },
+        { type: "finish", finishReason: { unified: "tool-calls", raw: undefined }, usage: { inputTokens: {} as never, outputTokens: {} as never } },
+      ] }) };
       await Promise.race([hold?.until, new Promise((_, stop) => options.abortSignal?.addEventListener("abort", () => stop(options.abortSignal!.reason)))]);
     }
     if (/the price list/u.test(asked) && options.prompt.at(-1)!.role === "user") return { stream: simulateReadableStream({ chunks: [
@@ -52,7 +60,7 @@ before(async () => {
   ada = cookieOf(await call("POST", "/api/sign-up", { body: { name: "Ada Spoke", email: "ada@company.example", password: "wheels and gears" } }));
   una = (await member(ada, "Una")).cookie;
 });
-afterEach(() => { hold?.go(); here = false; });
+afterEach(() => { hold?.go(); here = false; fails = false; });
 after(() => server.close());
 
 // What the page and the assistant ask this app goes to the route: the page with its cookie, the assistant with its key.
@@ -243,6 +251,19 @@ test("the assistant hears nothing of a helper that the person stopped, until the
   assert.match(page.helpers().at(-1)!.answer!, /you sold 31 bikes/u);
 });
 
+test("the assistant hears of a helper that failed, and doesn't wait for it for ever", async () => {
+  here = fails = true;
+  const page = await open(una), before = reported(page);
+  await page.as(() => page.assistant.tell("main", "Ask one helper about the sales"));
+  assert(page.helpers().at(-1)!.now);
+  // The person looks at the page again meanwhile, and that one finds only a task without an answer.
+  const later = await open(una);
+  await until(() => reported(later) === before + 1 || reported(page) === before + 1);
+  await until(() => !later.helpers().at(-1)!.now || !page.helpers().at(-1)!.now);
+  const told = [page, later].map(each => each.chat("main").messages.findLast(isReport)).find(Boolean)!;
+  assert.match(JSON.stringify(told), /gave no answer. Tell the person/u);
+});
+
 test("the app brings the answer when the person has closed the page", async () => {
   here = true;
   const person = activePerson((await people(ada)).find(({ name }) => name === "Una")!.id)!;
@@ -254,6 +275,33 @@ test("the app brings the answer when the person has closed the page", async () =
   await untilSo(async () => jobsIn("topic-trip", await agent.history("topic-trip")).length === 0 && (await agent.history("topic-trip")).at(-1)!.role === "assistant");
   assert.match(JSON.stringify((await agent.history("topic-trip")).at(-1)), /Here is what to know for Monday/u);
   assert.equal(await takeReport(person, "topic-trip", job!.id), false, "a page that opens now has nothing to bring");
+});
+
+test("the app brings the results when a page took them and was closed before it sent them", async () => {
+  here = true;
+  const person = activePerson((await people(ada)).find(({ name }) => name === "Una")!.id)!;
+  const agent = agentOf(person);
+  for await (const _ of await agent.transport().sendMessages({ trigger: "submit-message", chatId: "topic-taken", messageId: undefined, abortSignal: undefined, messages: [{ id: "taken", role: "user", parts: [{ type: "text", text: ready }] }] }));
+  const [job] = jobsIn("topic-taken", await agent.history("topic-taken"));
+  assert.equal(await takeReport(person, "topic-taken", job!.id), true);
+  // It took them long ago, so its time is almost over.
+  const { helperReports } = globalThis as unknown as { helperReports: Map<string, { takenAt: number }> };
+  helperReports.get(`${person.id} topic-taken ${job!.id}`)!.takenAt -= 28_000;
+  keepReport(person, "topic-taken", job!.id, undefined, 0);
+  await untilSo(async () => jobsIn("topic-taken", await agent.history("topic-taken")).length === 0);
+});
+
+test("nothing of a conversation stays when it is deleted while the assistant still writes in it", async () => {
+  holdSales();
+  const person = activePerson((await people(ada)).find(({ name }) => name === "Una")!.id)!;
+  const agent = agentOf(person);
+  const answer = await agent.transport().sendMessages({ trigger: "submit-message", chatId: "topic-gone", messageId: undefined, abortSignal: undefined, messages: [{ id: "gone", role: "user", parts: [{ type: "text", text: ready }] }] });
+  // The page is closed, and the answer goes on.
+  await answer.cancel();
+  await forgetChats(person, "topic-gone");
+  hold!.go();
+  for await (const _ of await agent.transport().reconnectToStream({ chatId: "topic-gone" }) ?? []);
+  assert.deepEqual(await agent.history("topic-gone"), []);
 });
 
 test("a helper has no helpers, and nobody else can read what it wrote", async () => {

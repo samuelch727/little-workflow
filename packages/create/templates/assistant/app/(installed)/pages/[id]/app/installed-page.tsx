@@ -9,7 +9,7 @@ import { isScene } from "@/components/scene";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { assistant as name } from "@/lib/brand";
-import { startWorker, useInstall } from "@/lib/device";
+import { startWorker, useArrival, useInstall } from "@/lib/device";
 import type { Page } from "@/lib/pages";
 import { appPath, askOwn } from "@/lib/places";
 import { signOut } from "@/lib/send";
@@ -24,9 +24,8 @@ export function InstalledPage({ page }: { page: Page }) {
   const router = useRouter();
   const [turn, setTurn] = useState(0);
   const scene = isScene(page.source);
+  useArrival();
   useEffect(() => {
-    // Renews the sign-in, as `AppShell` does.
-    void fetch("/api/auth/get-session").catch(() => {});
     if (window.isSecureContext && "serviceWorker" in navigator) void startWorker(page.id).catch(error => console.error("The worker of this page did not start.", error));
   }, [page.id]);
   useEffect(() => {
@@ -82,6 +81,7 @@ function HowToInstall() {
 
 /** Without this, somebody who signed in with the wrong account would be stuck here. */
 export function NotForYou({ id }: { id: string }) {
+  useArrival();
   return <div className="grid justify-items-start gap-4">
     <p>This page is not here any more, or it is not shared with you.</p>
     <Button variant="outline" onClick={() => void signOut(appPath(id)).catch(() => {})}><LogOutIcon />Sign in as somebody else</Button>

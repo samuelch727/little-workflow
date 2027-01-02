@@ -44,7 +44,7 @@ export async function sendAgentEvent(
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-384" }, false, ["sign"]);
   const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`${timestamp}.${body}`)));
   const signature = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-  return (options.fetch ?? fetch)(url, { method: "POST", redirect: "error", body,
+  return (options.fetch ?? fetch)(url, { method: "POST", redirect: "manual", body,
     headers: { "content-type": "application/json", "x-littledb-timestamp": timestamp, "x-littledb-signature": `sha384=${signature}` },
     ...(options.signal === undefined ? {} : { signal: options.signal }) });
 }
@@ -97,7 +97,7 @@ export async function shareWorkflow(
   const url = connectionRoute(connectionUrl, `/workflows/${encodeURIComponent(workflow)}/share`);
   const connection = /\/c\/([^/]+)\/workflows\/[^/]+\/share$/.exec(url.pathname)?.[1] ?? "";
   const token = await signUserToken(secret, { user, connection, use: "share", groups, name, expiresInSeconds: 60 });
-  return (options.fetch ?? fetch)(url, { method: "POST", redirect: "error", body: JSON.stringify({ people, agents, across }),
+  return (options.fetch ?? fetch)(url, { method: "POST", redirect: "manual", body: JSON.stringify({ people, agents, across }),
     headers: { "content-type": "application/json", "x-little-user": token },
     ...(options.signal === undefined ? {} : { signal: options.signal }) });
 }

@@ -150,17 +150,24 @@ export async function shareWorkflow(person: Person, name: string, sharing: Shari
   throw new Refused(502, "LittleDB did not answer. Try again.");
 }
 
+/** An answer goes on when its page is closed, so it ends first. */
+async function leaveHere(person: string, start?: string) {
+  const { stopHere } = await import("./local-agent.ts");
+  await stopHere(`${person}.${start ?? ""}`);
+  forgetHere(person, start);
+}
+
 /** Deletes a person's conversations whose name starts like this, or those about a group chat. */
 export async function forgetChats(user: Person | { id: string }, start: string) {
   const agent = connection();
-  if (!agent) return forgetHere(user.id, start);
+  if (!agent) return leaveHere(user.id, start);
   const mine = littleAgent(agent.url, { user: await ("team" in user ? sign(user, {}) : signed({ user: user.id })) });
   await Promise.all((await everyChat(mine)).filter(({ id }) => id.startsWith(start)).map(({ id }) => mine.deleteChat(id)));
 }
 
 /** Deletes a person's chats, files, triggers, workflows, traces and memory, or those of a group chat. False means LittleDB has not finished: call it again. */
 export async function forget(personId: string) {
-  forgetHere(personId);
+  await leaveHere(personId);
   const agent = connection();
   if (!agent) return true;
   const token = await signed({ user: personId, use: "delete", op: randomUUID() });

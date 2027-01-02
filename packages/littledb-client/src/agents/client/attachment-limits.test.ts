@@ -136,7 +136,7 @@ it("asks once and posts the first photo at the stated edge with the hash of the 
   await agent.uploadFile(chatId, original, { signal: controller.signal });
   expect(methods(calls)).toEqual(["GET", "POST"]);
   expect(calls.map(r => [r.url, r.redirect, r.headers.get("x-little-user")])).toEqual(
-    Array(2).fill([route, "error", "anon:fixture"]),
+    Array(2).fill([route, "manual", "anon:fixture"]),
   );
   expect(calls[0]!.headers.has(hashHeader)).toBe(false);
   expect(calls[0]!.cache).toBe("no-store");
@@ -300,7 +300,7 @@ it.each(["network", "500", "201", "invalid json", "redirected", "different desti
     await agent.uploadFile(chatId, original);
     await agent.uploadFile(chatId, original);
     expect(methods(calls)).toEqual(["GET", "POST", "GET", "POST"]);
-    expect(calls.every(r => r.url === route && r.redirect === "error")).toBe(true);
+    expect(calls.every(r => r.url === route && r.redirect === "manual")).toBe(true);
     await expectBytes(calls[1]!, original, false);
     await expectBytes(calls[3]!, original, true);
   },

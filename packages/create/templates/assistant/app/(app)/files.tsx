@@ -94,9 +94,9 @@ export function DropFiles({ onAdd }: { onAdd: (files: File[]) => void }) {
   </div>;
 }
 
-/** The files of a message that was sent. */
-export function SentFiles({ chat, files }: { chat: string; files: FileUIPart[] }) {
-  return <ul aria-label="Files" className="flex max-w-full flex-wrap items-end justify-end gap-2">
+/** The files of a message that was sent. With `start` they stand on the left, as what the assistant gave a helper does. */
+export function SentFiles({ chat, files, start = false }: { chat: string; files: FileUIPart[]; start?: boolean }) {
+  return <ul aria-label="Files" className={cn("flex max-w-full flex-wrap items-end gap-2", !start && "justify-end")}>
     {files.map((file, index) => <li key={index} className="max-w-full">{isPicture(file) ? <Picture chat={chat} file={file} alone={files.length === 1} /> : <Sent chat={chat} file={file} />}</li>)}
   </ul>;
 }

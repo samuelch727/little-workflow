@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { read, signedIn } from "../../../lib/guard.ts";
-import { addDevice, deviceIsOn, forgetDevice } from "../../../lib/notices.ts";
+import { addDevice, claimDevices, forgetDevice } from "../../../lib/notices.ts";
 import { sessionFrom } from "../../../lib/people.ts";
 import { publicKey } from "../../../lib/push.ts";
 
@@ -10,10 +10,13 @@ const endpoint = z.url().max(2000);
 /** As the browser gives them: a point on the curve, and 16 random bytes. */
 const keys = z.object({ p256dh: z.string().regex(/^B[\w-]{86}=?$/u), auth: z.string().regex(/^[\w-]{22}(?:==)?$/u) });
 
-/** Whether this device is on, with `?endpoint=`. The browser needs the key to allow notifications. */
-export const GET = signedIn(async (request, person) => {
-  const asked = new URL(request.url).searchParams.get("endpoint");
-  return Response.json({ key: publicKey(), on: asked !== null && deviceIsOn(person, (await sessionFrom(request.headers))!, asked) });
+/** The browser needs the key to allow notifications. */
+export const GET = signedIn(async () => Response.json({ key: publicKey() }));
+
+/** Which of these are on for whoever is signed in. What somebody else allowed in the same browser ends. */
+export const PATCH = signedIn(async (request, person) => {
+  const { endpoints } = await read(request, z.object({ endpoints: z.array(endpoint) }));
+  return Response.json({ on: claimDevices(person, (await sessionFrom(request.headers))!, endpoints) });
 });
 
 export const POST = signedIn(async (request, person) => {

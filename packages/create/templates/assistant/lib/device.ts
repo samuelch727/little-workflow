@@ -55,14 +55,30 @@ async function subscriptionOf(page: string) {
   return found && new URL(found.scope).pathname === appPath(page) ? await found.pushManager.getSubscription() : null;
 }
 
+/** Whether whoever is signed in allowed these, or one of them. What somebody else allowed in this browser ends here. */
+async function claim(subscriptions: PushSubscription[]) {
+  const { on } = await send<{ on: string[] }>("PATCH", "/api/devices", { endpoints: subscriptions.map(({ endpoint }) => endpoint) });
+  await Promise.all(subscriptions.filter(({ endpoint }) => !on.includes(endpoint)).map(each => each.unsubscribe()));
+  return on.length > 0;
+}
+
+/** For whatever a signed-in person opens. */
+export function useArrival() {
+  useEffect(() => void (async () => {
+    // The pages only read the session. This one call from the browser renews it, so a person who comes back often stays signed in.
+    await fetch("/api/auth/get-session");
+    const workers = await navigator.serviceWorker?.getRegistrations() ?? [];
+    const allowed = (await Promise.all(workers.map(({ pushManager }) => pushManager?.getSubscription()))).filter(each => each != null);
+    if (allowed.length) await claim(allowed);
+  })().catch(() => {}), []);
+}
+
 async function hears(page: string): Promise<Hears> {
   if (!window.isSecureContext) return "address";
   if (!("PushManager" in window && "Notification" in window && "serviceWorker" in navigator)) return isApple() && !isInstalled() ? "install" : "none";
   if (Notification.permission === "denied") return "blocked";
   const subscription = Notification.permission === "granted" && await subscriptionOf(page);
-  if (!subscription) return "off";
-  const { on } = await send<{ on: boolean }>("GET", `/api/devices?${new URLSearchParams({ endpoint: subscription.endpoint })}`);
-  return on ? "on" : "off";
+  return subscription && await claim([subscription]) ? "on" : "off";
 }
 
 /** Whether this device hears from a page, and a way to change it. Each device has its own switch. */

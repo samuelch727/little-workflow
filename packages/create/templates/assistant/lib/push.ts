@@ -73,12 +73,15 @@ export async function push(to: Subscription, { title, ...notification }: Notific
   return true;
 }
 
-/** The services take 4096 bytes in all. A letter can have four of them. */
+/** As it is sent. A letter can have four bytes, and JSON writes a new line or a quotation mark with two. */
+const size = (text: string) => Buffer.byteLength(JSON.stringify(text));
+
+/** The services take 4096 bytes in all. */
 function short(text: string, most: number) {
-  if (Buffer.byteLength(text) <= most) return text;
+  if (size(text) <= most) return text;
   let kept = "";
   for (const letter of text) {
-    if (Buffer.byteLength(kept + letter) > most - 3) break;
+    if (size(kept + letter) > most - 3) break;
     kept += letter;
   }
   return `${kept}…`;

@@ -3,26 +3,34 @@ import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, v
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import test, { after, before } from "node:test";
+import { eq } from "drizzle-orm";
 import type { SharedForm } from "../lib/page-access.ts";
-import { call, cookieOf, member, site } from "./app.ts";
+import { call, cookieOf, lastMail, member, site } from "./app.ts";
 
 // A page as an app of its own on somebody's device, with notifications.
 
 const { open, signedIn, startLocalAssistant, words } = await import("./browser.ts");
 const { uiPages } = await import("@little-ui/react/chat");
+const { db } = await import("../lib/db.ts");
 const { tellOnce } = await import("../lib/notices.ts");
 const { partsOf } = await import("../lib/page-icons.ts");
 const { encrypt, publicKey, pushServices } = await import("../lib/push.ts");
+const { keepDoing, lookAtEach } = await import("../lib/rounds.ts");
 const { runDue } = await import("../lib/schedules.ts");
+const { pageWake, session } = await import("../lib/schema.ts");
+const { lookOnce } = await import("../lib/waking.ts");
 const pagesOf = uiPages("/api/ui");
 
 // The service of a browser's maker. `gone` are the browsers that don't want any more.
 type Sent = { path: string; headers: IncomingMessage["headers"]; body: Buffer };
 const sent: Sent[] = [], gone = new Set<string>();
 let down = false;
+/** What happens while it takes a notification. */
+let meanwhile: (() => Promise<unknown>) | undefined;
 const service = createServer(async (request, response) => {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
+  await meanwhile?.();
   if (!down && !gone.has(request.url!)) sent.push({ path: request.url!, headers: request.headers, body: Buffer.concat(chunks) });
   response.statusCode = down ? 500 : gone.has(request.url!) ? 410 : 201;
   response.end();
@@ -69,13 +77,34 @@ const json = async (response: Promise<Response>) => { const { status } = await r
 const write = async (cookie: string, code: string, more: object = {}) => (await json(call("POST", "/api/functions", { cookie, body: { title: "A test", code, notifies: { when: "it happens", rule: "Always" }, ...more } }))).body;
 const pageOf = async (cookie: string, id: string) => (await json(call("GET", `/api/pages/${id}`, { cookie }))).body;
 const share = (cookie: string, id: string, shared: Partial<SharedForm>) => call("PATCH", `/api/pages/${id}`, { cookie, body: { shared } });
-async function pageWith(cookie: string, functionId: string, title = "A test") {
-  const page = await signedIn.run(cookie, () => pagesOf.save({ title, source: `<script>\nconst { data } = useQuery("run", { function: "${functionId}" })\n</script>\n\n<Text>{data?.at}</Text>` }));
+async function pageWith(cookie: string, ...functions: string[]) {
+  const runs = functions.map((id, n) => `const { data: of${n} } = useQuery("run", { function: "${id}" })\n`).join("");
+  const page = await signedIn.run(cookie, () => pagesOf.save({ title: "A test", source: `<script>\n${runs}</script>\n\n<Text>{of0?.at}</Text>` }));
   await share(cookie, page.id, { everyone: true });
   return page.id;
 }
 const allow = (cookie: string, page: string, { subscription }: ReturnType<typeof device>, more = {}) => json(call("POST", "/api/devices", { cookie, body: { page, ...subscription, ...more } }));
-const isOn = async (cookie: string, { endpoint }: ReturnType<typeof device>) => (await json(call("GET", `/api/devices?${new URLSearchParams({ endpoint })}`, { cookie }))).body.on as boolean;
+/** Somebody opens the app in a browser that hears from these pages. Which of them are theirs? */
+const arrive = async (cookie: string, ...devices: ReturnType<typeof device>[]) => {
+  const { on } = (await json(call("PATCH", "/api/devices", { cookie, body: { endpoints: devices.map(({ endpoint }) => endpoint) } }))).body as { on: string[] };
+  return devices.map(({ endpoint }) => on.includes(endpoint));
+};
+const isOn = async (cookie: string, one: ReturnType<typeof device>) => (await arrive(cookie, one))[0]!;
+const signIn = async ({ email }: { email: string }, password = "a long password") => cookieOf(await call("POST", "/api/auth/sign-in/email", { body: { email, password } }));
+/** Every sign-in that somebody has runs out. */
+const runOut = ({ id }: { id: string }) => db().update(session).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(session.userId, id)).run();
+
+/** A function whose page says what stands in `now`. It fails while that is undefined. */
+async function door(t: { after(run: () => void): void }, name: string) {
+  const now: { text: string | null | undefined } = { text: null };
+  const answers = createServer((_request, response) => response.end(JSON.stringify(now))).listen(0, "127.0.0.1");
+  await new Promise(resolve => answers.once("listening", resolve));
+  t.after(() => { answers.close(); });
+  const url = `http://127.0.0.1:${(answers.address() as AddressInfo).port}/`;
+  (await import("../agents/assistant/network.ts")).addresses.push({ name, url, about: "" });
+  const { function: id } = await write(ada, `export default async () => { const { text } = await (await fetch("${url}")).json(); if (text === undefined) throw new Error("${name} is stuck"); return { notify: text, wake: text }; }`, { wakes: { when: "it happens", rule: "Always" } });
+  return { now, id: id as string };
+}
 
 test("a notification is encrypted as the standard says", () => {
   // The example in RFC 8291, section 5 and appendix A.
@@ -116,15 +145,8 @@ test("the assistant makes a page that notifies, and each person allows it on the
 });
 
 test("the same is told once, something new at once, and what comes back after an hour", async t => {
-  const now = { text: null as string | null };
-  const answers = createServer((_request, response) => response.end(JSON.stringify(now))).listen(0, "127.0.0.1");
-  await new Promise(resolve => answers.once("listening", resolve));
-  t.after(() => answers.close());
-  const { addresses } = await import("../agents/assistant/network.ts");
-  const url = `http://127.0.0.1:${(answers.address() as AddressInfo).port}/`;
-  addresses.push({ name: "Door", url, about: "" });
-  const code = `export default async () => ({ notify: (await (await fetch("${url}")).json()).text })`;
-  const page = await pageWith(ada, (await write(ada, code)).function);
+  const { now, id } = await door(t, "Door");
+  const page = await pageWith(ada, id);
   const phone = device("una-phone");
   await allow(una.cookie, page, phone);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
@@ -141,6 +163,43 @@ test("the same is told once, something new at once, and what comes back after an
   await next("Three doors are open");
   down = false;
   assert.deepEqual((await next("Three doors are open")).at(-1), "Three doors are open", "it tries again when the service was down");
+});
+
+test("each function of a page is told of apart, also while another one fails", async t => {
+  const [gate, stock] = [await door(t, "Gate"), await door(t, "Shelf")];
+  const phone = device("una-two");
+  await allow(una.cookie, await pageWith(ada, gate.id, stock.id), phone);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const next = async (first: string | null | undefined, second: string | null | undefined, minutes = 1) => {
+    const before = phone.shown().length;
+    [gate.now.text, stock.now.text] = [first, second];
+    t.mock.timers.tick(minutes * 60_000);
+    await tellOnce();
+    return phone.shown().slice(before);
+  };
+  assert.deepEqual(await next("The gate is open", "Two left"), ["The gate is open\nTwo left"]);
+  assert.deepEqual(await next("The gate is open", null), [], "the other one is over");
+  assert.deepEqual(await next("The gate is open", "One left"), ["One left"]);
+  assert.deepEqual(await next(undefined, "None left"), ["None left"]);
+  assert.deepEqual(await next(undefined, "None left", 120), []);
+  assert.deepEqual(await next("The gate is open", "None left"), [], "nobody knew whether it was over");
+  await next(null, "None left");
+  assert.deepEqual(await next("The gate is open", "None left", 61), ["The gate is open"]);
+});
+
+test("a page wakes the assistant also while one of its functions fails", async t => {
+  const [gate, stock] = [await door(t, "Barn"), await door(t, "Till")];
+  const page = await pageWith(ada, gate.id, stock.id);
+  assert.equal((await call("PATCH", `/api/pages/${page}`, { cookie: una.cookie, body: { wakes: true, timeZone: "Asia/Taipei" } })).status, 200);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const next = async (first: string | null | undefined, second: string | null | undefined) => {
+    [gate.now.text, stock.now.text] = [first, second];
+    t.mock.timers.tick(60_000);
+    await lookOnce();
+    return db().select().from(pageWake).where(eq(pageWake.page, page)).get()!.told;
+  };
+  assert.deepEqual([await next(undefined, null), await next(undefined, "Two left")], [false, true]);
+  assert.deepEqual([await next(undefined, null), await next(null, null)], [true, false], "nobody knows while one fails");
 });
 
 test("a sentence at a time of day comes each day, also when it is the same", async t => {
@@ -187,8 +246,7 @@ test("each person hears only what they may see, and only while the page is share
 
 test("a device hears nothing after its person signed out there, or when its browser is gone", async () => {
   const page = await pageWith(ada, (await write(ada, "export default async () => ({ notify: 'Something' })")).function);
-  const signIn = async () => cookieOf(await call("POST", "/api/auth/sign-in/email", { body: { email: una.email, password: "a long password" } }));
-  const [here, there] = [await signIn(), await signIn()];
+  const [here, there] = [await signIn(una), await signIn(una)];
   const [ipad, phone] = [device("una-ipad"), device("una-other")];
   await allow(here, page, ipad);
   await allow(there, page, phone);
@@ -208,6 +266,91 @@ test("a device hears nothing after its person signed out there, or when its brow
   await allow(there, page, ipad);
   await call("DELETE", "/api/devices", { cookie: there, body: { endpoint: ipad.endpoint } });
   assert.equal(await isOn(there, ipad), false);
+});
+
+test("two people with one browser: what one allowed ends when the other one opens the app there", async () => {
+  const note = (await write(ada, "export default async () => ({ notify: 'Something' })")).function;
+  const [first, second] = [await pageWith(ada, note), await pageWith(ada, note)];
+  const [one, two, elsewhere] = [device("shared-one"), device("shared-two"), device("tao-own")];
+  const his = await signIn(tao);
+  await allow(his, first, one);
+  await allow(his, second, two);
+  await allow(await signIn(tao), first, elsewhere);
+  runOut(tao);
+  await tellOnce();
+  assert.deepEqual([one.shown().length, two.shown().length], [2, 2], "a sign-in that only ran out ends nothing");
+
+  // He signs in again and opens the app, but neither of the two pages. Then he signs out.
+  const again = await signIn(tao);
+  assert.deepEqual(await arrive(again, one, two), [true, true]);
+  await call("POST", "/api/auth/sign-out", { cookie: again, body: {} });
+  assert.deepEqual(await arrive(await signIn(tao), one, two, elsewhere), [false, false, true]);
+
+  await allow(await signIn(tao), first, one);
+  await allow(await signIn(tao), second, two);
+  runOut(tao);
+  assert.deepEqual(await arrive(await signIn(una), one, two), [false, false]);
+  assert.deepEqual(await arrive(await signIn(tao), one, two, elsewhere), [false, false, true]);
+});
+
+test("signing out everywhere and a new password reach a lost phone too, whose sign-in ran out", async () => {
+  const page = await pageWith(ada, (await write(ada, "export default async () => ({ notify: 'Something' })")).function);
+  const phone = device("tao-lost");
+  const lose = async () => { await allow(await signIn(tao), page, phone); runOut(tao); };
+  await lose();
+  await call("POST", "/api/auth/revoke-sessions", { cookie: await signIn(tao), body: {} });
+  assert.equal(await isOn(await signIn(tao), phone), false);
+
+  await lose();
+  await call("POST", "/api/auth/request-password-reset", { body: { email: tao.email } });
+  const token = new URL(/http\S+/u.exec(lastMail())![0]).searchParams.get("token");
+  assert.equal((await call("POST", "/api/auth/reset-password", { body: { token, newPassword: "another password" } })).status, 200);
+  assert.equal(await isOn(await signIn(tao, "another password"), phone), false);
+  tao.cookie = await signIn(tao, "another password");
+});
+
+test("nothing begins for somebody who signs out while the first notification is on its way", async () => {
+  const page = await pageWith(ada, (await write(ada, "export default async () => ({ notify: 'Something' })")).function);
+  const [cookie, phone] = [await signIn(una), device("una-quick")];
+  meanwhile = () => call("POST", "/api/auth/sign-out", { cookie, body: {} });
+  await allow(cookie, page, phone);
+  meanwhile = undefined;
+  await tellOnce();
+  assert.equal(phone.shown().length, 1);
+});
+
+test("a long sentence fits, whatever it is made of", async () => {
+  for (const [name, letter] of [["quotes", '"'], ["lines", "\n-"], ["faces", "🙂"]]) {
+    const page = await pageWith(ada, (await write(ada, `export default async () => ({ notify: ${JSON.stringify(`It says ${letter!.repeat(3000)}!`)} })`)).function);
+    const phone = device(name!);
+    await allow(ada, page, phone);
+    await tellOnce();
+    assert.match(phone.last().notification.body, /^It says .*…$/su);
+    assert(sent.at(-1)!.body.length <= 4096);
+  }
+});
+
+test("only a few pages are looked at together, and a round never begins while the last one goes on", async t => {
+  t.mock.method(console, "error", () => {});
+  let [together, most, done] = [0, 0, 0];
+  await lookAtEach(Array.from({ length: 30 }, (_, n) => n), async n => {
+    most = Math.max(most, ++together);
+    await new Promise(resolve => setTimeout(resolve, 2));
+    together--;
+    if (n === 3) throw new Error("This one fails, for the test.");
+    done++;
+  });
+  assert.deepEqual([most, done], [8, 29]);
+
+  let [going, begun] = [0, 0];
+  const timer = keepDoing(async () => {
+    assert.equal(++going, 1);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    going--;
+    if (++begun === 1) throw new Error("This round fails, for the test.");
+  }, 5);
+  while (begun < 3) await new Promise(resolve => setTimeout(resolve, 5));
+  clearInterval(timer);
 });
 
 test("the app calls no other address than those of the browsers' makers", async () => {

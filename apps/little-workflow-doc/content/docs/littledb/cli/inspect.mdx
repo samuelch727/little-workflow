@@ -89,6 +89,33 @@ Direct exports use the project's existing read permissions. Trace exports
 contain the filtered list's fields and redactions. If `--out` is omitted, the export is written to standard
 output. With `--out`, the command creates a new file only after all reads succeed.
 
+## Export runs for debugging
+
+`traces export --full` saves one JSON file that somebody else can debug from without access to your LittleDB, such as
+a colleague or a coding agent. **Export for debugging** on the pages of a run, a session, Traces and Sessions makes the
+same file.
+
+```bash
+npx @little-stack/littledb@alpha traces export --full --session order-4012
+npx @little-stack/littledb@alpha traces export --full --ids tr_8f2c,tr_91aa
+npx @little-stack/littledb@alpha traces export --full --since 24h --status error --whole-sessions
+```
+
+The file holds each run with all its steps, tool calls, models, errors, times, tokens and cost. It also holds the
+agent's settings, and the instructions of each version that ran. Without `--out`, the file gets a name with the
+project and the time. `--since` and `--until` take a date, or a stretch until now such as `90m`, `24h` or `7d`.
+
+| What | In the file |
+| --- | --- |
+| Keys and sign-ins | Never. `[hidden key 1]` stands in their place, and the command says where each one was. |
+| People's ids and email addresses | `person 1` stands in their place. Add `--real-ids` to keep them. |
+| What was said, and what tools got and gave | As it was written. `--leave-out words` takes it out. |
+| Instructions and settings | In it. `--leave-out instructions` takes them out. |
+| The bytes of pictures and files | Never. |
+
+A key is found by the name of its field and by its shape, so look through the file before you share it. Messages can
+hold names and other private details.
+
 ## List and save trace attachments
 
 ```bash

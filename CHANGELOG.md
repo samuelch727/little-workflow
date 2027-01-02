@@ -117,6 +117,15 @@ Little Compute remains unpublished, with its first release candidate under Unrel
     proxy and hard subtree budgets are not built. Node must satisfy
     `^22.23.2 || ^24.18.1`.
 
+## [0.2.0-alpha.59] - 2027-01-02
+
+### LittleDB client
+
+- **Added:** `littledb traces export --full` saves one file to debug from: whole runs with their steps, the agent's settings
+  and the versions that ran. Choose a session, some runs or a stretch of time. Keys and sign-ins are never in it, and
+  `--leave-out words` takes out what was said.
+- **Added:** `littledb traces export` also takes `--session`, `--since` and `--until`, with a date or a stretch such as `24h`.
+
 ## [0.2.0-alpha.58] - 2027-01-02
 
 ### Little Stack Create

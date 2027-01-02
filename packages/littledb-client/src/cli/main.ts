@@ -300,6 +300,9 @@ const BOOLEAN_FLAGS = new Set([
   "restricted",
   "provisional",
   "verbose",
+  "full",
+  "whole-sessions",
+  "real-ids",
 ]);
 
 const TRIGGER_BOOLEAN_FLAGS = new Set(["fire", "source", "failing"]);

@@ -8,17 +8,19 @@ import { pipeline } from "node:stream/promises";
 import { safeMessage } from "../network-diagnostics.js";
 import { CliError } from "./auth.js";
 import { caseBatches, caseText, datasetImportKey, datasetNameFromFile, guessFileMapping, mappedFileRows, openDatasetFile, type FileCase } from "./dataset-file.js";
+import { exportForDebugging } from "./debug-export.js";
 import { tableCell } from "./format.js";
 
 export const projectFileUsage = [
   "datasets import <file> [--name <dataset>] [--input <column>] [--expected <column>] [--tags <column>] [--project <slug>]",
   "datasets export <datasetId> [--format jsonl|csv] [--out <path>] [--project <slug>]",
-  "traces export [--subject <ref>] [--status <status>] [--env <env>] [--q <text>] [--score <name>] [--max <score>] [--feedback <kind>] [--ids <ids>] [--test only] [--out <path>] [--project <slug>]",
+  "traces export [--subject <ref>] [--status <status>] [--env <env>] [--q <text>] [--score <name>] [--max <score>] [--feedback <kind>] [--ids <ids>] [--session <id>] [--since <time>] [--until <time>] [--test only] [--out <path>] [--project <slug>]",
+  "traces export --full [filters] [--whole-sessions] [--leave-out words,instructions] [--real-ids] [--out <path>] [--project <slug>]",
 ] as const;
 
 type Flags = Record<string, string | undefined>;
 type Progress = { rows: number; nextBatch: number };
-type ProjectApi = <T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
+export type ProjectApi = <T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
 type DatasetPage = { dataset: { id: string; projectId: string; updatedAt: string }; total: number; nextCursor: string | null; items: (FileCase & { id: string; datasetId: string })[] };
 type TracePage = { download?: true; projectId: string; traces: { id: string; projectId: string }[]; nextCursor: string | null };
 
@@ -119,8 +121,24 @@ async function* datasetLines(id: string, csv: boolean, request: ProjectApi, sign
 
 const traceFlags = {
   subject: "subject", status: "status", env: "environment", q: "q", score: "scoreName",
-  max: "maxScore", feedback: "feedback", ids: "ids", test: "test",
+  max: "maxScore", feedback: "feedback", ids: "ids", session: "sessionId", since: "since", until: "until", test: "test",
 } as const;
+const fullFlags = ["full", "whole-sessions", "real-ids", "leave-out"];
+
+/** `2026-12-31`, a full time, or how long ago: `90m`, `24h`, `7d`. */
+function timeOf(flag: string, value: string): string {
+  const ago = /^(\d{1,6})(m|h|d)$/.exec(value);
+  const at = ago ? Date.now() - Number(ago[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[ago[2] as "m" | "h" | "d"] : Date.parse(value);
+  if (Number.isNaN(at)) throw new CliError(`--${flag} expects a time such as 2026-12-31T09:00 or 24h.`);
+  return new Date(at).toISOString();
+}
+
+function traceQuery(flags: Flags): Record<string, string> {
+  return Object.fromEntries(Object.entries(traceFlags).flatMap(([flag, query]) => {
+    const value = flags[flag];
+    return value === undefined ? [] : [[query, flag === "since" || flag === "until" ? timeOf(flag, value) : value]];
+  }));
+}
 
 /** Disk-backed ID tracking keeps the export bounded even if a late span moves a trace
  * behind the current cursor. Each shard is scanned in a stream with a page-sized key set. */
@@ -155,9 +173,8 @@ async function uniqueTraces<T extends { id: string }>(rows: T[], directory: stri
   return rows.filter((_, index) => keep.has(index));
 }
 
-async function* traceLines(flags: Flags, request: ProjectApi, directory: string, signal: AbortSignal) {
-  const params = new URLSearchParams({ download: "full", limit: "50" });
-  for (const [flag, query] of Object.entries(traceFlags)) if (flags[flag] !== undefined) params.set(query, flags[flag]);
+async function* traceLines(query: Record<string, string>, request: ProjectApi, directory: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ ...query, download: "full", limit: "50" });
   let cursor: string | null = null;
   let projectId: string | undefined;
   do {
@@ -174,7 +191,7 @@ async function* traceLines(flags: Flags, request: ProjectApi, directory: string,
   } while (cursor);
 }
 
-async function saveDownload(lines: (directory: string, signal: AbortSignal) => AsyncIterable<string>, out: string | undefined, stdout: NodeJS.WritableStream) {
+export async function saveDownload(lines: (directory: string, signal: AbortSignal) => AsyncIterable<string>, out: string | undefined, stdout: NodeJS.WritableStream) {
   const target = out === undefined ? undefined : resolve(out);
   const alreadyExists = () => new CliError(`${safeMessage(tableCell(out))} already exists. Choose another name.`);
   if (target !== undefined) {
@@ -230,13 +247,13 @@ export async function runProjectFiles(
   request: ProjectApi, status: (line: string) => void, stdout: NodeJS.WritableStream,
 ) {
   const [path] = args;
-  const known = command === "import" ? ["name", "input", "expected", "tags"] : command === "dataset-export" ? ["format", "out"] : ["out", ...Object.keys(traceFlags)];
+  const known = command === "import" ? ["name", "input", "expected", "tags"] : command === "dataset-export" ? ["format", "out"] : ["out", ...fullFlags, ...Object.keys(traceFlags)];
   const options = new Set(["url", "littledb-url", "project", "key", ...known]);
   for (const [name, value] of Object.entries(flags)) {
     if (!options.has(name)) throw new CliError(`Unknown file command flag --${name}.`);
     if (missing.has(name) || value === "") throw new CliError(`--${name} needs a value.`);
   }
-  const usage = `Usage: littledb ${projectFileUsage[command === "import" ? 0 : command === "dataset-export" ? 1 : 2]}`;
+  const usage = `Usage: littledb ${projectFileUsage[command === "import" ? 0 : command === "dataset-export" ? 1 : flags.full === undefined ? 2 : 3]}`;
   if (command === "import") {
     if (args.length !== 1 || !path) throw new CliError(usage);
     return importDataset(path, flags, request, status);
@@ -246,9 +263,15 @@ export async function runProjectFiles(
   if (flags.format !== undefined && flags.format !== "csv" && flags.format !== "jsonl") throw new CliError("--format expects csv or jsonl.");
   if (flags.test !== undefined && flags.test !== "only") throw new CliError("--test expects only.");
   if (flags.max !== undefined && flags.score === undefined) throw new CliError("--max requires --score.");
+  const query = traceQuery(flags);
+  if (query.since && query.until && query.since >= query.until) throw new CliError("--until is before --since.");
+  if (flags.full === undefined) {
+    const other = fullFlags.find((flag) => flags[flag] !== undefined);
+    if (other) throw new CliError(`--${other} needs --full.`);
+  } else return exportForDebugging(flags, query, request, status, stdout);
   const lines = (directory: string, signal: AbortSignal) => command === "dataset-export"
     ? datasetLines(path!, flags.format === "csv", request, signal)
-    : traceLines(flags, request, directory, signal);
+    : traceLines(query, request, directory, signal);
   const written = await saveDownload(lines, flags.out, stdout);
   if (flags.out !== undefined) {
     // Each yield is one record, except for the CSV header.

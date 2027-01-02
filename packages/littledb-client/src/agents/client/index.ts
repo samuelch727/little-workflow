@@ -390,6 +390,9 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     try {
       response = await doFetch(target, {
         ...init,
+        // Workers, and so agents on LittleDB, refuse "error" before they send anything. "manual" follows no redirect
+        // either, and its answer counts as refused.
+        ...(init.redirect === "error" ? { redirect: "manual" as const } : {}),
         headers: { ...(init.body === undefined ? {} : { "content-type": "application/json" }), "x-little-user": user, ...(init.headers as Record<string, string> | undefined) },
       });
       // Also honor a pinned destination with custom fetch implementations.

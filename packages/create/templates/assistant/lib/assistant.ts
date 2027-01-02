@@ -351,8 +351,8 @@ export class Assistant {
     // The app does it when this page is closed before they are done.
     send("POST", "/api/helpers", { ...here, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).catch(() => {});
     const results = await Promise.all(job.helpers.map(helper => this.#resultOf(helper)));
-    // The person stopped all of them, so they want nothing of it.
-    if (!results.some(({ answer }) => answer)) return;
+    const text = reportPrompt(job, results);
+    if (!text) return;
     while (jobsIn(id, chat.messages).some(each => each.id === job.id)) {
       // What the assistant writes now it finishes first.
       const free = async () => { while (this.#state.working.includes(id) || this.#telling.has(id)) await pause(50); };
@@ -361,7 +361,7 @@ export class Assistant {
       await free();
       if (yours) {
         this.#works(id, true);
-        return void await chat.sendMessage({ id: job.id, parts: [{ type: "text", text: reportPrompt(job, results) }] });
+        return void await chat.sendMessage({ id: job.id, parts: [{ type: "text", text }] });
       }
       // Another tab brings them, or the app does.
       await pause(3000);
@@ -377,11 +377,12 @@ export class Assistant {
   async #resultOf({ chat: id, task }: Job["helpers"][number]): Promise<Result> {
     await this.follow(id, task, new AbortController().signal);
     const { chat } = this.#state.opened[id]!;
-    for (let looks = 1; ; looks++) {
-      while (this.#state.working.includes(id) || this.#telling.has(id)) {
-        looks = 1;
-        await pause(50);
-      }
+    for (let looks = 1, had = 0; ; looks++) {
+      while (this.#state.working.includes(id) || this.#telling.has(id)) await pause(50);
+      // A helper that failed looks for a moment as if it still worked, so only what it did counts.
+      const has = chat.messages.flatMap(({ parts }) => parts).length;
+      if (has > had) looks = 1;
+      had = has;
       const result = resultOf(chat.messages, task);
       // A page that lost the stream, or that stopped it, has only a part of the answer.
       if (result.answer && !chat.error && !this.#isHalted(id, chat.messages)) return result;

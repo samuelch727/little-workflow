@@ -167,7 +167,7 @@ it("signs the exact event bytes and surfaces a retryable response without follow
       const timestamp = request.headers.get("x-littledb-timestamp");
       const digest = createHmac("sha384", secret).update(`${timestamp}.${body}`).digest("hex");
       expect(request.url).toBe("https://agents.example/c/lc_fixture/webhooks/http");
-      expect(request.redirect).toBe("error");
+      expect(request.redirect).toBe("manual");
       expect(JSON.parse(body)).toEqual(event);
       expect(request.headers.get("x-littledb-signature")).toBe(`sha384=${digest}`);
       return new Response(null, { status: 503, headers: { "Retry-After": "7" } });
@@ -185,7 +185,7 @@ it("shares a workflow with a token that is good for that only", async () => {
   expect((await send("https://agents.example/c/lc_fixture/")).status).toBe(200);
   await send("https://agents.example/c/lc_fixture", { people: "everyone", across: ["team"], agents: ["desk"] });
   expect(requests.map(({ url, method, redirect }) => [url, method, redirect])).toEqual(
-    Array(2).fill(["https://agents.example/c/lc_fixture/workflows/monday_briefing/share", "POST", "error"]));
+    Array(2).fill(["https://agents.example/c/lc_fixture/workflows/monday_briefing/share", "POST", "manual"]));
   expect(await Promise.all(requests.map(request => request.json()))).toEqual([
     { people: { team: "office" }, agents: [] }, { people: "everyone", across: ["team"], agents: ["desk"] }]);
   const claims = JSON.parse(Buffer.from(requests[0]!.headers.get("x-little-user")!.split(".")[1]!, "base64url").toString()) as Record<string, number>;
@@ -194,6 +194,29 @@ it("shares a workflow with a token that is good for that only", async () => {
   await expect(send("https://agents.example/other")).rejects.toThrow(invalidClaims);
   await expect(send("https://agents.example/c/lc_fixture", { keys: { team: "office" } } as never)).rejects.toThrow("Pass groups instead of keys.");
   await expect(signUserToken(secret, { ...options, use: "share", params: {} })).rejects.toThrow(invalidClaims);
+});
+
+it.each([
+  ["sendAgentEvent", "/webhooks/http", (url: string, fetch: typeof globalThis.fetch) =>
+    sendAgentEvent(url, secret, { id: "synthetic-event", event: "stock.updated", data: null }, { fetch })],
+  ["shareWorkflow", "/workflows/monday_briefing/share", (url: string, fetch: typeof globalThis.fetch) =>
+    shareWorkflow(url, secret, { user: "user-1", workflow: "monday_briefing", people: "everyone" }, { fetch })],
+] as const)("uses Worker-compatible fetch and returns redirects from %s without following them", async (_name, path, send) => {
+  const connection = "https://agents.example/c/lc_fixture";
+  const location = "https://elsewhere.example/redirect";
+  for (const response of [new Response(), Response.redirect(location, 307)]) {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      if (init?.redirect === "error") throw new TypeError("Invalid redirect value.");
+      return response;
+    });
+
+    const result = await send(connection, fetch);
+    expect(result).toBe(response);
+    expect(result.ok).toBe(response.status === 200);
+    expect(result.headers.get("location")).toBe(response.status === 307 ? location : null);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(new URL(`${connection}${path}`), expect.objectContaining({ redirect: "manual" }));
+  }
 });
 
 describe("signUserToken", () => {

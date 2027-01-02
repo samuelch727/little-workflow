@@ -37,9 +37,10 @@ mock.method(globalThis, "fetch", async (input: string | URL | Request, init: Req
   const url = new URL(input instanceof Request ? input.url : input, site);
   if (url.origin !== site) return network(input, init);
   init.signal?.throwIfAborted();
-  const sent = init.body instanceof Blob ? { file: init.body, headers: { "content-type": new Headers(init.headers).get("content-type")! } } : { body: init.body ? JSON.parse(String(init.body)) : undefined, headers: Object.fromEntries(new Headers(init.headers)) };
+  const sent = init.body instanceof Blob ? { file: init.body } : { body: init.body ? JSON.parse(String(init.body)) : undefined };
+  const headers = Object.fromEntries(new Headers(init.headers));
   const left = new Promise<never>((_, stop) => init.signal?.addEventListener("abort", () => stop(init.signal!.reason), { once: true }));
-  return Promise.race([call(init.method ?? "GET", url.pathname + url.search, { cookie: signedIn.getStore(), ...sent, signal: init.signal }), left]);
+  return Promise.race([call(init.method ?? "GET", url.pathname + url.search, { cookie: signedIn.getStore(), ...sent, headers, signal: init.signal }), left]);
 });
 Object.assign(globalThis, { document: { visibilityState: "visible" } });
 

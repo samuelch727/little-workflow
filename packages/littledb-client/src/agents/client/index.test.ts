@@ -116,7 +116,7 @@ describe("session parameter refresh", () => {
       for (let next = await reader.read(); !next.done; next = await reader.read()) chunks.push(next.value);
       expect(chunks.map(chunk => chunk.type)).toEqual(["start", "data-visible", "finish"]);
     }
-    await vi.waitFor(() => expect(posts).toEqual([{ token: freshToken, body: { id: "request-1" }, redirect: "error" }]));
+    await vi.waitFor(() => expect(posts).toEqual([{ token: freshToken, body: { id: "request-1" }, redirect: "manual" }]));
     expect(user).toHaveBeenCalledTimes(2);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
@@ -162,7 +162,7 @@ describe("session parameter refresh", () => {
       const stream = await agent.transport().reconnectToStream({ chatId });
       expect((await readAssistant(stream!))?.parts).toEqual([visible]);
     }
-    await vi.waitFor(() => expect(posts).toEqual([{ token: firstToken, body: { id: "request-1", unavailable: true }, redirect: "error" }]));
+    await vi.waitFor(() => expect(posts).toEqual([{ token: firstToken, body: { id: "request-1", unavailable: true }, redirect: "manual" }]));
     expect(user).toHaveBeenCalledTimes(2);
     expect(fetch).toHaveBeenCalledTimes(2);
   });

@@ -1,8 +1,9 @@
 import { setTimeout as pause } from "node:timers/promises";
-import { harnessToolContext, withEffect, withMock, type HarnessToolExecutionContext, type ToolGate } from "@little-stack/harness";
+import { HarnessPathError, harnessToolContext, withEffect, withMock, type HarnessToolExecutionContext, type ToolGate } from "@little-stack/harness";
 import { littleAgent, LittleAgentError, type LittleAgent } from "@little-stack/littledb/agents/client";
-import { tool, type ModelMessage, type UIMessage } from "ai";
+import { tool, type FileUIPart, type ModelMessage, type UIMessage } from "ai";
 import { z } from "zod";
+import { fileCalled, whyNot } from "../../lib/files.ts";
 import { builtAppTools } from "./built-apps.ts";
 import { asksFirst } from "./company.ts";
 import { documentTools } from "./documents.ts";
@@ -51,24 +52,34 @@ export function helperTool(accessOf: (context: HarnessToolExecutionContext) => H
     description: "Give longer work, or one part of it, to a helper. A helper is another assistant with your tools and your memory, and it works on its own. "
       + "It is for a page or a document to make or change, a briefing, a comparison, a look through many records or research on the web, never for what a look or two would tell you. "
       + "To have several parts done at the same time, call this once for each part, all in the same step. "
-      + "A helper sees only the task you write, not this conversation. The person can open a helper and write to it; the result says what they told it. "
+      + "A helper sees only the task you write and the files you name, not this conversation. The person can open a helper and write to it; the result says what they told it. "
       + "When the result says that it has started, the helper works on its own, and its answer comes into this conversation later.",
     inputSchema: z.object({
       name: z.string().describe("What the helper does, in two or three words, such as Stock levels or Cities in the chart. The person sees it."),
       task: z.string().describe("Everything the helper needs to know, in two to five sentences: what to find out, for which days, and what its answer should hold. Or what to make or change, in the person's own words, with the link of the page or the document."),
       helper: z.string().optional().describe("Only to go on with a helper you asked before: the `helper` from its result"),
+      files: z.array(z.string()).optional().describe("The names of the files in this conversation that the helper needs, as they are in the messages. A zip goes along as a whole. Leave it out when the helper needs none."),
     }),
-    execute: async ({ name, task, helper }, options) => {
+    execute: async ({ name, task, helper, files }, options) => {
       const context = harnessToolContext(options);
       if (isHelper(context.session.id)) return { error: "You are a helper, and helpers have none of their own. Do this part yourself." };
       const access = accessOf(context);
       if (!access) return { error: "You have no helpers in this conversation. Do this part yourself." };
       const chat = helperChat(context.session.id, options.toolCallId, helper);
       const agent = littleAgent(access.url, { user: access.token });
-      const message: UIMessage = { id: taskMessage(options.toolCallId), role: "user", parts: [{ type: "text", text: taskPrompt(task) }] };
+      const message: UIMessage = { id: taskMessage(options.toolCallId), role: "user", parts: [] };
       try {
         // It would begin with this only after what it does now, and the assistant would wait for that.
         if (helper && access.here && await isAnswering(agent, chat, options.abortSignal)) return { error: "This helper still works, and its answer comes by itself. Give this to another one: leave out `helper`." };
+        if (files?.length) {
+          try {
+            message.parts.push(...await taskFiles(agent, context, chat, files, options.abortSignal));
+          } catch (error) {
+            options.abortSignal?.throwIfAborted();
+            return { error: reason(error) };
+          }
+        }
+        message.parts.push({ type: "text", text: taskPrompt(task) });
         const answer = await send(agent, chat, message, options.abortSignal);
         if (!access.here || isAlone(options.messages)) return { helper: chat, ...await finish(agent, chat, name, message.id, answer, options.abortSignal) };
         // It goes on without a reader.
@@ -79,10 +90,60 @@ export function helperTool(accessOf: (context: HarnessToolExecutionContext) => H
         // Whoever stopped the assistant doesn't want its helpers to go on.
         if (options.abortSignal?.aborted) await agent.stopChat(chat, message.id).catch(() => {});
         options.abortSignal?.throwIfAborted();
-        return { helper: chat, error: error instanceof Error ? error.message : String(error) };
+        if (files?.length && error instanceof LittleAgentError) {
+          const refusal = error.code === "invalid_attachment" ? error.message : whyNot(error, "The helper");
+          if (refusal) return { error: `Could not send ${files.map(file => JSON.stringify(file)).join(", ")}: ${refusal}` };
+        }
+        return { helper: chat, error: reason(error) };
       }
     },
   }), "write"), () => ({ error: "This is a test, and there are no helpers in it. Do this part yourself now." }));
+}
+
+const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+const mostOfFile = 16_000_000, tooLarge = "the file is larger than 16 MB.";
+/**
+ * Gives the helper the files that its task needs, out of this conversation and no other. The person's own key reads and
+ * sends them. The helper's conversation has a file of its own then, and the app deletes both conversations together.
+ */
+async function taskFiles(agent: LittleAgent, context: HarnessToolExecutionContext, chat: string, names: string[], signal?: AbortSignal) {
+  const from = context.session.id.slice(context.session.id.lastIndexOf(".") + 1);
+  const couldNotSend = (name: string, error: unknown) => new Error(`Could not send ${JSON.stringify(name)}: ${reason(error)}`);
+  const messages = await agent.history(from).catch(error => { throw couldNotSend(names[0]!, error); });
+  const entries = await context.files.list("/attachments").catch(error => {
+    if (error instanceof HarnessPathError || error?.code === "ENOENT") return [];
+    throw couldNotSend(names[0]!, error);
+  });
+  // LittleDB runs this in little memory, and a file is in there as a whole.
+  const sizes = new Map<string, number>();
+  for (const { kind, path, bytes } of entries) {
+    if (kind !== "file" || bytes === undefined) continue;
+    const given = fileCalled(messages, path);
+    if (given) sizes.set(given.file.url, bytes);
+  }
+  const wanted = new Map<string, { name: string; file: FileUIPart }>();
+  for (const name of names) {
+    const given = fileCalled(messages, name);
+    if (!given) throw new Error(`There is no file ${JSON.stringify(name)} in this conversation.`);
+    const { file } = given;
+    if ((sizes.get(file.url) ?? 0) > mostOfFile) throw couldNotSend(name, tooLarge);
+    if (!wanted.has(file.url)) wanted.set(file.url, { name, file });
+  }
+
+  const parts: FileUIPart[] = [];
+  for (const { name, file } of wanted.values()) {
+    signal?.throwIfAborted();
+    try {
+      const blob = await agent.readFile(from, file);
+      // Not every file has its size in the list.
+      if (blob.size > mostOfFile) throw new Error(tooLarge);
+      parts.push(await agent.uploadFile(chat, new File([blob], file.filename ?? name, { type: file.mediaType }), { resizeImages: false, signal }));
+    } catch (error) {
+      throw couldNotSend(name, error);
+    }
+  }
+  return parts;
 }
 
 /** A trigger or a page started this turn, so nobody may be there to bring a result later. */

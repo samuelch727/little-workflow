@@ -5,7 +5,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin } from "better-auth/plugins/admin";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
-import { eq } from "drizzle-orm";
+import { eq, type SQL } from "drizzle-orm";
 import { assistant } from "./brand.ts";
 import { dataFolder, db } from "./db.ts";
 import { sendMail } from "./mail.ts";
@@ -25,6 +25,9 @@ export const openAuthPaths = new Set([
   "/change-password", "/update-user", "/revoke-sessions",
 ]);
 
+/** The devices that hear from pages: see `notices.ts`. */
+const forgetDevices = (which: SQL) => db().delete(schema.pageDevice).where(which).run();
+
 function create() {
   return betterAuth({
     database: drizzleAdapter(db(), { provider: "sqlite", schema }),
@@ -39,6 +42,7 @@ function create() {
       disableSignUp: true,
       minPasswordLength: passwordLength,
       revokeSessionsOnPasswordReset: true,
+      async onPasswordReset({ user }) { forgetDevices(eq(schema.pageDevice.person, user.id)); },
       async sendResetPassword({ user, url, token }) {
         const link = new URL("/reset-password", url);
         link.search = new URLSearchParams({ token, email: user.email }).toString();
@@ -54,9 +58,10 @@ function create() {
       },
     },
     databaseHooks: { session: { delete: {
-      // Whoever signs out on a device hears no more there. One whose sign-in only ran out does: see `deviceIsOn` in `notices.ts`.
-      async before({ id, expiresAt }) {
-        if (expiresAt > new Date()) db().delete(schema.pageDevice).where(eq(schema.pageDevice.session, id)).run();
+      // Whoever signs out on a device hears no more there. Signing out everywhere, a new password and a block reach all their
+      // devices, also one where the sign-in ran out. By itself that ends nothing: see `claimDevices` in `notices.ts`.
+      async before({ id, userId, expiresAt }, context) {
+        if (expiresAt > new Date()) forgetDevices(context?.path === "/sign-out" ? eq(schema.pageDevice.session, id) : eq(schema.pageDevice.person, userId));
       },
     } } },
     plugins: [admin({

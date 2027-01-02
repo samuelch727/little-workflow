@@ -102,6 +102,7 @@ export function Row({ entry, chat, ui, newest, current, onAsk }: RowProps) {
     case "task": return <Message><MessageContent>
       <MessageHeader className="gap-2 px-0 font-normal"><AssistantMark stone={stone} className="size-4!" />{name} asked</MessageHeader>
       <p className="rounded-xl bg-assistant-soft/60 px-3.5 py-2.5 text-[15px] whitespace-pre-wrap">{entry.text}</p>
+      {entry.files && <SentFiles chat={chat} files={entry.files} start />}
     </MessageContent></Message>;
     case "assistant": {
       const { from, text, writing, message } = entry;

@@ -43,6 +43,7 @@ export type Result = {
   documents?: { document: string; name: string; did: "made" | "changed" }[];
 };
 export const noAnswer = "The helper gave no answer.";
+const stoppedOne = "The person stopped this helper before it had an answer.";
 /** LittleDB says so on the message whose answer the person stopped, and gave up. */
 const isStopped = ({ metadata }: UIMessage) => (metadata as { littledb?: { stopped?: boolean } } | undefined)?.littledb?.stopped === true;
 
@@ -54,8 +55,10 @@ export function resultOf(messages: UIMessage[], task: string): Result {
   const since = messages.slice(at, next < 0 ? undefined : next);
   const personSaid = since.filter(isPersons).map(textOf);
   const asked = since.findLastIndex(({ role }) => role === "user");
-  const answer = since.slice(asked + 1).findLast(({ role }) => role === "assistant")?.parts.findLast(part => part.type === "text")?.text;
-  return { ...madeIn(since), ...personSaid.length && { personSaid }, ...isStopped(since[asked]!) ? { error: "The person stopped this helper before it had an answer." } : answer && { answer } };
+  // Words that broke off, or with something after them, are not its answer. It failed then, or it still works.
+  const last = since.slice(asked + 1).findLast(({ role }) => role === "assistant")?.parts.findLast(part => part.type === "text" || isToolUIPart(part));
+  const answer = last?.type === "text" && last.state !== "streaming" && last.text;
+  return { ...madeIn(since), ...personSaid.length && { personSaid }, ...isStopped(since[asked]!) ? { error: stoppedOne } : answer && { answer } };
 }
 
 /** The pages that a helper saved, and the documents that it wrote in. */
@@ -102,9 +105,13 @@ export const hasStarted = (output: unknown) => (output as { started?: boolean } 
 
 type Reported = Result & { name: string; helper: string };
 const nobody = "Nobody wrote this. Your helpers are done:\n\n";
-/** What the assistant reads when its helpers are done. */
-export const reportPrompt = ({ helpers }: Job, results: Result[]) =>
-  `${nobody}${JSON.stringify(helpers.map(({ chat, name }, index): Reported => ({ name, helper: chat, ...results[index] })), null, 2)}`;
+/** What the assistant reads when its helpers are done. Nothing when the person stopped all of them, because then they want nothing of it. */
+export function reportPrompt({ helpers }: Job, results: Result[]) {
+  if (results.every(({ error }) => error === stoppedOne)) return;
+  // Otherwise one that always fails could be asked again and again while nobody looks.
+  const told = ({ error, ...result }: Result) => ({ ...result, ...error && { error: error === noAnswer ? `${error} Tell the person, and ask another one for it only when they say so.` : error } });
+  return `${nobody}${JSON.stringify(helpers.map(({ chat, name }, index): Reported => ({ name, helper: chat, ...told(results[index]!) })), null, 2)}`;
+}
 /** The results in such a message, by the helper's conversation. */
 export function reportIn(message: UIMessage): Map<string, Reported> {
   const text = textOf(message);

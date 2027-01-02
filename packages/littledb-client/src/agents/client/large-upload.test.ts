@@ -72,7 +72,7 @@ it("negotiates a 5 MB PDF once, hashes the exact Blob or view and keeps the head
   await agent.uploadFile(chatId, { data, mediaType: pdf });
   await agent.uploadFile(chatId, file(inline, pdf));
   await agent.uploadFile(chatId, file(5_000_000));
-  expect(calls.every(request => request.url === upload && request.redirect === "error")).toBe(true);
+  expect(calls.every(request => request.url === upload && request.redirect === "manual")).toBe(true);
   expect(hashed(calls)).toEqual([false, true, true, false, false]);
   await checkHash(calls[1]!, first);
   await checkHash(calls[2]!, new Blob([data]));
@@ -182,7 +182,7 @@ it("pins the user through transport retries and the turn, scoping offers to the 
   expect(user).toHaveBeenCalledOnce();
   expect(calls.map(r => r.headers.get("x-little-user"))).toEqual(Array(3).fill("anon:first"));
   expect(calls.map(r => r.url)).toEqual([upload, upload, `${base}/chat`]);
-  expect(calls.every(r => r.redirect === "error")).toBe(true);
+  expect(calls.every(r => r.redirect === "manual")).toBe(true);
   user.mockReturnValueOnce("anon:first");
   await agent.uploadFile("other", file(4, pdf));
   await littleAgent(base + "-other", { fetch, user: "anon:first" }).uploadFile(chatId, file(4, pdf));
@@ -237,7 +237,7 @@ it("never follows a redirect with the digest and never exposes a raw fetch failu
   const agent = littleAgent(base, { user: "anon:fixture", fetch: legacyFetch });
   await expect(agent.uploadFile(chatId, file(4, pdf))).rejects.toMatchObject({ status: 307 });
   await expect(agent.uploadFile(chatId, file(4, pdf))).rejects.toThrow("The attachment request failed.");
-  expect(fetch.mock.calls.map(([url, init]) => [url, init?.redirect])).toEqual(Array(3).fill([upload, "error"]));
+  expect(fetch.mock.calls.map(([url, init]) => [url, init?.redirect])).toEqual(Array(3).fill([upload, "manual"]));
 });
 
 it("rehashes the fitted bytes if an already hashed upload learns a lower ceiling still above the plain limit", async () => {

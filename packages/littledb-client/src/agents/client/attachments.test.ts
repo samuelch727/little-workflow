@@ -36,6 +36,17 @@ function sendParts(agent: ReturnType<typeof littleAgent>, parts: UIMessage["part
 afterEach(() => vi.unstubAllGlobals());
 
 describe("managed chat attachments", () => {
+  it("sends and reads files from a Worker, which refuses the redirect mode error", async () => {
+    const worker = fixture(async request => request.method === "POST" ? uploaded(png, 3) : new Response("png"));
+    const agent = littleAgent("https://agent.example", { user, fetch: async (input, init) => {
+      if (init?.redirect === "error") throw new TypeError("Invalid redirect value, must be one of \"follow\" or \"manual\".");
+      return worker.fetch(input, init);
+    } });
+    const part = await agent.uploadFile(chatId, new File(["png"], "photo.png", { type: png.mediaType }));
+    expect(part.url).toBe(png.url);
+    expect(await (await agent.readFile(chatId, part)).text()).toBe("png");
+  });
+
   it("uploads each file in order and sends one chat with only text and references", async () => {
     const identity = vi.fn(() => user);
     const document = "%PDF-1.0\n%%EOF";
@@ -43,7 +54,7 @@ describe("managed chat attachments", () => {
       const parsed = new URL(request.url);
       expect(parsed.origin).toBe("https://agent.example");
       expect(request.method).toBe("POST");
-      expect(request.redirect).toBe("error");
+      expect(request.redirect).toBe("manual");
       expect(request.headers.get("x-little-user")).toBe(user);
       if (parsed.pathname.endsWith("/chat")) {
         const body = await request.json();
@@ -202,7 +213,7 @@ describe("browser attachment resizing", () => {
     const { agent, fetch } = fixture(async request => {
       const url = new URL(request.url);
       expect(url.pathname).toBe(filesPath);
-      expect(request.redirect).toBe("error");
+      expect(request.redirect).toBe("manual");
       expect(request.headers.get("x-little-user")).toBe(user);
       if (fetch.mock.calls.length === 1) {
         expect(url.searchParams.get("name")).toBe(name);

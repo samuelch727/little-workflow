@@ -1005,6 +1005,12 @@ export function buildPlanningContext(request: OrchestrationRequest): string {
   lines.push(
     "If the workflow description states rules, a policy or thresholds, copy them word for word into the with.system of each ai.generate step that applies them. Do not add, drop, tighten or loosen a rule, and do not invent a cut-off the description does not state.",
   );
+  if (manifest.modelSlots.length > 0) {
+    // Asked for "years" alone, a model gives a CV from 04/2023 until today one year too few.
+    lines.push(
+      "An ai.generate step with an output schema writes its fields in their order and nothing else, and it can't run code. When it has to work a field out (a sum, a length of time, a score), give its schema a string field `working` before that field, and say in the prompt that every step of each calculation is written out there first, such as (2024 - 2020) x 12 + (4 - 7) = 48 - 3 = 45 months, and not only its result. Do that in a step before the last one: the last step writes the declared output and has no such field.",
+    );
+  }
   // A kept plan runs again, without a planner call, for later inputs of the same shape, so a
   // value copied from this run's input would be reused for every later input.
   lines.push(

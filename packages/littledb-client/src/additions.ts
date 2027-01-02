@@ -5,6 +5,8 @@ import {
   type AdditionServerContent, type AdditionServerPolicy, type AdditionServerTest,
 } from "./addition-server.js";
 import { safeMessage } from "./network-diagnostics.js";
+import { ReasoningLevelSchema } from "./contract.js";
+import { isModelId } from "./models.js";
 
 // Filters describe the requested audience. Only the project service can decide
 // whether those groups exist, which ones keep people apart and who may act.
@@ -84,6 +86,10 @@ const summary = z.object({
   agent: slug.nullish(), fixed: z.boolean().optional(), liveVersion: number.nullish(),
 });
 const server = summary.extend({ kind: z.literal("server"), ...serverStatus });
+const model = summary.omit({ title: true, by: true }).extend({
+  kind: z.literal("model"), name: z.literal("model"), agent: slug,
+  model: z.string().refine(isModelId).optional(), reasoning: ReasoningLevelSchema.optional(),
+});
 /** Only of a rule: the name of the MCP server that it is about. */
 const about = { server: z.string().optional() };
 // Keep opaque tokens safe to copy from CLI output. Only the server validates their scope.
@@ -92,10 +98,14 @@ const metadata = withoutFields("text", "files", "workflow", "description", "hash
 // The same for a server: a list never says where it is.
 const serverMetadata = withoutFields("url", "header", "tools", "description", "listed", "selectedVersion", "authorId", "createdBy", "holder").pipe(server);
 const readable = z.union([metadata, serverMetadata]);
-export const listResponse = z.object({ additions: z.array(readable), nextCursor: additionCursor.nullish() });
-const created = withoutFields("ok", "id").pipe(z.object({ addition: readable }));
+const modelMetadata = withoutFields("text", "files", "workflow", "description", "hash", "selectedVersion", "authorId", "createdBy").pipe(model);
+const managed = z.union([readable, modelMetadata]);
+const personListResponse = z.object({ additions: z.array(readable), nextCursor: additionCursor.nullish() });
+export const listResponse = personListResponse.extend({ additions: z.array(managed) });
+const personCreated = withoutFields("ok", "id").pipe(z.object({ addition: readable }));
 const receipt = z.strictObject({ ok: z.literal(true), id: additionId });
-export const mutationResponse = z.union([created, receipt]);
+const personMutationResponse = z.union([personCreated, receipt]);
+export const mutationResponse = z.union([withoutFields("ok", "id").pipe(z.object({ addition: managed })), receipt]);
 const workflow = z.object({
   handle: z.string().min(1), from: z.string().min(1), revision: number, changes: z.array(z.string()),
   id: z.string().min(1), description: z.string(), inputSchema: z.record(z.string(), z.unknown()), outputSchema: z.record(z.string(), z.unknown()),
@@ -106,7 +116,7 @@ const workflow = z.object({
  * `changes` says in words what gets better.
  */
 export type AdditionWorkflow = z.infer<typeof workflow>;
-export const detailResponse = z.object({
+const personDetailResponse = z.object({
   addition: z.discriminatedUnion("kind", [
     summary.extend({ kind: z.literal("rule"), selectedVersion: number, text: z.string(), ...about, hide: z.array(z.string()).optional() }),
     summary.extend({ kind: z.literal("skill"), selectedVersion: number, description: z.string(), files, hash: z.string().optional() }),
@@ -114,6 +124,12 @@ export const detailResponse = z.object({
     server.extend({ selectedVersion: number, ...serverContent, listed: additionName.optional() }),
   ]),
   versions: z.array(z.object({ number, createdAt: z.iso.datetime().optional(), note: z.string().nullish() })),
+});
+export const detailResponse = personDetailResponse.extend({
+  addition: z.discriminatedUnion("kind", [
+    ...personDetailResponse.shape.addition.options,
+    model.extend({ selectedVersion: number }),
+  ]),
 });
 /** What waits for a yes, tried on the chats that led to it. `of` is the chat's run, `traceId` the new one. */
 export const triesResponse = z.object({
@@ -127,12 +143,14 @@ export const triesResponse = z.object({
 });
 export const triedResponse = z.object({ started: z.int().min(0) });
 export const previewResponse = z.object({
-  gets: z.array(readable), replaced: z.array(z.object({ id: additionId, by: additionId })),
+  gets: z.array(managed), replaced: z.array(z.object({ id: additionId, by: additionId })),
 });
 export type Addition = z.infer<typeof readable>;
+export type ManagedAddition = z.infer<typeof managed>;
 /** A write-only key changing an existing addition receives no audience or other metadata. */
 export type AdditionReceipt = z.infer<typeof receipt>;
-export type AdditionDetail = z.infer<typeof detailResponse>;
+export type AdditionDetail = z.infer<typeof personDetailResponse>;
+export type ManagedAdditionDetail = z.infer<typeof detailResponse>;
 /** One earlier chat of this person, answered again with the addition. `of` is the chat's run and `traceId` the new one. */
 export type AdditionTry = {
   readonly id: string; readonly status: "held" | "waiting" | "running" | "done" | "failed" | "canceled"; readonly error: string | null;
@@ -290,7 +308,7 @@ export function createAdditions(transport: Transport, key: string): Additions {
     if ((item.problem !== undefined && item.kind !== "server") || (id !== undefined && item.id !== id) || !includesAudience(identity, item.who)) throw invalid();
     return item;
   }
-  function changed(result: z.output<typeof mutationResponse>, by: AdditionBy, id: string) {
+  function changed(result: z.output<typeof personMutationResponse>, by: AdditionBy, id: string) {
     if ("addition" in result) return checked(result.addition, by, id);
     if (result.id !== id) throw invalid();
     return result;
@@ -321,7 +339,7 @@ export function createAdditions(transport: Transport, key: string): Additions {
       const cursors = new Set<string>();
       const ids = new Set<string>();
       for (;;) {
-        const page = await request(listResponse, "GET", "/additions", { by }, query);
+        const page = await request(personListResponse, "GET", "/additions", { by }, query);
         if (page.nextCursor && cursors.has(page.nextCursor)) throw invalid();
         for (const item of page.additions) {
           if (ids.has(item.id) || !includesAudience(item.who, who) || item.state !== (state ?? "live") ||
@@ -336,7 +354,7 @@ export function createAdditions(transport: Transport, key: string): Additions {
     },
     async get(id, options) {
       const { by, version } = input(selected, options);
-      const detail = await request(detailResponse, "GET", path(id), { by }, new URLSearchParams(version ? { version: String(version) } : {}));
+      const detail = await request(personDetailResponse, "GET", path(id), { by }, new URLSearchParams(version ? { version: String(version) } : {}));
       checked(detail.addition, by, id);
       if (version && detail.addition.selectedVersion !== version) throw invalid();
       return detail;
@@ -347,7 +365,7 @@ export function createAdditions(transport: Transport, key: string): Additions {
     },
     async create(options) {
       const data = input(creating, options);
-      const result = await request(created, "POST", "/additions", data);
+      const result = await request(personCreated, "POST", "/additions", data);
       const item = checked(result.addition, data.by);
       if (item.kind !== data.kind || item.name !== data.name ||
           !includesAudience(item.who, data.who) || !includesAudience(data.who, item.who)) throw invalid();
@@ -355,22 +373,22 @@ export function createAdditions(transport: Transport, key: string): Additions {
     },
     async update(id, options) {
       const data = input(updating, options);
-      const result = await request(mutationResponse, "PATCH", path(id), data);
+      const result = await request(personMutationResponse, "PATCH", path(id), data);
       return changed(result, data.by, id);
     },
     async approve(id, options) {
       const data = input(asPerson, options);
-      const result = await request(mutationResponse, "POST", path(id) + "/approve", data);
+      const result = await request(personMutationResponse, "POST", path(id) + "/approve", data);
       return changed(result, data.by, id);
     },
     async restore(id, options) {
       const data = input(selected, options);
-      const result = await request(mutationResponse, "POST", path(id) + "/restore", data);
+      const result = await request(personMutationResponse, "POST", path(id) + "/restore", data);
       return changed(result, data.by, id);
     },
     async remove(id, options) {
       const data = input(asPerson, options);
-      const result = await request(mutationResponse, "DELETE", path(id), data);
+      const result = await request(personMutationResponse, "DELETE", path(id), data);
       return changed(result, data.by, id);
     },
   };

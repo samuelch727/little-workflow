@@ -57,9 +57,14 @@ export function useAddedFiles(chat: string) {
 
   return {
     files, add, remove,
-    /** Waits for the files that are still on their way. Undefined when one of them can't go along. */
+    /** Waits for the files that are still on their way, also for one that the person adds meanwhile. Undefined when one of them can't go along. */
     async all(): Promise<{ parts: FileUIPart[]; documents: Named[] } | undefined> {
-      const added = await Promise.all([...sending.current.values()].map(({ done }) => done));
+      const all = () => [...sending.current.keys()].join();
+      let added: (Added | undefined)[], waited: string;
+      do {
+        waited = all();
+        added = await Promise.all([...sending.current.values()].map(({ done }) => done));
+      } while (waited !== all());
       if (added.includes(undefined)) return;
       return { parts: added.flatMap(each => each!.part ?? []), documents: added.flatMap(each => each!.document ?? []) };
     },

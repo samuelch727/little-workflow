@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAssistant } from "@/components/assistant";
-import { AssistantMark, stones } from "@/components/assistant-mark";
+import { AssistantMark } from "@/components/assistant-mark";
 import { PeoplePicker, type Picked } from "@/components/people-picker";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -14,6 +14,7 @@ import { useWriters, Writers } from "@/components/writers";
 import type { AssistantForm as Form, listColleagues, SharedAssistant } from "@/lib/assistants";
 import { assistantPage } from "@/lib/places";
 import { send, useWork } from "@/lib/send";
+import { stones } from "@/lib/stones";
 
 type Props = {
   /** The one to change. Without it, the form makes a new one. */

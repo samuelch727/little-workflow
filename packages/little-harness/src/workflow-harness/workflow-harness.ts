@@ -1298,10 +1298,35 @@ function aiSdkOutputSpec(aiSdkModule: AiSdkModuleLike, output: JsonObject): unkn
     }));
   }
   return requiredAiSdkOutputHelper(aiSdkModule, "object")(stripUndefined({
-    schema: wrapAiSdkJsonSchema(aiSdkModule, output.schema),
+    schema: wrapAiSdkJsonSchema(aiSdkModule, inRequiredOrder(output.schema)),
     name: output.name,
     description: output.description,
   }));
+}
+
+/**
+ * A model writes an object's fields in the order of `properties`, so what leads to a decision has to come before it.
+ * A stored plan is canonical JSON, which sorts `properties` by name, but `required` is a list and keeps the author's
+ * order. The fields follow it, and optional ones come last.
+ */
+function inRequiredOrder(schema: unknown): unknown {
+  if (!isRecord(schema)) return schema;
+  const ordered: Record<string, unknown> = { ...schema };
+  if (isRecord(schema.properties)) {
+    const properties = schema.properties, required: unknown[] = Array.isArray(schema.required) ? schema.required : [];
+    const first = required.filter((name): name is string => typeof name === "string" && Object.hasOwn(properties, name));
+    ordered.properties = Object.fromEntries([...new Set([...first, ...Object.keys(properties)])].map((name) => [name, inRequiredOrder(properties[name])]));
+  }
+  for (const key of ["$defs", "definitions"]) {
+    const named = schema[key];
+    if (isRecord(named)) ordered[key] = Object.fromEntries(Object.entries(named).map(([name, each]) => [name, inRequiredOrder(each)]));
+  }
+  if (schema.items !== undefined) ordered.items = Array.isArray(schema.items) ? schema.items.map(inRequiredOrder) : inRequiredOrder(schema.items);
+  for (const key of ["anyOf", "oneOf", "allOf", "prefixItems"]) {
+    const list = schema[key];
+    if (Array.isArray(list)) ordered[key] = list.map(inRequiredOrder);
+  }
+  return ordered;
 }
 
 const OPENAI_STRICT_KEYS = new Set([

@@ -292,9 +292,10 @@ test("a failing fixed-plan step throws an error isRunFailedError recognizes", as
   expect(isRunFailedError(new Error("plain"))).toBe(false);
 });
 
-function recordingModel(slotId: string) {
+function recordingModel(slotId: string, answer = "summary") {
   const prompts: unknown[] = [];
   const tools: unknown[] = [];
+  const schemas: unknown[] = [];
   const usage = {
     inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
     outputTokens: { total: 1, text: 1, reasoning: 0 },
@@ -305,12 +306,13 @@ function recordingModel(slotId: string) {
     doStream: async (options) => {
       prompts.push(options.prompt);
       tools.push(options.tools);
+      schemas.push(options.responseFormat?.type === "json" ? options.responseFormat.schema : undefined);
       return {
         stream: new ReadableStream({
           start(controller) {
             controller.enqueue({ type: "stream-start", warnings: [] });
             controller.enqueue({ type: "text-start", id: "0" });
-            controller.enqueue({ type: "text-delta", id: "0", delta: "summary" });
+            controller.enqueue({ type: "text-delta", id: "0", delta: answer });
             controller.enqueue({ type: "text-end", id: "0" });
             controller.enqueue({ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage });
             controller.close();
@@ -319,7 +321,7 @@ function recordingModel(slotId: string) {
       };
     },
   });
-  return { prompts, tools, slot: model(aiSdkModel, { id: slotId }) };
+  return { prompts, tools, schemas, slot: model(aiSdkModel, { id: slotId }) };
 }
 
 // The system and user text a recorded AI SDK prompt carried, one message per line.
@@ -362,6 +364,36 @@ test("runs the authored ai.generate step of a fixed plan", async () => {
   expect(result.output).toBe("summary");
   expect(prompts).toHaveLength(1);
   expect(JSON.stringify(prompts[0])).toContain("Summarize in one line.");
+});
+
+test("a model writes a step's fields in the order of its schema, on the first run and with the kept plan", async () => {
+  const world = await tempWorld();
+  const { schemas, slot } = recordingModel("judge", JSON.stringify({ working: "45 months", years: 3.8, jobs: [], fits: true }));
+  const text = { type: "string" }, number = { type: "number" };
+  const wf = defineWorkflow({
+    id: "demo.years",
+    input: z.object({ cv: z.string() }),
+    models: [slot],
+    plan: { steps: [{
+      id: "judge", uses: "ai.generate", with: { model: "judge", prompt: "Judge {{ input.cv }}." },
+      output: { mode: "object", schema: {
+        type: "object",
+        properties: {
+          working: text, years: number,
+          jobs: { type: "array", items: { type: "object", properties: { to: text, from: text, months: number }, required: ["to", "from", "months"] } },
+          fits: { type: "boolean" }, comment: text,
+        },
+        required: ["working", "years", "jobs", "fits"],
+      } },
+    }] },
+  });
+  await wf.run({ cv: "Ada" }, { world });
+  await wf.run({ cv: "Ben" }, { world });
+  expect(schemas).toHaveLength(2);
+  for (const schema of schemas as { properties: Record<string, { items?: { properties: object } }> }[]) {
+    expect(Object.keys(schema.properties)).toEqual(["working", "years", "jobs", "fits", "comment"]);
+    expect(Object.keys(schema.properties.jobs!.items!.properties)).toEqual(["to", "from", "months"]);
+  }
 });
 
 test("fills in {{ }} in an ai.generate prompt and system, and offers the step no tools", async () => {

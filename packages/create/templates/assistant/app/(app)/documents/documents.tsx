@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 
 /** A blank one of each kind that people begin themselves. */
 const blank: [kind: DocumentKind, label: string, body: object][] = [
-  ["word", "Word document", { word: {} }], ["sheet", "Excel workbook", { sheets: [{ name: "Sheet1" }] }], ["slides", "Slides", { slides: [{ title: "" }] }], ["markdown", "Markdown", { markdown: "" }],
+  ["word", "Word document", { word: {} }], ["sheet", "Excel workbook", { sheets: [{ name: "Sheet1", rows: [] }] }], ["slides", "Slides", { slides: [{ title: "" }] }], ["markdown", "Markdown", { markdown: "" }],
 ];
 
 export function Documents({ documents, search }: { documents: Document[]; search: string }) {

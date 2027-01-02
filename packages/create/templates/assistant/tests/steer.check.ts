@@ -201,3 +201,32 @@ test("the assistant hears that the person gave a question up, and not when they 
     assert.equal(JSON.stringify(asked.content).includes("The user stopped your answer to this message."), stops);
   }
 });
+
+test("an earlier question whose answer comes last does not take away what is there by then", async t => {
+  const network = globalThis.fetch;
+  let first = false, answer = () => {};
+  const late = new Promise<void>(resolve => { answer = resolve; }), held = Promise.withResolvers<void>();
+  t.after(() => answer());
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await network(input, init);
+    if (!first || !new URL(input instanceof Request ? input.url : input, "http://app").pathname.endsWith("/chats/main")) return response;
+    first = false;
+    held.resolve();
+    await late;
+    return response;
+  });
+  const [here, elsewhere] = [await open(ada), await open(ada)];
+  const main = here.main();
+  await here.show(main);
+  await elsewhere.say(main, "First from my phone");
+  first = true;
+  const slow = here.refresh();
+  await held.promise;
+  await elsewhere.say(main, "Second from my phone");
+  await here.refresh();
+  const there = words(here.screen(main));
+  assert(there.includes("Second from my phone"));
+  answer();
+  await slow;
+  assert.deepEqual(words(here.screen(main)), there);
+});

@@ -6,6 +6,7 @@ import type { GroupMessage, MessagePage } from "./group-messages.ts";
 import type { Group, GroupForm } from "./groups.ts";
 import { line, thisPage } from "./line.ts";
 import { send } from "./send.ts";
+import { isVisible } from "./visible.ts";
 
 /** An answer, as a message of the AI SDK and with what the assistant drew. `before` has the ones whose drawings it changes. */
 export type GroupAnswer = Extract<GroupMessage, { kind: "answer" }> & { message: UIMessage; before: UIMessage[] };
@@ -78,6 +79,7 @@ export class Groups {
       }
       line.lost();
       if (signal.aborted) return;
+      this.#missed = true;
       await new Promise(resolve => setTimeout(resolve, wait));
     }
   }
@@ -87,8 +89,8 @@ export class Groups {
     if (event.kind === "message") return this.#put(event.group, event.message);
     const seen = new Map(this.#state.groups.map(({ id, seen }) => [id, seen]));
     const still = new Set(event.groups.map(({ id }) => id));
-    const again = !this.#state.connected || this.#gone;
-    this.#gone = false;
+    const again = !this.#state.connected || this.#gone, missed = again || this.#missed;
+    this.#gone = this.#missed = false;
     this.#set({
       connected: true,
       groups: event.groups.map(group => ({ ...group, seen: Math.max(group.seen, seen.get(group.id) ?? 0) })),
@@ -96,12 +98,14 @@ export class Groups {
     });
     // What was written while nobody listened.
     if (again) this.#came = true;
-    if (again) for (const id of Object.keys(this.#state.opened)) void this.#load(id).catch(() => {});
+    if (missed) for (const id of Object.keys(this.#state.opened)) void this.#load(id).catch(() => {});
     line.open();
   }
   /** Nobody listened for a while, because the person looked at another tab. */
   #gone = false;
   pause() { this.#gone = true; }
+  /** The stream ended, also when the app closed it in good order, and somebody can write before the next one begins. */
+  #missed = false;
 
   /** Loads a group the first time it is shown. */
   open(id: string) {
@@ -112,7 +116,12 @@ export class Groups {
   }
 
   async #load(id: string) {
-    const { messages, more } = await get<MessagePage>(`/api/groups/${id}`);
+    // What comes in until the app answers can be newer than its answer.
+    const load = { id, heard: new Map<number, GroupMessage>() };
+    this.#loads.add(load);
+    const { messages: answer, more } = await get<MessagePage>(`/api/groups/${id}`).finally(() => this.#loads.delete(load));
+    const since = [...load.heard.values()].filter(({ id }) => id >= (answer[0]?.id ?? 0));
+    const messages = [...answer.filter(({ id }) => !load.heard.has(id)), ...since].sort((a, b) => a.id - b.id);
     const before = this.#state.opened[id];
     const first = messages[0]?.id ?? 0;
     const known = before?.messages.filter(message => message.id < first) ?? [];
@@ -123,6 +132,8 @@ export class Groups {
     } } });
     this.#markRead();
   }
+
+  #loads = new Set<{ id: string; heard: Map<number, GroupMessage> }>();
 
   /** Adds the messages before the ones that are here. */
   older(id: string) {
@@ -145,6 +156,7 @@ export class Groups {
     if (!mine && !(message.kind === "answer" && message.state === "answering")) {
       this.#set({ groups: this.#state.groups.map(group => group.id === id ? { ...group, last: Math.max(group.last, message.id) } : group) });
     }
+    for (const load of this.#loads) if (load.id === id) load.heard.set(message.id, message);
     const opened = this.#state.opened[id];
     if (!opened) return;
     const before = opened.messages.filter(each => each.id < message.id);
@@ -198,7 +210,7 @@ export class Groups {
   /** Up to the first answer that is still being written. */
   #markRead() {
     const id = this.#looking, group = id && this.#group(id), opened = id && this.#state.opened[id];
-    if (!group || !opened || document.visibilityState !== "visible") return;
+    if (!group || !opened || !isVisible()) return;
     if (this.#came) this.#change(id, { fresh: opened.messages.find(message => message.id > group.seen && !(message.kind === "person" && message.person?.id === this.#me))?.id });
     this.#came = false;
     const unfinished = opened.messages.findIndex(message => message.kind === "answer" && message.state === "answering");

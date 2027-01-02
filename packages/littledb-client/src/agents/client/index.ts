@@ -33,6 +33,7 @@ import { chatFileKind } from "../chat-file-types.js";
 import { retryAfterSeconds } from "../../retry-after.js";
 import { AttachmentLimits, byteLimit, sha256, type LimitSource } from "./attachment-limits.js";
 import { MAX_TOOL_INPUT_PREVIEW_LENGTH, parsePartialJson } from "./partial-json.js";
+import { lostReply, repeated, steadyReply, untilSilent, type Connection, type ReplySource } from "./steady-reply.js";
 import { answerOf } from "./tool-content.js";
 
 export { toolContent, type ToolContent, type ToolContentPart } from "./tool-content.js";
@@ -551,17 +552,16 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     return result?.delivered === true ? freshToken : undefined;
   }
 
-  function chatChunks(
-    response: Response, path: string, chatId: string, signal: AbortSignal | undefined, streamUser: string,
-    ended: () => void, onChunk?: (chunk: UIMessageChunk) => void,
-  ) {
+  /** One connection to a reply. */
+  function connectionOf(response: Response, path: string, chatId: string, signal: AbortSignal | undefined, streamUser: string): Connection {
     if (response.body === null) throw new Error("The service sent no stream.");
     const canRefresh = fromDestination(response, path);
     // Keep the credential of this stream and its acknowledged refreshes in the stream only.
     let lastUsedToken = streamUser;
     let requestNumber = 0;
     let deliveredRequest = 0;
-    return sseChunks(response.body).pipeThrough(new TransformStream<UIMessageChunk, UIMessageChunk>({
+    let over = false;
+    return { over: () => over, chunks: sseChunks(untilSilent(response.body), () => { over = true; }).pipeThrough(new TransformStream<UIMessageChunk, UIMessageChunk>({
       transform(chunk, controller) {
         if (chunk.type === PARAMS_REFRESH_CHUNK_TYPE) {
           const { data } = chunk;
@@ -578,12 +578,60 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
           }
           return;
         }
+        if (chunk.type === "finish" || chunk.type === "abort" || chunk.type === "error") over = true;
         controller.enqueue(chunk);
-        onChunk?.(chunk);
+      },
+    })) };
+  }
+
+  /**
+   * Where a page whose connection broke finds its reply. `message` is the one that the reply answers. Only a new one
+   * tells the reply in the chat from an earlier one.
+   */
+  function replySource(chatId: string, signal: AbortSignal | undefined, message?: { readonly id: string; readonly isNew: boolean }): ReplySource & { readonly kept: boolean } {
+    const chat = `/chats/${encodeURIComponent(chatId)}`;
+    const path = `${chat}/stream?${new URLSearchParams({ cursor: "0", ...(message === undefined ? {} : { message: message.id }) })}`;
+    const init: RequestInit = { method: "GET", signal: signal ?? null };
+    let kept = false;
+    return {
+      signal,
+      /** Whether the reply is over and comes from the chat. */
+      get kept() { return kept; },
+      refused: (error) => error instanceof LittleAgentError && error.status < 500 && error.status !== 408 && error.status !== 429,
+      again: async (replyId) => {
+        const owner = await session();
+        const response = await requestForSession(path, init, owner, false).catch((error: unknown) => {
+          // Its start is gone, because it is long. Its end will be in the chat.
+          if (error instanceof LittleAgentError && error.status === 409) return undefined;
+          throw error;
+        });
+        if (response === undefined) return "later";
+        if (response.status !== 204) return connectionOf(response, path, chatId, signal, owner.user);
+        const saved = await requestForSession(chat, init, owner, false).catch((error: unknown) => {
+          // The first message of the chat can still be on its way.
+          if (replyId === undefined && error instanceof LittleAgentError && error.status === 404) return undefined;
+          throw error;
+        });
+        if (saved === undefined) return;
+        const messages = uiMessages(((await saved.json()) as { messages?: unknown }).messages);
+        const asked = message?.isNew ? messages.findIndex(({ id }) => id === message.id) : -1;
+        const reply = messages.find(({ id, role }, index) => role === "assistant" && (replyId === undefined ? asked !== -1 && index > asked : id === replyId));
+        if (reply === undefined) return;
+        kept = true;
+        return { chunks: repeated(reply), over: () => true };
+      },
+    };
+  }
+
+  /** The chunks of a reply. It goes on when the page's connection breaks. */
+  const replyChunks = (first: Connection, source: ReturnType<typeof replySource>, ended: () => void, onChunk?: (chunk: UIMessageChunk) => void) =>
+    steadyReply(first, source).pipeThrough(new TransformStream<UIMessageChunk, UIMessageChunk>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+        if (!source.kept) onChunk?.(chunk);
       },
       flush: ended,
     }));
-  }
 
   /** `keepalive`: the user can press Stop and leave at once. */
   const stopRequest = (chatId: string, body: StopBody): [path: string, init: RequestInit] =>
@@ -642,7 +690,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
   };
 
   /** Posts one turn and returns its chunks, running the page's tools as their calls arrive. */
-  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: Session, shown?: () => number): Promise<ReadableStream<UIMessageChunk>> => {
+  const turn = async (chatId: string, message: WireUIMessage, chatOptions: ChatOptions, signal: AbortSignal | undefined, attachmentUser?: Session, shown?: () => number, isNew = true): Promise<ReadableStream<UIMessageChunk>> => {
     const tools = chatOptions.tools ?? {};
     const context = typeof chatOptions.context === "function" ? chatOptions.context() : chatOptions.context;
     const body: ChatRequestBody = {
@@ -659,9 +707,15 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
     if (attachmentUser !== undefined) init.redirect = "error";
     const owner = attachmentUser ?? await session();
     const ended = tellStop(chatId, signal, owner, () => ({ messageId: message.id, ...(shown ? { now: true, shown: shown() } : {}) }));
-    const response = await requestForSession("/chat", init, owner, attachmentUser !== undefined, { chatId, source: "turn" });
+    const source = replySource(chatId, signal, { id: message.id, isNew });
+    const first = await requestForSession("/chat", init, owner, attachmentUser !== undefined, { chatId, source: "turn" }).then(
+      (response) => connectionOf(response, "/chat", chatId, signal, owner.user),
+      (error: unknown) => {
+        if (error instanceof LittleAgentError || signal?.aborted) throw error;
+        return lostReply(source, error);
+      });
     const runTool = toolRunner(chatId, tools, signal, attachmentUser);
-    return chatChunks(response, "/chat", chatId, signal, owner.user, ended, (chunk) => {
+    return replyChunks(first, source, ended, (chunk) => {
       // When the agent restarts, its reply comes again. A call that the agent no longer waits for is then only there to be shown.
       if (chunk.providerExecuted !== true) runTool(chunk);
     });
@@ -721,7 +775,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
       return response.blob().catch(() => { throw new Error("The attachment request failed."); });
     },
     transport: (chatOptions = {}) => ({
-      sendMessages: async ({ chatId, messages, abortSignal }) => {
+      sendMessages: async ({ chatId, messages, messageId, abortSignal }) => {
         const last = messages[messages.length - 1];
         if (last === undefined || last.role !== "user") throw new Error("The last message must be the user's.");
         // Validate every part before starting any upload.
@@ -741,7 +795,8 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
           if ("part" in entry && entry.part.type === "file") position += 1;
         }
         // The service streams AI SDK's own chunks (createUIMessageStreamResponse).
-        return (await turn(chatId, { ...last, parts: wireParts }, chatOptions, abortSignal, owner)) as ReadableStream<AIUIMessageChunk>;
+        // With a `messageId` it answers a message of the chat once more.
+        return (await turn(chatId, { ...last, parts: wireParts }, chatOptions, abortSignal, owner, undefined, messageId === undefined)) as ReadableStream<AIUIMessageChunk>;
       },
       reconnectToStream: async ({ chatId, abortSignal }) => {
         const path = `/chats/${encodeURIComponent(chatId)}/stream?cursor=0`;
@@ -755,7 +810,7 @@ export function littleAgent(url: string, options: LittleAgentOptions = {}): Litt
         }
         // A fresh page needs the full reply. The page that sent the message runs its tools, unless the app says otherwise.
         const onChunk = chatOptions.runToolsOnReconnect ? toolRunner(chatId, chatOptions.tools ?? {}, abortSignal) : undefined;
-        return chatChunks(response, path, chatId, abortSignal, owner.user, ended, onChunk) as ReadableStream<AIUIMessageChunk>;
+        return replyChunks(connectionOf(response, path, chatId, abortSignal, owner.user), replySource(chatId, abortSignal), ended, onChunk) as ReadableStream<AIUIMessageChunk>;
       },
     }),
     chat: (chatOptions = {}) => {
@@ -990,8 +1045,8 @@ async function validate<T>(schema: ToolInputSchema<T> | undefined, input: unknow
   return result.value as T;
 }
 
-/** Parses an SSE body of `data: <json>` events into chunks. */
-export function sseChunks(body: ReadableStream<Uint8Array>): ReadableStream<UIMessageChunk> {
+/** Parses an SSE body of `data: <json>` events into chunks. `onDone` hears when the sender says that it was the last one. */
+export function sseChunks(body: ReadableStream<Uint8Array>, onDone?: () => void): ReadableStream<UIMessageChunk> {
   const decoder = new TextDecoder();
   let buffer = "";
   return body.pipeThrough(
@@ -1007,6 +1062,7 @@ export function sseChunks(body: ReadableStream<Uint8Array>): ReadableStream<UIMe
             .filter((line) => line.startsWith("data:"))
             .map((line) => line.slice(5).trimStart())
             .join("\n");
+          if (data === "[DONE]") onDone?.();
           if (data === "" || data === "[DONE]") continue;
           try {
             controller.enqueue(JSON.parse(data) as UIMessageChunk);

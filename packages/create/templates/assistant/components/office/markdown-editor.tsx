@@ -123,11 +123,12 @@ function Drawn({ open, status, mayChange, onText }: { open: Editable<string>; st
   useEffect(() => { if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(live, { people: others })); }, [editor, others]);
 
   if (!editor) return null;
-  return <>
+  // Only the document scrolls, so the tools stay in sight, also over the keyboard of a phone.
+  return <div className="flex min-h-0 flex-1 flex-col">
     {mayChange && <Tools {...{ editor, onText }} onPicture={() => void pickFiles("image/*", true).then(put)} />}
     {problem && <p role="alert" className="border-b px-4 py-2 text-sm text-destructive">{problem}</p>}
-    <EditorContent editor={editor} className="flex flex-1 flex-col" />
-  </>;
+    <div className="flex min-h-0 flex-1 scroll-py-6 flex-col overflow-y-auto"><EditorContent editor={editor} className="flex flex-1 flex-col" /></div>
+  </div>;
 }
 
 function Tools({ editor, onText, onPicture }: { editor: Editor; onText: () => void; onPicture: () => void }) {

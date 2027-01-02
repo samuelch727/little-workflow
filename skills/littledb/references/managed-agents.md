@@ -209,6 +209,9 @@ get `[file not shown to the model: image/png]` in their place.
 List conversations with `agent.chats({})`. It returns `{ chats, cursor }`. Pass
 `{ cursor }` from the previous page to fetch more chats.
 
+When a page's connection breaks in the middle of a reply, `useChat` with the
+agent's transport and `agent.chat` read on by themselves. They need no retry code.
+
 A reply goes on after its page is closed, and is in `agent.history(chatId)`
 afterwards. `stop` from `useChat`, `chat.stop()` and an aborted `abortSignal` end
 it. `useChat({ id, transport })` also stops it when its component unmounts. To let

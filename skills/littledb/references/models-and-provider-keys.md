@@ -113,8 +113,12 @@ credential handling are in [cli.md](cli.md).
 | Ask for an immediate switch | `npx @little-stack/littledb@alpha models use <provider/model> --agent <agent> --now [-m <reason>]` |
 | Override one branch on your key | `npx @little-stack/littledb@alpha models use <provider/model> --agent <agent> --branch <branch>` |
 | Clear that branch override | `npx @little-stack/littledb@alpha models use default --agent <agent> --branch <branch>` |
+| Set a model for one audience | `npx @little-stack/littledb@alpha models use <provider/model> --agent <agent> --for <group>=<value> [--person <id>] [--reasoning <level>] [--json]` |
+| Set only reasoning for an audience | `npx @little-stack/littledb@alpha models use --agent <agent> --for <group>=<value> --reasoning <level> [--json]` |
+| Clear one audience's override | `npx @little-stack/littledb@alpha models use default --agent <agent> --for <group>=<value> [--json]` |
+| Inspect audience overrides | `npx @little-stack/littledb@alpha models who --agent <agent> [--cursor <token>] [--json]` |
 
-The parser lowercases model ids on add/use. Pick exactly one payer flag;
+The parser lowercases model ids on add and on use without an audience selector. Pick exactly one payer flag;
 omission can preserve an existing payer or default to own-key. `--default`
 changes the project default; it does not necessarily replace a version's
 explicit model. Removing the final choice is refused. Removing another choice
@@ -127,13 +131,19 @@ only after they approve it there. Leave that decision to them. Use `--reason <te
 the link and exits, so check the result with `approvals status <id>`. An
 organization key that may change settings saves the list at once.
 
-Without `--branch`, use targets the harness (`--harness` or agent name),
+Without `--branch` or an audience selector, use targets the harness (`--harness` or agent name),
 opening a proposal subject to evidence/policy. `--now` requests immediate
 promotion; if nothing is live, the service can record an initial setting.
 Do not use it merely to avoid a pending review. A branch operation instead
 sets `LITTLEDB_MODEL`, an own-key branch secret, for its next message.
 `default` with a branch removes that secret. Do not combine branch and
 immediate/proposal modes or infer semantics from ignored extra flags.
+
+For audience overrides, repeat `--for` to require every group value and include
+the required groups with `--person`. Use a management key and omit `--now`,
+`--branch` and `--message`. The command replaces the entire choice for exactly
+that audience. Use `default` as the model argument to remove the override.
+The service checks the reasoning level against the selected model.
 
 ## Resolve a model in code
 

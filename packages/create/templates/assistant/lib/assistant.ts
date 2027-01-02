@@ -28,6 +28,7 @@ import type { Note } from "./notes.ts";
 import { own } from "./places.ts";
 import { send } from "./send.ts";
 import { upload } from "./upload.ts";
+import { isVisible } from "./visible.ts";
 import { isWorkflowChat } from "./workflows.ts";
 import { Writing } from "./writing.ts";
 
@@ -159,7 +160,9 @@ export class Assistant {
    * from time to time. `back` means the person just came back to the tab.
    */
   async refresh({ back = false } = {}) {
+    const asked = ++this.#asked;
     const [mine, chats, watches] = await Promise.allSettled([ownChats(), everyChat(this.#agent), everyWatch(this.#agent)]);
+    if (this.#isOld("", asked)) return;
     if (mine.status === "fulfilled") {
       const seen = { ...mine.value.seen };
       for (const [chat, turns] of Object.entries(this.#state.seen)) seen[chat] = Math.max(turns, seen[chat] ?? 0);
@@ -169,24 +172,34 @@ export class Assistant {
     if (chats.status !== "fulfilled") return;
     const before = new Map([...this.#state.chats, ...this.#state.helpers].map(chat => [chat.id, chat]));
     this.#set({ chats: chats.value.filter(({ id }) => !isHelper(id) && !isWorkflowChat(id)), helpers: chats.value.filter(({ id }) => isHelper(id)) });
-    await Promise.allSettled(chats.value.map(chat => this.#catchUp(chat, before.get(chat.id), back)));
+    await Promise.allSettled(chats.value.map(chat => this.#catchUp(chat, before.get(chat.id), back, asked)));
     this.#markSeen();
     this.#markLearned();
     for (const id of Object.keys(this.#state.opened)) this.#bring(id);
   }
 
+  /** Two questions can be on their way at once, and the answer to the earlier one can come last. It tells nothing new then. */
+  #isOld(what: string, asked: number) {
+    if (asked < (this.#newest.get(what) ?? 0)) return true;
+    this.#newest.set(what, asked);
+    return false;
+  }
+  #asked = 0;
+  /** The last question that was answered, for each conversation, and for the list of them under "". */
+  #newest = new Map<string, number>();
+
   /** Loads a conversation again when somebody other than this page added to it. */
-  async #catchUp({ id, updatedAt, turns }: ChatSummary, before: ChatSummary | undefined, back: boolean) {
+  async #catchUp({ id, updatedAt, turns }: ChatSummary, before: ChatSummary | undefined, back: boolean, asked: number) {
     const opened = this.#state.opened[id];
     if (!opened || opened.changed === updatedAt || this.#state.working.includes(id)) return;
     const own = this.#finished.delete(id) && turns <= (before?.turns ?? 0) + 1;
     if (!own) {
       const known = new Set(opened.chat.messages.map(message => message.id));
       const messages = await this.#history(id);
-      if (this.#state.working.includes(id)) return;
+      if (this.#state.working.includes(id) || this.#isOld(id, asked)) return;
       if (!this.#isHalted(id, messages)) {
         opened.chat.messages = messages;
-        const watchedLive = this.#looking === id && document.visibilityState === "visible" && !back;
+        const watchedLive = this.#looking === id && isVisible() && !back;
         const first = messages.find(message => message.role === "assistant" && !known.has(message.id));
         if (first && !watchedLive) this.#change(id, { away: first.id });
         void this.#goOn(id);
@@ -258,6 +271,7 @@ export class Assistant {
     let looking: Promise<unknown> | undefined, sending = false;
     const begins = () => {
       turns = this.#turns(id);
+      this.#newest.set(id, ++this.#asked);
       this.#works(id, true);
     };
     const chat = new Chat<UIMessage>({
@@ -709,7 +723,7 @@ export class Assistant {
   #markLearned() {
     const here = this.#looking && this.#state.opened[this.#looking];
     const id = here && whoseChat(this.#looking!);
-    if (id && document.visibilityState === "visible" && this.#state.assistants.some(each => each.id === id && each.fresh)) void this.#learn(id, here.chat);
+    if (id && isVisible() && this.#state.assistants.some(each => each.id === id && each.fresh)) void this.#learn(id, here.chat);
   }
 
   async #learn(id: string, { messages }: Chat<UIMessage>) {
@@ -735,7 +749,7 @@ export class Assistant {
   }
 
   #markSeen(chat = this.#looking, turns = this.#turns(chat)) {
-    if (!chat || chat !== this.#looking || !this.#state.opened[chat] || document.visibilityState !== "visible" || turns <= (this.#state.seen[chat] ?? 0)) return;
+    if (!chat || chat !== this.#looking || !this.#state.opened[chat] || !isVisible() || turns <= (this.#state.seen[chat] ?? 0)) return;
     this.#set({ seen: { ...this.#state.seen, [chat]: turns } });
     void send("POST", "/api/chats", { chat, turns }).catch(() => {});
   }

@@ -1,5 +1,5 @@
-import { expect, test, vi } from "vitest";
-import { createLittleDB, littleDBFromEnv, LittleDBError, type AdditionBy, type AdditionCreate, type AdditionWho } from "./index.js";
+import { expect, expectTypeOf, test, vi } from "vitest";
+import { createLittleDB, littleDBFromEnv, LittleDBError, type AdditionBy, type AdditionCreate, type AdditionUpdate, type AdditionWho } from "./index.js";
 
 const origin = "https://little.example.test";
 const key = "ldb_synthetic_one";
@@ -14,6 +14,18 @@ const skill: AdditionCreate = {
   description: "Sort sample cards.", files: { "SKILL.md": "Read the fixture.", "files/info.md": "Sample." },
 };
 const client = (fetch: typeof globalThis.fetch, apiKey = key) => createLittleDB({ url: origin, apiKey, fetch });
+
+test("delegated requests still exclude model choices", async () => {
+  expectTypeOf<AdditionCreate["kind"]>().toEqualTypeOf<"rule" | "skill" | "server">();
+  expectTypeOf<{ by: AdditionBy; model: string }>().not.toExtend<AdditionUpdate>();
+  const model = { ...addition, kind: "model", name: "model", model: "example/large" };
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ additions: [model] }))
+    .mockResolvedValueOnce(Response.json({ addition: { ...model, selectedVersion: 2 }, versions: [{ number: 2 }] }));
+  const db = client(fetch);
+  await expect(db.additions.list({ by })).rejects.toThrow("invalid addition response");
+  await expect(db.additions.get(model.id, { by })).rejects.toThrow("invalid addition response");
+});
 
 test("all seven methods carry the verified app identity with the server-side credential", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({ addition }));

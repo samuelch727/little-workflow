@@ -111,7 +111,7 @@ async function scaffold() {
     assert(Object.hasOwn(pkg.dependencies, dependency), `Assistant template depends on ${dependency}`);
     pkg.dependencies[dependency] = archive;
   }
-  pkg.overrides = { "@little-stack/harness": "$@little-stack/harness" };
+  pkg.overrides = { ...pkg.overrides, "@little-stack/harness": "$@little-stack/harness" };
   await writeFile(manifestPath, JSON.stringify(pkg, null, 2));
   await run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], app);
   await writeFile(manifestPath, manifest);

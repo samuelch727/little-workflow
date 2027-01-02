@@ -103,7 +103,9 @@ test("a forgotten password is changed with the printed link, once", async () => 
 test("every app route refuses a signed-out request, except the ones people need to sign in", async () => {
   const open = new Set(["app/api/auth/[...all]/route.ts", "app/api/join/route.ts", "app/api/sign-up/route.ts",
     // Another system reads the public key there. What a sign-in page posts comes without the cookie, and counts once its person is back.
-    "app/api/built-apps/keys/route.ts", "app/api/built-apps/back/[[...state]]/route.ts"]);
+    "app/api/built-apps/keys/route.ts", "app/api/built-apps/back/[[...state]]/route.ts",
+    // The app for phones takes its newest version there before anyone has signed in, or it could not repair its sign-in. It is the same for everyone and holds nothing of the company.
+    "app/api/app/update/route.ts", "app/api/app/update/[file]/route.ts"]);
   const files = globSync("app/api/**/route.ts", { cwd: root });
   assert(files.length > open.size);
   // The tool route reads the call before it asks who is calling, so this is a whole one.

@@ -101,9 +101,9 @@ function Talk({ chat, away }: { chat: Chat<UIMessage>; away?: string }) {
   const held = state.held[id];
   const entries = entriesOf(messages, { chat: id, away, news: state.news[who], asked: call => state.questions[call]?.asks ?? call in state.questions, working: busy, held, ended: helper => closed || state.ended.includes(helper) });
   const last = entries.at(-1);
-  const asking = last?.kind === "ask" && last.answer === "waiting";
+  const asking = (last?.kind === "ask" || last?.kind === "change") && last.answer === "waiting";
   // A question that ran out of time says so itself, and offers to ask again.
-  const expired = last?.kind === "ask" && last.answer === "none";
+  const expired = (last?.kind === "ask" || last?.kind === "change") && last.answer === "none";
 
   const send = (text: string, files: FileUIPart[] = []) => { if (text.trim() || files.length) void assistant.tell(id, text.trim(), files); };
 

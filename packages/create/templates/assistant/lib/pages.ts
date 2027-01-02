@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { UIDataError, type PageDraft, type PageStore } from "@little-ui/ai-sdk";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Schedule } from "../agents/assistant/functions.ts";
 import { functionsIn, readsCompany } from "../agents/assistant/live.ts";
 import { db } from "./db.ts";
 import { findFunction, runsIn, type Runs } from "./functions.ts";
+import { countUploads } from "./page-files.ts";
 import { mayOpen, sharedWith, shareWith, type Shared, type SharedForm, type Viewer } from "./page-access.ts";
 import { firstIcon, type PageIcon } from "./page-icons.ts";
 import { Refused } from "./refused.ts";
-import { page, pageVersion, pageWake, user } from "./schema.ts";
-import { forgetStores } from "./stores.ts";
+import { page, pageFunction, pageStore, pageVersion, pageWake, user } from "./schema.ts";
 
 /** An interface somebody kept, for one person who may open it. `source` is what the assistant wrote. */
 export type Page = Required<Pick<PageDraft, "id" | "title" | "source">> & Pick<PageDraft, "data"> & {
@@ -30,6 +30,8 @@ export type Page = Required<Pick<PageDraft, "id" | "title" | "source">> & Pick<P
   wakes: boolean;
   /** Somebody else made it, it saves things, and it reads the company's data as this person. Its owner could then save what only this person may see, so the app asks before the first time. The browser notes their yes under this name. */
   asks?: string;
+  /** How many photos and files people put into it, for its owner, when it takes any. */
+  uploads?: number;
   /** What it has on a Home Screen. */
   icon: PageIcon;
 };
@@ -45,12 +47,13 @@ export function findPage(viewer: Viewer, id: string, version?: number): Page | u
   const shown = version && me ? saved.find(each => each.version === version) : saved.at(-1);
   if (!shown) return;
   const { title, source, data, at } = shown;
-  const runs = runsIn(source, owner, viewer);
+  const runs = runsIn(source, owner, viewer), uploads = me ? countUploads(id) : 0;
   return {
     id, title, source, ...data !== null && { data: data as PageDraft["data"] }, version: shown.version, url: `/pages/${id}`,
     createdAt: saved[0]!.at.toISOString(), updatedAt: at.toISOString(), shared: sharedWith(viewer, page, { id, owner, everyone }), owner: { id: owner, name, team, me },
     versions: me ? saved.map(({ version, at }) => ({ version, at: at.toISOString() })).reverse() : [],
     runs, paused, wakes: wakesFor(viewer.id, id), icon: icon ?? firstIcon(id, source),
+    ...me && (uploads || /<FileInput\b/u.test(source)) && { uploads },
     ...!me && runs.some(({ saves }) => saves) && (readsCompany(source) || runs.some(({ company }) => company)) && { asks: `saves:${viewer.id}:${id}` },
   };
 }
@@ -79,6 +82,7 @@ export const pages: PageStore<Viewer> = {
     const id = known ?? randomUUID();
     if (!before) db().insert(page).values({ id, owner: viewer.id }).run();
     db().insert(pageVersion).values({ page: id, version: (before?.version ?? 0) + 1, title, source, data: data ?? null, at: new Date() }).run();
+    db().update(pageStore).set({ paged: true }).where(inArray(pageStore.id, db().select({ id: pageFunction.store }).from(pageFunction).where(inArray(pageFunction.id, functionsIn(source))))).run();
     return findPage(viewer, id);
   },
 };
@@ -126,10 +130,8 @@ export function plannedPages(viewer: Viewer): Planned[] {
   });
 }
 
-/** What its functions kept goes too, unless another page has them. */
+/** What people entered in it stays, and stands under Databases from then on. The photos and files that they put into it go some days later. */
 export function deletePage(viewer: Viewer, id: string) {
   ownPage(viewer, id);
-  const functions = db().select({ source: pageVersion.source }).from(pageVersion).where(eq(pageVersion.page, id)).all().flatMap(({ source }) => functionsIn(source));
   db().delete(page).where(eq(page.id, id)).run();
-  forgetStores(functions);
 }

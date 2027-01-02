@@ -19,7 +19,7 @@ export const tryTools = {
       steps: z.array(step).describe(`One after the other. Name things by the words that stand on them or beside them. Each step is one of these:
 { "press": "Add" } a button, tab, switch, box, menu, row or link. { "press": "Remove", "in": "Mia" } the one that belongs to these words, when there are several. In a table it is the row and the column: "in": "Mia, Monday".
 { "fill": "Name", "with": "Mia" } a field, a number, a slider, or a day such as 2027-01-15. What was there goes.
-{ "choose": "Workshop", "from": "Team" } one of a list.
+{ "choose": "Workshop", "from": "Team" } one of a list. { "choose": "note.pdf", "from": "Delivery note" } an example with this name, in a field for files. To press that field puts one in too.
 { "key": "Enter" } also "ArrowLeft", "Escape", "a". In a game, { "key": "ArrowLeft", "seconds": 2 } holds it down.
 { "press": "40%, 75%" } in a game: this place, from the left and from the top.
 { "wait": 3 } seconds. { "look": true } a picture of this moment.

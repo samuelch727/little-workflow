@@ -6,7 +6,7 @@ import { blocksOf, readText, writeText } from "./office/markdown.ts";
 import { moreSlides, type NewSlide } from "./office/slides.ts";
 import { moreWord } from "./office/word.ts";
 import { oneByOne } from "./one-by-one.ts";
-import type { Viewer } from "./page-access.ts";
+import type { Person } from "./people.ts";
 import { Refused } from "./refused.ts";
 import { document } from "./schema.ts";
 
@@ -28,12 +28,12 @@ type Written = { document: Document; errors?: string[]; problem?: string };
  * Makes the document of one call. `draft` is all that the assistant wrote so far, and while it is `writing` only what is
  * finished of that. A page that loads again sends the same once more, and then nothing is written twice.
  */
-export function writeDocument(viewer: Viewer, call: string, draft: NewDocument, { writing = false } = {}): Promise<Written> {
+export function writeDocument(viewer: Person, call: string, draft: NewDocument, { writing = false } = {}): Promise<Written> {
   const id = documentFrom(viewer, `call:${call}`);
   return inOrder(id, () => reading(() => write(viewer, id, draft, writing)));
 }
 
-async function write(viewer: Viewer, id: string, draft: NewDocument, writing: boolean): Promise<Written> {
+async function write(viewer: Person, id: string, draft: NewDocument, writing: boolean): Promise<Written> {
   const { name, word, markdown, slides, look, changes = [] } = draft, pieces = piecesOf(draft), there = findDocument(viewer, id);
   const keep = (written: number | null) => db().update(document).set({ written }).where(eq(document.id, id)).run();
   if (!there) {

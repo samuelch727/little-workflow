@@ -64,5 +64,8 @@ export function scheduleWords(schedule: Schedule) {
   return `${names[days.join("")] ?? days.map(day => weekdays[day]).join(", ")} at ${schedule.at}${zoneWords(schedule.timeZone)}`;
 }
 
+/** A page keeps a moment as the milliseconds since 1970. A column has moments when everything in it is one between 2001 and 2100. */
+export const isMoment = (values: unknown[]) => values.some(value => value != null) && values.every(value => value == null || typeof value === "number" && Number.isInteger(value) && value > 978_307_200_000 && value < 4_102_444_800_000);
+
 /** Such as 640 KB or 12 MB. */
 export const sizeWords = (bytes: number) => bytes < 1_000_000 ? `${Math.ceil(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`;

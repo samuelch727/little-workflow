@@ -15,9 +15,9 @@ export const documentTools = {
     inputSchema: z.object({ words: z.string().optional().describe("Only those with these words in their name or in what they say.") }),
   }), "read"),
   read_document: withEffect(tool({
-    description: "Read a document as it is now. Blocks, cells, slides and shapes have the numbers that change_document takes.",
+    description: "Read a document as it is now. Blocks, cells, slides and shapes have the numbers that change_document takes. It also reads a file that somebody put into a page.",
     inputSchema: z.object({
-      document,
+      document: z.string().describe("Its id, or its link, such as /documents/3f9a51c0-…. Of a file from a page, file_…."),
       from: z.int().optional().describe("Word and Markdown: the first block."), to: z.int().optional().describe("The last block."),
       sheet: z.string().optional(), range: z.string().optional().describe('Excel: only these cells, such as "A1:F40".'),
       slide: z.int().optional().describe("PowerPoint: only this slide."),

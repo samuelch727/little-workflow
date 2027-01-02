@@ -3,6 +3,7 @@ import { blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from
 import type { Input, Places, SignIn } from "../agents/assistant/built-apps.ts";
 import type { FunctionDraft, Schedule } from "../agents/assistant/functions.ts";
 import type { PageIcon } from "./page-icons.ts";
+import type { InPostgres } from "./postgres.ts";
 import type { Role, Sharing } from "./roles.ts";
 
 // Every table of this app. After a change here, run `npm run db:generate`. It writes the change to
@@ -214,13 +215,41 @@ export const pageVersion = sqliteTable("page_version", {
   at: moment("at").notNull(),
 }, table => [primaryKey({ columns: [table.page, table.version] })]);
 
-/** A database for the functions of one person's assistant. What is in it is in a file of its own. See `stores.ts`. */
+/** A database for what people enter in pages. What is in it is in a file of its own, or in a Postgres of yours. See `databases.ts`. */
 export const pageStore = sqliteTable("page_store", {
   id: text("id").primaryKey(),
+  /** Whose assistant made it. One that others have too stays when this person is removed, and is the admins' then. */
   owner: text("owner").references(() => user.id, { onDelete: "set null" }),
-  /** What the assistant calls it. */
   name: text("name").notNull(),
+  /** The whole company can read it. Otherwise only its owner, and who stands in `share`. */
+  everyone: integer("everyone", { mode: "boolean" }).notNull().default(false),
+  /** Whoever can read it can also change it. */
+  open: integer("open", { mode: "boolean" }).notNull().default(false),
+  /** How the app gets into it, when it is in a Postgres and not in a file. It has a password, so it stays on the server. */
+  postgres: text("postgres", { mode: "json" }).$type<InPostgres>(),
+  /** When something was written there last, for one in a Postgres. A file knows that by itself. */
+  changedAt: moment("changed_at"),
+  /** A page was saved with it once. Before that, only a conversation has it. */
+  paged: integer("paged", { mode: "boolean" }).notNull().default(false),
 }, table => [uniqueIndex("page_store_name").on(table.owner, table.name)]);
+
+/** A photo or another file that somebody put into a form of a page. It belongs to that page, and no list of the app has it. See `page-files.ts`. */
+export const pageFile = sqliteTable("page_file", {
+  /** The browser picks it before it sends the file, so a form can name the file at once. */
+  id: text("id").primaryKey(),
+  page: text("page").references(() => page.id, { onDelete: "set null" }),
+  /** The database that names it. Empty until the form is sent. */
+  store: text("store").references(() => pageStore.id, { onDelete: "cascade" }),
+  person: text("person").references(() => user.id, { onDelete: "set null" }),
+  name: text("name").notNull(),
+  type: text("type").notNull(),
+  size: integer("size").notNull(),
+  /** What `file-store.ts` calls it. */
+  file: text("file").notNull(),
+  at: moment("at").notNull(),
+  /** Since when nothing names it any more, or its page is gone. */
+  lostAt: moment("lost_at"),
+}, table => [index("page_file_page").on(table.page), index("page_file_store").on(table.store)]);
 
 /** A function that the assistant wrote for its pages. It never changes: a new version is a new one, so an earlier version of a page goes on working. See `functions.ts`. */
 export const pageFunction = sqliteTable("page_function", {
@@ -331,15 +360,16 @@ export const documentPicture = sqliteTable("document_picture", {
   createdAt: moment("created_at").notNull(),
 }, table => [index("document_picture_document").on(table.document)]);
 
-/** Who can open a page or a document besides its owner: one person or one team in each row. See `page-access.ts`. */
+/** Who can open a page, a document or a database besides its owner: one person or one team in each row. See `page-access.ts`. */
 export const share = sqliteTable("share", {
   id: integer("id").primaryKey(),
   page: text("page").references(() => page.id, { onDelete: "cascade" }),
   document: text("document").references(() => document.id, { onDelete: "cascade" }),
+  store: text("store").references(() => pageStore.id, { onDelete: "cascade" }),
   person: text("person").references(() => user.id, { onDelete: "cascade" }),
   /** Whoever is in it now, and whoever joins it later. */
   team: text("team"),
-}, table => [index("share_page").on(table.page), index("share_document").on(table.document)]);
+}, table => [index("share_page").on(table.page), index("share_document").on(table.document), index("share_store").on(table.store)]);
 
 // Apps that people here built, by describing an API or an MCP server in a chat. See `built-apps/apps.ts`.
 

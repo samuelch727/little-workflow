@@ -52,7 +52,7 @@ export function PagePanel({ address, chat }: { address: string; chat?: string })
   const mine = page.owner.me && isNewest(page), open = chat !== undefined && !isClosed(state, chat);
   return <SidePanel fills={fills} title={page.title} note={page.owner.me ? `Version ${page.version}` : <><Icon className="size-3" />{label}, by {page.owner.name}</>} actions={<>
     <Button variant="ghost" size="icon" aria-label="Open on its own" nativeButton={false} className="max-md:size-10" render={<Link href={page.url} />}><ExternalLinkIcon /></Button>
-    <PageMenu page={page} onVersion={onVersion} onChanged={() => void load().then(setPage)} onDeleted={closeBeside} />
+    <PageMenu page={page} onVersion={onVersion} onChanged={() => void load().then(setPage)} onDeleted={() => { closeBeside(); router.refresh(); }} />
   </>}>
     <div className="relative flex min-h-full flex-col">
       <EarlierVersion page={page} onVersion={onVersion} />

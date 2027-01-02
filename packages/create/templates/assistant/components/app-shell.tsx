@@ -1,6 +1,6 @@
 "use client";
 
-import { BookmarkIcon, BookOpenIcon, ChevronsUpDownIcon, EyeIcon, FileTextIcon, LayoutGridIcon, LockIcon, LogOutIcon, MessagesSquareIcon, PlugIcon, PlusIcon, SettingsIcon, SignpostIcon, UsersIcon, WorkflowIcon } from "lucide-react";
+import { BookmarkIcon, BookOpenIcon, ChevronsUpDownIcon, DatabaseIcon, EyeIcon, FileTextIcon, LayoutGridIcon, LockIcon, LogOutIcon, MessagesSquareIcon, PlugIcon, PlusIcon, SettingsIcon, SignpostIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
@@ -22,11 +22,11 @@ import { assistantPage, chatPage, groupPage, own } from "@/lib/places";
 import { putAway, tellGuide, useGuide } from "@/lib/guide-state";
 import { signOut } from "@/lib/send";
 
-/** The navigation around every page. The conversations with the assistants are the home, and everything else is a side room. */
-export function AppShell({ company, open, children }: { company: string; open: boolean; children: ReactNode }) {
+/** The navigation around every page. The conversations with the assistants are the home, and everything else is a side room. `databases` says that there is something under Databases for this person. */
+export function AppShell({ company, open, databases, children }: { company: string; open: boolean; databases: boolean; children: ReactNode }) {
   useArrival();
   return <SidebarProvider defaultOpen={open} className="h-dvh min-h-0">
-    <AppSidebar company={company} />
+    <AppSidebar company={company} databases={databases} />
     <SidebarInset className="min-h-0 min-w-0">{children}</SidebarInset>
   </SidebarProvider>;
 }
@@ -50,7 +50,7 @@ function useAssistants() {
   });
 }
 
-function AppSidebar({ company }: { company: string }) {
+function AppSidebar({ company, databases }: { company: string; databases: boolean }) {
   const { me, state } = useAssistant();
   const path = usePathname();
   const assistants = useAssistants();
@@ -67,6 +67,7 @@ function AppSidebar({ company }: { company: string }) {
     { href: "/memory", label: "Memory", icon: BookmarkIcon },
     { href: "/documents", label: "Documents", icon: FileTextIcon },
     { href: "/pages", label: "Pages", icon: LayoutGridIcon },
+    ...databases ? [{ href: "/databases", label: "Databases", icon: DatabaseIcon }] : [],
     ...me.role === "admin" ? [{ href: "/people", label: "People", icon: UsersIcon }] : [],
   ];
   return <><Sidebar>

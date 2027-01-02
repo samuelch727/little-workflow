@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { expect, test, vi } from "vitest";
 import { CLI_OR_BUNDLE_TEST_TIMEOUT_MS } from "../test/cli-bundle-timeout.js";
 import { runProjectFiles } from "./project-files.js";
+import { ApiError } from "./service-api.js";
 
 const bin = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 const run = promisify(execFile);
@@ -257,6 +258,32 @@ test("the full export reads runs, steps and the agent, hides keys, and says what
     await expect(runProjectFiles("trace-export", [], { "real-ids": "true" }, new Set(), request, () => {}, process.stdout)).rejects.toThrow("--real-ids needs --full.");
     expect(asked).toEqual([]);
     expect((await readdir(directory)).sort()).toEqual(["errors.json", "session.json"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("the full export goes on past a workflow and what LittleDB refuses, and names it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "littledb-cli-files-"));
+  const out = join(directory, "session.json");
+  const trace = { id: "tr_2", kind: "workflow", status: "ok", workflow: "briefing", subjectId: "sub_flow", versionId: "ver_9", sessionId: "main", sessionKey: "main", startTime: "2027-01-02T08:00:00.000Z", metadata: {} };
+  const asked: string[] = [];
+  const answers: Record<string, unknown> = {
+    "/sessions/main": { traces: [trace] },
+    "/traces/tr_2": { trace, scores: [], version: { number: 1 }, spans: [] },
+    "/subjects/sub_flow": { subject: { slug: "briefing", kind: "workflow" }, model: null, releases: [], versions: [] },
+  };
+  const request = async <T>(_method: string, path: string): Promise<T> => {
+    asked.push(path);
+    if (!answers[path]) throw new ApiError(400, "LittleDB 400: Only a harness (an agent) has settings.");
+    return answers[path] as T;
+  };
+  const said: string[] = [];
+  try {
+    await runProjectFiles("trace-export", [], { full: "true", session: "main", out }, new Set(), request, (line) => said.push(line), process.stdout);
+    expect(JSON.parse(await readFile(out, "utf8"))).toMatchObject({ sessions: [{ runs: [{ id: "tr_2" }] }], agents: [{ slug: "briefing", kind: "workflow" }] });
+    expect(asked).not.toContain("/subjects/sub_flow/settings");
+    expect(said).toContain("Not in it: A version of briefing: LittleDB refused it (400)");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

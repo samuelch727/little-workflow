@@ -144,9 +144,9 @@ export function savedCells(bytes: Uint8Array) {
   }).join("\n\n");
 }
 /** Excel counts days, and the time is a part of a day. */
-function dayOf(number: number) {
-  const [day, time] = new Date(Math.round((number - 25_569) * 86_400) * 1000).toISOString().slice(0, 16).split("T");
-  return number < 1 ? time! : time === "00:00" ? day! : `${day} ${time}`;
+export function dayOf(number: number) {
+  const [day, time] = new Date(Math.round((number - 25_569) * 86_400) * 1000).toISOString().slice(0, 19).split("T"), short = time!.replace(/:00$/u, "");
+  return number < 1 ? short : short === "00:00" ? day! : `${day} ${short}`;
 }
 
 /** A formula after a sheet got another name. */
@@ -661,7 +661,7 @@ class Styles {
   #look = (number: number) => kids(this.#looks(), "x:xf")[number] ?? kids(this.#looks(), "x:xf")[0]!;
   isGeneral = (number: number) => (this.#look(number).getAttribute("numFmtId") ?? "0") === "0";
   #dates = new Map<number, boolean>();
-  /** Whether a number in such a cell is a day or a time. */
+  /** Whether a number in such a cell is a day or a time. What stands in quotes and brackets of its format is words and colors. */
   isDate(number: number) {
     const known = this.#dates.get(number) ?? this.#showsDate(number);
     this.#dates.set(number, known);
@@ -670,7 +670,7 @@ class Styles {
   #showsDate(number: number) {
     const id = Number(this.#look(number).getAttribute("numFmtId") ?? 0), holds = kid(this.#root, "x:numFmts");
     const code = holds && kids(holds).find(each => Number(each.getAttribute("numFmtId")) === id)?.getAttribute("formatCode");
-    return code ? /[dmyhs]/iu.test(code.replace(/"[^"]*"|\\.|\[[^\]]*\]/gu, "").replace(/General/giu, "")) : id >= 14 && id <= 22 || id >= 27 && id <= 36 || id >= 45 && id <= 47 || id >= 50 && id <= 58;
+    return code ? /[dmyhs]/iu.test(code.replace(/"[^"]*"|\\.|\[(?!h+\]|m+\]|s+\])[^\]]*\]/giu, "").replace(/General/giu, "")) : id >= 14 && id <= 22 || id >= 27 && id <= 36 || id >= 45 && id <= 47 || id >= 50 && id <= 58;
   }
   isBold = (number: number) => { const bold = kid(kids(kid(this.#root, "x:fonts")!)[Number(this.#look(number).getAttribute("fontId") ?? 0)], "x:b"); return bold !== undefined && bold.getAttribute("val") !== "0"; };
 

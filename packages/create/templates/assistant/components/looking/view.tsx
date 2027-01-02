@@ -4,13 +4,14 @@ import { PageView, type SavedPage } from "@little-ui/react/chat";
 import { useEffect, useState } from "react";
 import { interfaces } from "@/lib/interfaces";
 import { cn } from "@/lib/utils";
+import { InPage } from "../page-files";
 import { frame, isScene } from "../scene";
 import { draw, piecesOf, settled } from "./drawn";
 import { hearShots, watched, type Shot } from "./frame";
 import type { Pages } from "./pages";
 
 /** An interface that the assistant drew, or a page. `phone` shows it as wide as on a phone. */
-export async function viewPages({ source, data }: Pick<SavedPage, "source" | "data">, { phone = false } = {}): Promise<Pages> {
+export async function viewPages({ page, source, data }: { page?: string } & Pick<SavedPage, "source" | "data">, { phone = false } = {}): Promise<Pages> {
   const problems = new Set<string>(), scene = isScene(source), waiting = new Set<string>(), isStill = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const Player = frame.component;
   /** A game, with a picture of itself over it once that is there. */
@@ -27,7 +28,7 @@ export async function viewPages({ source, data }: Pick<SavedPage, "source" | "da
   const catalog = defineReactCatalog([...Object.values(interfaces.catalog.components).filter(each => each !== frame), defineComponent(frameSpec, Watched)]);
   const end = keepDrawings();
   const { box, close } = draw(
-    <PageView {...interfaces} catalog={catalog} page={{ id: "look", version: 1, source, ...data !== undefined && { data } }} onDiagnostic={({ message }) => problems.add(message)} className={cn("interface", scene ? "scene" : "p-4")} />,
+    <InPage value={page}><PageView {...interfaces} catalog={catalog} page={{ id: "look", version: 1, source, ...data !== undefined && { data } }} onDiagnostic={({ message }) => problems.add(message)} className={cn("interface", scene ? "scene" : "p-4")} /></InPage>,
     { width: phone ? 390 : 800 },
   );
   const drawn = () => box.firstElementChild as HTMLElement | null;

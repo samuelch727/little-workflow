@@ -18,13 +18,15 @@ import type { Built } from "./built-apps/apps.ts";
 import type { Answer, Asks } from "./built-apps/call.ts";
 import type { Mine } from "./chats.ts";
 import { Calls } from "./calls.ts";
+import type { DatabaseChange, WhatChanges } from "./databases.ts";
 import { documentKind } from "./document-kinds.ts";
 import { both, documentIn } from "./document-links.ts";
-import { changed, documentCalls } from "./document-tools.ts";
+import { answered, changed, documentCalls } from "./document-tools.ts";
 import type { Document } from "./documents.ts";
 import { everyChat, everyWatch } from "./every.ts";
 import { fileCalled, filesOf, isPicture, nameOf, type GivenFile } from "./files.ts";
 import type { Note } from "./notes.ts";
+import { fileAddress, fileIds, kindOfFile } from "./page-file-refs.ts";
 import { own } from "./places.ts";
 import { send } from "./send.ts";
 import { upload } from "./upload.ts";
@@ -50,6 +52,8 @@ export type Held = { id: string; text: string; files: FileUIPart[] };
 
 /** What a card asks about an app that somebody built: a call that changes something, or an address inside the network. */
 export type Asking = (Asks | { inside: string }) & { /** They allowed it, and it is on its way. */ sending?: boolean };
+/** What the app found out before it asks. */
+type Question = { asks?: Asking; /** What will change in a database, and what does it once the person allows it. */ would?: WhatChanges; allow?: () => Promise<object> };
 
 export type State = Mine & {
   chats: ChatSummary[];
@@ -68,7 +72,7 @@ export type State = Mine & {
   /** What the person wrote while the assistant was in the middle of something, by conversation. It reads that next. */
   held: Record<string, Held>;
   /** Tool calls that wait for the person on this page, and the conversation each one is in. */
-  questions: Record<string, { chat: string; asks?: Asking; answer: (answer: object) => void }>;
+  questions: Record<string, { chat: string; answer: (answer: object) => void } & Question>;
   /** The page that was saved or opened last in this tab, or the document or the app that the assistant worked on, and the conversation where that was. */
   shown?: { chat: string; kind: "page" | "document" | "app"; id: string; /** A helper made it, while the person may look at something else. */ byHelper?: boolean };
   /** Counts what happened to the apps that people built, so that whatever shows one asks again. */
@@ -97,7 +101,7 @@ type Eyes = { look(sight: Sight, part: Part): Promise<unknown>; tryOut(thing: Th
 /** The app tries and keeps what the assistant wrote for a page, also as that person. */
 const functionsOfPages = {
   write_function: (draft: object) => send<object>("POST", "/api/functions", { ...draft, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-  read_function: ({ function: id }: { function: string }) => send<object>("GET", `/api/functions/${encodeURIComponent(id)}`),
+  read_function: ({ function: id, input }: { function: string; input?: object }) => send<object>("GET", `/api/functions/${encodeURIComponent(id)}${input ? `?${new URLSearchParams({ input: JSON.stringify(input) })}` : ""}`),
 };
 
 /**
@@ -244,23 +248,23 @@ export class Assistant {
       this.#show(id, "document", document);
     });
     // `tools` save and open pages, and need nobody. The ones that ask first wait for the person.
-    const waits = (_input: unknown, { toolCallId, signal }: { toolCallId: string; signal?: AbortSignal }) => this.#ask(id, toolCallId, signal);
+    const waits = (_input: unknown, { toolCallId, signal }: Called) => this.#ask(id, toolCallId, signal);
     const calls = new Calls();
     const watch = (answer: ReadableStream<UIMessageChunk>) => calls.watch(writing.watch(answer), (tool, output, now) => {
       if (tool === "ask_helper" && hasStarted(output)) this.#workFor((output as { helper: string }).helper);
       if (!isHelper(id) || !now) return;
       const { pageId, version, document } = (output ?? {}) as { pageId?: string; version?: number; document?: string };
       if (tool === "save_page" && pageId) this.#show(id, "page", pageAddress(pageId, version!));
-      if (tool === "change_document" && document) this.#show(id, "document", document);
+      if ((tool === "change_document" || tool === "ask_database") && document) this.#show(id, "document", document);
     });
     const transport = withInterfaces(interfaces => {
       // The app waits for a page that says so.
-      const here = <Input,>(run: (input: Input, call: { toolCallId: string; signal?: AbortSignal }) => unknown) => (input: Input, call: { toolCallId: string; signal?: AbortSignal }) => {
+      const here = <Input,>(run: (input: Input, call: Called) => unknown) => (input: Input, call: Called) => {
         send("POST", "/api/helpers", { doing: call.toolCallId }).catch(() => {});
         return run(input, call);
       };
       const pictures = { look: here(this.#lookFrom(id)), try_page: here(this.#tryFrom(id)) };
-      const tools = { ...interfaces, ...functionsOfPages, ...this.#documentsFrom(id, writing), ...this.#appsFrom(id), ...pictures, ...Object.fromEntries(asksFirst.map(tool => [tool, waits])) };
+      const tools = { ...interfaces, ...functionsOfPages, ...this.#documentsFrom(id, writing), ...this.#databasesFrom(id), ...this.#appsFrom(id), ...pictures, ...Object.fromEntries(asksFirst.map(tool => [tool, waits])) };
       if (!isHelper(id)) return this.#agentOf(id).transport({ tools });
       // The app does what a helper calls for. Only the pictures it can't make, so those come from here.
       const others = Object.fromEntries(Object.keys(tools).map(tool => [tool, () => new Promise<never>(() => {})]));
@@ -551,15 +555,15 @@ export class Assistant {
   }
 
   /** Waits until the person answers. When they don't, the assistant hears it from LittleDB and not from here. */
-  #ask(chat: string, toolCallId: string, signal?: AbortSignal, asks?: Asking) {
+  #ask(chat: string, toolCallId: string, signal?: AbortSignal, question: Question = {}, seconds = secondsToAnswer) {
     return new Promise<object>(resolve => {
       const forget = () => {
         clearTimeout(timer);
         this.#forget(toolCallId);
       };
-      const timer = setTimeout(forget, (asks ? secondsForApps : secondsToAnswer) * 1000);
+      const timer = setTimeout(forget, seconds * 1000);
       signal?.addEventListener("abort", forget, { once: true });
-      this.#set({ questions: { ...this.#state.questions, [toolCallId]: { chat, asks, answer: answer => { forget(); resolve(answer); } } } });
+      this.#set({ questions: { ...this.#state.questions, [toolCallId]: { ...question, chat, answer: answer => { forget(); resolve(answer); } } } });
     });
   }
 
@@ -575,6 +579,24 @@ export class Assistant {
   /** It opens beside the conversation. What a helper makes opens beside the one that it helps in. */
   #show = (chat: string, kind: "page" | "document" | "app", id: string) => this.#set({ shown: isHelper(chat)
     ? { chat: this.#state.open[whoseChat(chat)]?.chat ?? chat, kind, id, byHelper: true } : { chat, kind, id } });
+
+  /** What the assistant does with the databases of the pages, also as the person who is signed in. */
+  #databasesFrom(chat: string) {
+    type Asked = { database: string };
+    const route = (database: string) => `/api/databases/${encodeURIComponent(database)}`, { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+    return {
+      find_databases: ({ database }: Partial<Asked>) => send<object>("GET", `/api/databases${database ? `?${new URLSearchParams({ database })}` : ""}`),
+      ask_database: async ({ database, ...question }: Asked & { sql: string; excel?: string }) => {
+        const answer = await send<{ document?: Document }>("POST", `${route(database)}/ask`, { ...question, timeZone });
+        if (answer.document) this.#show(chat, "document", answer.document.id);
+        return answered(answer);
+      },
+      change_database: async ({ database, ...change }: Asked & DatabaseChange, { toolCallId, signal }: Called) => {
+        const began = Date.now(), changes = `${route(database)}/changes`, { allow, ...would } = await send<WhatChanges & { allow: string }>("POST", changes, { ...change, timeZone });
+        return this.#ask(chat, toolCallId, signal, { would, allow: () => send("POST", changes, { allow }) }, secondsToAnswer - (Date.now() - began) / 1000);
+      },
+    };
+  }
 
   /** What the assistant does with documents. The app does it as the person who is signed in, so it reaches only what they may open. */
   #documentsFrom(chat: string, writing: Writing) {
@@ -602,9 +624,8 @@ export class Assistant {
 
   /** What the assistant does with the apps that people built. The app makes each call as this person, so no key and no token comes through here. */
   #appsFrom(chat: string) {
-    type Called = { toolCallId: string; signal?: AbortSignal };
     const allows = async (asks: Asking, { toolCallId, signal }: Called) => {
-      const { allow } = await this.#ask(chat, toolCallId, signal, asks) as { allow?: boolean };
+      const { allow } = await this.#ask(chat, toolCallId, signal, { asks }, secondsForApps) as { allow?: boolean };
       // The card stays as it is until the app has answered.
       if (allow) this.#set({ questions: { ...this.#state.questions, [toolCallId]: { chat, asks: { ...asks, sending: true }, answer: () => {} } } });
       return allow === true;
@@ -655,11 +676,13 @@ export class Assistant {
     return this.tell(id, didPrompt(what), [], didMessage());
   }
 
-  /** Shows the assistant what the person sees: something it drew here, a document or a page. */
+  /** Shows the assistant what the person sees: something it drew here, a document, a page, or what somebody put into one. */
   #lookFrom(chat: string) {
     return async ({ at, ...part }: { at: string } & Part) => {
       const drawn = this.#drawnIn(chat, at);
       if (drawn) return this.#eyes.look(drawn, part);
+      const files = fileIds(at);
+      if (files.length) return this.#eyes.look(await uploadsToSee(files), part);
       const id = documentIn(at) ?? documentIn(`/documents/${at}`);
       const document = id && await send<Document>("GET", `/api/documents/${id}`).catch(() => undefined);
       if (document) {
@@ -694,7 +717,7 @@ export class Assistant {
   }
   async #pageAt(at: string): Promise<Thing | undefined> {
     const page = await pages.get(at.split("/").at(-1)!).catch(() => undefined);
-    return page && { kind: "interface", name: `The page "${page.title}"`, source: page.source, data: page.data };
+    return page && { kind: "interface", name: `The page "${page.title}"`, page: page.id, source: page.source, data: page.data };
   }
 
   /** Makes a document of a file in the conversation, or of one in a zip there. The same file is the same document each time. */
@@ -782,6 +805,20 @@ export class Assistant {
     throw error;
   });
   deleteWorkflow = (name: string) => this.#agent.workflows.remove(name);
+}
+
+type Called = { toolCallId: string; signal?: AbortSignal };
+
+/** Files that somebody put into a page, as this person may open them. Several are photos, side by side. */
+async function uploadsToSee(ids: string[]): Promise<Sight> {
+  const found = await Promise.all(ids.map(async id => {
+    const response = await fetch(fileAddress(id));
+    if (!response.ok) throw new Error((await response.json().catch(() => null) as { message?: string } | null)?.message ?? "The file could not be opened.");
+    const name = decodeURIComponent(response.headers.get("content-disposition")!.split("UTF-8''")[1]!), kind = kindOfFile({ name, type: response.headers.get("content-type")! });
+    if (!kind || ids.length > 1 && kind !== "picture") throw new Error(kind ? `"${name}" is no photo. Look at it alone.` : `"${name}" has nothing to look at. read_document may have its words.`);
+    return { name: `"${name}"`, kind, file: new Uint8Array(await response.arrayBuffer()) };
+  }));
+  return found.length === 1 ? found[0]! : { kind: "pictures", name: `${found.length} photos`, pictures: found.map(({ name, file }, at) => ({ name: `${name}, ${ids[at]}`, file })) };
 }
 
 function whenStopped(signal: AbortSignal, run: () => void) {

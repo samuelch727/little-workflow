@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Fragment, useState, type ReactNode } from "react";
 import { Code } from "@/components/abilities";
 import { Tagged, useAppTags } from "@/components/app-tags";
+import { Changes } from "@/components/changes";
 import { useAssistant, useWho } from "@/components/assistant";
 import { AssistantMark } from "@/components/assistant-mark";
 import { Markdown } from "@/components/markdown";
@@ -165,6 +166,16 @@ export function Row({ entry, chat, ui, newest, current, onAsk }: RowProps) {
       // What goes to an app that somebody built, the page sends itself once it is allowed.
       return <Ask entry={entry} onDecide={async allow => question?.answer(question.asks ? { allow } : allow ? await send("POST", "/api/allow", { tool, input }) : { saved: false })} onAsk={onAsk} />;
     }
+    case "change": {
+      const { call, change, did, answer } = entry, question = state.questions[call], shown = did ?? question?.would;
+      return <Ask entry={{ title: change.what, text: "", answer }} onDecide={async allow => question?.answer(allow ? await question.allow!() : { saved: false })} onAsk={onAsk}>
+        {shown && <Changes changes={shown.changes} most={3} />}
+        <Collapsible>
+          <CollapsibleTrigger className="group/row flex items-center gap-1 rounded-sm text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">Statements<ChevronDownIcon className="size-3.5 transition-transform duration-150 group-data-panel-open/row:rotate-180" /></CollapsibleTrigger>
+          <CollapsibleContent className="pt-2"><Code>{change.statements.join(";\n\n")}</Code></CollapsibleContent>
+        </Collapsible>
+      </Ask>;
+    }
     // Several of these share a row, in `Did` and in `Helpers`. A list has a component of its own.
     case "did": case "thought": case "helper": case "todos": return null;
   }
@@ -206,19 +217,21 @@ const answers = (who: string, app: boolean) => ({
 });
 
 type AskProps = {
-  entry: Extract<Entry, { kind: "ask" }>;
+  entry: Pick<Extract<Entry, { kind: "ask" }>, "title" | "text" | "answer"> & Partial<Pick<Extract<Entry, { kind: "ask" }>, "rows" | "tool">>;
   /** Who can allow it. */
   who?: string;
   /** Missing for everyone else. */
   onDecide?: (allow: boolean) => Promise<unknown>;
   onAsk?: (text: string) => void;
+  /** What will change, when a text can't say it. */
+  children?: ReactNode;
 };
 
 /**
  * The assistant asks before it changes anything, and the card shows exactly what will be written. Nothing is
  * written before Allow. Then the app writes it, not the assistant. The answer takes the place of the buttons.
  */
-export function Ask({ entry: { title, text, rows, tool, answer }, who = "You", onDecide, onAsk }: AskProps) {
+export function Ask({ entry: { title, text, rows, tool, answer }, who = "You", onDecide, onAsk, children }: AskProps) {
   const { busy, error, run } = useWork();
   const waiting = answer === "waiting", mine = waiting && !!onDecide;
   const { word, icon: Icon } = answers(who, tool === "call_app" || tool === "build_app")[answer];
@@ -230,8 +243,8 @@ export function Ask({ entry: { title, text, rows, tool, answer }, who = "You", o
         <p className="font-medium">{title}</p>
         {mine && <span className="shrink-0 rounded-full bg-waiting-soft px-2 py-0.5 text-xs font-medium text-waiting">{word}</span>}
       </div>
-      {rows ? rows.length > 0 && <dl className="grid max-h-80 grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-4 gap-y-1 overflow-y-auto border-l-2 pl-3">{rows.map(([name, value]) => <div key={name} className="contents"><dt className="wrap-anywhere text-muted-foreground">{name.replaceAll("_", " ")}</dt><dd className="wrap-anywhere whitespace-pre-wrap">{value}</dd></div>)}</dl>
-        : <blockquote className="border-l-2 pl-3 whitespace-pre-wrap text-muted-foreground">{text}</blockquote>}
+      {children ?? (rows ? rows.length > 0 && <dl className="grid max-h-80 grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-4 gap-y-1 overflow-y-auto border-l-2 pl-3">{rows.map(([name, value]) => <div key={name} className="contents"><dt className="wrap-anywhere text-muted-foreground">{name.replaceAll("_", " ")}</dt><dd className="wrap-anywhere whitespace-pre-wrap">{value}</dd></div>)}</dl>
+        : <blockquote className="border-l-2 pl-3 whitespace-pre-wrap text-muted-foreground">{text}</blockquote>)}
       {error && <p role="alert" className="text-destructive">{error}</p>}
     </div>
     <div className="swap items-center border-t bg-muted/40 px-2.5 py-2">
@@ -241,7 +254,7 @@ export function Ask({ entry: { title, text, rows, tool, answer }, who = "You", o
       </div>}
       <div data-off={mine || undefined} className={cn("flex min-h-7 items-center gap-2 px-1 text-[13px]", waiting ? "font-medium text-waiting" : "text-muted-foreground")}>
         <Icon className={cn("size-3.5 shrink-0", answer === "allowed" && "text-foreground", answer === "saving" && "animate-spin text-assistant")} />{!mine && word}
-        {answer === "none" && onAsk && <Button size="sm" variant="outline" className="ml-auto" onClick={() => onAsk(`${title}: ${rows ? rows.map(([name, value]) => `${name.replaceAll("_", " ")} ${value}`).join(", ") : text}`)}>Ask me again</Button>}
+        {answer === "none" && onAsk && <Button size="sm" variant="outline" className="ml-auto" onClick={() => onAsk([title, rows ? rows.map(([name, value]) => `${name.replaceAll("_", " ")} ${value}`).join(", ") : text].filter(Boolean).join(": "))}>Ask me again</Button>}
       </div>
     </div>
   </div>;

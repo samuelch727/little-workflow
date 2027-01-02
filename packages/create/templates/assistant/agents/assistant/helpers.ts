@@ -6,6 +6,7 @@ import { z } from "zod";
 import { fileCalled, whyNot } from "../../lib/files.ts";
 import { builtAppTools } from "./built-apps.ts";
 import { asksFirst } from "./company.ts";
+import { databaseTools } from "./databases.ts";
 import { documentTools } from "./documents.ts";
 import { functionTools } from "./functions.ts";
 import { helperChat, isHelper, noAnswer, notForHelpers, resultOf, taskMessage, taskPrompt, type Result } from "./helper-chat.ts";
@@ -23,12 +24,12 @@ export type HelperAccess = { url: string; token: string; here?: boolean };
  * The tools that have no code here. For the assistant itself the person's page does them. For a helper the app does, in
  * `lib/helper-work.ts`, so the person can go on talking or close the page.
  */
-export const onThePage = ["save_page", "open_page", ...Object.keys({ ...functionTools, ...documentTools, ...lookTools, ...tryTools, ...builtAppTools }), ...asksFirst];
+export const onThePage = ["save_page", "open_page", ...Object.keys({ ...functionTools, ...databaseTools, ...documentTools, ...lookTools, ...tryTools, ...builtAppTools }), ...asksFirst];
 /**
  * What belongs to the conversation with the person: their files there, the apps of their own, and their yes. A helper has
  * the tools all the same, because without them the model would read something else from the start.
  */
-export const notHelpers = ["keep_file", ...Object.keys(builtAppTools), ...asksFirst];
+export const notHelpers = ["keep_file", "change_database", ...Object.keys(builtAppTools), ...asksFirst];
 export const helperGate: ToolGate = ({ name }) => notHelpers.includes(name) ? { action: "stub", result: notForHelpers, reason: "helper" } : { action: "run" };
 /**
  * LittleDB gives the model only the tools that come with a message. These answer while the assistant waits for its helper,

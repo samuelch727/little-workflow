@@ -51,11 +51,11 @@ export const groupRules = ({ name, people }: GroupRole, own: string) => [
   "You can't see what anybody wrote to you alone, and you never say or guess it.",
   "There is no Personal memory here, so save nothing in it.",
   "You have no helpers here, so do longer work yourself.",
-  "You can't watch something, set a reminder or make a workflow here, and you can't keep a page or open a document. Say that a person can ask their own assistant for that. Under everything you show with show_ui there is a button to keep it.",
+  "You can't watch something, set a reminder or make a workflow here, and you can't keep a page, open a document or ask a database. Say that a person can ask their own assistant for that. Under everything you show with show_ui there is a button to keep it.",
 ];
 
 /** Nobody would see what these do for a group, so they are for a conversation with one person. A group can't sign in to an app either. */
-export const notInGroups = ["set_trigger", "test_trigger", "remove_trigger", "define_workflow", "offer_workflow", "write_function", "read_function", "find_documents", "read_document", "make_document", "change_document", "keep_file", "look", "try_page", "find_app_calls", "call_app", "build_app"];
+export const notInGroups = ["set_trigger", "test_trigger", "remove_trigger", "define_workflow", "offer_workflow", "write_function", "read_function", "find_databases", "ask_database", "change_database", "find_documents", "read_document", "make_document", "change_document", "keep_file", "look", "try_page", "find_app_calls", "call_app", "build_app"];
 
 /** Whether a tool asks the person to sign in to an app. */
 const signsIn = (name: string, input: unknown) => name.startsWith("connect_") || name === "mcp_call_tool" && !!(input as { tool?: unknown }).tool?.toString().startsWith("connect_");

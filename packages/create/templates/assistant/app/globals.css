@@ -2,7 +2,8 @@
 @import "tw-animate-css";
 @import "./shadcn.css";
 @import "streamdown/styles.css";
-@import "@little-ui/components/styles.css";
+/* In a layer, so that the classes of this app count in its own parts of an interface too, such as those in `components/page-files.tsx`. */
+@import "@little-ui/components/styles.css" layer(components);
 @import "@little-ui/react/shadcn.css";
 @source "../node_modules/streamdown/dist/*.js";
 

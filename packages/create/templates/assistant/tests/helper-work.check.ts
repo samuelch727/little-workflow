@@ -152,7 +152,7 @@ test("a helper that the person asks for a document makes it once, and sees it as
   assert.equal(state().shown?.kind, "document");
 });
 
-test("a helper makes a page that saves what people enter", async () => {
+test("a helper makes a page that saves what people enter, and looks into its database", async () => {
   const { id, sales, say, state, helpers, assistant, as, screen } = await start();
   await say(id, pointAt(sales, "Show the cities too."));
   await until(() => !helpers().at(-1)!.now && !state().working.length);
@@ -162,6 +162,12 @@ test("a helper makes a page that saves what people enter", async () => {
   assert(card?.kind === "page" && card.page !== sales.id, JSON.stringify(screen(chat).slice(-4)));
   const repairs = await pageOf(card.page);
   assert.match(repairs.source, /actions\.save/u);
+
+  // The app asks the database for it too. Only the person's own conversation can change one, because they have to allow it.
+  const told = async (words: string) => { await as(() => assistant.tell(chat, words)); return said(screen(chat)); };
+  assert.equal(await told("How many repairs do we have?"), "0 of 0 are open.");
+  assert.match((await told("Mark all repairs as done"))!, /Helpers can't do this/u);
+  assert(!Object.keys(state().questions).length);
 
   // And it opens the page again to change it, which needs the same allowed actions in its chat.
   await say(id, pointAt(repairs, "And the cities, please."));
